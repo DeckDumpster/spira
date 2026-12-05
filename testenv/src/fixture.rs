@@ -1388,6 +1388,37 @@ pub mod fake {
         }
     }
 
+    /// A tier host that provides nothing: a tier with `needs` is a fault on it.
+    pub struct NoHost;
+    pub static NO_HOST: NoHost = NoHost;
+
+    impl crate::tierhost::TierHost for NoHost {
+        fn missing(&self, needs: &[String]) -> Vec<(String, String)> {
+            needs.iter().map(|n| (n.clone(), "this host provides nothing".to_string())).collect()
+        }
+        fn run_once(&self, _: &crate::runtime::RunRequest, _: &str) -> ExecOutcome {
+            ExecOutcome { rc: crate::foreign::RC_PODMAN, output: String::new() }
+        }
+    }
+
+    /// A tier host that provides `provides`, runs each tier to `rc`, and records what it was asked.
+    #[derive(Default)]
+    pub struct FakeHost {
+        pub provides: Vec<String>,
+        pub rc: i32,
+        pub calls: Mutex<Vec<(crate::runtime::RunRequest, String)>>,
+    }
+
+    impl crate::tierhost::TierHost for FakeHost {
+        fn missing(&self, needs: &[String]) -> Vec<(String, String)> {
+            needs.iter().filter(|n| !self.provides.contains(n)).map(|n| (n.clone(), "the fixture's host lacks it".to_string())).collect()
+        }
+        fn run_once(&self, req: &crate::runtime::RunRequest, repo: &str) -> ExecOutcome {
+            self.calls.lock().unwrap().push((req.clone(), repo.to_string()));
+            ExecOutcome { rc: self.rc, output: String::new() }
+        }
+    }
+
     impl ContainerRuntime for FakeRuntime {
         fn run_once(&self, req: &crate::runtime::RunRequest) -> ExecOutcome {
             self.once_calls.lock().unwrap().push(req.clone());

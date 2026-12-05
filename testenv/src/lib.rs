@@ -40,6 +40,7 @@ pub mod suite;
 pub mod telemetry;
 pub mod testdb;
 pub mod tap;
+pub mod tierhost;
 pub mod timing;
 pub mod ui;
 pub mod unit;

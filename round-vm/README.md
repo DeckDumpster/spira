@@ -40,7 +40,7 @@ Flags of `run`:
 | `--deny-list FILE` | tests excused from this pass; parsed before any machine is taken |
 | `--attr-spool DIR [--no-corpus]` | stream results while the corpus runs and serve attribution reruns |
 | `--on-red CMD` | run CMD with a suite's name the moment that suite goes red |
-| `--ci-entry CMD --ci-image IMG [--ci-workdir DIR]` | judge a repository that is not the harness by its own CI entry point |
+| `--ci-entry CMD (--ci-image IMG [--ci-workdir DIR] \| --ci-on-host)` | judge a repository that is not the harness by its own CI entry point, in its image or, with `--ci-on-host`, on the VM itself with what the VM carries |
 | `--only STEP` | after set-up run that one step whole and nothing else |
 | `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error |
 

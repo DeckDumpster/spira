@@ -22,8 +22,11 @@ use crate::procs::{command, command_within, FileLock};
 use crate::schema::{AcquireMode, Manifest, ProcId, Vm};
 use crate::spool::{linger, stream_into, Server, Spool};
 
+/// The image word that runs the entry on the VM itself, with what the VM carries, not in a container.
+pub const ON_HOST: &str = "-";
+
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--on-red <command>] [--ci-entry <command> --ci-image <image> [--ci-workdir <dir>]] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -101,6 +104,7 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             }
             "--ci-entry" => r.ci_entry = Some(val()?).filter(|v| !v.trim().is_empty()),
             "--ci-image" => r.ci_image = Some(val()?).filter(|v| !v.trim().is_empty()),
+            "--ci-on-host" => r.ci_image = Some(ON_HOST.to_string()),
             "--ci-workdir" => r.ci_workdir = Some(val()?).filter(|v| !v.trim().is_empty()),
             "--place" => match val()?.as_str() {
                 "host" => r.pin_host = true,
@@ -337,7 +341,7 @@ pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 /// is the repository's warm cache on this host ([`spira_config::foreign_cache`]). `ci.out` opens with
 /// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#, crate::entry_cid_file!(), r#"
@@ -362,7 +366,7 @@ if [ "$got" != "$round_sha" ]; then
 fi
 cd ~/round-work
 phase pull
-if ! podman pull --quiet "$image" >&2; then
+if [ "$image" != "$on_host" ] && ! podman pull --quiet "$image" >&2; then
     echo "round-vm: podman pull $image failed" >&2
     exit 3
 fi
@@ -381,7 +385,11 @@ phase entry
 t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
+if [ "$image" != "$on_host" ]; then
 timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+else
+    ( cd ~/round-work && timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+fi
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
@@ -5675,14 +5683,22 @@ mod tests {
         assert!(err.contains("--ci-entry") && err.contains("--ci-image"), "{err}");
     }
 
+    #[test_id(tm1uymr)]
+    #[test]
+    fn the_foreign_scripts_on_vm_word_is_the_one_the_flag_sends() {
+        assert!(FOREIGN_SCRIPT.contains(&format!("on_host=\"{ON_HOST}\"")));
+        let r = parse_run_args(&["t".into(), "--ci-entry".into(), "X".into(), "--ci-on-host".into()]).unwrap();
+        assert_eq!(r.ci_image.as_deref(), Some(ON_HOST));
+    }
+
     #[test_id(t536igw)]
     #[test]
-    fn the_foreign_script_runs_the_entry_only_inside_the_declared_image() {
+    fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
         assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
         let marker = format!("bash -c ': > {}{CI_STARTED_FILE}; ", REMOTE_RESULTS.trim_start_matches("round-work/"));
         let at = FOREIGN_SCRIPT.find(&marker).expect("the container's shell writes the marker where the host pulls it from");
         assert!(at < FOREIGN_SCRIPT.find(r#"exec bash -c "$1""#).unwrap(), "the marker precedes the entry");
-        assert_eq!(FOREIGN_SCRIPT.matches(CI_STARTED_FILE).count(), 1, "only the entry's own shell writes the marker");
+        assert_eq!(FOREIGN_SCRIPT.matches(CI_STARTED_FILE).count(), 2, "only the entry's own shell writes the marker: once in the container, once on the VM");
         assert!(!FOREIGN_SCRIPT.lines().any(|l| l.starts_with(r#"bash -c "$entry" 2>&1"#)));
         assert!(FOREIGN_SCRIPT.contains("round-vm: podman pull $image failed"));
         let refusal = FOREIGN_SCRIPT.find(r#"[ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }"#).expect("an empty limit is refused");

@@ -126,7 +126,6 @@ fn real_main() -> ExitCode {
     // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
     // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
     if args.first().map(String::as_str) == Some("session-reap") {
-        let env = |k: &str| std::env::var(k).ok();
         let run = match spira_config::resolve::declared_run_dir_for_process() {
             Ok(r) => r,
             Err(e) => {
@@ -134,7 +133,7 @@ fn real_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let scratch_root = testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).unwrap_or_default();
+        let scratch_root = testenv::worktree::scratch_root_declared().unwrap_or_default();
         let rt = Podman { exe: Default::default(), harness: Default::default(), scratch_root };
         let rc = testenv::session_reap::main(&args[1..], &run, &rt);
         return ExitCode::from(rc.clamp(0, 255) as u8);
@@ -170,7 +169,7 @@ fn real_main() -> ExitCode {
                 .root(n)
                 .map(|p| (std::path::PathBuf::from(p), registry.field(n, spira_config::repos::Column::Base).unwrap_or_default()))
         };
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).ok()? }));
+        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root_declared().ok()? }));
         let rc = testenv::shots::main(&args[1..], &run, &resolve, rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime), harness.as_deref());
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -187,7 +186,7 @@ fn real_main() -> ExitCode {
         let harness = Harness::locate(&env).map(|h| h.root);
         let home = harness.clone().unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).ok()? }));
+        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root_declared().ok()? }));
         let rc = testenv::ui::main(&args[1..], &run, &|n| registry.root(n).map(std::path::PathBuf::from), rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime));
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -277,10 +276,13 @@ fn real_main() -> ExitCode {
         println!("VERDICT FAULT rc=2 ran=0 reason=harness-missing");
         return ExitCode::from(2);
     };
-    let Ok(scratch_root) = testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()) else {
-        eprintln!("batch: {} is not set to an absolute path", testenv::worktree::SCRATCH_ROOT_KEY);
-        println!("VERDICT FAULT rc=2 ran=0 reason=harness-missing");
-        return ExitCode::from(2);
+    let scratch_root = match testenv::worktree::scratch_root_declared() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("batch: {e}; declare it in the config file $SPIRA_TOML names (spira.testenv_scratch_root), an absolute path on a disk that takes build writes");
+            println!("VERDICT FAULT rc=2 ran=0 reason=harness-missing");
+            return ExitCode::from(2);
+        }
     };
     let rt = Podman {
         exe,
@@ -337,6 +339,7 @@ fn real_main() -> ExitCode {
     let repo_root = |name: &str| registry.root(name).map(std::path::PathBuf::from);
     let deps = Deps {
         rt: &rt,
+        tier_host: &testenv::tierhost::RoundVm { round_vm: spira_config::release_env::tool("round-vm").map(std::path::PathBuf::from) },
         builder: &Cargo,
         harness,
         env: &env,

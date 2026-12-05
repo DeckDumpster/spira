@@ -1,0 +1,143 @@
+//! Where a tier runs that needs more than its image carries (`needs` in `.spira/testenv.toml`):
+//! on a round VM, a full isolated host like the CI runner the tier mirrors, with what the VM
+//! carries. No container is ever handed the spira host's own podman.
+
+use crate::foreign::RC_PODMAN;
+use crate::runtime::{run_bounded, ExecOutcome, RunRequest, RC_DEADLINE};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// What a round VM carries, from its image recipe (`round-vm/ami-setup.sh`).
+const VM_PROVIDES: [&str; 3] = ["git", "podman", "systemd"];
+
+pub trait TierHost: Send + Sync {
+    /// Each of `needs` this host cannot give, with why.
+    fn missing(&self, needs: &[String]) -> Vec<(String, String)>;
+    /// Runs `req.argv` for `repo` on the host to completion; output to `req.output`.
+    fn run_once(&self, req: &RunRequest, repo: &str) -> ExecOutcome;
+}
+
+/// The round VM, by the `round-vm` binary it was resolved to.
+pub struct RoundVm {
+    pub round_vm: Result<PathBuf, String>,
+}
+
+fn shell_word(w: &str) -> String {
+    format!("'{}'", w.replace('\'', r"'\''"))
+}
+
+/// The entry the VM runs: `req.argv` under `req.env`, each word quoted.
+fn entry_of(req: &RunRequest) -> String {
+    let env = req.env.iter().map(|(k, v)| shell_word(&format!("{k}={v}")));
+    std::iter::once("env".to_string()).chain(env).chain(req.argv.iter().map(|a| shell_word(a))).collect::<Vec<_>>().join(" ")
+}
+
+fn round_vm_args(req: &RunRequest, repo: &str, results: &Path) -> Vec<String> {
+    ["run".into(), req.mount.display().to_string(), "--ci-entry".into(), entry_of(req), "--ci-on-host".into(), "--round-repo".into(), repo.into(), "--results-dir".into(), results.display().to_string()].into()
+}
+
+/// The entry's own exit status, as the VM recorded it in `ci.result`: `<status> 1 <secs> - - - <rc>`.
+fn entry_rc(results: &Path) -> Option<i32> {
+    std::fs::read_to_string(results.join("ci.result")).ok()?.split_whitespace().last()?.parse().ok()
+}
+
+/// Copies the entry's output to `req.output`; the rc is the entry's, else the host's own failure.
+fn collect(results: &Path, req: &RunRequest, run_rc: i32) -> i32 {
+    let _ = std::fs::write(&req.output, std::fs::read_to_string(results.join("ci.out")).unwrap_or_default());
+    if run_rc == RC_DEADLINE {
+        return run_rc;
+    }
+    entry_rc(results).unwrap_or(RC_PODMAN)
+}
+
+impl TierHost for RoundVm {
+    fn missing(&self, needs: &[String]) -> Vec<(String, String)> {
+        needs
+            .iter()
+            .filter_map(|n| match &self.round_vm {
+                Err(e) => Some((n.clone(), format!("round-vm, which provides it, cannot be run here: {e}"))),
+                Ok(_) if !VM_PROVIDES.contains(&n.as_str()) => Some((n.clone(), format!("a round VM carries only {}", VM_PROVIDES.join(", ")))),
+                Ok(_) => None,
+            })
+            .collect()
+    }
+
+    fn run_once(&self, req: &RunRequest, repo: &str) -> ExecOutcome {
+        let Ok(round_vm) = &self.round_vm else {
+            return ExecOutcome { rc: RC_PODMAN, output: "round-vm is not installed".into() };
+        };
+        let results = req.output.with_extension("vm");
+        let _ = std::fs::remove_dir_all(&results);
+        // batch-job: bounded below by the tier's timeout and the run's deadline
+        let mut cmd = Command::new(round_vm);
+        cmd.args(round_vm_args(req, repo, &results));
+        let rc = run_bounded(cmd, &req.output.with_extension("vm.out"), req.timeout, req.deadline);
+        ExecOutcome { rc: collect(&results, req, rc), output: String::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(dir: &Path) -> RunRequest {
+        RunRequest {
+            name: "n".into(),
+            image: "i".into(),
+            mount: dir.join("tree"),
+            workdir: "work".into(),
+            env: vec![("K".into(), "it's".into())],
+            mounts: vec![],
+            overlays: vec![],
+            argv: vec!["deploy/ci.sh".into(), "all".into()],
+            timeout: None,
+            deadline: None,
+            output: dir.join("lake.log"),
+            cpus: None,
+            pids_limit: None,
+            ends_itself: false,
+        }
+    }
+
+    #[test_id(ta687j8)]
+    #[test]
+    fn the_entry_reaches_the_vm_with_its_env_each_word_quoted_and_runs_on_the_vm() {
+        let dir = testkit::TempDir::new("tierhost-args");
+        let req = request(dir.path());
+        assert_eq!(entry_of(&req), r"env 'K=it'\''s' 'deploy/ci.sh' 'all'");
+        let args = round_vm_args(&req, "repo", &dir.join("res"));
+        assert_eq!(args[0], "run");
+        assert!(args.iter().any(|a| a == "--ci-on-host"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--ci-image"), "the entry is not put in the tier's image: {args:?}");
+        assert!(args.windows(2).any(|w| w == ["--round-repo", "repo"]), "{args:?}");
+    }
+
+    #[test_id(tm6qglz)]
+    #[test]
+    fn the_entrys_exit_and_output_are_read_from_the_vms_results() {
+        let dir = testkit::TempDir::new("tierhost-collect");
+        let req = request(dir.path());
+        let res = dir.join("res");
+        std::fs::create_dir_all(&res).unwrap();
+        assert_eq!(collect(&res, &req, 2), RC_PODMAN, "no ci.result: the host failed, the tier did not");
+        std::fs::write(res.join("ci.out"), "entry said this\n").unwrap();
+        std::fs::write(res.join("ci.result"), "red 1 12 - - - 3\n").unwrap();
+        assert_eq!(collect(&res, &req, 1), 3);
+        assert_eq!(std::fs::read_to_string(&req.output).unwrap(), "entry said this\n");
+        std::fs::write(res.join("ci.result"), "ok 1 12 - - - 0\n").unwrap();
+        assert_eq!(collect(&res, &req, 0), 0);
+        assert_eq!(collect(&res, &req, RC_DEADLINE), RC_DEADLINE);
+    }
+
+    #[test_id(tumotch)]
+    #[test]
+    fn a_vm_carries_what_its_recipe_names_and_a_missing_round_vm_carries_nothing() {
+        let needs: Vec<String> = ["podman", "node"].map(String::from).into();
+        let with_vm = RoundVm { round_vm: Ok(PathBuf::from("round-vm")) };
+        let missing = with_vm.missing(&needs);
+        assert_eq!(missing.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["node"]);
+        let without = RoundVm { round_vm: Err("not in the release".into()) }.missing(&needs);
+        assert_eq!(without.len(), 2);
+        assert!(without[0].1.contains("not in the release"), "{without:?}");
+    }
+}

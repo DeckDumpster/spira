@@ -18,10 +18,9 @@ pub fn podman_command(scratch_root: &Path) -> Result<Command, String> {
     Ok(c)
 }
 
-/// [`podman_command`] on the root `SPIRA_TESTENV_SCRATCH_ROOT` declares; unset or relative refuses.
+/// [`podman_command`] on the root the config file declares; unset or relative refuses.
 pub fn podman_command_from_env() -> Result<Command, String> {
-    let declared = std::env::var(crate::worktree::SCRATCH_ROOT_KEY).unwrap_or_default();
-    podman_command(&crate::worktree::scratch_root(&declared)?)
+    podman_command(&crate::worktree::scratch_root_declared()?)
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for a Unix epoch (proleptic Gregorian, UTC).
