@@ -160,15 +160,25 @@ fn touches(m: &MemberDiff, file: &str) -> bool {
         .any(|p| p == file || p.ends_with(&format!("/{file}")) || file.ends_with(&format!("/{p}")))
 }
 
-fn one(e: &CompileError, members: &[MemberDiff]) -> Option<Action> {
-    let touchers: Vec<&MemberDiff> = members.iter().filter(|m| touches(m, &e.file)).collect();
+/// Every member whose diff touches the file the error is at, in round order.
+pub fn touchers<'a>(e: &CompileError, members: &'a [MemberDiff]) -> Vec<&'a MemberDiff> {
+    members.iter().filter(|m| touches(m, &e.file)).collect()
+}
+
+/// Every member in the error's crate whose diff defines an item the error's message quotes, in round order.
+pub fn providers<'a>(e: &CompileError, members: &'a [MemberDiff]) -> Vec<&'a MemberDiff> {
     let items = quoted(&e.message);
     let krate = e.file.split('/').next().unwrap_or_default();
     let in_crate = |m: &MemberDiff| m.paths.iter().any(|p| p.split('/').next() == Some(krate));
-    let providers: Vec<&MemberDiff> = members
+    members
         .iter()
         .filter(|m| in_crate(m) && items.iter().any(|i| provides(m, i)))
-        .collect();
+        .collect()
+}
+
+fn one(e: &CompileError, members: &[MemberDiff]) -> Option<Action> {
+    let touchers = touchers(e, members);
+    let providers = providers(e, members);
     let line = format!("{} at {}:{}: {}", e.head, e.file, e.line, e.message);
     let dependents: Vec<&&MemberDiff> = touchers
         .iter()
@@ -251,7 +261,7 @@ pub fn recipe_touchers(members: &[MemberDiff]) -> Vec<&MemberDiff> {
         .collect()
 }
 
-const RUNNER_PATHS: [&str; 2] = ["round-vm/", "testenv/"];
+pub const RUNNER_PATHS: [&str; 2] = ["round-vm/", "testenv/"];
 
 /// The members whose diff touches the code that runs the suites in the round VM.
 pub fn runner_touchers(members: &[MemberDiff]) -> Vec<&MemberDiff> {

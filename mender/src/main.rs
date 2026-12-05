@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -108,6 +108,7 @@ fn run(args: &[String]) -> Result<String, String> {
         ["diff", spec, bead] => verbs::diff(&w, spec, bead),
         ["bead", id] => verbs::bead(&w, id),
         ["paths", spec] => verbs::paths(&w, spec),
+        ["attribution", spec] => mender::attribution::attribution(&w, spec),
         ["rerun", spec, "--without", ids] => verbs::rerun(&w, spec, &ids.split(',').filter(|i| !i.is_empty()).collect::<Vec<_>>()),
         ["members", spec] => verbs::round_members(&w, spec),
         ["failures", spec] => verbs::failures(&w, spec),

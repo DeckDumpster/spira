@@ -2133,42 +2133,14 @@ pub fn deleted_suites(repo: &Repo, member_tip: &str, base_sha: &str) -> Vec<Stri
         .collect()
 }
 
-const CONF_REGISTRY: &str = "spira/conf.d/";
-
-fn fixture_keys(text: &str) -> std::collections::BTreeSet<String> {
-    let doc = match text.parse::<toml::Table>() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("batcher: {} does not parse, its keys are not compared: {}", round_reads::FIXTURE, e.message());
-            return Default::default();
-        }
-    };
-    doc.get("spira").and_then(|s| s.as_table()).map(|t| t.keys().cloned().collect()).unwrap_or_default()
-}
-
 /// The config keys `tip` adds and retires since it forked from `base_sha`: the registry files
 /// it creates or deletes, and the keys its test fixture config gains or loses.
 pub fn config_key_changes(repo: &Repo, base_sha: &str, tip: &str) -> (Vec<String>, Vec<String>) {
     let git = |args: &[&str]| run(Command::new("git").arg("-C").arg(&repo.path).args(args), "git config keys");
-    let say = |r: Result<String, String>| r.unwrap_or_else(|e| {
-        eprintln!("batcher: config key changes of {tip} unreadable: {e}");
-        String::new()
-    });
-    let (mut added, mut retired) = (Vec::new(), Vec::new());
-    let range = format!("{base_sha}...{tip}");
-    let status = say(git(&["diff", "--name-status", "--no-renames", &range, "--", CONF_REGISTRY]));
-    for l in status.lines() {
-        match l.split_once('\t') {
-            Some(("A", f)) => added.push(f.trim_start_matches(CONF_REGISTRY).to_string()),
-            Some(("D", f)) => retired.push(f.trim_start_matches(CONF_REGISTRY).to_string()),
-            _ => {}
-        }
+    let (added, retired, problems) = round_reads::config_key_changes(&git, base_sha, tip);
+    for p in problems {
+        eprintln!("batcher: config key changes unreadable: {p}");
     }
-    let fork = git(&["merge-base", base_sha, tip]).map(|m| m.trim().to_string()).unwrap_or_else(|_| base_sha.to_string());
-    let show = |rev: &str| fixture_keys(&say(git(&["show", &format!("{rev}:{}", round_reads::FIXTURE)])));
-    let (before, after) = (show(&fork), show(tip));
-    added.extend(after.difference(&before).cloned());
-    retired.extend(before.difference(&after).cloned());
     (added, retired)
 }
 
@@ -7140,7 +7112,7 @@ mod config_key_tests {
         FakeGit::install(move |c| {
             let line = c.line();
             for (tip, status, fixture) in tips {
-                if line == format!("diff --name-status --no-renames base...{tip} -- {CONF_REGISTRY}") {
+                if line == format!("diff --name-status --no-renames base...{tip} -- {}", round_reads::CONF_REGISTRY) {
                     return Some(Ok(status.to_string()));
                 }
                 if line == format!("merge-base base {tip}") {
