@@ -73,6 +73,7 @@ pub mod testenv_result_readers;
 pub mod time_only_wait;
 pub mod tmp_leak;
 pub mod two_plane;
+pub mod unit_test_binary;
 pub mod wall_clock_budget;
 pub mod wiki_add_fence;
 pub mod workflow_config;
