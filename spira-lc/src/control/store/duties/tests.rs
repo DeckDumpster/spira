@@ -117,11 +117,11 @@ fn list_filters_by_owner_item_state_and_overdue_and_each_answers_exactly_its_mat
     assert_eq!(r.ids(&[]), [a.clone(), b.clone(), c.clone()], "open duties by default");
     assert_eq!(r.ids(&["--owner", "concierge"]), [a.clone(), c.clone()]);
     assert_eq!(r.ids(&["--item", "sp-b"]), [b.clone(), c.clone()]);
-    assert_eq!(r.ids(&["--owner", "concierge", "--item", "sp-b"]), [c.clone()]);
-    assert_eq!(r.ids(&["--state", "DUE"]), [b.clone()]);
+    assert_eq!(r.ids(&["--owner", "concierge", "--item", "sp-b"]), std::slice::from_ref(&c));
+    assert_eq!(r.ids(&["--state", "DUE"]), std::slice::from_ref(&b));
     assert_eq!(r.ids(&["--state", "WAITING"]), [a, c.clone()]);
-    assert_eq!(r.ids(&["--state", "DONE"]), [d.clone()]);
-    assert_eq!(r.ids(&["--state", "WITHDRAWN"]), [e.clone()]);
+    assert_eq!(r.ids(&["--state", "DONE"]), std::slice::from_ref(&d));
+    assert_eq!(r.ids(&["--state", "WITHDRAWN"]), std::slice::from_ref(&e));
     assert_eq!(r.ids(&["--state", "DONE", "--owner", "dwarf"]), Vec::<String>::new());
     assert_eq!(r.ids(&["--overdue"]), [c]);
     assert_eq!(r.ids(&["--state", "WITHDRAWN", "--owner", "dwarf"]), [e]);

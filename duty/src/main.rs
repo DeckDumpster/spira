@@ -9,12 +9,15 @@ fn main() {
         let r = client.as_ref().map_err(|e| e.clone())?.call(args).map_err(|e| e.to_string())?;
         Ok((r.code, r.text()))
     };
-    let done = duty::run(&argv, &mut lc);
-    if !done.out.is_empty() {
-        println!("{}", done.out);
-    }
-    if !done.err.is_empty() {
-        eprintln!("{}", done.err);
-    }
-    std::process::exit(done.code);
+    let code = duty::telemetry::run(&duty::telemetry::sink(), argv.first().map(String::as_str), || {
+        let done = duty::run(&argv, &mut lc);
+        if !done.out.is_empty() {
+            println!("{}", done.out);
+        }
+        if !done.err.is_empty() {
+            eprintln!("{}", done.err);
+        }
+        done.code
+    });
+    std::process::exit(code);
 }

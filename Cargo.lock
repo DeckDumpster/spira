@@ -485,6 +485,7 @@ dependencies = [
  "lifecycle",
  "serde_json",
  "spira-config",
+ "spira-otel",
  "spira-store",
  "spira-test-id",
 ]

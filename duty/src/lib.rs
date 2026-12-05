@@ -6,11 +6,15 @@
 extern crate spira_test_id;
 
 mod instant;
+pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
 use lifecycle::duty::{Condition, CONDITIONS};
 use serde_json::Value;
+
+/// One `spira-lc` call: its exit code and text, or why nothing answered.
+pub type LcAnswer = Result<(i32, String), String>;
 
 /// What a run printed and the code it exits with.
 #[derive(Debug, PartialEq)]
@@ -133,7 +137,7 @@ fn when(verb: &str, a: &Args, item: Option<&str>) -> Result<Option<String>, Done
 
 /// Runs `argv` (without the program name). `lc` sends one `spira-lc` call and answers its exit
 /// code and text, or says why nothing answered.
-pub fn run(argv: &[String], lc: &mut dyn FnMut(&[String]) -> Result<(i32, String), String>) -> Done {
+pub fn run(argv: &[String], lc: &mut dyn FnMut(&[String]) -> LcAnswer) -> Done {
     let Some(verb) = argv.first().map(String::as_str) else {
         return bad("a verb is required: add, list, show, change, done or withdraw; `duty -h` documents them".into());
     };
@@ -253,7 +257,7 @@ fn detail(d: &Value) -> String {
     .join("\n")
 }
 
-fn answer(verb: &str, a: &Args, reply: Result<(i32, String), String>) -> Done {
+fn answer(verb: &str, a: &Args, reply: LcAnswer) -> Done {
     let (code, text) = match reply {
         Ok(r) => r,
         Err(e) => return refuse(NO_ANSWER, format!("{verb}: the store did not answer ({e}); try again when `spira-lc` is up")),

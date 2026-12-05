@@ -16,12 +16,13 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "spira-store/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "spira-test-id/integration"]
 
 [dependencies]
 lifecycle = { path = "../lifecycle" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
 spira-store = { path = "../spira-store" }
 
 [dev-dependencies]
