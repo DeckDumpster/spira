@@ -886,13 +886,14 @@ mod tests {
     #[test]
     fn a_read_the_service_never_answers_gives_up_inside_its_budget() {
         let argv = vec!["list".to_string()];
-        let mut tries = 0;
-        let r: Result<(), Fail> = retrying(&argv, Path::new("s"), Duration::from_millis(200), Duration::ZERO, |_| {
+        let budget = Duration::from_millis(200);
+        let mut tries = 0u32;
+        let r: Result<(), Fail> = retrying(&argv, Path::new("s"), budget, Duration::ZERO, |_| {
             tries += 1;
             Err(Fail::Dropped("gone".into()))
         });
         assert_eq!(r, Err(Fail::Dropped("gone".to_string())));
-        assert!(tries > 1, "{tries}");
+        assert!(tries <= budget.as_millis().div_ceil(RETRY_EVERY.as_millis()) as u32, "{tries}");
     }
 
     #[test_id(t9y9cgb)]
