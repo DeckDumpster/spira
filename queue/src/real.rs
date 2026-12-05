@@ -3067,6 +3067,24 @@ mod tests {
         testkit::env(&edits)
     }
 
+    #[test_id(taqhppd)]
+    #[test]
+    fn a_units_environment_keeps_what_its_program_was_given_and_drops_the_managers_own_variables() {
+        let environ = b"AWS_ACCESS_KEY_ID=k\0NOTIFY_SOCKET=/run/n\0SPIRA_RUN=r\0INVOCATION_ID=i\0WATCHDOG_USEC=30\0LISTEN_FDS=0\0PATH=a=b\0";
+        let got = super::unit_environment(environ);
+        let pairs: Vec<(&str, &str)> = got.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, [("AWS_ACCESS_KEY_ID", "k"), ("SPIRA_RUN", "r"), ("PATH", "a=b")]);
+    }
+
+    #[test_id(tn1zgyy)]
+    #[test]
+    fn adopting_an_environment_leaves_exactly_that_environment() {
+        let _guard = testkit::env(&[("SPIRA_ADOPT_CALLER_ONLY", Some("caller"))]);
+        SysEnv.adopt_env(&[("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
+        let now: Vec<(String, String)> = std::env::vars().collect();
+        assert_eq!(now, [("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
+    }
+
     // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
     #[test_id(t8iwb8z)]
     #[test]
