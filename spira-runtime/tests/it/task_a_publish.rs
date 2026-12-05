@@ -33,17 +33,35 @@ fn with(repo: Repo) -> Snapshot {
 
 /// The contract's idle fixture: a record open, CI pending, not behind.
 fn idle() -> Snapshot {
-    with(repo(Pr::Open { ci: "pending".into(), behind: false, tries: 0 }))
+    with(repo(Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() }))
 }
 
 /// The publish PR is red and behind: supersede it.
 fn behind() -> Repo {
-    repo(Pr::Open { ci: "red".into(), behind: true, tries: 0 })
+    repo(Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() })
 }
 
 /// The publish PR is gone: retire it and open the next.
 fn busy() -> Snapshot {
     with(repo(Pr::Gone))
+}
+
+use spira_runtime::tasks::a::publish as real;
+
+fn no_topics(r: (Carry, Vec<Act>)) -> (Carry, Vec<Act>) {
+    (r.0, r.1.into_iter().filter(|a| a.effect != PR_TOPIC).collect())
+}
+
+fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
+    no_topics(real::decide(carry, snap))
+}
+
+fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
+    no_topics(real::decide_with(policy, carry, snap))
+}
+
+fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, p: &Pub, at_secs: u64) -> (Carry, Vec<Act>) {
+    no_topics(real::on_outcome(carry, effect, ok, body, p, at_secs))
 }
 
 fn effects(acts: &[Act]) -> Vec<&str> {
@@ -69,7 +87,7 @@ fn t3_opening_x_tick_is_refused_naming_opening() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 2);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -79,13 +97,13 @@ fn t3_the_recorded_carry_is_the_carry_read() {
 #[test]
 fn t5_the_settle_table() {
     assert_eq!(settle(Some(&Pr::Gone)), Settle::Retire);
-    assert_eq!(settle(Some(&Pr::Open { ci: "pending".into(), behind: false, tries: 0 })), Settle::Wait);
-    assert_eq!(settle(Some(&Pr::Open { ci: "red".into(), behind: true, tries: 0 })), Settle::Supersede);
-    assert_eq!(settle(Some(&Pr::Open { ci: "untested".into(), behind: false, tries: 0 })), Settle::Rerun);
-    assert_eq!(settle(Some(&Pr::Open { ci: "untested".into(), behind: false, tries: 1 })), Settle::Alarm);
+    assert_eq!(settle(Some(&Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() })), Settle::Wait);
+    assert_eq!(settle(Some(&Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() })), Settle::Supersede);
+    assert_eq!(settle(Some(&Pr::Open { ci: "untested".into(), behind: false, tries: 0, fail: String::new() })), Settle::Rerun);
+    assert_eq!(settle(Some(&Pr::Open { ci: "untested".into(), behind: false, tries: 1, fail: String::new() })), Settle::Alarm);
     let no_run = |behind, opened, ci_started| {
         let rec = PublishRec { pr: 31, opened, ci_started, ..PublishRec::default() };
-        settle_with(&Policy { no_run_secs: Some(600), ..Policy::default() }, Some(&rec), 10_000, Some(&Pr::Open { ci: "no_run".into(), behind, tries: 0 }))
+        settle_with(&Policy { no_run_secs: Some(600), ..Policy::default() }, Some(&rec), 10_000, Some(&Pr::Open { ci: "no_run".into(), behind, tries: 0, fail: String::new() }))
     };
     assert_eq!(no_run(true, 1_000, 0), Settle::Supersede);
     assert_eq!(no_run(false, 1_000, 0), Settle::StartCi);
@@ -100,7 +118,7 @@ fn bound() -> Policy {
 }
 
 fn no_run_repo(behind: bool, ci_started: u64) -> Snapshot {
-    let mut r = repo(Pr::Open { ci: "no_run".into(), behind, tries: 0 });
+    let mut r = repo(Pr::Open { ci: "no_run".into(), behind, tries: 0, fail: String::new() });
     r.publish_rec = Some(PublishRec { pr: 31, head: "h1".into(), branch: "publish/h1".into(), opened: 1_000, ci_started, ..PublishRec::default() });
     r.observed_at = 10_000;
     with(r)
@@ -183,8 +201,8 @@ fn a_publish_step_held_by_a_halt_is_not_driven_again_while_it_is_held() {
 fn a_failed_open_after_a_close_does_not_wedge_the_stale_record() {
     let superseding = Carry { repos: [("spira".to_string(), RepoCarry { state: State::Superseding, ..RepoCarry::default() })].into() };
     let p = Pub { repo: "spira".into(), pr: 31, head: "h1".into(), base: "f0".into(), branch: "publish/h1".into(), ..Pub::default() };
-    let (opening, _) = on_outcome(&superseding, PR_CLOSE, true, "{}", &p);
-    let (refused, _) = on_outcome(&opening, PR_CREATE, false, "boom", &p);
+    let (opening, _) = on_outcome(&superseding, PR_CLOSE, true, "{}", &p, 0);
+    let (refused, _) = on_outcome(&opening, PR_CREATE, false, "boom", &p, 0);
     assert_eq!(refused.repos["spira"].state, State::Refused);
     let (_, acts) = decide(&refused, &busy());
     assert_eq!(effects(&acts), [RETIRE, PUSH_BRANCH], "{acts:?}");
@@ -204,7 +222,7 @@ fn a_gone_pr_whose_forge_is_already_at_head_retires_and_pushes_nothing() {
 fn a_failed_retire_is_noted_for_the_operator() {
     let opening = Carry { repos: [("spira".to_string(), RepoCarry { state: State::Opening, ..RepoCarry::default() })].into() };
     let p = Pub { repo: "spira".into(), pr: 31, subject: "Retire".into(), ..Pub::default() };
-    let (after, acts) = on_outcome(&opening, RETIRE, false, "lock busy", &p);
+    let (after, acts) = on_outcome(&opening, RETIRE, false, "lock busy", &p, 0);
     assert_eq!(effects(&acts), [NOTIFY], "{acts:?}");
     assert_eq!(after.repos["spira"].state, State::Opening, "a failed retire does not disturb the open in flight");
 }
@@ -214,7 +232,7 @@ fn a_failed_retire_is_noted_for_the_operator() {
 fn a_closed_supersede_retires_its_record_before_pushing() {
     let superseding = Carry { repos: [("spira".to_string(), RepoCarry { state: State::Superseding, ..RepoCarry::default() })].into() };
     let p = Pub { repo: "spira".into(), pr: 31, head: "h1".into(), base: "f0".into(), branch: "publish/h1".into(), ..Pub::default() };
-    let (_, acts) = on_outcome(&superseding, PR_CLOSE, true, "{}", &p);
+    let (_, acts) = on_outcome(&superseding, PR_CLOSE, true, "{}", &p, 0);
     assert_eq!(effects(&acts), [RETIRE, PUSH_BRANCH], "{acts:?}");
     let retire: Pub = serde_json::from_str(&acts[0].input).expect("a Pub");
     assert_eq!((retire.pr, retire.subject.as_str()), (31, "Supersede"));
@@ -293,7 +311,7 @@ fn retire_with_no_record_is_ok() {
 #[test_id(tl2q2mi)]
 #[test]
 fn t5_red_and_behind_supersedes() {
-    let (_, acts) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "red".into(), behind: true, tries: 0 })));
+    let (_, acts) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() })));
     assert_eq!(effects(&acts), [CANCEL_RUNS, PR_CLOSE], "{acts:?}");
 }
 
@@ -301,9 +319,9 @@ fn t5_red_and_behind_supersedes() {
 #[test_id(tq2sesl)]
 #[test]
 fn t5_untested_reruns_then_alarms() {
-    let (_, first) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "untested".into(), behind: false, tries: 0 })));
+    let (_, first) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "untested".into(), behind: false, tries: 0, fail: String::new() })));
     assert_eq!(effects(&first), [RERUN], "{first:?}");
-    let (_, then) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "untested".into(), behind: false, tries: 1 })));
+    let (_, then) = decide(&Carry::default(), &with(repo(Pr::Open { ci: "untested".into(), behind: false, tries: 1, fail: String::new() })));
     assert!(effects(&then).contains(&NOTIFY) && effects(&then).contains(&RECORD), "{then:?}");
 }
 
@@ -325,7 +343,7 @@ fn t5_a_round_on_the_hypervisor_defers() {
 fn the_record_a_created_pr_writes_passes_settle_publish_and_names_its_members() {
     let opening = Carry { repos: [("spira".to_string(), RepoCarry { state: State::Opening, ..RepoCarry::default() })].into() };
     let pushed = Pub { repo: "spira".into(), head: "h1".into(), base: "f0".into(), branch: "spira/publish/1700000000".into(), ..Pub::default() };
-    let (_, acts) = on_outcome(&opening, PR_CREATE, true, r#"{"pr":42}"#, &pushed);
+    let (_, acts) = on_outcome(&opening, PR_CREATE, true, r#"{"pr":42}"#, &pushed, 0);
     let act = acts.iter().find(|a| a.effect == RECORD).expect("a created PR is recorded");
     let p: Pub = serde_json::from_str(&act.input).expect("the record's input is a Pub");
     let dir = testkit::TempDir::new("publish-record");
@@ -365,12 +383,12 @@ fn t7_a_terminal_fix_forward_is_not_live() {
 #[test_id(te8e9oh)]
 #[test]
 fn a_green_open_publish_pr_settles_in_one_pass() {
-    let green = with(repo(Pr::Open { ci: "green".into(), behind: false, tries: 0 }));
+    let green = with(repo(Pr::Open { ci: "green".into(), behind: false, tries: 0, fail: String::new() }));
     let (carry, acts) = decide(&Carry::default(), &green);
     assert_eq!(effects(&acts), ["publish.settle"], "{acts:?}");
     let p: Pub = serde_json::from_str(&acts[0].input).expect("the settle's input is a Pub");
     assert_eq!((p.pr, p.head.as_str(), p.branch.as_str()), (31, "h1", "publish/h1"));
-    let (after, more) = on_outcome(&carry, "publish.settle", true, "{}", &p);
+    let (after, more) = on_outcome(&carry, "publish.settle", true, "{}", &p, 0);
     assert!(more.is_empty(), "{more:?}");
     assert_eq!(after.repos.get("spira").map_or(State::Idle, |rc| rc.state), State::Idle);
     let mut r = rig(1, green);
@@ -387,9 +405,9 @@ fn an_adopted_publish_pr_settles_and_a_failed_adoption_is_retried() {
     let (adopting, acts) = decide(&Carry::default(), &orphan);
     assert_eq!((adopting.repos["spira"].state, effects(&acts)), (State::Adopting, vec![RECORD]));
     let p: Pub = serde_json::from_str(&acts[0].input).unwrap();
-    let (_, chained) = on_outcome(&adopting, RECORD, true, "{}", &p);
+    let (_, chained) = on_outcome(&adopting, RECORD, true, "{}", &p, 0);
     assert_eq!(effects(&chained), ["publish.settle"], "an adoption settles at once: {chained:?}");
-    let (failed, _) = on_outcome(&adopting, RECORD, false, "deadline", &p);
+    let (failed, _) = on_outcome(&adopting, RECORD, false, "deadline", &p, 0);
     let (_, retried) = decide(&failed, &orphan);
     assert_eq!(effects(&retried), [RECORD], "a failed adoption is retried on the next tick");
     let (_, lost) = decide(&adopting, &orphan);
@@ -580,7 +598,7 @@ fn a_push_lost_at_a_restart_is_pushed_again_and_the_green_pr_then_settles() {
     r.reopen(registration()).unwrap();
     tick(&mut r);
     assert_eq!((asked(&r, PUSH_BRANCH), asked(&r, PR_CREATE)), (2, 1), "{:?}", r.requested());
-    *world.lock().unwrap() = with(repo(Pr::Open { ci: "green".into(), behind: false, tries: 0 }));
+    *world.lock().unwrap() = with(repo(Pr::Open { ci: "green".into(), behind: false, tries: 0, fail: String::new() }));
     wake(&mut r);
     assert_eq!(asked(&r, SETTLE), 1, "{:?}", r.requested());
 }
@@ -605,7 +623,7 @@ fn a_pr_created_before_its_answer_was_lost_is_adopted_not_created_again() {
 #[test_id(tr4k7zd)]
 #[test]
 fn a_close_lost_at_a_restart_goes_on_to_push_once_the_pr_is_gone() {
-    let world = lost_world(with(repo(Pr::Open { ci: "red".into(), behind: true, tries: 0 })));
+    let world = lost_world(with(repo(Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() })));
     let mut r = lost_rig(&world, registration, PR_CLOSE);
     tick(&mut r);
     assert_eq!(asked(&r, PR_CLOSE), 1, "{:?}", r.requested());
@@ -628,7 +646,7 @@ fn a_started_ci_that_goes_green_is_settled_on_the_next_pass() {
     tick(&mut r);
     assert_eq!(asked(&r, START_CI), 1, "{:?}", r.requested());
     assert_eq!(carried(&r).repos["spira"].state, State::Open);
-    let green = Repo { pr: Pr::Open { ci: "green".into(), behind: false, tries: 0 }, ..no_run_repo(false, 5_000).repos["spira"].clone() };
+    let green = Repo { pr: Pr::Open { ci: "green".into(), behind: false, tries: 0, fail: String::new() }, ..no_run_repo(false, 5_000).repos["spira"].clone() };
     world.lock().unwrap().repos.insert("spira".into(), green);
     tick(&mut r);
     assert_eq!(asked(&r, SETTLE), 1, "{:?}", r.requested());
@@ -706,7 +724,7 @@ fn asks_open_prs_is_true_exactly_for_a_publishing_unstopped_repo_with_a_record_o
 const LOCK_MESSAGE: &str = "git fetch --quiet origin main: error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.";
 
 fn fetch_failed(rec: bool, why: Option<&str>) -> Snapshot {
-    let mut r = repo(Pr::Open { ci: "pending".into(), behind: false, tries: 0 });
+    let mut r = repo(Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() });
     if !rec {
         r.publish_rec = None;
         r.open_publish_prs = vec![];
@@ -756,4 +774,15 @@ fn a_fetch_that_fails_while_a_publish_waits_open_is_still_mailed_once() {
     assert_eq!(carry.repos["spira"].state, State::Open);
     let (_, again) = decide(&carry, &fetch_failed(true, Some(LOCK_MESSAGE)));
     assert!(notifies(&again).is_empty(), "{again:?}");
+}
+
+#[test_id(tuue7ha)]
+#[test]
+fn a_publish_record_retired_leaves_no_open_pr_to_republish() {
+    let (carry, acts) = real::decide(&Carry::default(), &idle());
+    assert_eq!(acts.iter().filter(|a| a.effect == PR_TOPIC).count(), 1, "the open PR is told");
+    assert!(!carry.repos["spira"].told.open_topics("spira").is_empty());
+    let gone = with(Repo { publish_rec: None, ..repo(Pr::Gone) });
+    let (carry, _) = real::decide(&carry, &gone);
+    assert!(carry.repos["spira"].told.open_topics("spira").is_empty());
 }

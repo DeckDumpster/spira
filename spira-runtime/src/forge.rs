@@ -2,7 +2,6 @@
 //! `None`, never an empty answer, so a forge that is down cannot look like a repository with
 //! nothing open.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -14,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api_budget;
-use crate::watchers::pr_notify::{classify, DeployRun, Final, OpenPr, Run};
+use crate::watchers::pr_notify::{DeployRun, Run};
 use crate::wiki_git::gh_auth_token;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -135,49 +134,6 @@ fn vmid_of(name: &str) -> String {
         None if name.is_empty() => "?".into(),
         None => name.to_string(),
     }
-}
-
-/// The check runs that judge a PR on `branch`, each `(name, STATUS, CONCLUSION)`. A commit's check
-/// runs are every run at that head, whichever branch it ran for: a head published once as a PR
-/// that went red and again as a new PR carries the old PR's failures too. `runs` are the commit's
-/// workflow runs; a cancelled run a newer run of its workflow replaced is pending or dropped, by
-/// that run's state, and a check a workflow run owns counts only when that run is the latest of its
-/// workflow on `branch`, and a check no workflow run owns (an app's own check) always counts.
-pub fn current_checks(check_runs: &[Value], runs: &[Value], branch: &str) -> Vec<(String, String, String)> {
-    let suite = |v: &Value, key: &str| v.pointer(key).and_then(Value::as_u64);
-    let owned: BTreeSet<u64> = runs.iter().filter_map(|r| suite(r, "/check_suite_id")).collect(); // not a path: GitHub API route or JSON pointer
-    let workflow_of = |r: &Value| r["workflow_id"].as_u64().map_or_else(|| text(r, "name"), |w| w.to_string());
-    let mut latest: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for r in runs.iter().filter(|r| r["head_branch"].as_str() == Some(branch)) {
-        let (Some(id), Some(s)) = (r["id"].as_u64(), suite(r, "/check_suite_id")) else { continue }; // not a path: GitHub API route or JSON pointer
-        let workflow = workflow_of(r);
-        if latest.get(&workflow).is_none_or(|(newest, _)| id > *newest) {
-            latest.insert(workflow, (id, s));
-        }
-    }
-    let current: BTreeSet<u64> = latest.values().map(|(_, s)| *s).collect();
-    // Cancelled checks of a run a newer run of the same workflow replaced, by that run's state.
-    let mut replaced: BTreeMap<u64, bool> = BTreeMap::new();
-    for r in runs.iter().filter(|r| r["conclusion"].as_str() == Some("cancelled")) {
-        let (Some(id), Some(s)) = (r["id"].as_u64(), suite(r, "/check_suite_id")) else { continue }; // not a path: GitHub API route or JSON pointer
-        let newer = runs.iter().filter(|n| n["id"].as_u64() > Some(id) && workflow_of(n) == workflow_of(r));
-        let pending = newer.clone().any(|n| n["status"].as_str() != Some("completed"));
-        if pending || newer.clone().any(|n| n["conclusion"].as_str() == Some("success")) {
-            replaced.insert(s, pending);
-        }
-    }
-    check_runs
-        .iter()
-        .filter(|c| suite(c, "/check_suite/id").is_none_or(|s| !owned.contains(&s) || current.contains(&s))) // not a path: GitHub API route or JSON pointer
-        .filter_map(|c| {
-            let (name, status, conclusion) = (text(c, "name"), text(c, "status").to_uppercase(), text(c, "conclusion").to_uppercase());
-            match (conclusion == "CANCELLED").then(|| suite(c, "/check_suite/id").and_then(|s| replaced.get(&s))).flatten() { // not a path: GitHub API route or JSON pointer
-                Some(true) => Some((name, "IN_PROGRESS".into(), String::new())),
-                Some(false) => None,
-                None => Some((name, status, conclusion)),
-            }
-        })
-        .collect()
 }
 
 /// One GET of the forge's REST API, as `(caller, path)`.
@@ -403,10 +359,6 @@ impl Forge {
         }
     }
 
-    fn get(&self, caller: &str, path: &str) -> Option<Value> {
-        self.try_get(caller, path).ok()
-    }
-
     /// One GET, conditional on the ETag of the last answer for the same URL: a 304 returns that
     /// answer and is not charged against the budget. A spent budget is reported once per reset
     /// and no request is made until it passes.
@@ -454,35 +406,6 @@ impl Forge {
     /// Pushes what this process has spent since the last flush.
     pub fn report_spend(&self) {
         api_budget::flush(self.metrics_endpoint.as_deref());
-    }
-
-    /// One PR by number with its checks classified: `Some(None)` once it is no longer open, `None`
-    /// when the forge could not say. Its checks are read only while it is open.
-    pub fn open_pr(&self, slug: &str, n: u64) -> Option<Option<(OpenPr, String)>> {
-        let p = self.get("open_prs", &format!("/repos/{slug}/pulls/{n}"))?; // not a path: GitHub API route or JSON pointer
-        if p["state"].as_str()? != "open" {
-            return Some(None);
-        }
-        let sha = p["head"]["sha"].as_str()?;
-        let checks = self.get("open_prs", &format!("/repos/{slug}/commits/{sha}/check-runs?{PAGE}"))?; // not a path: GitHub API route or JSON pointer
-        let runs = self.get("open_prs", &format!("/repos/{slug}/actions/runs?head_sha={sha}&{PAGE}"))?; // not a path: GitHub API route or JSON pointer
-        let runs = runs["workflow_runs"].as_array().filter(|a| a.len() < PAGE_SIZE)?;
-        let checks = current_checks(checks["check_runs"].as_array()?, runs, &text(&p["head"], "ref"));
-        let (status, fail) = classify(&checks);
-        let title = text(&p, "title").replace(['\n', '\t'], " ");
-        Some(Some((OpenPr { number: n, status: status.into(), title, fail, branch: text(&p["head"], "ref") }, text(&p["head"], "ref"))))
-    }
-
-    /// How a PR that left the open list ended; `None` when the forge could not say.
-    pub fn final_state(&self, slug: &str, n: u64) -> Option<Final> {
-        let p = self.get("final_state", &format!("/repos/{slug}/pulls/{n}"))?; // not a path: GitHub API route or JSON pointer
-        let state = match (p["state"].as_str()?, p["merged"].as_bool().unwrap_or(false)) {
-            (_, true) => "MERGED",
-            ("closed", false) => "CLOSED",
-            _ => "OPEN",
-        };
-        let beads = text(&p, "body").lines().filter(|l| l.starts_with("- ")).map(str::to_string).collect();
-        Some(Final { state: state.into(), sha: text(&p, "merge_commit_sha"), beads })
     }
 
     /// What the deploy workflow's listing says of a commit; an `Err` is a call that did not answer.
@@ -619,64 +542,9 @@ pub(crate) mod tests {
         assert_eq!((vmid_of("ci-vm-9001-a7").as_str(), vmid_of("r1").as_str(), vmid_of("").as_str()), ("9001", "r1", "?"));
     }
 
-    /// sp-hw3qio: PR #989's head had also been published as PR #988, whose Gate runs failed at
-    /// provision. The commit's check runs carry both PRs' runs, so pr-notify said FAIL RED for a
-    /// PR whose own latest runs were green. A PR is judged by the latest run of each workflow on
-    /// its own branch; a check that no workflow run owns (an app's check) still counts.
-    #[test_id(t2mfgl7)]
-    #[test]
-    fn a_pr_is_judged_by_the_latest_run_of_each_workflow_on_its_own_branch() {
-        let check = |name: &str, conclusion: &str, suite: u64| serde_json::json!({"name": name, "status": "completed", "conclusion": conclusion, "check_suite": {"id": suite}});
-        let run = |id: u64, workflow: &str, branch: &str, suite: u64| serde_json::json!({"id": id, "name": workflow, "head_branch": branch, "check_suite_id": suite});
-        let checks = [
-            check("provision", "failure", 1), // PR 988's Gate run, same head
-            check("gate", "failure", 1),
-            check("provision", "failure", 2), // PR 989's first Gate run, superseded
-            check("provision", "success", 3), // PR 989's latest Gate run
-            check("gate", "success", 3),
-            check("tag", "success", 4), // PR 989's Test image run
-            check("lint-app", "success", 9), // an app's check, no workflow run
-        ];
-        let runs = [run(10, "Gate", "spira/publish/20261107T001222Z", 1), run(11, "Gate", "spira/publish/1794013814", 2), run(12, "Gate", "spira/publish/1794013814", 3), run(13, "Test image", "spira/publish/1794013814", 4)];
-        let judged = current_checks(&checks, &runs, "spira/publish/1794013814");
-        assert_eq!(classify(&judged), ("green", String::new()), "{judged:?}");
-        let names: Vec<&str> = judged.iter().map(|(n, _, _)| n.as_str()).collect();
-        assert_eq!(names, ["provision", "gate", "tag", "lint-app"]);
-        // On PR 988's own branch the same commit is red.
-        assert_eq!(classify(&current_checks(&checks, &runs, "spira/publish/20261107T001222Z")).0, "red");
-    }
 
-    fn cancelled_then(later: Option<(&str, &str, &str)>) -> (&'static str, String) {
-        let check = |name: &str, status: &str, conclusion: &str, suite: u64| serde_json::json!({"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}});
-        let run = |id: u64, branch: &str, suite: u64, status: &str, conclusion: &str| serde_json::json!({"id": id, "workflow_id": 7, "name": "Publish", "head_branch": branch, "check_suite_id": suite, "status": status, "conclusion": conclusion});
-        let mut checks = vec![check("select", "completed", "success", 1), check("gate", "completed", "cancelled", 1), check("suites", "completed", "cancelled", 1)];
-        let mut runs = vec![run(1, "spira/publish/a", 1, "completed", "cancelled")];
-        if let Some((branch, status, conclusion)) = later {
-            checks.push(check("select", "completed", "success", 2));
-            checks.push(check("gate", if status == "completed" { "completed" } else { "queued" }, if status == "completed" { conclusion } else { "" }, 2));
-            runs.push(run(2, branch, 2, status, conclusion));
-        }
-        classify(&current_checks(&checks, &runs, "spira/publish/a"))
-    }
 
-    /// sp-8z8d3t: a cancelled run is not a failure while a newer run of its workflow on the same
-    /// head is still going or has passed, whichever branch name the newer run carries.
-    #[test_id(teb6jdv)]
-    #[test]
-    fn a_cancelled_run_is_pending_while_a_newer_run_of_its_workflow_is_pending() {
-        assert_eq!(cancelled_then(Some(("spira/publish/a", "queued", ""))).0, "pending");
-        assert_eq!(cancelled_then(Some(("spira/publish/b", "queued", ""))).0, "pending");
-        assert_eq!(cancelled_then(Some(("spira/publish/b", "in_progress", ""))).0, "pending");
-        assert_eq!(cancelled_then(Some(("spira/publish/b", "completed", "success"))).0, "green");
-    }
 
-    #[test_id(tzqnds2)]
-    #[test]
-    fn a_cancelled_run_with_no_newer_run_is_red_and_a_real_failure_stays_red() {
-        assert_eq!(cancelled_then(None), ("red", "gate,suites".into()));
-        assert_eq!(cancelled_then(Some(("spira/publish/b", "completed", "cancelled"))).0, "red");
-        assert_eq!(cancelled_then(Some(("spira/publish/b", "completed", "failure"))).0, "red");
-    }
 
     /// Serves `answers` in order, one connection each; returns the api base and the requests seen.
     pub(crate) fn stub(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -765,35 +633,8 @@ pub(crate) mod tests {
         assert!(stranded_with(vec![ok(&runs_of(&[1])), ok(NO_RUNNERS), ok(NO_RUNNERS), fail()]).is_err(), "jobs");
     }
 
-    #[test_id(ttff9s6)]
-    #[test]
-    fn open_pr_reports_a_cancelled_run_a_queued_run_replaced_as_pending() {
-        let pulls = r#"{"number":5,"state":"open","title":"publish","head":{"sha":"abc","ref":"spira/publish/a"}}"#;
-        let checks = r#"{"check_runs":[{"name":"gate","status":"completed","conclusion":"cancelled","check_suite":{"id":1}},{"name":"gate","status":"queued","conclusion":null,"check_suite":{"id":2}}]}"#;
-        let runs = r#"{"workflow_runs":[{"id":1,"workflow_id":7,"name":"Publish","head_branch":"spira/publish/a","check_suite_id":1,"status":"completed","conclusion":"cancelled"},{"id":2,"workflow_id":7,"name":"Publish","head_branch":"spira/publish/a","check_suite_id":2,"status":"queued","conclusion":null}]}"#;
-        let (api, seen) = stub(vec![answer("200 OK", "", pulls), answer("200 OK", "", checks), answer("200 OK", "", runs)]);
-        let (pr, _) = forge_at(api).open_pr("o/r", 5).unwrap().unwrap();
-        seen.join().unwrap();
-        assert_eq!((pr.status.as_str(), pr.fail.as_str()), ("pending", ""));
-    }
 
-    #[test_id(tsiqpkw)]
-    #[test]
-    fn open_pr_asks_for_the_one_pr_and_reads_no_checks_once_it_is_closed() {
-        let (api, seen) = stub(vec![answer("200 OK", "", r#"{"number":12,"state":"closed","head":{"sha":"abc","ref":"b"}}"#)]);
-        assert_eq!(forge_at(api).open_pr("o/r", 12), Some(None));
-        let seen = seen.join().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert!(seen[0].starts_with("get /repos/o/r/pulls/12 "), "{}", seen[0]);
-    }
 
-    #[test_id(tt13d8x)]
-    #[test]
-    fn open_pr_is_unanswered_when_the_forge_does() {
-        let (api, seen) = stub(vec![answer("500 Internal Server Error", "", "{}")]);
-        assert_eq!(forge_at(api).open_pr("o/r", 12), None);
-        seen.join().unwrap();
-    }
 
     fn reply(status: u16, etag: Option<&str>, rate: Option<api_budget::Rate>, body: &str) -> Result<Reply, String> {
         Ok(Reply { status, etag: etag.map(str::to_string), rate, body: body.into() })

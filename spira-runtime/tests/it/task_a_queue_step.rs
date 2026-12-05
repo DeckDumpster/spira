@@ -20,7 +20,7 @@ fn local() -> Repo {
 }
 
 fn batch() -> OpenBatch {
-    OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: Flip::No, judged: false }
+    OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: Flip::No, judged: false, fail: String::new() }
 }
 
 fn with(repo: Repo) -> Snapshot {
@@ -35,6 +35,24 @@ fn idle() -> Snapshot {
 /// An open batch whose check is green at the sealed head, base unmoved.
 fn busy() -> Snapshot {
     with(Repo { open_batch: Some(batch()), pr_state: PrState::Open, check: Check::Green, sealed_base: Some("b1".into()), ..local() })
+}
+
+use spira_runtime::tasks::a::queue_step as real;
+
+fn no_topics(r: (Carry, Vec<Act>)) -> (Carry, Vec<Act>) {
+    (r.0, r.1.into_iter().filter(|a| a.effect != PR_TOPIC).collect())
+}
+
+fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
+    no_topics(real::decide(carry, snap))
+}
+
+fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Act>) {
+    no_topics(real::decide_with(policy, carry, snap, now_ms))
+}
+
+fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, now_ms: u64) -> (Carry, Vec<Act>) {
+    no_topics(real::on_outcome(carry, effect, ok, body, s, now_ms))
 }
 
 fn effects(acts: &[Act]) -> Vec<&str> {
@@ -66,7 +84,7 @@ fn t3_landing_x_unit_ran_is_refused_naming_landing() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    again(&mut r, 1);
+    again(&mut r, 2);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -877,4 +895,29 @@ fn a_land_refused_because_the_batch_already_landed_succeeds() {
 fn a_land_refused_while_the_batch_is_not_landed_is_still_refused() {
     let refused = land_against("GREEN").expect_err("a GREEN batch was not landed");
     assert!(refused.starts_with("spira-lc land refused for batch-7 (rc=3)"), "{refused}");
+}
+
+fn topics_of(acts: &[Act]) -> Vec<String> {
+    acts.iter().filter(|a| a.effect == PR_TOPIC).map(|a| a.input.clone()).collect()
+}
+
+#[test_id(tvxjfoh)]
+#[test]
+fn a_batch_pr_the_forge_shows_closed_is_told_closed_once() {
+    let closed = with(Repo { pr_state: PrState::Closed, check: Check::None, ..busy().repos["spira"].clone() });
+    let (carry, acts) = real::decide(&Carry::default(), &closed);
+    let said = topics_of(&acts);
+    assert_eq!(said.len(), 1, "{acts:?}");
+    assert!(said[0].contains("\"CLOSED\"") && said[0].contains("pr/spira/88"), "{said:?}");
+    assert!(topics_of(&real::decide(&carry, &closed).1).is_empty(), "told once");
+}
+
+#[test_id(t03c1e4)]
+#[test]
+fn a_batch_record_gone_before_its_end_was_read_leaves_no_open_pr_to_republish() {
+    let (carry, acts) = real::decide(&Carry::default(), &busy());
+    assert_eq!(topics_of(&acts).len(), 1, "the open PR is told");
+    assert!(!carry.repos["spira"].told.open_topics("spira").is_empty());
+    let (carry, _) = real::decide(&carry, &idle());
+    assert!(carry.repos["spira"].told.open_topics("spira").is_empty(), "a restart republishes no PR whose record is gone");
 }

@@ -270,28 +270,14 @@ fn published_to(reg: &spira_config::repos::Registry, git: &Path, r: &MapRow) -> 
     Some(Published { remote, tip })
 }
 
-/// A repo absent from the map has no recorded PR; one mapped to `Err` could not be read.
-pub type RecordedPrs = BTreeMap<String, Result<Vec<u64>, String>>;
-
-fn pr_number(v: &str) -> Option<u64> {
-    v.trim().trim_start_matches('#').parse().ok()
-}
-
-/// The PR the repo's publish record names; an unreadable record is an `Err`, an absent one `None`.
-fn publish_pr(queue_dir: &Path, repo: &str) -> Result<Option<u64>, String> {
-    queue::records::read_kv(&queue_dir.join(repo).join("publish")).map(|kv| kv.and_then(|kv| kv.get("pr").and_then(pr_number)))
-}
-
-/// The forge's word on each PR in `records` or already tracked in `carry`, asked by number.
-/// A repo's open set is `None` when its records or any answer is missing.
-pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &Forge, carry: &pr_notify::Carry, blob: &Blob) -> Result<String, String> {
+/// The forge's word on each target's deploy runs and, for the home repo, its acceptance run.
+pub fn pr_snapshot_from(targets: &[PrTarget], forge: &Forge, carry: &pr_notify::Carry, blob: &Blob) -> Result<String, String> {
     let mut repos = vec![];
     for t in targets {
         let prev = carry.repos.get(&t.name).cloned().unwrap_or_default();
         let mut obs = RepoObs { tip: t.tip.clone(), home: t.home, ..RepoObs::default() };
         if let Some(slug) = &t.slug {
             obs.slug = slug.clone();
-            observe_prs(records, t, slug, forge, &prev, &mut obs);
             if t.home {
                 obs.acceptance = acceptance_run_judged(&|caller, path| forge.try_get(caller, path), slug).ok();
             } else {
@@ -354,28 +340,6 @@ fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &pr_notify:
     let unresolved: Vec<PrTarget> = mapped.iter().filter(|name| held(name)).map(|name| PrTarget { name: name.clone(), ..PrTarget::default() }).collect();
     targets.extend(unresolved);
     targets
-}
-
-fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, prev: &pr_notify::RepoCarry, obs: &mut RepoObs) {
-    let Ok(recorded) = records.get(&t.name).cloned().unwrap_or(Ok(vec![])) else { return };
-    let asked: BTreeSet<u64> = recorded.into_iter().chain(prev.prs.keys().copied()).collect();
-    let mut open = vec![];
-    let mut left = vec![];
-    let mut unanswered = false;
-    for n in asked {
-        match forge.open_pr(slug, n) {
-            Some(Some(pr)) => open.push(pr),
-            Some(None) => left.push(n),
-            None => unanswered = true,
-        }
-    }
-    if unanswered {
-        return;
-    }
-    for n in left.iter().filter(|n| prev.prs.contains_key(n)) {
-        obs.finals.extend(forge.final_state(slug, *n).map(|f| (*n, f)));
-    }
-    obs.open = Some(open.into_iter().map(|(p, _)| p).collect());
 }
 
 /// Each queue.local checkout's forge tip, fetched in parallel and best-effort: the measurement
@@ -667,8 +631,7 @@ impl World {
         Ok(format!("design {} {}", d.page, if sent { "publish mailed" } else { "publish already mailed" }))
     }
 
-    /// The PRs the harness opened and recorded, asked of the forge by number, with the PRs already
-    /// tracked in `input`. No repository's PR list is read.
+    /// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
     pub fn pr_snapshot(&self, forge: &Forge, input: &str) -> Result<String, String> {
         let carry: pr_notify::Carry = serde_json::from_str(input).unwrap_or_default();
         let rows = fs::read_to_string(&self.repo_map).map(|t| map_rows(&t)).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
@@ -681,26 +644,8 @@ impl World {
         let home = reg.as_ref().map_or(self.home_repo.as_str(), |reg| reg.home_repo());
         let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
         let targets = pr_targets(rows, home, &|r| reg.as_ref().and_then(|reg| published_to(reg, git, r)));
-        let records = self.recorded_prs(&targets);
         let targets = keeping_red(targets, &mapped, &carry);
-        pr_snapshot_from(&records, &targets, forge, &carry, &|repo, spec| git_ok_with(git, repo, &["cat-file", "blob", spec]).ok().map(|out| String::from_utf8_lossy(&out).into_owned()))
-    }
-
-    /// Per repo, the PR numbers its batch record and its publish record name; an `Err` where
-    /// either could not be read, which is not "no PR".
-    fn recorded_prs(&self, targets: &[PrTarget]) -> RecordedPrs {
-        let lc = spira_store::lc_call::LcClient::socket(&self.lc_socket).within(std::time::Duration::from_secs(5));
-        let views = store_view::Projection::hot(lc).and_then(|v| v.batches_current().map(|()| v).map_err(|e| e.to_string()));
-        let mut out = RecordedPrs::new();
-        for t in targets {
-            let batch = match &views {
-                Ok(v) => v.batch_view(&t.name).map(|view| view.value.open.and_then(|r| r.get("pr").and_then(pr_number))).map_err(|e| e.to_string()),
-                Err(e) => Err(e.clone()),
-            };
-            let publish = publish_pr(&self.queue_dir, &t.name);
-            out.insert(t.name.clone(), batch.and_then(|b| publish.map(|p| b.into_iter().chain(p).collect())));
-        }
-        out
+        pr_snapshot_from(&targets, forge, &carry, &|repo, spec| git_ok_with(git, repo, &["cat-file", "blob", spec]).ok().map(|out| String::from_utf8_lossy(&out).into_owned()))
     }
 
     /// Per wanted bead, the mail files naming it as work bead, in mailbox order: every `new/` then
@@ -2169,14 +2114,14 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
 mod pr_snapshot_tests {
     use super::*;
     use crate::forge::tests::{answer, forge_at, stub};
-    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Said, Snapshot, Tracked};
+    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Said, Snapshot};
 
     fn target(name: &str, land: &str) -> PrTarget {
         PrTarget { name: name.into(), slug: Some("o/r".into()), land: land.into(), ..PrTarget::default() }
     }
 
-    fn snapshot_of(records: &RecordedPrs, targets: &[PrTarget], forge: &Forge, carry: &Carry) -> Result<String, String> {
-        pr_snapshot_from(records, targets, forge, carry, &|_, _| None)
+    fn snapshot_of(targets: &[PrTarget], forge: &Forge, carry: &Carry) -> Result<String, String> {
+        pr_snapshot_from(targets, forge, carry, &|_, _| None)
     }
 
     const OLD: &str = "bdab763500000000";
@@ -2209,7 +2154,7 @@ mod pr_snapshot_tests {
         let targets = pr_targets(vec![checkout(tmp.path(), "pipeline", GITEA)], "spira", &|_| published("origin", Some(NEW)));
         let (api, seen) = stub(vec![]);
         let carry = at_tip("pipeline", OLD);
-        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &carry).unwrap();
+        let out = snapshot_of(&targets, &forge_at(api), &carry).unwrap();
         assert!(seen.join().unwrap().is_empty(), "no forge is asked about a repository that is not on GitHub");
         assert_eq!(judge(&carry, &out, 1000).1, Said::default());
         assert!(targets.is_empty());
@@ -2242,7 +2187,7 @@ mod pr_snapshot_tests {
         let carry = at_tip("r", OLD);
         let targets = [PrTarget { tip: Some(NEW.into()), ..target("r", "queue.local") }];
         let declared = "on the host, install.sh builds it; ## probe $(x)";
-        let out = pr_snapshot_from(&RecordedPrs::new(), &targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
+        let out = pr_snapshot_from(&targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
         let said = judge(&carry, &out, 1000).1;
         assert_eq!(said.notes[0].body, format!("NOT LIVE [r] 70bf904e0: no deploy.yml on o/r\nDeclared deploy: {declared}\n"));
     }
@@ -2275,8 +2220,8 @@ mod pr_snapshot_tests {
         let targets = pr_targets(rows, "spira", &|_| published("origin", Some(NEW)));
         let (api, seen) = stub(vec![]);
         let mut carry = at_tip("spira", OLD);
-        carry.repos.get_mut("spira").unwrap().deploys.push(Deploy { sha: OLD.into(), n: 7, at: 1000, ..Default::default() });
-        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &carry).unwrap();
+        carry.repos.get_mut("spira").unwrap().deploys.push(Deploy { sha: OLD.into(), at: 1000 });
+        let out = snapshot_of(&targets, &forge_at(api), &carry).unwrap();
         assert!(seen.join().unwrap().is_empty(), "no deploy run is asked for");
         let (waiting, said) = judge(&carry, &out, 1050);
         assert_eq!((said, waiting.repos["spira"].deploys.len()), (Said::default(), 1), "the PR's merged topic is carried as before");
@@ -2294,7 +2239,7 @@ mod pr_snapshot_tests {
         let targets = pr_targets(rows, "spira", &|_| published("origin", Some(NEW)));
         let runs = r#"{"workflow_runs":[{"id":9,"status":"completed","conclusion":"success","html_url":"http://u","head_sha":"abc"}]}"#;
         let (api, seen) = stub(vec![answer("200 OK", "", runs)]);
-        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &Carry::default()).unwrap();
+        let out = snapshot_of(&targets, &forge_at(api), &Carry::default()).unwrap();
         let seen = seen.join().unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert!(seen[0].contains("/workflows/acceptance-daily.yml/runs?"), "{}", seen[0]); // not a path: request URL path
@@ -2302,11 +2247,11 @@ mod pr_snapshot_tests {
         assert!(matches!(&obs.acceptance, Some(DeployRun::Completed(r)) if r.id == 9 && r.failed.is_empty()), "{:?}", obs.acceptance);
         assert!(obs.runs.is_empty());
         let (api, _seen) = stub(vec![answer("500 Internal Server Error", "", "{}")]);
-        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &Carry::default()).unwrap();
+        let out = snapshot_of(&targets, &forge_at(api), &Carry::default()).unwrap();
         assert_eq!(snapshot(&out).repos[0].1.acceptance, None);
         let other = vec![target("r", "queue.local")];
         let (api, seen) = stub(vec![]);
-        let out = snapshot_of(&RecordedPrs::new(), &other, &forge_at(api), &Carry::default()).unwrap();
+        let out = snapshot_of(&other, &forge_at(api), &Carry::default()).unwrap();
         assert!(seen.join().unwrap().is_empty());
         assert_eq!(snapshot(&out).repos[0].1.acceptance, None);
     }
@@ -2315,9 +2260,9 @@ mod pr_snapshot_tests {
     #[test]
     fn an_unanswered_deploy_listing_is_not_a_verdict() {
         let mut carry = Carry::default();
-        carry.repos.entry("r".into()).or_default().deploys.push(Deploy { sha: NEW.into(), n: 7, at: 1000, ..Default::default() });
+        carry.repos.entry("r".into()).or_default().deploys.push(Deploy { sha: NEW.into(), at: 1000 });
         let (api, seen) = stub(vec![answer("500 Internal Server Error", "", "{}")]);
-        let out = snapshot_of(&RecordedPrs::new(), &[target("r", "queue.local")], &forge_at(api), &carry).unwrap();
+        let out = snapshot_of(&[target("r", "queue.local")], &forge_at(api), &carry).unwrap();
         assert_eq!(seen.join().unwrap().len(), 1);
         let (after, said) = judge(&carry, &out, 1_000_000);
         assert_eq!((said, after.repos["r"].deploys.len()), (Said::default(), 1));
@@ -2457,7 +2402,7 @@ mod pr_snapshot_tests {
         let (held, _) = judge(&carry, &serde_json::to_string(&Snapshot { repos: vec![("r".into(), Default::default())] }).unwrap(), 10);
         let pass = |mapped: &[String]| {
             let targets = keeping_red(vec![], mapped, &held);
-            let out = snapshot_of(&RecordedPrs::new(), &targets, &Forge::default(), &held).unwrap();
+            let out = snapshot_of(&targets, &Forge::default(), &held).unwrap();
             judge(&held, &out, 20)
         };
         let (after, said) = pass(&["r".to_string()]);
@@ -2469,73 +2414,6 @@ mod pr_snapshot_tests {
 
     fn snapshot(out: &str) -> Snapshot {
         serde_json::from_str(out).unwrap()
-    }
-
-    fn tracking(n: u64) -> Carry {
-        let rc = RepoCarry { prs: BTreeMap::from([(n, Tracked { status: "green".into(), title: "t".into(), ..Default::default() })]), ..Default::default() };
-        Carry { repos: BTreeMap::from([("r".to_string(), rc)]), ..Default::default() }
-    }
-
-    #[test_id(th8nekc)]
-    #[test]
-    fn nothing_recorded_nothing_tracked_and_no_deploy_makes_no_forge_call() {
-        let (api, seen) = stub(vec![]);
-        let out = snapshot_of(&RecordedPrs::new(), &[target("a", "queue"), target("r", "pr")], &forge_at(api), &Carry::default()).unwrap();
-        assert!(seen.join().unwrap().is_empty());
-        assert!(snapshot(&out).repos.iter().all(|(_, o)| o.open == Some(vec![])));
-    }
-
-    #[test_id(t8r1wx7)]
-    #[test]
-    fn a_recorded_pr_is_asked_by_number_and_its_checks_read() {
-        let pr = r#"{"number":12,"state":"open","title":"batch","head":{"sha":"abc","ref":"spira/b"}}"#;
-        let checks = r#"{"check_runs":[{"name":"gate","status":"completed","conclusion":"success","check_suite":{"id":1}}]}"#;
-        let runs = r#"{"workflow_runs":[]}"#;
-        let (api, seen) = stub(vec![answer("200 OK", "", pr), answer("200 OK", "", checks), answer("200 OK", "", runs)]);
-        let records = RecordedPrs::from([("r".to_string(), Ok(vec![12]))]);
-        let out = snapshot_of(&records, &[target("r", "queue")], &forge_at(api), &Carry::default()).unwrap();
-        let seen = seen.join().unwrap();
-        assert!(seen[0].starts_with("get /repos/o/r/pulls/12 "), "{}", seen[0]);
-        assert!(seen[1].contains("/commits/abc/check-runs") && seen[2].contains("head_sha=abc")); // not a path: request URL path
-        assert!(seen.iter().all(|r| !r.contains("state=open")));
-        let open = snapshot(&out).repos[0].1.open.clone().unwrap();
-        assert_eq!((open[0].number, open[0].status.as_str()), (12, "green"));
-    }
-
-    #[test_id(tfwsbcc)]
-    #[test]
-    fn a_tracked_pr_no_longer_recorded_that_closed_gets_its_final_state_and_no_check_read() {
-        let closed = r#"{"number":12,"state":"closed","merged":false,"head":{"sha":"abc","ref":"b"}}"#;
-        let (api, seen) = stub(vec![answer("200 OK", "", closed), answer("200 OK", "", closed)]);
-        let out = snapshot_of(&RecordedPrs::new(), &[target("r", "queue")], &forge_at(api), &tracking(12)).unwrap();
-        let seen = seen.join().unwrap();
-        assert!(seen.iter().all(|r| r.starts_with("get /repos/o/r/pulls/12 ")), "{seen:?}");
-        let obs = snapshot(&out).repos[0].1.clone();
-        assert_eq!(obs.finals[&12].state, "CLOSED");
-        assert_eq!(obs.open, Some(vec![]));
-    }
-
-    #[test_id(tu6c3vs)]
-    #[test]
-    fn the_publish_record_names_its_pr_and_an_unreadable_one_is_an_error_not_no_pr() {
-        let tmp = testkit::TempDir::new("pr-snap");
-        let dir = tmp.path().to_path_buf();
-        fs::create_dir_all(dir.join("r")).unwrap();
-        fs::create_dir_all(dir.join("bad").join("publish")).unwrap();
-        fs::write(dir.join("r").join("publish"), "pr=41\nhead=x\n").unwrap();
-        assert_eq!(publish_pr(&dir, "r"), Ok(Some(41)));
-        assert_eq!(publish_pr(&dir, "none"), Ok(None));
-        assert!(publish_pr(&dir, "bad").is_err());
-    }
-
-    #[test_id(tpv3fnx)]
-    #[test]
-    fn a_repo_whose_records_cannot_be_read_is_unobserved_and_makes_no_call() {
-        let (api, seen) = stub(vec![]);
-        let records = RecordedPrs::from([("r".to_string(), Err("store down".to_string()))]);
-        let out = snapshot_of(&records, &[target("r", "pr")], &forge_at(api), &tracking(12)).unwrap();
-        assert!(seen.join().unwrap().is_empty());
-        assert_eq!(snapshot(&out).repos[0].1.open, None);
     }
 }
 

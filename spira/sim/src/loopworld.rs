@@ -924,7 +924,7 @@ fn publish_observe(w: &World) -> Result<String, String> {
     let head = lc.main();
     let rec = lc.published.last().map(|(pr, h)| pb::PublishRec { pr: *pr, head: h.clone(), branch: format!("publish/{}", &h[..12]), rerun: false, alarmed: false, ..Default::default() });
     let pr = match lc.prs.last() {
-        Some(_) => pb::Pr::Open { ci: "pending".into(), behind: lc.prs.last().is_some_and(|(_, h)| *h != head), tries: 0 },
+        Some(_) => pb::Pr::Open { ci: "pending".into(), behind: lc.prs.last().is_some_and(|(_, h)| *h != head), tries: 0, fail: String::new() },
         None => pb::Pr::Gone,
     };
     let repo = pb::Repo {

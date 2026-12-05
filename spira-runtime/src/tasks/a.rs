@@ -202,7 +202,7 @@ pub static TASKS: &[Task] = &[
         effects: queue_step::EFFECTS,
         runners: {
             use queue_step::{edge as x, *};
-            &[(OBSERVE, x::observe), (PUSH, x::push), (LAND, x::land), (CLOSE_BEAD, x::close_bead), (PR_CLOSE, x::pr_close), (CANCEL_RUNS, x::cancel_runs), (RERUN, x::rerun), (JUDGEMENT, x::judgement), (EJECT, x::eject), (RECONCILE, x::reconcile), (SWEEP, x::sweep), (FILE_BUG, x::file_bug), (NOTIFY, x::notify), (RECORD, x::record)]
+            &[(OBSERVE, x::observe), (PUSH, x::push), (LAND, x::land), (CLOSE_BEAD, x::close_bead), (PR_CLOSE, x::pr_close), (CANCEL_RUNS, x::cancel_runs), (RERUN, x::rerun), (JUDGEMENT, x::judgement), (EJECT, x::eject), (RECONCILE, x::reconcile), (SWEEP, x::sweep), (FILE_BUG, x::file_bug), (NOTIFY, x::notify), (RECORD, x::record), (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input))]
         },
         keys: &[queue_step::KEYS],
         build: |s| queue_step::QueueStep::from_settings(s).registration(),
@@ -220,7 +220,7 @@ pub static TASKS: &[Task] = &[
         effects: publish::EFFECTS,
         runners: {
             use publish::{edge as x, *};
-            &[(OBSERVE, x::observe), (PUSH_BRANCH, x::push_branch), (PUSH_FORGE, x::push_forge), (PR_CREATE, x::pr_create), (PR_CLOSE, x::pr_close), (CANCEL_RUNS, x::cancel_runs), (RETIRE, x::retire), (RERUN, x::rerun), (RECORD, x::record), (NOTIFY, x::notify), (SETTLE, x::settle), (START_CI, x::start_ci)]
+            &[(OBSERVE, x::observe), (PUSH_BRANCH, x::push_branch), (PUSH_FORGE, x::push_forge), (PR_CREATE, x::pr_create), (PR_CLOSE, x::pr_close), (CANCEL_RUNS, x::cancel_runs), (RETIRE, x::retire), (RERUN, x::rerun), (RECORD, x::record), (NOTIFY, x::notify), (SETTLE, x::settle), (START_CI, x::start_ci), (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input))]
         },
         keys: &[publish::KEYS],
         build: |s| publish::Publish::from_settings(s).registration(),
@@ -458,19 +458,9 @@ mod tests {
         let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
         let mut rig = Rig::new(&names);
         rig.advance(submission_provision::MIN_GAP_MS);
-        let handoffs = |name: &str| -> Vec<(&'static str, &'static str)> {
-            use crate::watchers::pr_notify::wake_of;
-            match name {
-                queue_step::NAME => vec![wake_of("spira/queue/b").unwrap()],
-                publish::NAME => vec![wake_of("spira/publish/b").unwrap()],
-                landing::NAME => vec![wake_of("spira/sp-x").unwrap()],
-                _ => vec![],
-            }
-        };
         let mut causes = 0;
         for row in TASKS {
             let observe = observes().into_iter().find(|(n, _, _)| *n == row.name).unwrap().1;
-            let (_, stream, _) = (row.boot)();
             let gap = (row.cadence_ms)(&s).max(60_000);
             let mut expect_one = |rig: &mut Rig, what: String, cause: &dyn Fn(&mut Rig)| {
                 rig.advance(gap);
@@ -495,9 +485,11 @@ mod tests {
                     rig.cause(&format!("f/{}/{n}", row.name), FILE_STREAM, c.kind());
                 });
             }
-            for (n, (to, tag)) in handoffs(row.name).into_iter().enumerate() {
-                assert_eq!(to, stream);
-                expect_one(&mut rig, format!("{tag} from pr-notify"), &|rig| rig.cause(&format!("h/{}/{n}", row.name), stream, EventKind::new(tag, "")));
+            for (n, kind) in row.forge.iter().enumerate() {
+                expect_one(&mut rig, format!("a {kind:?} delivery for its repository"), &|rig| {
+                    let delivery = runtime::ForgeChanged { repository: "acme/widgets".into(), kind: *kind, number: Some(7) };
+                    rig.cause(&runtime::ForgeChanged::submit_id(&format!("{}/{n}", row.name)), runtime::FORGE_STREAM, delivery.kind());
+                });
             }
         }
         assert!(causes > 20, "the rows declared too little for this to prove anything: {causes}");

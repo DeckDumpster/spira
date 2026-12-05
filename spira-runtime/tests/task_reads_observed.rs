@@ -34,13 +34,13 @@ const NOT_RUN: &[(&str, &str)] = &[
 
 /// Acts that are not run, by the effects that share a reason. `ACT_INPUTS` names the acts that are.
 const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
-    (&["operator.note"], "sends mail, and the rig builds no mail environment"),
     (&["reconciler.record", "reconciler.remedy", "reconciler.mail"], "needs the reconciler host, which the rig does not build"),
     (&["sentinel-call.unit_start", "sentinel-call.preempt", "sentinel-call.preempt_log", "sentinel-call.metric", "sentinel-call.hold_lift"], "starts and stops units and reads the rune roster, which the rig does not build"),
     (&["sentinel-pass.lc_hold", "sentinel-pass.lc_unhold", "sentinel-pass.lc_close", "sentinel-pass.content_label", "sentinel-pass.recompute_blocked", "sentinel-pass.stop_holder", "sentinel-pass.watchtower", "sentinel-pass.strand", "sentinel-pass.pilgrimage_close", "sentinel-pass.ask", "sentinel-pass.incident_event", "sentinel-pass.reflect", "sentinel-pass.phase_metric"], "acts through units, mail, release binaries or composed verbs the door does not serve"),
     (&["sift.fetch_base"], "judges a branch in a repository the fixture does not hold"),
     (&["batcher.local.fetch", "batcher.local.assemble", "batcher.local.round_open", "batcher.local.corpus", "batcher.local.stage", "batcher.local.stage_test", "batcher.local.note_left_out", "batcher.local.eject", "batcher.local.eject_red", "batcher.local.withdraw", "batcher.local.rebase_stale", "batcher.local.certify", "batcher.local.lc_certify", "batcher.local.land", "batcher.local.abandon", "batcher.local.promote", "batcher.local.redrive", "batcher.local.file", "batcher.local.supersede_reds", "batcher.local.clear_landed", "batcher.local.pause", "batcher.local.pause_ask", "batcher.local.pause_alarm", "batcher.local.pause_clear", "batcher.local.keep_certify_output", "batcher.local.stop_scopes", "batcher.local.image_build", "batcher.local.image_clean", "batcher.local.image_rework", "batcher.forge.arm", "batcher.forge.fetch", "batcher.forge.assemble", "batcher.forge.withdraw", "batcher.forge.shots", "batcher.forge.batch_open", "batcher.forge.file", "batcher.forge.verdict_write", "batcher.forge.note_left_out"], "launches tsd-write, a release binary, which a unit test does not"),
     (&["queue.step.push", "queue.step.land", "queue.step.close_bead", "queue.step.pr_close", "queue.step.cancel_runs", "queue.step.rerun", "queue.step.judgement", "queue.step.eject", "queue.step.reconcile", "queue.step.sweep", "queue.step.file_bug", "queue.step.notify", "queue.step.record", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.settle", "publish.start_ci", "landing.fetch", "landing.deliver_pr_merged", "landing.deliver_by_content", "landing.reopen", "landing.event", "landing.note", "landing.bump_requeue", "landing.ask", "landing.rebase", "landing.confine", "landing.force_push", "landing.pr_create", "landing.pr_automerge"], "pushes, merges or asks GitHub through the forge"),
+    (&["queue.step.pr_topic", "publish.pr_topic"], "publishes a pull-request topic to the bus, which the rig does not host"),
     (&["reconcile.content.skew_check"], "calls a verb the door does not serve"),
     (&["reconcile.goodput.lock", "reconcile.goodput.standby", "reconcile.goodput.judge", "reconcile.goodput.put", "reconcile.goodput.record", "reconcile.goodput.release"], "writes the broker goodput record, which the rig does not host"),
     (&["reconcile.heimdall.raise", "reconcile.heimdall.clear", "reconcile.heimdall.refresh", "reconcile.heimdall.fallback", "reconcile.heimdall.alarms"], "writes the broker alarm table, which the rig does not host"),
@@ -113,7 +113,6 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
     ("asks.verify.close", |b| serde_json::json!({"id": b[2], "reason": "r"})),
     ("asks.verify.withdraw", |b| serde_json::json!({"id": b[2], "work": b[1]})),
     ("incident.settle.close", |b| serde_json::json!({"id": b[2], "text": "t"})),
-    ("pr-notify.publish", |_| serde_json::json!({})),
     ("duties.mark-due", |b| serde_json::json!({"duty_id": duty_of(b), "owner": "o", "item": b[1], "condition": "item-state=WORKING", "deadline": 4_000_000_000_i64, "text": "t", "state": "WAITING"})),
     ("duties.mark-overdue", |b| serde_json::json!({"duty_id": duty_of(b), "owner": "o", "item": b[1], "condition": "item-state=WORKING", "deadline": 4_000_000_000_i64, "text": "t", "state": "WAITING"})),
 ];

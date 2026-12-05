@@ -1,16 +1,16 @@
-//! A publish PR's opened, red, merged or closed state is published when the scheduler
-//! observes it, not at `pr-notify`'s own poll — through the real engine and host, with that poll
-//! set to half an hour.
+//! A publish PR's opened, red, green, merged or closed state is published by `publish`, right
+//! after its own read of the PR, through the real engine and host: the read is woken by the boot
+//! tick or a `forge.changed` pull-request delivery, and nothing else looks.
 
 use std::sync::{Arc, Mutex};
 
-use runtime::host::{EffectRunner, VirtualDriver};
+use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
-use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use runtime::sources::{ScriptedSource, Sources};
+use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use serde_json::{json, Value};
 use spira_runtime::tasks::a::{publish, queue_step};
-use spira_runtime::watchers::pr_notify;
-use spira_runtime::{open_engine, tasks, BOOT_STAGGER_MS};
+use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const TWO_MIN: u64 = 120_000;
@@ -41,22 +41,11 @@ impl EffectRunner for Runner {
         }
         Ok(match spec.name.as_str() {
             queue_step::OBSERVE | publish::OBSERVE => json!({ "repos": {}, "world_running": true }).to_string(),
-            pr_notify::OBSERVE => json!({ "repos": [] }).to_string(),
             publish::PUSH_BRANCH => json!({ "repo": "spira", "branch": "spira/publish/1" }).to_string(),
             publish::PR_CREATE => json!({ "pr": 1301 }).to_string(),
             _ => "{}".to_string(),
         })
     }
-}
-
-fn queue_snapshot(pr: u64, check: &str, fail: &str) -> String {
-    let repo = json!({
-        "mode": "queue.local", "lc_ok": true, "open_batch": null,
-        "publish_rec": { "pr": pr, "head": HEAD, "branch": "spira/publish/1" },
-        "publish_check": check, "publish_fail": fail, "pr_state": "none", "check": "none",
-        "base_sha": "b1", "sealed_base": null, "lock_skips": 0, "provisional_reds": []
-    });
-    json!({ "repos": { "spira": repo }, "world_running": true }).to_string()
 }
 
 fn publish_snapshot(rec: Option<(u64, &str)>, pr: Value, pr_word: &str, head_sha: &str, forge_sha: &str, at: u64) -> String {
@@ -74,40 +63,50 @@ fn open_pr(ci: &str, behind: bool) -> Value {
     json!({ "open": { "ci": ci, "behind": behind, "tries": 0 } })
 }
 
+fn red_pr(fail: &str) -> Value {
+    json!({ "open": { "ci": "red", "behind": false, "tries": 0, "fail": fail } })
+}
+
 fn ran(asked: &[Ask], name: &str) -> bool {
     asked.iter().any(|a| a.name == name)
 }
 
-const BOOTED: [&str; 3] = ["publish/boot", "queue.step/boot", "pr-notify/boot"];
+fn pull_request_delivery(id: &str) -> Submit {
+    let c = ForgeChanged { repository: "acme/widgets".into(), kind: ForgeKind::PullRequest, number: Some(1301) };
+    Submit::new(&ForgeChanged::submit_id(id), runtime::FORGE_STREAM, c.kind())
+}
 
 fn run(script: Script, until: u64) -> Vec<Ask> {
+    run_with(script, vec![], until)
+}
+
+fn run_with(script: Script, deliveries: Vec<(u64, Submit)>, until: u64) -> Vec<Ask> {
     let clock = VirtualClock::new(NOW);
     let runner = Arc::new(Runner { clock: clock.clone(), asked: Mutex::new(vec![]), script });
-    let mut settings = spira_runtime::settings::fixture();
-    settings.pr_notify.interval_ms = 1_800_000;
-    let mut engine = open_engine(&settings, MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-    let now = engine.now_ms();
-    let mut found = 0;
-    for (id, stream, kind) in tasks::boots() {
-        if BOOTED.contains(&id) {
-            engine.start_at(stream, kind, now + found * BOOT_STAGGER_MS);
-            found += 1;
-        }
-    }
-    assert_eq!(found, BOOTED.len() as u64, "every task these tests read has a boot tick");
-    let mut d = VirtualDriver::new(engine, clock, runner.clone());
+    let settings = spira_runtime::settings::fixture();
+    let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = open_engine(&settings, MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes);
+    start_tasks(&mut engine);
+    let mut sources = Sources::default();
+    sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
+    let mut d = VirtualDriver::new(engine, clock, runner.clone()).with_sources(sources).unwrap();
     d.run_until(NOW + until).unwrap();
     let asked = runner.asked.lock().unwrap().clone();
     asked
 }
 
-/// Each `pr/spira/<n>` state published, as `<STATE> #<n>`.
-fn lines(asked: &[Ask]) -> Vec<(String, u64)> {
+/// Each topic published by `publish`, as `<STATE> #<n>` and when, with its payload.
+fn said(asked: &[Ask]) -> Vec<(String, u64, Value)> {
     asked
         .iter()
-        .filter(|a| a.name == pr_notify::PUBLISH)
-        .flat_map(|a| serde_json::from_str::<pr_notify::Topics>(&a.input).unwrap().into_iter().map(|(topic, v)| (format!("{} #{}", v["state"].as_str().unwrap(), topic.rsplit('/').next().unwrap()), a.at)))
+        .filter(|a| a.name == publish::PR_TOPIC)
+        .flat_map(|a| serde_json::from_str::<std::collections::BTreeMap<String, Value>>(&a.input).unwrap().into_iter().map(|(topic, v)| (format!("{} #{}", v["state"].as_str().unwrap(), topic.rsplit('/').next().unwrap()), a.at, v)))
         .collect()
+}
+
+fn lines(asked: &[Ask]) -> Vec<(String, u64)> {
+    said(asked).into_iter().map(|(l, at, _)| (l, at)).collect()
 }
 
 fn first_at(asked: &[Ask], name: &str) -> u64 {
@@ -119,23 +118,25 @@ fn said_by(asked: &[Ask], prefix: &str, observed: &str) -> Vec<u64> {
     lines(asked).into_iter().filter(|(l, _)| l.starts_with(prefix)).map(|(_, at)| at - t.min(at)).collect()
 }
 
-#[test_id(tcee24c)]
-#[test]
-fn a_red_publish_check_is_published_within_two_minutes_and_once_while_it_stays() {
-    let script: Script = Arc::new(|name, _, _| (name == queue_step::OBSERVE).then(|| queue_snapshot(1301, "red", "build,lint")));
-    let asked = run(script, 3 * queue_step::CADENCE_MS + 30_000);
-    assert!(ran(&asked, queue_step::OBSERVE), "queue-step observes at boot and sees the red");
-    let said = lines(&asked);
-    assert_eq!(said.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["FAIL RED #1301"]);
-    assert!(said_by(&asked, "FAIL RED", queue_step::OBSERVE)[0] <= TWO_MIN);
-}
-
 fn publish_notice(script: impl Fn(&str, u64, &[Ask]) -> Option<String> + Send + Sync + 'static, prefix: &str) -> Vec<u64> {
     let asked = run(Arc::new(script), 10 * 60_000);
     let at = said_by(&asked, prefix, publish::OBSERVE);
     let all = lines(&asked);
     assert_eq!(all.iter().filter(|(l, _)| l.starts_with(prefix)).count(), 1, "{all:?}");
     at
+}
+
+#[test_id(tcee24c)]
+#[test]
+fn a_red_publish_check_is_published_within_two_minutes_and_once_while_it_stays() {
+    let script: Script = Arc::new(|name, now, _| (name == publish::OBSERVE).then(|| publish_snapshot(Some((1301, HEAD)), red_pr("build,lint"), "OPEN", HEAD, "f0", now)));
+    let deliveries = vec![(NOW + 5 * 60_000, pull_request_delivery("again")), (NOW + 9 * 60_000, pull_request_delivery("and-again"))];
+    let asked = run_with(script, deliveries, 12 * 60_000);
+    assert_eq!(asked.iter().filter(|a| a.name == publish::OBSERVE).count(), 3, "the boot tick and the two deliveries each read it");
+    let said = said(&asked);
+    assert_eq!(said.iter().map(|(l, _, _)| l.as_str()).collect::<Vec<_>>(), ["FAIL RED #1301"]);
+    assert_eq!(said[0].2["fail"], "build,lint");
+    assert!(said_by(&asked, "FAIL RED", publish::OBSERVE)[0] <= TWO_MIN);
 }
 
 #[test_id(t2ul38j)]
@@ -183,9 +184,9 @@ fn a_settled_publish_pr_is_published_merged_within_two_minutes() {
     assert!(at[0] <= TWO_MIN);
 }
 
-#[test_id(tclepck)]
+#[test_id(tvhuc9e)]
 #[test]
-fn a_settle_that_waited_says_nothing() {
+fn a_settle_that_waited_says_green_and_not_merged() {
     let script: Script = Arc::new(|name, now, _| match name {
         publish::OBSERVE => Some(publish_snapshot(Some((1304, HEAD)), open_pr("green", false), "OPEN", HEAD, "f0", now)),
         publish::SETTLE => Some(json!({ "settled": false, "why": "PR 1304 CI is pending" }).to_string()),
@@ -193,7 +194,7 @@ fn a_settle_that_waited_says_nothing() {
     });
     let asked = run(script, 10 * 60_000);
     assert!(ran(&asked, publish::SETTLE));
-    assert_eq!(lines(&asked), []);
+    assert_eq!(lines(&asked).into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["GREEN #1304"], "the PR is told green and, its merge not having happened, not merged");
 }
 
 #[test_id(tag9nms)]
@@ -208,47 +209,36 @@ fn a_publish_pr_the_forge_shows_gone_is_published_in_the_state_it_went() {
     }
 }
 
-fn poll_script(settles: bool) -> Script {
-    Arc::new(move |name, now, asked| match name {
-        queue_step::OBSERVE if settles && now >= NOW + 10 * 60_000 && !ran(asked, publish::SETTLE) => Some(queue_snapshot(1304, "green", "")),
-        publish::OBSERVE if settles && now >= NOW + 10 * 60_000 && !ran(asked, publish::SETTLE) => Some(publish_snapshot(Some((1304, HEAD)), open_pr("green", false), "OPEN", HEAD, "f0", now)),
-        publish::SETTLE => Some(json!({ "settled": true, "why": "" }).to_string()),
-        pr_notify::OBSERVE => {
-            let n = asked.iter().filter(|a| a.name == pr_notify::OBSERVE).count();
-            let open = |v: Vec<Value>| Some(json!({ "repos": [["spira", { "open": v, "finals": {}, "runs": {} }]] }).to_string());
-            if n == 1 {
-                open(vec![json!({ "number": 1304, "status": "pending", "title": "held title", "fail": "" })])
-            } else {
-                Some(json!({ "repos": [["spira", { "open": [], "finals": { "1304": { "state": "MERGED", "sha": "0123456789abcdef", "beads": [] } }, "runs": {} }]] }).to_string())
-            }
+fn walk(ends: &'static str) {
+    let script: Script = Arc::new(move |name, now, asked| {
+        if name != publish::OBSERVE {
+            return None;
         }
-        _ => None,
-    })
+        let read = asked.iter().filter(|a| a.name == publish::OBSERVE).count();
+        Some(match read {
+            1 => publish_snapshot(Some((1301, HEAD)), open_pr("pending", false), "OPEN", HEAD, "f0", now),
+            2 => publish_snapshot(Some((1301, HEAD)), red_pr("gate"), "OPEN", HEAD, "f0", now),
+            3 => publish_snapshot(Some((1301, HEAD)), open_pr("green", false), "OPEN", HEAD, "f0", now),
+            4 => publish_snapshot(Some((1301, HEAD)), json!("gone"), ends, HEAD, HEAD, now),
+            _ => publish_snapshot(None, json!("unknown"), "", HEAD, HEAD, now),
+        })
+    });
+    let deliveries = (1..=3).map(|n| (NOW + n * 60_000, pull_request_delivery(&format!("walk-{n}")))).collect();
+    let asked = run_with(script, deliveries, 10 * 60_000);
+    let said = said(&asked);
+    assert_eq!(said.iter().map(|(l, _, _)| l.as_str()).collect::<Vec<_>>(), ["OPENED #1301".to_string(), "FAIL RED #1301".into(), "GREEN #1301".into(), format!("{ends} #1301")], "each told once, in the order the reads came");
+    assert_eq!(said[1].2["fail"], "gate");
+    assert!(asked.iter().all(|a| a.name != "pr-notify.publish"), "pr-notify publishes no pull request");
 }
 
-#[test_id(txxcc85)]
+#[test_id(tkb4m4z)]
 #[test]
-fn a_merge_is_published_when_the_poll_sees_it_and_mails_no_merge_and_asks_what_it_asked() {
-    let until = 70 * 60_000;
-    let poll = NOW + 30 * 60_000;
-    let with = run(poll_script(true), until);
-    let without = run(poll_script(false), until);
+fn a_publish_pr_deliveries_publish_opened_red_green_and_merged_once_each_by_publish() {
+    walk("MERGED");
+}
 
-    let owned: Vec<&str> = tasks::all().filter(|t| BOOTED.contains(&(t.boot)().0)).flat_map(|t| t.effects.iter().copied()).collect();
-    for asked in [&with, &without] {
-        let strangers: Vec<&str> = asked.iter().map(|a| a.name.as_str()).filter(|n| ![pr_notify::PUBLISH, pr_notify::OPERATOR_NOTE].contains(n) && !owned.contains(n)).collect();
-        assert_eq!(strangers, Vec::<&str>::new(), "only the three tasks run");
-        assert!(asked.len() < 200, "{} asks", asked.len());
-    }
-
-    for asked in [&with, &without] {
-        let merged = lines(asked).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
-        assert_eq!(merged.len(), 1, "published once: {merged:?}");
-        assert!(merged[0].1 >= poll && merged[0].1 <= poll + TWO_MIN, "said when the poll saw it: {}", merged[0].1 - NOW);
-    }
-
-    let notes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OPERATOR_NOTE).count();
-    assert_eq!((notes(&with), notes(&without)), (0, 0));
-    let observes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OBSERVE).map(|x| serde_json::from_str::<pr_notify::Carry>(&x.input).unwrap().repos.get("spira").map(|r| r.prs.keys().copied().collect::<Vec<_>>())).collect::<Vec<_>>();
-    assert_eq!(observes(&with), observes(&without));
+#[test_id(t04hhrg)]
+#[test]
+fn a_publish_pr_deliveries_publish_opened_red_green_and_closed_once_each_by_publish() {
+    walk("CLOSED");
 }

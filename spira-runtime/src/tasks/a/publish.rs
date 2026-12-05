@@ -133,6 +133,7 @@ use serde::{Deserialize, Serialize};
 use super::batcher_local::{flying_by_repo, handle_p2, interests, table_step, On, P2};
 use super::kit::{self, Act, Shape};
 use super::queue_step::admits;
+use crate::pr_topics::{self, Told};
 
 pub const NAME: &str = "publish";
 pub const STREAM: &str = "task.publish";
@@ -156,6 +157,8 @@ pub const NOTIFY: &str = "publish.notify";
 pub const SETTLE: &str = "publish.settle";
 /// A publish PR with no gate run past the bound: its CI started once by dispatch on its branch.
 pub const START_CI: &str = "publish.start_ci";
+/// Publishes `pr/<repo>/<n>` for a publish PR this task read, stamped `publish`.
+pub const PR_TOPIC: &str = "publish.pr_topic";
 
 /// The retry spacing after a failed effect, and the unit of a deferral's span.
 pub const CADENCE_MS: u64 = 1_800_000;
@@ -163,11 +166,11 @@ pub const CADENCE_MS: u64 = 1_800_000;
 pub const MIN_GAP_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
-pub const ACTS: &[(&str, u64)] = &[(PUSH_BRANCH, 60_000), (PUSH_FORGE, 60_000), (PR_CREATE, 60_000), (PR_CLOSE, 30_000), (CANCEL_RUNS, 30_000), (RETIRE, 30_000), (RERUN, 30_000), (RECORD, 60_000), (NOTIFY, 5_000), (SETTLE, 60_000), (START_CI, 30_000)];
-pub const EMITS: &[EventKindTag] = &[crate::watchers::pr_notify::PR_RESULT];
+pub const ACTS: &[(&str, u64)] = &[(PUSH_BRANCH, 60_000), (PUSH_FORGE, 60_000), (PR_CREATE, 60_000), (PR_CLOSE, 30_000), (CANCEL_RUNS, 30_000), (RETIRE, 30_000), (RERUN, 30_000), (RECORD, 60_000), (NOTIFY, 5_000), (SETTLE, 60_000), (START_CI, 30_000), (PR_TOPIC, 10_000)];
+pub const EMITS: &[EventKindTag] = &[];
 /// Hand-offs that wake it at once, besides its tick: queue.step wants a publish.
 pub const WAKES: &[EventKindTag] = &[PUBLISH_WANTED];
-pub const EFFECTS: &[&str] = &[OBSERVE, PUSH_BRANCH, PUSH_FORGE, PR_CREATE, PR_CLOSE, CANCEL_RUNS, RETIRE, RERUN, RECORD, NOTIFY, SETTLE, START_CI];
+pub const EFFECTS: &[&str] = &[OBSERVE, PUSH_BRANCH, PUSH_FORGE, PR_CREATE, PR_CLOSE, CANCEL_RUNS, RETIRE, RERUN, RECORD, NOTIFY, SETTLE, START_CI, PR_TOPIC];
 pub const KEYS: &[&str] = &["SPIRA_PUBLISH_SETTLE_DEFER_MAX", "SPIRA_PUBLISH_NO_RUN_SECS", "SPIRA_FORGE", "SPIRA_QUEUE_DIR", "SPIRA_RUN", "SPIRA_MAIL_SESSION_MAILBOX", "SPIRA_QUEUE_LOCK_WAIT", "SPIRA_REPO_MAP"];
 pub const UNREGISTERED: &[&str] = &[];
 
@@ -182,6 +185,9 @@ pub enum Pr {
         ci: String,
         behind: bool,
         tries: u32,
+        /// The failing check names, empty unless `ci` is `red`.
+        #[serde(default)]
+        fail: String,
     },
     Gone,
     #[default]
@@ -192,7 +198,7 @@ impl Pr {
     /// The queue's own reading of this PR.
     fn core(&self, rec: Option<&PublishRec>, observed_at: u64, no_run_secs: Option<u64>) -> core::Pr {
         match self {
-            Pr::Open { ci, behind, tries } => {
+            Pr::Open { ci, behind, tries, .. } => {
                 let ci = match ci.as_str() {
                     "untested" => core::Ci::Untested,
                     "no_run" => {
@@ -394,6 +400,9 @@ pub struct RepoCarry {
     /// The engine time (ms) of the next look a running clock asks for: the spacing between deferrals, or the no-run bound.
     #[serde(default)]
     pub look_at_ms: u64,
+    /// The `pr/<repo>/<n>` states this task has published for the repo's publish PRs.
+    #[serde(default)]
+    pub told: Told,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,6 +507,8 @@ struct Machine<'a> {
     repo: &'a str,
     rc: RepoCarry,
     acts: Vec<Act>,
+    /// Seconds: when the read this pass acts on was made.
+    now: u64,
 }
 
 impl Machine<'_> {
@@ -505,14 +516,10 @@ impl Machine<'_> {
         step(self.rc.state, on).map(|to| self.rc.state = to).is_ok()
     }
 
-    fn result(&mut self, pr: u64, result: &str, head: &str) {
-        let title = if head.is_empty() { format!("publish PR for {}", self.repo) } else { pr_title(head, self.repo) };
-        self.result_titled(pr, result, title);
-    }
-
-    fn result_titled(&mut self, pr: u64, result: &str, title: String) {
-        let body = crate::watchers::pr_notify::PrResult { repo: self.repo.to_string(), pr, result: result.into(), title, fail: String::new() };
-        self.acts.push(Act::new(crate::watchers::pr_notify::PR_RESULT, format!("{}/{pr}/{result}", self.repo)).with_input(serde_json::to_string(&body).unwrap_or_default()));
+    /// The topic of PR `pr` in `state`, unless it was told already.
+    fn say(&mut self, pr: u64, state: &str, fail: &str) {
+        let said = self.rc.told.say(self.repo, pr, state, "", fail, self.now);
+        self.acts.extend(said.map(|topics| pr_topics::act(PR_TOPIC, &topics)));
     }
 
     fn notify(&mut self, pr: u64, subject: String, body: String) {
@@ -527,6 +534,19 @@ impl Machine<'_> {
         let pr = rec.pr;
         self.notify(pr, format!("publish PR {pr} for {} has no CI run", self.repo), format!("PR {pr} ({}) has had no gate run for {idle}s. Action: {act}.", rec.branch));
         self.acts.push(Pub { pr, key: format!("{}/{pr}/no-run-paged", self.repo), record: [("no_run_paged".to_string(), "1".to_string())].into(), ..Pub::on(self.repo) }.act(RECORD));
+    }
+
+    /// The record's PR as the forge shows it open: its checks' state, and the checks that fail.
+    fn say_open(&mut self, r: &Repo) {
+        self.now = r.observed_at;
+        let Some(rec) = &r.publish_rec else {
+            self.rc.told.forget_open_except(0);
+            return;
+        };
+        self.rc.told.forget_open_except(rec.pr);
+        if let Pr::Open { ci, fail, .. } = &r.pr {
+            self.say(rec.pr, pr_topics::open_state(ci), fail);
+        }
     }
 
     /// The state waits on an act's outcome and the scheduler holds none of its acts in flight:
@@ -559,6 +579,7 @@ impl Machine<'_> {
 
     fn observe(&mut self, policy: &Policy, r: &Repo) {
         self.fetch_episode(r);
+        self.say_open(r);
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
         if self.act_gone(r) {
@@ -648,10 +669,10 @@ impl Machine<'_> {
             }
             Settle::Retire => {
                 self.go(Trigger::SettleRetire);
-                if let Some(rec) = rec {
+                if rec.is_some() {
                     match r.pr_word.as_str() {
-                        "MERGED" => self.result(pr, "merged", &rec.head),
-                        "CLOSED" => self.result(pr, "closed", &rec.head),
+                        "MERGED" => self.say(pr, pr_topics::MERGED, ""),
+                        "CLOSED" => self.say(pr, pr_topics::CLOSED, ""),
                         _ => {}
                     }
                 }
@@ -712,7 +733,7 @@ impl Machine<'_> {
 
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, p: &Pub) {
         if ok && effect == PR_CLOSE && !p.title.is_empty() {
-            self.result_titled(p.pr, "closed", p.title.clone());
+            self.say(p.pr, pr_topics::CLOSED, "");
         }
         match (self.rc.state, effect, ok) {
             // Not a failed act: the next observe finds it gone from flight and drives it again.
@@ -730,7 +751,7 @@ impl Machine<'_> {
                 if !ok {
                     self.notify(p.pr, format!("publish PR {} for {} green but not merged", p.pr, self.repo), body.trim().to_string());
                 } else if serde_json::from_str::<edge::Settled>(body).is_ok_and(|s| s.settled) {
-                    self.result(p.pr, "merged", &p.head);
+                    self.say(p.pr, pr_topics::MERGED, "");
                 }
             }
             (State::Superseding, PR_CLOSE, true) => {
@@ -749,7 +770,7 @@ impl Machine<'_> {
             (State::Opening, PR_CREATE, true) => {
                 let c: Created = serde_json::from_str(body).unwrap_or_default();
                 self.go(Trigger::PrCreated);
-                self.result(c.pr, "opened", &p.head);
+                self.say(c.pr, pr_topics::OPENED, "");
                 self.acts.push(Pub { pr: c.pr, key: format!("{}/{}", self.repo, c.pr), ..p.clone() }.act(RECORD));
                 // The opened PR's CI is queue.step's to settle.
                 self.go(Trigger::QueueStepSettled);
@@ -814,7 +835,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, V
         return (next, acts);
     }
     for (name, repo) in &snap.repos {
-        let mut m = Machine { repo: name, rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![] };
+        let mut m = Machine { repo: name, rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now: 0 };
         m.observe(policy, repo);
         let before = next.clone();
         store(&mut next, name, m.rc);
@@ -827,9 +848,10 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, V
     (next, acts)
 }
 
-pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, p: &Pub) -> (Carry, Vec<Act>) {
+/// `at_secs` is when the outcome came.
+pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, p: &Pub, at_secs: u64) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
-    let mut m = Machine { repo: &p.repo, rc: carry.repos.get(&p.repo).cloned().unwrap_or_default(), acts: vec![] };
+    let mut m = Machine { repo: &p.repo, rc: carry.repos.get(&p.repo).cloned().unwrap_or_default(), acts: vec![], now: at_secs };
     m.outcome(effect, ok, body, p);
     let acts = m.acts;
     store(&mut next, &p.repo, m.rc);
@@ -885,7 +907,7 @@ impl Handler for Publish {
             })
         };
         let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| match serde_json::from_str::<Pub>(input) {
-            Ok(p) => on_outcome(carry, effect, ok, body, &p),
+            Ok(p) => on_outcome(carry, effect, ok, body, &p, ev.at / 1000),
             Err(_) => (carry.clone(), vec![]),
         };
         // Publish starts no unit leg, so no `unit.ran` is its own.
@@ -942,7 +964,9 @@ pub mod edge {
 
     /// The probe: per `queue.local` repo, its record, its PR on the forge, the two heads and
     /// whether a round holds the hypervisor.
-    pub fn observe(e: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
+    pub fn observe(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
+        e.pr_topics.track(super::NAME, carry.repos.iter().flat_map(|(repo, rc)| rc.told.open_topics(repo)).collect());
         let reg = registry()?;
         let rounds = store_view::Projection::hot(super::super::queue_step::edge::lc(e))?;
         rounds.batches_current().map_err(|e| e.to_string())?;
@@ -986,7 +1010,7 @@ pub mod edge {
                         Some(s) if s == "OPEN" => {
                             let status = forge_call(&dir, "check-status", &[&n, &rec.branch], None)?.stdout().unwrap_or_default();
                             let ci = ci_label(&status);
-                            Pr::Open { ci: ci.into(), behind: rec.head != head_sha, tries: u32::from(rec.rerun) + u32::from(rec.alarmed) }
+                            Pr::Open { ci: ci.into(), behind: rec.head != head_sha, tries: u32::from(rec.rerun) + u32::from(rec.alarmed), fail: if ci == "red" { queue::ops::verdict::red_suites_csv(&status) } else { String::new() } }
                         }
                         Some(word) => {
                             pr_word = word;
@@ -1309,7 +1333,7 @@ mod due_tests {
     use super::*;
 
     fn repo(observed_at: u64, ci: &str, rec: PublishRec) -> Repo {
-        Repo { observed_at, publish_rec: Some(rec), pr: Pr::Open { ci: ci.into(), behind: false, tries: 0 }, ..Repo::default() }
+        Repo { observed_at, publish_rec: Some(rec), pr: Pr::Open { ci: ci.into(), behind: false, tries: 0, fail: String::new() }, ..Repo::default() }
     }
 
     #[test_id(tmjpbz9)]

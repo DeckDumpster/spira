@@ -103,7 +103,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `round/<repo>/<batch>` | `queue` | yes, cleared when the round ends | `kind`, `by`, `at`, `fields` |
 | `gate/<repo>/<bead>` | `gate` | yes | `status`, `rc`, `reason`, `over_cap`, `killed_by` |
 | `test/<id>/red` | `gate` | no | `tree`, `touches_crate`, `at` |
-| `pr/<repo>/<n>` | runtime task `pr-notify` | yes | `state`, `sha`, `at`, `fail` |
+| `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |
 | `issue/<repo>/<number>` | runtime task `intake.gh` | yes | `state`, `reason`, `commit`, `pr`, `at` |
 | `mail/<mailbox>/<id>` | runtime mail task | yes, cleared when read | `from`, `subject`, `kind`, `at` |
 | `watch/<row>/<subject>` | runtime watch tasks; `dwarf` for `watch/dwarf/submit-blocked` | yes, cleared when the condition ends | `level`, `text`, `since`, `at` |

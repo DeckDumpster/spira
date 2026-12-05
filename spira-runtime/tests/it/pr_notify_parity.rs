@@ -18,7 +18,7 @@ fn the_forge_token_rides_the_request_and_is_not_in_the_debug_output() {
         String::from_utf8_lossy(&buf[..n]).to_lowercase()
     });
     let forge = Forge { api, token: "sekrit-token".into(), ..Forge::default() };
-    assert_eq!(forge.open_pr("acme/widgets", 7), Some(None));
+    let _ = forge.deploy_run("acme/widgets", "abc");
     assert!(seen.join().unwrap().contains("authorization: bearer sekrit-token"));
     assert!(!format!("{forge:?}").contains("sekrit"));
 }

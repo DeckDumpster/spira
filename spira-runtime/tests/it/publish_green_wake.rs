@@ -34,7 +34,7 @@ impl EffectRunner for Runner {
                 mode: "queue.local".into(),
                 publish_mode: "pr".into(),
                 publish_rec: Some(rec),
-                pr: publish::Pr::Open { ci: if first_publish_observe { "pending" } else { "green" }.into(), behind: false, tries: 0 },
+                pr: publish::Pr::Open { ci: if first_publish_observe { "pending" } else { "green" }.into(), behind: false, tries: 0, fail: String::new() },
                 open_publish_prs: vec![1123],
                 forge_sha: Some("f0".into()),
                 head_sha: "f89d".into(),
