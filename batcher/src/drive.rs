@@ -367,7 +367,12 @@ pub trait RoundOps {
     fn record(&mut self, iteration: u32, decision: &Decision);
     /// Waits for every mender of this red pass and decides the next pass once. `None` when no
     /// mender owns the pass, which leaves the owners to be ejected as before.
-    fn settle_mending(&mut self, _: &Decision, _: &[Member]) -> Option<Result<Mended, String>> {
+    /// `serve` is called while the wait goes on, so the round's runner can answer the reruns the menders ask for.
+    fn settle_mending(&mut self, _: &Decision, _: &[Member], _serve: &mut dyn FnMut()) -> Option<Result<Mended, String>> {
+        None
+    }
+    /// Where menders leave the reruns they ask of this round; `None` when the round takes none.
+    fn probe_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
     /// Holds the round's first pass on its members' merge conflicts the mending rows own, and
@@ -864,6 +869,35 @@ pub enum RoundEnd {
         probes: usize,
         suspects: Vec<Id>,
     },
+}
+
+/// Runs each rerun a mender left in `dir` that has no answer yet, on the base plus the members
+/// it does not remove, and writes the answer beside the request.
+pub fn serve_probe_requests<R: RoundRunner>(runner: &mut R, dir: &std::path::Path, members: &[Member], graph: Option<&PackageGraph>) {
+    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut asked: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "req")).collect();
+    asked.sort();
+    for path in asked {
+        let answer_path = path.with_extension("ans");
+        if answer_path.exists() {
+            continue;
+        }
+        let Some(req) = std::fs::read_to_string(&path).ok().and_then(|t| ProbeRequest::from_json(&t)) else { continue };
+        let subset: Vec<Member> = members.iter().filter(|m| !req.without.contains(&m.id)).cloned().collect();
+        let scope = unitattr::rerun_scope(&req.tests, graph);
+        let found = runner.filter_green_in(&req.suite, &scope, &subset);
+        let kept = runner.probe_kept();
+        let answer = match found {
+            Some(true) => ProbeAnswer::Green { kept },
+            Some(false) => ProbeAnswer::Red { failed: runner.probe_failed(), kept },
+            None => ProbeAnswer::NoVerdict { why: runner.probe_faults().join("; "), kept },
+        };
+        let tmp = path.with_extension("ans.tmp");
+        if std::fs::write(&tmp, answer.to_json()).and_then(|()| std::fs::rename(&tmp, &answer_path)).is_err() {
+            eprintln!("batcher: the answer to {} was not written", path.display());
+        }
+    }
 }
 
 /// The probes one attributed red may spend: one per member and two more, the positive control
@@ -3422,7 +3456,13 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 attribution_secs: worst,
             });
         }
-        let mended = ops.settle_mending(&d, &members);
+        let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
+        let mut serve = || {
+            if let Some(dir) = &probe_dir {
+                serve_probe_requests(runner, dir, &members, graph.as_ref());
+            }
+        };
+        let mended = ops.settle_mending(&d, &members, &mut serve);
         if let Some(settled) = mended {
             let m = settled?;
             if !m.unattributed.is_empty() {
@@ -4251,7 +4291,8 @@ pub(crate) mod tests {
             }
             Some(Ok(Mended { next: self.merge_menders.remove(0), unattributed: vec![], suites: vec![] }))
         }
-        fn settle_mending(&mut self, d: &Decision, _: &[Member]) -> Option<Result<Mended, String>> {
+        fn settle_mending(&mut self, d: &Decision, _: &[Member], serve: &mut dyn FnMut()) -> Option<Result<Mended, String>> {
+            serve();
             if self.menders.is_empty() {
                 return None;
             }
@@ -5995,6 +6036,35 @@ pub(crate) mod tests {
         );
         assert_eq!(f.stopped, 0, "the pass runs out; no owner stops it");
         assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 2));
+    }
+
+    #[test_id(tflpjtl)]
+    #[test]
+    fn a_rerun_a_mender_left_is_run_without_the_removed_members_and_answered_beside_it() {
+        use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+        let scratch = testkit::TempDir::new("serve-probes");
+        let dir = scratch.path().to_path_buf();
+        let ask = |without: &[&str]| {
+            let req = ProbeRequest {
+                batch: "b".into(),
+                pass: 1,
+                suite: "unit-tests".into(),
+                tests: vec!["FAIL pkg::bin t".into()],
+                without: without.iter().map(|w| w.to_string()).collect(),
+            };
+            std::fs::write(dir.join(format!("{}.req", req.id())), req.to_json()).unwrap();
+            dir.join(format!("{}.ans", req.id()))
+        };
+        let (with_m3, without_m3) = (ask(&[]), ask(&["m3"]));
+        let mut f = Fake::new(|_, _| false);
+        f.m3_alone_fails_named_tests = true;
+        serve_probe_requests(&mut f, &dir, &three(), None);
+        let answer = |p: &std::path::Path| ProbeAnswer::from_json(&std::fs::read_to_string(p).unwrap()).unwrap();
+        assert!(matches!(answer(&without_m3), ProbeAnswer::Green { .. }), "{:?}", answer(&without_m3));
+        assert!(matches!(answer(&with_m3), ProbeAnswer::Red { .. }), "{:?}", answer(&with_m3));
+        let asked = f.scoped.len();
+        serve_probe_requests(&mut f, &dir, &three(), None);
+        assert_eq!(f.scoped.len(), asked, "an answered request is not run again");
     }
 
     #[test_id(t5vu5h2)]

@@ -14,7 +14,16 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
 2. `work mender pack <spec>` — the failing suite's output, the environment signatures found in
    it, the members whose diff touches what the suite exercises, every member's diff, and the
    whole bead of each member the evidence points at. It is input, not a verdict: disagree.
-3. Decide by reading code: the failure's output beside the diffs. Run nothing to find out.
+3. Decide by reading code: the failure's output beside the diffs, and by asking the round:
+   - `work mender paths <spec>` — per member, the changed paths the failure's output names. A
+     match that is only the failing test's own file or the panic location is marked as such:
+     that names where the test lives, not who broke it.
+   - `work mender rerun <spec> --without <id>[,<id>…]` — runs the failing tests on the round's
+     tree without those members and the members stacked on them. It answers green, red (with
+     the tests that failed) or no verdict (with why, "deadline" if your deadline came first),
+     and where the output is kept. A rerun already made in this pass is answered from it.
+   Each call and its answer is recorded on the failure; quote them in your diagnosis. They
+   report, they do not decide.
    When you have decided, `work mender triaged <spec>` — this stamps the end of triage, which
    is measured. Triage ends within 90 seconds of pickup.
 4. If it is a mend, do it (below), then record the outcome. Every outcome is

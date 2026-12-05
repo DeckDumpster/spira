@@ -6,6 +6,9 @@ use crate::signature::Hit;
 pub struct MemberSpec {
     pub bead: String,
     pub tip: String,
+    /// The members this one is stacked on.
+    #[serde(default)]
+    pub stack: Vec<String>,
 }
 
 /// One conflicted file the rules left, as the cut quoted it.
@@ -48,6 +51,9 @@ pub struct Spec {
     /// Present when the suite is a member's `merge:<id>` conflict, not a failing suite.
     #[serde(default)]
     pub merge: Option<MergeSpec>,
+    /// The directory a rerun request is left in for the round to run.
+    #[serde(default)]
+    pub probes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +152,7 @@ mod tests {
     }
 
     fn spec() -> Spec {
-        Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![], merge: None }
+        Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![], merge: None, probes: None }
     }
 
     #[test_id(ttsy749)]
