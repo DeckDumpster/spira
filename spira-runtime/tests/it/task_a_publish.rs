@@ -486,21 +486,22 @@ fn a_publish_wake_pushes_a_push_repo_past_a_round_and_defers_a_pr_repo() {
     assert_eq!(carried(&r).repos["b"].state, State::Deferred);
 }
 
-#[test_id(ttdk8yo)]
+#[test_id(tfhhbr7)]
 #[test]
-fn wakes_inside_half_a_cadence_do_not_spend_a_deferral() {
+fn a_deferral_runs_the_act_once_its_span_from_the_first_deferral_has_passed_and_not_before() {
     let held = |at: u64| Repo { observed_at: at, ..pr_repo() };
+    let span = 3 * (CADENCE_MS / 2000);
     let world = world_of([("a", Repo { stopped: true, ..push_repo() }), ("b", held(1_000))]);
     let mut r = rig_over(&world);
-    assert_eq!(carried(&r).repos["b"].deferred_ticks, 1);
-    for at in [1_100, 1_500, 1_000 + CADENCE_MS / 2000 - 1] {
+    for at in [1_100, 1_500, 1_000 + CADENCE_MS / 2000, 1_000 + span - 1] {
         world.lock().unwrap().repos.insert("b".into(), held(at));
         wake(&mut r);
-        assert_eq!(carried(&r).repos["b"].deferred_ticks, 1, "a wake at +{}s", at - 1_000);
+        assert_eq!(carried(&r).repos["b"].state, State::Deferred, "a wake at +{}s", at - 1_000);
+        assert_eq!(carried(&r).repos["b"].deferred_at, 1_000, "the span runs from the first deferral");
     }
-    world.lock().unwrap().repos.insert("b".into(), held(1_000 + CADENCE_MS / 2000));
+    world.lock().unwrap().repos.insert("b".into(), held(1_000 + span));
     wake(&mut r);
-    assert_eq!(carried(&r).repos["b"].deferred_ticks, 2);
+    assert_ne!(carried(&r).repos.get("b").map(|rc| rc.state), Some(State::Deferred));
 }
 
 fn rerun_world(code: i32, err: &str) -> (Result<(), String>, String, Option<String>) {

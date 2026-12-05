@@ -15,8 +15,8 @@
 //!
 //! ## Tick
 //!
-//! - Cadence 30 min (OnUnitActiveSec=30min, OnBootSec=5min). Woken by `queue.step.publish_wanted{repo}`
-//!   (replacing `ops/simple.rs:522`).
+//! - No period. Woken by `queue.step.publish_wanted{repo}` (replacing `ops/simple.rs:522`), by the
+//!   pull-request kind of `forge.changed`, by a change under its reads, and at the moment an open PR goes stale.
 //! - Single-flight per repo; today the queue lock (`ops/publish.rs:474`, `lock.rs:142`); a busy lock
 //!   is "retry next tick", not a failure (`:477`).
 //!
@@ -57,7 +57,7 @@
 //! | Observing | head == forge / unpublished / stopped | Idle | — |
 //! | Observing | diverged or cannot check | Refused | `publish.notify` (`ops/helpers.rs:346`) |
 //! | Observing | red marker on same head, fix-forward live | Idle | — (wait, `:166-174`) |
-//! | Observing | `Settle::Rerun` / `Supersede` / `StartCi`, `publish_mode≠push`, round holds hypervisor, ticks < max | Deferred | carry `deferred_ticks+1` (at most once per half cadence; a push repo is never deferred; `Open` and `Retire` run at once) |
+//! | Observing | `Settle::Rerun` / `Supersede` / `StartCi`, `publish_mode≠push`, round holds hypervisor, inside the deferral span | Deferred | carry `deferred_ticks+1` (the first deferral arms a deadline `SPIRA_PUBLISH_SETTLE_DEFER_MAX` x 900 s out, after which the act runs; a push repo is never deferred; `Open` and `Retire` run at once) |
 //! | Observing | `Settle::Wait` / `Parked` | Open / Alarmed | — |
 //! | Observing | `Settle::Wait`, CI green | Merging | `publish.settle` (sp-hw3qio) |
 //! | Observing | `Settle::Rerun` | Rerun | `publish.rerun` (`:666`); `landing.log` gets `PUBLISH_RERUN` (run, cause, market) when started, `PUBLISH_RERUN_REFUSED` (run, why) when not; a refusal is `effect.failed` and leaves `rerun` unset |
@@ -157,7 +157,10 @@ pub const SETTLE: &str = "publish.settle";
 /// A publish PR with no gate run past the bound: its CI started once by dispatch on its branch.
 pub const START_CI: &str = "publish.start_ci";
 
+/// The retry spacing after a failed effect, and the unit of a deferral's span.
 pub const CADENCE_MS: u64 = 1_800_000;
+/// The least gap between two runs of the task, whatever woke it.
+pub const MIN_GAP_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
 pub const ACTS: &[(&str, u64)] = &[(PUSH_BRANCH, 60_000), (PUSH_FORGE, 60_000), (PR_CREATE, 60_000), (PR_CLOSE, 30_000), (CANCEL_RUNS, 30_000), (RETIRE, 30_000), (RERUN, 30_000), (RECORD, 60_000), (NOTIFY, 5_000), (SETTLE, 60_000), (START_CI, 30_000)];
@@ -374,9 +377,9 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoCarry {
     pub state: State,
-    /// Today `queue/<repo>/publish-deferred`.
+    /// Observes that deferred the act since the hold began; non-zero means a span is running.
     pub deferred_ticks: u32,
-    /// `observed_at` of the deferral that last counted.
+    /// `observed_at` of the first deferral of this hold; its span runs from here.
     #[serde(default)]
     pub deferred_at: u64,
     /// The head a refusal was last told about: one note per head.
@@ -595,14 +598,12 @@ impl Machine<'_> {
         }
         let act = settle_with(policy, rec, r.observed_at, rec.map(|_| &r.pr));
         // `:506-527`: a rerun, a supersede or a CI start waits behind a round on the hypervisor.
-        if matches!(act, Settle::Rerun | Settle::Supersede | Settle::StartCi) && r.round_holds_hypervisor && r.publish_mode != "push" && self.rc.deferred_ticks < policy.defer_max {
+        if matches!(act, Settle::Rerun | Settle::Supersede | Settle::StartCi) && r.round_holds_hypervisor && r.publish_mode != "push" && deferral_open(policy, &self.rc, r.observed_at) {
             self.go(Trigger::RoundHoldsHypervisor);
-            // A wake observes every repo; only a deferral a cadence apart spends the budget.
-            let first = self.rc.deferred_ticks == 0;
-            if first || r.observed_at.saturating_sub(self.rc.deferred_at) >= CADENCE_MS / 2000 {
-                self.rc.deferred_ticks += 1;
+            if self.rc.deferred_ticks == 0 {
                 self.rc.deferred_at = r.observed_at;
             }
+            self.rc.deferred_ticks += 1;
             return;
         }
         self.rc.deferred_ticks = 0;
@@ -768,17 +769,25 @@ impl Machine<'_> {
     }
 }
 
-/// Seconds from `r.observed_at` until a clock this repo is under next changes what `observe` does: the next
-/// deferral that counts against `defer_max`, or a CI run that is still missing passing its bound.
+/// Seconds a deferral lasts from the first one: the give-up moment, whatever wakes the task before it.
+fn deferral_s(policy: &Policy) -> u64 {
+    u64::from(policy.defer_max) * (CADENCE_MS / 2000)
+}
+
+/// Whether a round on the hypervisor may still hold the act back: no deferral yet, or the first one is younger than its span.
+fn deferral_open(policy: &Policy, rc: &RepoCarry, observed_at: u64) -> bool {
+    policy.defer_max > 0 && (rc.deferred_ticks == 0 || observed_at < rc.deferred_at + deferral_s(policy))
+}
+
+/// Seconds from `r.observed_at` until a moment this repo has armed passes: the end of a deferral, or a CI run that is still missing passing its bound.
 pub fn look_in_s(policy: &Policy, rc: &RepoCarry, r: &Repo) -> Option<u64> {
-    let spacing = CADENCE_MS / 2000;
-    if rc.state == State::Deferred && rc.deferred_ticks > 0 && rc.deferred_ticks < policy.defer_max {
-        return Some((rc.deferred_at + spacing).saturating_sub(r.observed_at).max(1));
-    }
-    let (rec, bound) = (r.publish_rec.as_ref()?, policy.no_run_secs?);
-    let waiting_on_no_run = matches!(&r.pr, Pr::Open { ci, .. } if ci == "no_run");
-    let since = if rec.ci_started > 0 { rec.ci_started } else { rec.opened };
-    (waiting_on_no_run && since > 0).then(|| (since + bound).saturating_sub(r.observed_at)).filter(|left| *left > 0)
+    let deferral = (rc.state == State::Deferred && rc.deferred_ticks > 0).then(|| (rc.deferred_at + deferral_s(policy)).saturating_sub(r.observed_at)).filter(|left| *left > 0);
+    let stale = r.publish_rec.as_ref().zip(policy.no_run_secs).and_then(|(rec, bound)| {
+        let waiting_on_no_run = matches!(&r.pr, Pr::Open { ci, .. } if ci == "no_run");
+        let since = if rec.ci_started > 0 { rec.ci_started } else { rec.opened };
+        (waiting_on_no_run && since > 0).then(|| (since + bound).saturating_sub(r.observed_at)).filter(|left| *left > 0)
+    });
+    [deferral, stale].into_iter().flatten().min()
 }
 
 /// The first look a carry asks for after `now_ms`.
@@ -868,9 +877,9 @@ impl Handler for Publish {
                 }
                 let (mut next, acts) = decide_with(&self.policy, carry, &snap);
                 for (name, repo) in &snap.repos {
-                    if let Some(rc) = next.repos.get_mut(name) {
-                        rc.look_at_ms = look_in_s(&self.policy, rc, repo).map_or(0, |s| ev.at + s * 1000);
-                    }
+                    let mut rc = next.repos.get(name).cloned().unwrap_or_default();
+                    rc.look_at_ms = look_in_s(&self.policy, &rc, repo).map_or(0, |s| ev.at + s * 1000);
+                    store(&mut next, name, rc);
                 }
                 (next, acts)
             })
@@ -1303,20 +1312,20 @@ mod due_tests {
         Repo { observed_at, publish_rec: Some(rec), pr: Pr::Open { ci: ci.into(), behind: false, tries: 0 }, ..Repo::default() }
     }
 
-    #[test_id(t38qlev)]
+    #[test_id(tmjpbz9)]
     #[test]
-    fn a_deferral_is_looked_at_when_the_spacing_that_counts_the_next_one_has_passed() {
-        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 1, deferred_at: 1_000, ..RepoCarry::default() };
+    fn a_deferral_is_looked_at_when_its_span_from_the_first_deferral_has_passed() {
+        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 2, deferred_at: 1_000, ..RepoCarry::default() };
         let policy = Policy { defer_max: 3, no_run_secs: None };
-        assert_eq!(look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())), Some(CADENCE_MS / 2000 - 100));
+        assert_eq!(look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())), Some(3 * (CADENCE_MS / 2000) - 100));
     }
 
-    #[test_id(trauixi)]
+    #[test_id(t06p6qs)]
     #[test]
-    fn a_spent_deferral_budget_asks_for_no_look() {
-        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 3, deferred_at: 1_000, ..RepoCarry::default() };
+    fn a_deferral_past_its_span_asks_for_no_look() {
+        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 1, deferred_at: 1_000, ..RepoCarry::default() };
         let policy = Policy { defer_max: 3, no_run_secs: None };
-        assert_eq!(look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())), None);
+        assert_eq!(look_in_s(&policy, &rc, &repo(1_000 + 3 * (CADENCE_MS / 2000), "pending", PublishRec::default())), None);
     }
 
     #[test_id(tsv3pqp)]
