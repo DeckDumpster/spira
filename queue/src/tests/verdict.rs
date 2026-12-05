@@ -448,26 +448,13 @@ fn a_publish_red_naming_a_test_only_in_the_fail_evidence_is_fixed_forward_not_a_
         "red\nstep-log: ##[error]Process completed with exit code 1.\nfail-evidence: FAILED tests/test_a.py::test_x - boom\n".into(),
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(
-        has_call(&t.forge.calls, "pr-close 77"),
-        "{:?}",
-        t.forge.calls.borrow()
-    );
+    assert!(has_call(&t.forge.calls, "pr-close 77"), "{:?}", t.forge.calls.borrow());
     let calls = t.lib.calls.borrow();
-    let bug = calls
-        .iter()
-        .find(|c| c.starts_with("create_bug"))
-        .unwrap_or_else(|| panic!("{calls:?}"));
+    let bug = calls.iter().find(|c| c.starts_with("create_bug")).unwrap_or_else(|| panic!("{calls:?}"));
     let build = bug.split_once("## Build").expect("a Build section").1;
-    assert!(
-        build.contains("First failing lines:\nFAILED tests/test_a.py::test_x - boom\n"),
-        "{bug}"
-    );
+    assert!(build.contains("First failing lines:\nFAILED tests/test_a.py::test_x - boom\n"), "{bug}");
     let log = fs::read_to_string(t.s().run.join("landing.log")).unwrap();
-    assert!(
-        log.contains("QUEUE PUBLISH_RED") && log.contains("suites=tests/test_a.py "),
-        "{log}"
-    );
+    assert!(log.contains("QUEUE PUBLISH_RED") && log.contains("suites=tests/test_a.py "), "{log}");
 }
 
 #[test_id(tljic4l)]
@@ -651,34 +638,21 @@ fn a_refused_publish_red_filing_mails_the_doors_text_once_until_it_changes() {
         mails[0]
     );
     assert!(
-        t.lib
-            .mails
-            .borrow()
-            .iter()
-            .any(|(s, b)| s == "publish PR 77 red"
-                && b.contains(CONTRACT_REFUSAL)
-                && !b.contains("<create failed>")),
+        t.lib.mails.borrow().iter().any(|(s, b)| s == "publish PR 77 red"
+            && b.contains(CONTRACT_REFUSAL)
+            && !b.contains("<create failed>")),
         "{:?}",
         t.lib.mails.borrow()
     );
 
     red_publish_pass(&t);
-    assert_eq!(
-        refusal_mails(&t).len(),
-        1,
-        "the same refusal is not mailed again"
-    );
+    assert_eq!(refusal_mails(&t).len(), 1, "the same refusal is not mailed again");
 
-    *t.lib.bug_not_filed.borrow_mut() =
-        Some(NotFiled::Refused("bead: --repo <name> required".into()));
+    *t.lib.bug_not_filed.borrow_mut() = Some(NotFiled::Refused("bead: --repo <name> required".into()));
     red_publish_pass(&t);
     let mails = refusal_mails(&t);
     assert_eq!(mails.len(), 2);
-    assert!(
-        mails[1].contains("bead: --repo <name> required"),
-        "{}",
-        mails[1]
-    );
+    assert!(mails[1].contains("bead: --repo <name> required"), "{}", mails[1]);
 }
 
 #[test_id(tbt680r)]
@@ -689,13 +663,9 @@ fn a_publish_red_filing_of_unknown_outcome_is_not_reported_refused() {
     red_publish_pass(&t);
     assert!(refusal_mails(&t).is_empty());
     assert!(
-        t.lib
-            .mails
-            .borrow()
-            .iter()
-            .any(|(s, b)| s == "publish PR 77 red"
-                && b.contains("cannot tell: deadline")
-                && b.contains("publish PR 77 red for spira: test-a.sh")),
+        t.lib.mails.borrow().iter().any(|(s, b)| s == "publish PR 77 red"
+            && b.contains("cannot tell: deadline")
+            && b.contains("publish PR 77 red for spira: test-a.sh")),
         "{:?}",
         t.lib.mails.borrow()
     );
@@ -730,11 +700,7 @@ fn a_refusal_whose_mail_was_not_delivered_is_mailed_again() {
     t.lib.mail_down.set(false);
     red_publish_pass(&t);
     red_publish_pass(&t);
-    assert_eq!(
-        refusal_mails(&t).len(),
-        2,
-        "one attempt lost, one delivered, then quiet"
-    );
+    assert_eq!(refusal_mails(&t).len(), 2, "one attempt lost, one delivered, then quiet");
 }
 
 #[test_id(t73dqf8)]
@@ -776,11 +742,7 @@ fn flip_world() -> T {
     t.submitted(&["sp-a", "sp-b"]);
     batch(&t);
     t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j1\n".into(),
-        err: String::new(),
-    };
+    *t.scripts.judgement.borrow_mut() = RunOut { rc: 0, out: "id=sp-j1\n".into(), err: String::new() };
     *t.forge.run.borrow_mut() = Some("77".into());
     t
 }
@@ -795,18 +757,9 @@ fn pass_on(t: &T, status: &str) -> i32 {
 fn a_test_only_red_gets_the_flip_rerun_before_anyone_is_judged_or_ejected() {
     let t = flip_world();
     assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
-    assert_eq!(
-        count(&t.forge.calls, "workflow-rerun 77 --flip"),
-        1,
-        "{:?}",
-        t.forge.calls.borrow()
-    );
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{:?}", t.forge.calls.borrow());
     assert!(record(&t).contains("flip_rerun=77\n"), "{}", record(&t));
-    assert!(
-        record(&t).contains("flip_tests=demo::it a_test\n"),
-        "{}",
-        record(&t)
-    );
+    assert!(record(&t).contains("flip_tests=demo::it a_test\n"), "{}", record(&t));
     assert!(!has_call(&t.scripts.calls, "judgement-ci"));
     assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
     assert!(!has_call(&t.forge.calls, "pr-close"));
@@ -818,33 +771,12 @@ fn a_green_flip_rerun_files_a_fix_bead_per_test_and_then_lands() {
     let t = flip_world();
     let red = "red\nrun-url: http://r/77\nstep-log: FAILED tests/test_a.py::test_x - boom\nstep-log: FAILED tests/test_a.py::test_y[1, 2] - bang\nstep-log: == 2 failed, 9 passed in 2s ==\n";
     assert_eq!(pass_on(&t, red), 0, "{}", t.err());
-    assert_eq!(
-        pass_on(&t, "green\nhead-sha: h1\nrun-url: http://r/77/2\n"),
-        0,
-        "{}",
-        t.err()
-    );
-    let filed: Vec<String> = t
-        .lib
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("file_flip_fix"))
-        .cloned()
-        .collect();
+    assert_eq!(pass_on(&t, "green\nhead-sha: h1\nrun-url: http://r/77/2\n"), 0, "{}", t.err());
+    let filed: Vec<String> = t.lib.calls.borrow().iter().filter(|c| c.starts_with("file_flip_fix")).cloned().collect();
     assert_eq!(filed.len(), 2, "{filed:?}");
     assert!(filed[0].starts_with("file_flip_fix spira spira: tests/test_a.py::test_x flipped on batch PR 12 and was rerun — fix it or replace it with a deterministic test\n"), "{}", filed[0]);
-    assert!(
-        filed[0].contains("FAILED tests/test_a.py::test_x - boom")
-            && filed[0].contains("http://r/77/2"),
-        "{}",
-        filed[0]
-    );
-    assert!(
-        filed[1].contains("tests/test_a.py::test_y[1; 2] flipped"),
-        "{}",
-        filed[1]
-    );
+    assert!(filed[0].contains("FAILED tests/test_a.py::test_x - boom") && filed[0].contains("http://r/77/2"), "{}", filed[0]);
+    assert!(filed[1].contains("tests/test_a.py::test_y[1; 2] flipped"), "{}", filed[1]);
     assert!(t.lib.has("push origin h1:main"), "{}", t.out());
     let calls = t.lib.calls.borrow();
     let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap();
@@ -859,11 +791,7 @@ fn a_flip_whose_fix_bead_cannot_be_filed_is_not_landed_and_is_filed_on_a_later_p
     t.lib.flip_filing_down.set(true);
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 1);
     assert!(!t.lib.has("push origin h1:main"));
-    assert!(
-        record(&t).contains("flip_tests=demo::it a_test\n"),
-        "{}",
-        record(&t)
-    );
+    assert!(record(&t).contains("flip_tests=demo::it a_test\n"), "{}", record(&t));
     t.lib.flip_filing_down.set(false);
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
     assert!(t.lib.has("push origin h1:main"));
@@ -895,45 +823,21 @@ fn a_flip_rerun_that_is_red_again_goes_to_judgement_as_red_twice_and_is_not_reru
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
     assert_eq!(count(&t.forge.calls, "workflow-rerun"), 1);
     assert_eq!(count(&t.scripts.calls, "judgement-ci"), 1);
-    let j = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("judgement-ci"))
-        .cloned()
-        .unwrap();
+    let j = t.scripts.calls.borrow().iter().find(|c| c.starts_with("judgement-ci")).cloned().unwrap();
     assert!(j.contains("red twice on the same run 77"), "{j}");
-    assert!(
-        t.lib
-            .calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("comment sp-a") && c.contains("red twice on the same run")),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
+    assert!(t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-a") && c.contains("red twice on the same run")), "{:?}", t.lib.calls.borrow());
 }
 
 #[test_id(txsdt2g)]
 #[test]
 fn a_red_with_more_failures_than_the_flip_cap_or_unnamed_ones_is_judged_without_a_rerun() {
-    let four: String = (0..4)
-        .map(|n| format!("step-log: FAILED t.py::t{n} - x\n"))
-        .collect();
+    let four: String = (0..4).map(|n| format!("step-log: FAILED t.py::t{n} - x\n")).collect();
     let truncated = "step-log: FAILED t.py::t0 - x\nstep-log: == 9 failed, 1 passed in 2s ==\n";
     let tier_only = "step-log: CI FAILED during step: unit\n";
     let with_errors = "step-log: FAILED t.py::t0 - x\nstep-log: == 1 failed, 2 errors in 2s ==\n";
     let second_job_cut = "failed-step: a / t\nstep-log: FAILED t.py::t0 - x\nstep-log: FAILED t.py::t1 - x\nstep-log: == 2 failed in 2s ==\nfailed-step: b / t\nstep-log: == 2 failed in 2s ==\n";
     let a_job_naming_no_test = "failed-step: a / t\nstep-log: FAILED t.py::t0 - x\nfailed-step: b / lint\nstep-log: lint: refused\n";
-    for log in [
-        four.as_str(),
-        truncated,
-        tier_only,
-        with_errors,
-        second_job_cut,
-        a_job_naming_no_test,
-    ] {
+    for log in [four.as_str(), truncated, tier_only, with_errors, second_job_cut, a_job_naming_no_test] {
         let t = flip_world();
         assert_eq!(pass_on(&t, &format!("red\n{log}")), 0, "{}", t.err());
         assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0, "{log}");
@@ -971,11 +875,7 @@ fn a_rebuild_on_a_moved_base_gives_the_new_head_its_own_flip_rerun() {
 fn rebuild_world() -> T {
     let t = flip_world();
     t.git.set("origin/main", "b1");
-    reads_the_list_at(
-        &t,
-        "merged-tb",
-        "      run: echo \"${{ vars.SPIRA_TEST_DENY_LIST }}\" > deny\n",
-    );
+    reads_the_list_at(&t, "merged-tb", "      run: echo \"${{ vars.SPIRA_TEST_DENY_LIST }}\" > deny\n");
     t
 }
 
@@ -985,13 +885,7 @@ fn a_rebuild_on_a_moved_base_writes_the_deny_list_variable_before_the_new_head_i
     let t = rebuild_world();
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
     assert!(t.out().contains("rebuilt on moved base"), "{}", t.out());
-    assert_eq!(
-        count(
-            &t.forge.calls,
-            "variable-set SPIRA_TEST_DENY_LIST\n# test-registry deny-list at="
-        ),
-        1
-    );
+    assert_eq!(count(&t.forge.calls, "variable-set SPIRA_TEST_DENY_LIST\n# test-registry deny-list at="), 1);
 }
 
 #[test_id(t158vo2)]
@@ -1001,20 +895,13 @@ fn a_rebuild_whose_variable_write_fails_pushes_nothing_and_keeps_the_batch_open(
     *t.forge.variable_err.borrow_mut() = Some("rc=1: HTTP 403".into());
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 1, "{}", t.out());
     let err = t.err();
-    assert!(
-        err.contains("SPIRA_TEST_DENY_LIST") && err.contains("HTTP 403"),
-        "{err}"
-    );
+    assert!(err.contains("SPIRA_TEST_DENY_LIST") && err.contains("HTTP 403"), "{err}");
     assert!(!t.lib.has("push origin +"), "{:?}", t.lib.calls.borrow());
     assert!(!has_call(&t.forge.calls, "pr-close"));
     assert!(record(&t).contains("head=h1\nbase=b0\n"), "{}", record(&t));
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 1);
     assert_eq!(t.lib.mails.borrow().len(), 1, "{:?}", t.lib.mails.borrow());
-    assert!(
-        t.lib.mails.borrow()[0].1.contains("queue abandon"),
-        "{:?}",
-        t.lib.mails.borrow()
-    );
+    assert!(t.lib.mails.borrow()[0].1.contains("queue abandon"), "{:?}", t.lib.mails.borrow());
     *t.forge.variable_err.borrow_mut() = None;
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
     assert!(t.lib.has("push origin +"), "{:?}", t.lib.calls.borrow());
@@ -1102,11 +989,7 @@ fn a_concierge_claimed_batch_whose_pr_closed_is_abandoned_without_override() {
     claimed_lc_batch(&t);
     *t.forge.pr_state.borrow_mut() = Some("closed".into());
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(
-        t.lc.has("abandon-batch spira-1"),
-        "{:?}",
-        t.lc.calls.borrow()
-    );
+    assert!(t.lc.has("abandon-batch spira-1"), "{:?}", t.lc.calls.borrow());
     assert!(!t.qfile("open").exists());
     assert!(!has_call(&t.forge.calls, "check-status"));
     assert!(!t.err().contains("claimed by concierge"), "{}", t.err());
@@ -1378,11 +1261,7 @@ fn green_on_an_unmoved_master_based_repo_fast_forwards_master_and_never_main() {
         .borrow_mut()
         .push(Some("green\nhead-sha: h1\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(
-        t.lib.has("push origin h1:master"),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
+    assert!(t.lib.has("push origin h1:master"), "{:?}", t.lib.calls.borrow());
     assert!(!t.lib.has("push origin h1:main"));
 }
 
@@ -2034,55 +1913,26 @@ const MCP_FAILED: &str = "FAILED tests/test_mcp_tools.py::test_x - AttributeErro
 fn named_red_world() -> T {
     let mut t = T::new(LandMode::Queue);
     lc_batch(&t);
-    t.git
-        .stat("b0", "ta", &[("tests/test_mcp_tools.py", 40, 0)]);
+    t.git.stat("b0", "ta", &[("tests/test_mcp_tools.py", 40, 0)]);
     t.git.stat("b0", "tb", &[("app/other.py", 1, 0)]);
     t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j4\n".into(),
-        err: String::new(),
-    };
+    *t.scripts.judgement.borrow_mut() = RunOut { rc: 0, out: "id=sp-j4\n".into(), err: String::new() };
     *t.forge.run.borrow_mut() = Some("77".into());
     *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
     t
 }
 
 fn only_sp_a_is_ejected_with(t: &T, line: &str) {
+    assert!(t.lc.has("eject-member spira-1 sp-a"), "{:?} / {}", t.lc.calls.borrow(), t.out());
+    assert!(!t.lc.has("eject-member spira-1 sp-b"), "{:?}", t.lc.calls.borrow());
+    assert_eq!(fs::read_to_string(t.qfile("red-tips")).unwrap(), "sp-a ta\n");
+    assert!(has_call(&t.forge.calls, "pr-close 12"), "{:?}", t.forge.calls.borrow());
     assert!(
-        t.lc.has("eject-member spira-1 sp-a"),
-        "{:?} / {}",
-        t.lc.calls.borrow(),
-        t.out()
-    );
-    assert!(
-        !t.lc.has("eject-member spira-1 sp-b"),
-        "{:?}",
-        t.lc.calls.borrow()
-    );
-    assert_eq!(
-        fs::read_to_string(t.qfile("red-tips")).unwrap(),
-        "sp-a ta\n"
-    );
-    assert!(
-        has_call(&t.forge.calls, "pr-close 12"),
-        "{:?}",
-        t.forge.calls.borrow()
-    );
-    assert!(
-        t.lib
-            .calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("comment sp-a") && c.contains("Ejected") && c.contains(line)),
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-a") && c.contains("Ejected") && c.contains(line)),
         "{:?}",
         t.lib.calls.borrow()
     );
-    assert!(
-        !has_call(&t.scripts.calls, "judgement-ci"),
-        "{:?}",
-        t.scripts.calls
-    );
+    assert!(!has_call(&t.scripts.calls, "judgement-ci"), "{:?}", t.scripts.calls);
 }
 
 #[test_id(t6r5npb)]
@@ -2111,17 +1961,8 @@ fn a_named_test_red_in_a_members_file_is_rerun_before_that_member_is_ejected() {
         *t.forge.rerun_decided.borrow_mut() = None;
         let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]Process completed with exit code 1.\n{place}: {MCP_FAILED}\n");
         assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
-        assert_eq!(
-            count(&t.forge.calls, "workflow-rerun 77 --flip"),
-            1,
-            "{place}: {}",
-            t.out()
-        );
-        assert!(
-            !t.lc.has("eject-member"),
-            "{place}: {:?}",
-            t.lc.calls.borrow()
-        );
+        assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{place}: {}", t.out());
+        assert!(!t.lc.has("eject-member"), "{place}: {:?}", t.lc.calls.borrow());
         assert!(!has_call(&t.forge.calls, "pr-close"), "{place}");
         assert!(!t.qfile("red-tips").exists(), "{place}");
         assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
@@ -2137,23 +1978,14 @@ fn a_stray_count_among_the_excerpts_context_lines_does_not_cost_the_flip_rerun()
     *t.forge.rerun_decided.borrow_mut() = None;
     let red = format!("red\nfailed-step: gate / Run CI\nstep-log: {MCP_FAILED}\nstep-log: 1 failed, 9 passed in 2s\nfail-evidence: 5 executed statements\nfail-evidence: 3 errors were logged by the fixture\nfail-evidence: {MCP_FAILED}\n");
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
-    assert_eq!(
-        count(&t.forge.calls, "workflow-rerun 77 --flip"),
-        1,
-        "{}",
-        t.out()
-    );
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{}", t.out());
     assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
 }
 
 #[test_id(tspjm39)]
 #[test]
 fn an_excerpts_summary_counting_more_failures_than_it_names_refuses_the_flip_rerun() {
-    for summary in [
-        "===== 5 failed, 9 passed in 2s =====",
-        "5 failed in 2s",
-        "Summary [ 60.0s] 9 tests run: 4 passed, 5 failed, 0 skipped",
-    ] {
+    for summary in ["===== 5 failed, 9 passed in 2s =====", "5 failed in 2s", "Summary [ 60.0s] 9 tests run: 4 passed, 5 failed, 0 skipped"] {
         let t = named_red_world();
         *t.forge.rerun_decided.borrow_mut() = None;
         let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\nfail-evidence: {MCP_FAILED}\nfail-evidence: {summary}\n");
@@ -2167,22 +1999,12 @@ fn an_excerpts_summary_counting_more_failures_than_it_names_refuses_the_flip_rer
 #[test]
 fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_evidence() {
     let t = named_red_world();
-    let long = format!(
-        "FAILED tests/test_other.py::test_long - {}",
-        "x".repeat(400)
-    );
+    let long = format!("FAILED tests/test_other.py::test_long - {}", "x".repeat(400));
     let line = "FAILED tests/test_other.py::test_y - boom";
     let red = format!("red\nfailed-step: gate / Run CI\nrun-url: http://r/77\nstep-log: {line}\nstep-log: {long}\nstep-log: 2 failed, 9 passed\nfail-evidence: {line}\n");
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
     assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
-    let j = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("judgement-ci"))
-        .cloned()
-        .expect("judged");
+    let j = t.scripts.calls.borrow().iter().find(|c| c.starts_with("judgement-ci")).cloned().expect("judged");
     assert!(j.contains("PR 12 — http://r/77"), "{j}");
     assert_eq!(j.matches(line).count(), 1, "{j}");
     let cut: String = long.chars().take(300).collect();
@@ -2193,36 +2015,16 @@ fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_e
 #[test]
 fn a_mass_failure_keeps_the_judgement_evidence_and_the_eject_comment_under_the_argument_limit() {
     let reds = |file: &str| -> String {
-        let lines: String = (0..600)
-            .map(|n| {
-                format!(
-                    "fail-evidence: FAILED {file}::test_{n} - {}\n",
-                    "x".repeat(250)
-                )
-            })
-            .collect();
+        let lines: String = (0..600).map(|n| format!("fail-evidence: FAILED {file}::test_{n} - {}\n", "x".repeat(250))).collect();
         format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\n{lines}")
     };
-    for (file, call) in [
-        ("tests/test_other.py", "judgement-ci"),
-        ("tests/test_mcp_tools.py", "comment sp-a Ejected"),
-    ] {
+    for (file, call) in [("tests/test_other.py", "judgement-ci"), ("tests/test_mcp_tools.py", "comment sp-a Ejected")] {
         let t = named_red_world();
         assert_eq!(pass_on(&t, &reds(file)), 0, "{}", t.err());
-        let calls = if call == "judgement-ci" {
-            t.scripts.calls.borrow().clone()
-        } else {
-            t.lib.calls.borrow().clone()
-        };
-        let sent = calls
-            .iter()
-            .find(|c| c.starts_with(call))
-            .unwrap_or_else(|| panic!("{call}: {}", t.out()));
+        let calls = if call == "judgement-ci" { t.scripts.calls.borrow().clone() } else { t.lib.calls.borrow().clone() };
+        let sent = calls.iter().find(|c| c.starts_with(call)).unwrap_or_else(|| panic!("{call}: {}", t.out()));
         assert!(sent.len() < 10_000, "{call}: {}", sent.len());
-        assert!(
-            sent.contains(&format!("FAILED {file}::test_0 - ")),
-            "{call}"
-        );
+        assert!(sent.contains(&format!("FAILED {file}::test_0 - ")), "{call}");
         assert!(sent.contains("more FAILED lines in the run log"), "{call}");
     }
 }
@@ -2230,10 +2032,7 @@ fn a_mass_failure_keeps_the_judgement_evidence_and_the_eject_comment_under_the_a
 #[test_id(tok2y0r)]
 #[test]
 fn an_abandoned_setup_red_carries_the_failing_lines_in_its_mail_and_pr_comment() {
-    let first = format!(
-        "!! unit spira-landing.service did not start: {}",
-        "journal ".repeat(20)
-    );
+    let first = format!("!! unit spira-landing.service did not start: {}", "journal ".repeat(20));
     let first = first.trim();
     let last = "assert deployed_units == expected_units, 'expected 3 units, got 2'";
     let t = T::new(LandMode::Queue);
@@ -2245,25 +2044,13 @@ fn an_abandoned_setup_red_carries_the_failing_lines_in_its_mail_and_pr_comment()
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     let calls = t.scripts.calls.borrow().join("\n");
-    let section = calls
-        .split_once("Failing lines:")
-        .unwrap_or_else(|| panic!("{calls}"))
-        .1;
+    let section = calls.split_once("Failing lines:").unwrap_or_else(|| panic!("{calls}")).1;
     assert!(section.contains(first) && section.contains(last), "{calls}");
     let forge = t.forge.calls.borrow();
-    let comment = forge
-        .iter()
-        .find(|c| c.starts_with("pr-comment 12"))
-        .expect("commented");
+    let comment = forge.iter().find(|c| c.starts_with("pr-comment 12")).expect("commented");
     assert!(comment.contains("failed step: gate / Deploy"), "{comment}");
-    let section = comment
-        .split_once("Failing lines:")
-        .unwrap_or_else(|| panic!("{comment}"))
-        .1;
-    assert!(
-        section.contains(first) && section.contains(last),
-        "{comment}"
-    );
+    let section = comment.split_once("Failing lines:").unwrap_or_else(|| panic!("{comment}")).1;
+    assert!(section.contains(first) && section.contains(last), "{comment}");
 }
 
 #[test_id(tsogawz)]
@@ -2353,19 +2140,9 @@ fn a_failing_lines_section_over_the_comment_cap_says_it_was_cut() {
     t.forge.status.borrow_mut().push(Some(red));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     let forge = t.forge.calls.borrow();
-    let comment = forge
-        .iter()
-        .find(|c| c.starts_with("pr-comment 12"))
-        .expect("commented");
-    assert!(
-        comment.len() < 9000 && !comment.contains("line 49 "),
-        "{}",
-        comment.len()
-    );
-    assert!(
-        comment.ends_with("(cut; the queue mail holds the whole section)"),
-        "{comment}"
-    );
+    let comment = forge.iter().find(|c| c.starts_with("pr-comment 12")).expect("commented");
+    assert!(comment.len() < 9000 && !comment.contains("line 49 "), "{}", comment.len());
+    assert!(comment.ends_with("(cut; the queue mail holds the whole section)"), "{comment}");
     assert!(t.scripts.calls.borrow().join("\n").contains("line 49 "));
 }
 
@@ -2378,47 +2155,28 @@ fn a_single_member_setup_red_whose_rerun_the_forge_refuses_is_ejected_in_that_pa
     refused_setup_red(&t);
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(
-        t.out()
-            .contains("failed step: gate / Run bash tests/x.sh | boom")
-            && !t.out().contains("re-running run 77 once"),
+        t.out().contains("failed step: gate / Run bash tests/x.sh | boom") && !t.out().contains("re-running run 77 once"),
         "{}",
         t.out()
     );
     assert!(
-        t.lc.calls
-            .borrow()
-            .iter()
-            .any(|c| c.contains("member red: sp-a")),
+        t.lc.calls.borrow().iter().any(|c| c.contains("member red: sp-a")),
         "{:?}",
         t.lc.calls.borrow()
     );
     assert!(
-        t.lc.calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("eject-member spira-1 sp-a")
-                && c.contains("gate / Run bash tests/x.sh")),
+        t.lc.calls.borrow().iter().any(|c| c.starts_with("eject-member spira-1 sp-a") && c.contains("gate / Run bash tests/x.sh")),
         "{:?}",
         t.lc.calls.borrow()
     );
     assert!(
-        t.lib
-            .calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("comment sp-a")
-                && c.contains("failed step: gate / Run bash tests/x.sh")
-                && c.contains("boom")),
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-a")
+            && c.contains("failed step: gate / Run bash tests/x.sh")
+            && c.contains("boom")),
         "{:?}",
         t.lib.calls.borrow()
     );
-    let reruns = t
-        .forge
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("workflow-rerun"))
-        .count();
+    let reruns = t.forge.calls.borrow().iter().filter(|c| c.starts_with("workflow-rerun")).count();
     assert_eq!(reruns, 1);
 }
 
@@ -2433,9 +2191,7 @@ fn a_forge_red_member_is_ejected_before_its_mender_opens_the_pass() {
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(!t.err().contains("eject-member refused"), "{}", t.err());
     let calls = t.lc.calls.borrow();
-    let eject = calls
-        .iter()
-        .position(|c| c.starts_with("eject-member spira-1 sp-a"));
+    let eject = calls.iter().position(|c| c.starts_with("eject-member spira-1 sp-a"));
     let failed = calls
         .iter()
         .position(|c| c.starts_with("event batch spira-1 ") && c.contains("{\"Failed\""));
@@ -2455,10 +2211,7 @@ fn a_multi_member_setup_red_whose_rerun_the_forge_refuses_is_abandoned_in_that_p
     let mail = t.scripts.calls.borrow().join("\n");
     assert!(mail.contains("re-run refused: no input changed"), "{mail}");
     assert!(
-        t.lc.calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("abandon-batch spira-1")),
+        t.lc.calls.borrow().iter().any(|c| c.starts_with("abandon-batch spira-1")),
         "{:?}",
         t.lc.calls.borrow()
     );
@@ -2476,10 +2229,7 @@ fn an_abandoned_multi_member_setup_red_records_its_members_and_tips_as_the_red_s
     assert_eq!(pr, "12");
     assert_eq!(
         members,
-        vec![
-            ("sp-a".to_string(), "ta".to_string()),
-            ("sp-b".to_string(), "tb".to_string())
-        ]
+        vec![("sp-a".to_string(), "ta".to_string()), ("sp-b".to_string(), "tb".to_string())]
     );
 }
 
@@ -2494,16 +2244,8 @@ fn an_infrastructure_setup_red_records_no_red_set() {
         "red\nfailed-step: gate / Set up job\nstep-log: boom\n".into(),
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(t
-        .lc
-        .calls
-        .borrow()
-        .iter()
-        .any(|c| c.starts_with("abandon-batch spira-1")));
-    assert_eq!(
-        spira_config::red_set_record::read(&t.s().run, "spira"),
-        None
-    );
+    assert!(t.lc.calls.borrow().iter().any(|c| c.starts_with("abandon-batch spira-1")));
+    assert_eq!(spira_config::red_set_record::read(&t.s().run, "spira"), None);
 }
 
 #[test_id(t7d7wdq)]
@@ -2518,12 +2260,7 @@ fn a_setup_red_whose_rerun_the_forge_fails_to_start_settles_nothing_and_records_
     assert!(t.err().contains("could not start"), "{}", t.err());
     assert!(!record(&t).contains("setup_rerun"), "{}", record(&t));
     assert!(t.qfile("open").exists());
-    assert!(!t
-        .lc
-        .calls
-        .borrow()
-        .iter()
-        .any(|c| c.starts_with("abandon-batch")));
+    assert!(!t.lc.calls.borrow().iter().any(|c| c.starts_with("abandon-batch")));
 }
 
 #[test_id(tn3yjad)]
@@ -2928,12 +2665,7 @@ fn green_on_an_unmoved_base_fast_forwards_lands_every_member_and_cleans_up() {
         assert!(t.lib.has(&format!("bead_close {id} h1")));
     }
     assert!(!t.lib.has("notify spira PR 12 merged (fast-forward)"));
-    assert!(!t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .any(|c| c.starts_with("observe-flake")));
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("observe-flake")));
     assert!(!t.qfile("open").exists());
     assert!(t.lib.has("push origin :refs/heads/spira/queue/x"));
     assert!(t
@@ -3602,46 +3334,26 @@ fn lc_deliver_takes_a_submitted_member_at_its_tip_to_landed() {
     t.lc.bead_rows
         .borrow_mut()
         .insert("sp-a".into(), ("SUBMITTED".into(), "2".into()));
-    let m = Member {
-        id: "sp-a".into(),
-        tip: "m1".into(),
-    };
-    assert!(
-        t.with_world(|w| lc_deliver(w, Path::new("repo"), "h1", &m, None)),
-        "{}",
-        t.err()
-    );
+    let m = Member { id: "sp-a".into(), tip: "m1".into() };
+    assert!(t.with_world(|w| lc_deliver(w, Path::new("repo"), "h1", &m, None)), "{}", t.err());
     let calls = t.lc.calls.borrow().clone();
-    let deliver = calls
-        .iter()
-        .position(|c| c == "event bead sp-a SUBMITTED 2 \"Deliver\"")
-        .unwrap_or_else(|| panic!("no Deliver: {calls:?}"));
-    let delivered = calls
-        .iter()
-        .position(|c| c.starts_with("event bead sp-a IN_DELIVERY 3 ") && c.contains("Delivered"))
-        .unwrap_or_else(|| panic!("no Delivered: {calls:?}"));
+    let deliver = calls.iter().position(|c| c == "event bead sp-a SUBMITTED 2 \"Deliver\"").unwrap_or_else(|| panic!("no Deliver: {calls:?}"));
+    let delivered = calls.iter().position(|c| c.starts_with("event bead sp-a IN_DELIVERY 3 ") && c.contains("Delivered")).unwrap_or_else(|| panic!("no Delivered: {calls:?}"));
     assert!(deliver < delivered);
 }
 
 #[test_id(tdx10cf)]
 #[test]
 fn an_ungated_landing_of_an_already_landed_member_is_not_a_fault() {
-    use crate::model::Member;
     use crate::ops::land::{lc_deliver, BreakGlass};
+    use crate::model::Member;
     let t = T::new(LandMode::Queue);
     t.git.ancestor("m1", "h1");
     t.lc.bead_rows
         .borrow_mut()
         .insert("sp-a".into(), ("LANDED".into(), "5".into()));
-    let m = Member {
-        id: "sp-a".into(),
-        tip: "m1".into(),
-    };
-    let g = BreakGlass {
-        reason: "r".into(),
-        by: "operator".into(),
-        evidence: "e1".into(),
-    };
+    let m = Member { id: "sp-a".into(), tip: "m1".into() };
+    let g = BreakGlass { reason: "r".into(), by: "operator".into(), evidence: "e1".into() };
     assert!(t.with_world(|w| lc_deliver(w, Path::new("repo"), "h1", &m, Some(&g))));
     assert!(!t.lc.has("event bead"));
 }
@@ -3700,10 +3412,7 @@ fn a_log_still_unread_past_the_bound_is_a_setup_red_that_says_since_when() {
     past_the_unread_bound(&t);
     pass_with(&t, UNREAD_RED);
     let line = format!("Failed-step log unread since {since}: gate / Run CI (gh exit 124)");
-    for (calls, call) in [
-        (&t.scripts.calls, "mail-operator"),
-        (&t.forge.calls, "pr-comment"),
-    ] {
+    for (calls, call) in [(&t.scripts.calls, "mail-operator"), (&t.forge.calls, "pr-comment")] {
         assert!(
             calls
                 .borrow()
@@ -3724,16 +3433,8 @@ fn a_log_read_on_a_later_pass_is_judged_and_the_unread_clock_is_cleared() {
     *t.forge.run.borrow_mut() = Some("77".into());
     pass_with(&t, UNREAD_RED);
     assert!(record(&t).contains("log_unread="), "{}", record(&t));
-    pass_with(
-        &t,
-        "red\nfailed-step: gate / Run CI\nstep-log: FAILED tests/t.py::t - x\n",
-    );
-    assert_eq!(
-        count(&t.forge.calls, "workflow-rerun 77 --flip"),
-        1,
-        "{}",
-        t.out()
-    );
+    pass_with(&t, "red\nfailed-step: gate / Run CI\nstep-log: FAILED tests/t.py::t - x\n");
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{}", t.out());
     assert!(record(&t).contains("pass_recorded="), "{}", record(&t));
     assert!(!record(&t).contains("log_unread"), "{}", record(&t));
 }
@@ -3788,11 +3489,7 @@ fn a_single_member_ejected_past_the_unread_bound_is_told_the_log_was_unread() {
     let since = tsd::iso_utc(t.clock.now.get());
     past_the_unread_bound(&t);
     pass_with(&t, UNREAD_RED);
-    assert!(
-        t.lc.has("eject-member spira-1 sp-b"),
-        "{:?}",
-        t.lc.calls.borrow()
-    );
+    assert!(t.lc.has("eject-member spira-1 sp-b"), "{:?}", t.lc.calls.borrow());
     let line = format!("Failed-step log unread since {since}: gate / Run CI (gh exit 124)");
     assert!(
         t.lib
