@@ -531,6 +531,15 @@ impl World for Real {
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
+    fn funnel_documents(&self) -> Option<(String, String)> {
+        let bin = self.which("tailscale")?;
+        let read = |args: &[&str]| {
+            let o = spira_config::bounded::bounded(&bin).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        Some((read(&["status", "--json"])?, read(&["serve", "status", "--json"])?))
+    }
+
     fn out(&self, s: &str) {
         println!("{s}");
     }

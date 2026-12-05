@@ -135,6 +135,11 @@ pub fn run(w: &dyn World) -> i32 {
         sections.push(Section { title: "mail submission", lines: submission });
     }
 
+    let funnel = check_funnel(w);
+    if !funnel.is_empty() {
+        sections.push(Section { title: "forge webhook", lines: funnel });
+    }
+
     let mut fatal = 0u32;
     let mut warned = 0u32;
     for s in &sections {
@@ -1030,6 +1035,24 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
         None => stale(format!("the scheduler gave no state for {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
         Some(age) if age > limit => stale(format!("last written {age}s ago")),
         Some(age) => vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))],
+    }
+}
+
+// ============================================================================ forge webhook
+
+/// Whether Tailscale Funnel maps `/github` to the `forge.changed` listener. Silent while the listener is not configured.
+/// Detects only: `spira-install` sets the mapping (`law-detect-drift-never-install`).
+pub fn check_funnel(w: &dyn World) -> Vec<Line> {
+    let port = |k: &str| w.env(k).and_then(|v| v.trim().parse::<u16>().ok());
+    let (Some(hook), Some(funnel)) = (port("SPIRA_FORGE_HOOK_PORT"), port("SPIRA_FORGE_HOOK_FUNNEL_PORT")) else { return Vec::new() };
+    let Some((status, serve)) = w.funnel_documents() else {
+        return vec![warn("the forge.changed listener is configured but tailscale could not be read, so Funnel is not known to forward /github", "Check: tailscale status")];
+    };
+    let installs = "Run: spira-install (it sets the Funnel mapping; doctor only detects it)";
+    match spira_config::funnel::judge_text(&status, &serve, funnel, hook) {
+        Ok(()) => vec![ok(format!("Funnel forwards /github on port {funnel} to the forge.changed listener on 127.0.0.1:{hook}"))],
+        Err(gap @ spira_config::funnel::Gap::Down(_)) => vec![warn(format!("Funnel cannot forward /github: {gap}"), "Check: tailscale status; the scheduler raises watch/forge-hook/funnel while this holds")],
+        Err(gap) => vec![fail(format!("the Funnel mapping for /github is missing or wrong: {gap}"), installs)],
     }
 }
 

@@ -41,6 +41,12 @@ fn same_target(proxy: &str, hook_port: u16) -> bool {
     bare == format!("127.0.0.1:{hook_port}")
 }
 
+/// [`judge`] over the two documents as `tailscale status --json` and `tailscale serve status --json` print them.
+pub fn judge_text(status: &str, serve: &str, funnel_port: u16, hook_port: u16) -> Result<(), Gap> {
+    let parse = |what: &str, text: &str| serde_json::from_str::<Value>(text).map_err(|e| Gap::Down(format!("tailscale {what} is not JSON: {e}")));
+    judge(&parse("status", status)?, &parse("serve status", serve)?, funnel_port, hook_port)
+}
+
 /// `Ok` when Funnel forwards `/github` on `funnel_port` to the listener on `hook_port`.
 pub fn judge(status: &Value, serve: &Value, funnel_port: u16, hook_port: u16) -> Result<(), Gap> {
     let state = status["BackendState"].as_str().unwrap_or("unknown");

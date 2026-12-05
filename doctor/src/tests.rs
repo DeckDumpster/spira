@@ -63,6 +63,7 @@ pub struct Fake {
     pub env_files: RefCell<Vec<String>>,
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
+    pub funnel: RefCell<Option<(String, String)>>,
     pub plugin_list: RefCell<Result<String, String>>,
     pub claude_dirs: RefCell<Vec<(String, PathBuf)>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
@@ -122,6 +123,7 @@ impl Default for Fake {
             env_files: RefCell::new(Vec::new()),
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
+            funnel: RefCell::new(None),
             plugin_list: RefCell::new(Err("no fixture".into())),
             claude_dirs: RefCell::new(Vec::new()),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
@@ -298,6 +300,9 @@ impl World for Fake {
     }
     fn submission_status(&self) -> Option<String> {
         self.submission.borrow().clone()
+    }
+    fn funnel_documents(&self) -> Option<(String, String)> {
+        self.funnel.borrow().clone()
     }
     fn out(&self, s: &str) {
         self.stdout.borrow_mut().push(s.to_string());
@@ -2232,4 +2237,44 @@ fn no_arguments_open_the_world_and_return_the_run_code() {
 fn a_world_that_cannot_open_exits_3() {
     let rc = cli(&[], &mut Vec::new(), || -> Result<Fake, String> { Err("no world".into()) });
     assert_eq!(rc, 3);
+}
+
+// ============================================================================ forge webhook
+
+fn funnel_world(hook_port: &str, documents: Option<(&str, &str)>) -> Fake {
+    let f = Fake::default();
+    f.env.borrow_mut().insert("SPIRA_FORGE_HOOK_PORT".into(), hook_port.into());
+    f.env.borrow_mut().insert("SPIRA_FORGE_HOOK_FUNNEL_PORT".into(), "8443".into());
+    *f.funnel.borrow_mut() = documents.map(|(a, b)| (a.to_string(), b.to_string()));
+    f
+}
+
+const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+const MAPPED: &str = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
+
+#[test_id(tp3ry1h)]
+#[test]
+fn an_absent_funnel_mapping_is_reported_by_name_and_doctor_does_not_repair_it() {
+    let out = check_funnel(&funnel_world("9123", Some((RUNNING, "{}"))));
+    assert_eq!(levels(&out), [Level::Fail]);
+    assert!(out[0].msg.contains("Funnel mapping for /github is missing or wrong") && out[0].msg.contains("127.0.0.1:9123"), "{}", out[0].msg);
+    assert!(out[0].detail.as_deref().unwrap_or("").contains("spira-install"), "{:?}", out[0].detail);
+}
+
+#[test_id(td7nmnk)]
+#[test]
+fn a_mapping_to_another_port_is_reported_and_a_correct_one_is_ok() {
+    let elsewhere = MAPPED.replace("9123", "1111");
+    let out = check_funnel(&funnel_world("9123", Some((RUNNING, &elsewhere))));
+    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:1111"), "{out:?}");
+    assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((RUNNING, MAPPED))))), [Level::Ok]);
+}
+
+#[test_id(tsmnu5v)]
+#[test]
+fn the_funnel_check_is_silent_while_the_listener_is_not_configured_and_warns_when_tailscale_cannot_be_read() {
+    assert!(check_funnel(&funnel_world("", Some((RUNNING, "{}")))).is_empty());
+    assert_eq!(levels(&check_funnel(&funnel_world("9123", None))), [Level::Warn]);
+    let stopped = RUNNING.replace("Running", "Stopped");
+    assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((&stopped, MAPPED))))), [Level::Warn]);
 }
