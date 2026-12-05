@@ -256,7 +256,7 @@ pub static TASKS: &[Task] = &[
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host", |_| landing::POLL_MS)),
+        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host until the forge pushes PR state", |_| landing::POLL_MS)),
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
