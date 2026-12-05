@@ -3898,11 +3898,11 @@ mod tests {
         let cause = "round b-1 pass 2: tkfuiq1";
         let red = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: true, cause: Some(cause.into()) })).row;
         assert_eq!(red.round_red_cause.as_deref(), Some(cause));
-        let absolve = |tip: &str| apply(&red, &ev(red.state, red.version, BeadEventKind::Absolve { tip: tip.into(), break_glass: BreakGlass::default() }));
+        let absolve = |tip: &str| apply(&red, &ev(red.state, red.version, BeadEventKind::Absolve { tip: tip.into(), break_glass: BreakGlass { reason: "infra".into(), evidence: "e".into(), evidence_tip: tip.into() } }));
         assert!(!absolve("2222222222222222222222222222222222222222").applied, "only the red tip is withdrawn");
         let out = absolve(t);
         assert!(out.applied, "{:?}", out.refusal);
-        assert_eq!((out.row.round_red_tip, out.row.round_red_cause), (None, None));
+        assert_eq!((&out.row.round_red_tip, &out.row.round_red_cause), (&None, &None));
         assert!(!known_red(&out.row));
         assert_eq!(out.row.state, BeadState::Certified);
     }
