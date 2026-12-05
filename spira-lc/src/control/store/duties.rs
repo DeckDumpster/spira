@@ -69,7 +69,10 @@ fn index_keys(row: &DutyRow) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let id = &row.duty_id;
-    let mut keys = BTreeSet::from([format!("{}{id}", keys::DUTY_OPEN), format!("{}{id}", keys::duty_owner(&row.owner)), keys::duty_deadline(row.deadline, id)]);
+    let mut keys = BTreeSet::from([format!("{}{id}", keys::DUTY_OPEN), format!("{}{id}", keys::duty_owner(&row.owner))]);
+    if !row.overdue {
+        keys.insert(keys::duty_deadline(row.deadline, id));
+    }
     if let Some(item) = &row.item {
         keys.insert(format!("{}{id}", keys::duty_item(item)));
     }
@@ -142,6 +145,22 @@ impl<B: Backend> Store<B> {
             }
         }
         Err(Error::Backend(format!("{key}: lost {ATTEMPTS} races in a row")))
+    }
+
+    /// The open duties not yet marked overdue, soonest deadline first, up to `through` when given.
+    pub fn duties_by_deadline(&self, through: Option<i64>, limit: usize) -> Result<Vec<DutyRecord>> {
+        let rev = self.contract().head()?;
+        let ahead = self.contract().range_at(keys::DUTY_BY_DEADLINE, None, limit, rev)?;
+        let mut ids = Vec::new();
+        for i in ahead {
+            let Some((at, id)) = i.key.strip_prefix(keys::DUTY_BY_DEADLINE).and_then(|k| k.split_once('/')) else { continue };
+            if through.is_some_and(|t| at.parse::<i64>().is_ok_and(|a| a > t)) {
+                break;
+            }
+            ids.push(keys::duty(id));
+        }
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.contract().get_many_at(&refs, rev)?.into_iter().flatten().map(|i| decode(&i.key, &i.value)).collect()
     }
 
     /// At most `limit` duties passing `filter`, in id order after `after`, from one snapshot. The

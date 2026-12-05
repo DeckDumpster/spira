@@ -1,5 +1,5 @@
 //! The duty machine's verbs on the control store: `create-duty`, `show-duty`, `list-duties`,
-//! `change-duty` and `close-duty`. Every answer is JSON with real numbers and booleans; a
+//! `change-duty`, `close-duty`, and the two marks the scheduler sets, `mark-duty`; `duty-deadlines` reads the open duties by deadline. Every answer is JSON with real numbers and booleans; a
 //! deadline is epoch seconds, which the `duty` tool reads from an RFC 3339 instant.
 
 use lifecycle::duty::{Condition, DutyEventKind, DutyState};
@@ -12,7 +12,7 @@ use crate::control::store::{DutyFilter, DutyMove, DutyRecord, NewDuty, Store};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["create-duty", "show-duty", "list-duties", "change-duty", "close-duty"];
+pub const VERBS: &[&str] = &["create-duty", "show-duty", "list-duties", "change-duty", "close-duty", "mark-duty", "duty-deadlines"];
 
 /// The most duties one `list-duties` answers, and what it answers with no `--limit`.
 pub const LIST_MAX: usize = 500;
@@ -26,6 +26,8 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("list-duties") => list(store, rest),
         Some("change-duty") => change(store, rest, call),
         Some("close-duty") => close(store, rest, call),
+        Some("mark-duty") => mark(store, rest, call),
+        Some("duty-deadlines") => deadlines(store, rest),
         other => (CANNOT_TELL, format!("{other:?} is not a control-store verb")),
     }
 }
@@ -185,4 +187,43 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     };
     let req = Request::new(call.request, "duty", "lc.close-duty");
     moved(&id, verb, store.duty_event(&id, kind, call.now, &req))
+}
+
+/// `mark-duty ID --as due|overdue`: the scheduler's two marks, DUE when the condition holds and
+/// the overdue mark when the deadline has passed.
+fn mark<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let verb = "mark-duty";
+    let id = match id_of(args, verb) {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let kind = match flag(args, "--as").as_deref() {
+        Some("due") => DutyEventKind::Due,
+        Some("overdue") => DutyEventKind::Overdue,
+        other => return usage(verb, &format!("--as is due or overdue, not {other:?}")),
+    };
+    let req = Request::new(call.request, "duty", "lc.mark-duty");
+    match store.duty_event(&id, kind, call.now, &req) {
+        Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}: {event}")),
+        out => moved(&id, verb, out),
+    }
+}
+
+/// `duty-deadlines [--through EPOCH] [--limit N]`: the open duties not yet overdue, soonest deadline first.
+fn deadlines<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
+    let verb = "duty-deadlines";
+    let through = match flag(args, "--through").map(|t| t.parse::<i64>()) {
+        None => None,
+        Some(Ok(t)) => Some(t),
+        Some(Err(_)) => return usage(verb, "--through is epoch seconds"),
+    };
+    let limit = match flag(args, "--limit").map(|l| l.parse::<usize>()) {
+        None => LIST_DEFAULT,
+        Some(Ok(n)) if (1..=LIST_MAX).contains(&n) => n,
+        Some(_) => return usage(verb, &format!("--limit is 1 to {LIST_MAX}")),
+    };
+    match store.duties_by_deadline(through, limit) {
+        Ok(found) => (0, json!({ "duties": found.iter().map(view).collect::<Vec<_>>() }).to_string()),
+        Err(e) => cannot_tell(e),
+    }
 }

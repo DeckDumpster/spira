@@ -119,6 +119,10 @@ impl DutyRow {
 pub enum DutyEventKind {
     /// Each field given is replaced; a duty with a new condition is WAITING again, one with a new deadline is no longer overdue.
     Change { deadline: Option<i64>, condition: Option<Condition>, text: Option<String> },
+    /// The duty's condition holds: WAITING becomes DUE.
+    Due,
+    /// The deadline passed with the duty still open: the mark is set once and kept until the deadline moves.
+    Overdue,
     Done { did: String },
     Withdraw { reason: String },
 }
@@ -127,6 +131,8 @@ impl DutyEventKind {
     fn name(&self) -> &'static str {
         match self {
             DutyEventKind::Change { .. } => "Change",
+            DutyEventKind::Due => "Due",
+            DutyEventKind::Overdue => "Overdue",
             DutyEventKind::Done { .. } => "Done",
             DutyEventKind::Withdraw { .. } => "Withdraw",
         }
@@ -172,6 +178,10 @@ pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
                 next.text = t.clone();
             }
         }
+        DutyEventKind::Due if row.state != DutyState::Waiting => return illegal("on a duty that is not waiting"),
+        DutyEventKind::Due => next.state = DutyState::Due,
+        DutyEventKind::Overdue if row.overdue => return illegal("on a duty already overdue"),
+        DutyEventKind::Overdue => next.overdue = true,
         DutyEventKind::Done { did: words } | DutyEventKind::Withdraw { reason: words } => {
             if words.trim().is_empty() {
                 return illegal("without words");
@@ -207,6 +217,23 @@ mod tests {
         assert_eq!((o.row.state, o.row.overdue), (DutyState::Waiting, true));
         let o = apply(&due, &ev(&due, DutyEventKind::Change { deadline: Some(200), condition: None, text: None }));
         assert_eq!((o.row.state, o.row.overdue, o.row.deadline), (DutyState::Due, false, 200));
+    }
+
+    #[test_id(tvcefo5)]
+    #[test]
+    fn due_moves_only_a_waiting_duty_and_overdue_marks_an_open_duty_once() {
+        let waiting = row();
+        let due = apply(&waiting, &ev(&waiting, DutyEventKind::Due)).row;
+        assert_eq!(due.state, DutyState::Due);
+        assert!(!apply(&due, &ev(&due, DutyEventKind::Due)).applied, "a DUE duty is not made DUE again");
+        let late = apply(&due, &ev(&due, DutyEventKind::Overdue)).row;
+        assert_eq!((late.state, late.overdue), (DutyState::Due, true));
+        assert!(!apply(&late, &ev(&late, DutyEventKind::Overdue)).applied, "overdue is marked once");
+        let late_waiting = apply(&waiting, &ev(&waiting, DutyEventKind::Overdue)).row;
+        assert_eq!((late_waiting.state, late_waiting.overdue), (DutyState::Waiting, true));
+        let closed = apply(&waiting, &ev(&waiting, DutyEventKind::Done { did: "x".into() })).row;
+        assert!(!apply(&closed, &ev(&closed, DutyEventKind::Overdue)).applied);
+        assert!(!apply(&closed, &ev(&closed, DutyEventKind::Due)).applied);
     }
 
     #[test_id(tkfkvjx)]
