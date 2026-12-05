@@ -159,6 +159,21 @@ impl MemJournal {
         self.lock().commits.clone()
     }
 
+    /// The turns committed from the `start`th on.
+    pub fn commits_from(&self, start: usize) -> Vec<Turn> {
+        self.lock().commits.get(start..).unwrap_or_default().to_vec()
+    }
+
+    /// One state row as stored.
+    pub fn state_row(&self, key: &(String, String)) -> Option<StateRow> {
+        self.lock().state.get(key).cloned()
+    }
+
+    /// Drops one state row, as a restored store that never had it would.
+    pub fn forget_state(&self, key: &(String, String)) {
+        self.lock().state.remove(key);
+    }
+
     /// Every state key as stored.
     pub fn state(&self) -> BTreeMap<(String, String), String> {
         self.lock().state.iter().map(|(k, r)| (k.clone(), r.value.clone())).collect()

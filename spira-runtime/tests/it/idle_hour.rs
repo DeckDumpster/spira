@@ -196,9 +196,9 @@ impl World {
     fn run_feeding_the_store(&mut self, ms: u64) {
         for _ in 0..ms / 1000 {
             self.run_for(1000);
-            let commits = self.journal.inner.commits();
-            let keys: Vec<String> = commits[self.fed_commits..].iter().flat_map(Self::keys_of).collect();
-            self.fed_commits = commits.len();
+            let fresh = self.journal.inner.commits_from(self.fed_commits);
+            let keys: Vec<String> = fresh.iter().flat_map(Self::keys_of).collect();
+            self.fed_commits += fresh.len();
             if !keys.is_empty() {
                 self.rev += 1;
                 self.changes.set(self.rev);

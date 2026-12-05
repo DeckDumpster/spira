@@ -232,6 +232,8 @@ pub struct TaskStatus {
     pub sweep_found: u64,
     /// The task's own refusal of its resolved config, which leaves it inert.
     pub refused: Option<String>,
+    /// Why a restart left the task unwoken: its saved revision was absent, unreadable or ahead of the store. Its tick clears it.
+    pub stalled: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -313,7 +315,37 @@ struct Ticking {
     /// When each kind of forge delivery first woke the row since its last tick, and the ones its running tick carries.
     forge_heard: BTreeMap<ForgeKind, u64>,
     forge_run: BTreeMap<ForgeKind, u64>,
+    /// Ids of the timers this task armed, whose rows are kept with its wake row.
+    armed: BTreeSet<String>,
+    /// Why the saved wake row could not be trusted: the task is not woken until its tick has run.
+    stalled: Option<String>,
 }
+
+/// What a task that declared its reads keeps across a restart, under [`WAKE_KEY_PREFIX`] and its name.
+#[derive(Serialize, Deserialize)]
+struct WakeRow {
+    rev: Option<u64>,
+    stream: String,
+    tag: String,
+    body: String,
+    due_at: Option<u64>,
+    timers: Vec<ScheduleRow>,
+}
+
+impl WakeRow {
+    /// Whether `other` arms the same things; a changed body, a timer that fired, or one re-armed no more than `slack_ms` later is the same: a fire rides the next commit, and a restart before it re-fires the timer once.
+    fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
+        let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
+        let (mine, theirs) = (later(self), later(other));
+        (&self.stream, &self.tag, self.due_at) == (&other.stream, &other.tag, other.due_at)
+            && theirs.iter().all(|(id, new)| mine.get(id).is_some_and(|at| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
+    }
+}
+
+/// A timer re-armed under its id up to this much later keeps its saved time: a restart fires it once early, as it would after any long gap.
+const REARM_SLACK_MS: u64 = 60_000;
+
+const WAKE_KEY_PREFIX: &str = "wake/";
 
 struct Held {
     ev: Event,
@@ -432,6 +464,17 @@ pub struct Engine {
     /// The tick each stream was booted with: its later fires are sweeps.
     boot_tags: BTreeMap<String, String>,
     ticking: BTreeMap<String, Ticking>,
+    /// The wake rows the journal held at boot, applied once the store's revision is known.
+    saved_wake: BTreeMap<String, String>,
+    dirty_wake: BTreeSet<String>,
+    /// Tasks a change under their reads woke: the revision they run at is written at once.
+    read_woken: BTreeSet<String>,
+    rev_now: BTreeSet<String>,
+    /// Tasks whose last revision moved on a timer or a boot: it rides the next turn that commits anything.
+    rev_pending: BTreeSet<String>,
+    /// Tasks a timer fired for: their row is judged once the handler has run, when it has had its say on re-arming.
+    fired_wake: BTreeSet<String>,
+    restore_line: Option<String>,
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
     file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
@@ -564,7 +607,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new() }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
@@ -628,6 +671,13 @@ impl Engine {
             boot_tags: BTreeMap::new(),
             causes: BTreeMap::new(),
             ticking,
+            saved_wake: BTreeMap::new(),
+            dirty_wake: BTreeSet::new(),
+            read_woken: BTreeSet::new(),
+            rev_pending: BTreeSet::new(),
+            rev_now: BTreeSet::new(),
+            fired_wake: BTreeSet::new(),
+            restore_line: None,
             file_index,
             sweep: None,
             routine_units: Vec::new(),
@@ -641,6 +691,11 @@ impl Engine {
         let mut legacy: BTreeMap<String, StateRow> = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for row in boot.state {
+            if let Some(name) = row.task.eq(SCHEDULER_TASK).then(|| row.skey.strip_prefix(WAKE_KEY_PREFIX)).flatten() {
+                e.kept.insert((row.task.clone(), row.skey.clone()), row.value.clone());
+                e.saved_wake.insert(name.to_string(), row.value);
+                continue;
+            }
             if e.codecs.contains_key(&row.task) {
                 e.kept.insert((row.task.clone(), row.skey.clone()), row.value.clone());
                 if row.skey == CARRY_KEY {
@@ -750,13 +805,58 @@ impl Engine {
     /// the ones whose reads moved since their last tick. Without it every task runs as today.
     pub fn with_sweep(mut self, every_ms: u64, changes: Arc<dyn Changes>) -> Self {
         let at = self.clock.now_ms().saturating_add(every_ms);
+        let store_rev = changes.rev();
         self.sweep = Some(Sweep { every_ms, changes, at });
+        self.restore_wakes(store_rev);
         self
     }
 
     pub fn with_forge_repos(mut self, repos: BTreeSet<String>) -> Self {
         self.forge_repos = Some(repos);
         self
+    }
+
+    /// Gives each task its saved wake row back; a task whose saved revision is absent, unreadable or past the store's is named and left unwoken.
+    fn restore_wakes(&mut self, store_rev: Option<u64>) {
+        let (mut stalled, now) = (vec![], self.clock.now_ms());
+        for name in self.ticking.keys().cloned().collect::<Vec<_>>() {
+            let verdict = match self.saved_wake.remove(&name) {
+                None => Err("saved revision absent".to_string()),
+                Some(raw) => match serde_json::from_str::<WakeRow>(&raw) {
+                    Err(e) => Err(format!("saved revision unreadable: {e}")),
+                    Ok(WakeRow { rev: None, .. }) => Err("saved revision missing".to_string()),
+                    Ok(_) if store_rev.is_none() => Err("the store's revision is unreadable, so the saved one cannot be checked".to_string()),
+                    Ok(row) if row.rev.zip(store_rev).is_some_and(|(saved, store)| saved > store) => Err(format!("saved revision {} is ahead of the store's {}", row.rev.unwrap_or(0), store_rev.unwrap_or(0))),
+                    Ok(row) => Ok(row),
+                },
+            };
+            let Some(t) = self.ticking.get_mut(&name) else { continue };
+            match verdict {
+                Err(why) => {
+                    stalled.push(format!("{name}: {why}"));
+                    t.stalled = Some(why);
+                }
+                Ok(row) => {
+                    let stream = StreamKey(row.stream);
+                    self.boot_tags.insert(stream.0.clone(), row.tag.clone());
+                    (t.stream, t.tag, t.body, t.last_rev, t.due_at) = (Some(stream), row.tag, row.body, row.rev, row.due_at);
+                    for mut timer in row.timers {
+                        timer.at = timer.at.max(now);
+                        t.armed.insert(timer.id.clone());
+                        self.timers.insert(timer.id.clone(), timer);
+                    }
+                }
+            }
+        }
+        if !stalled.is_empty() {
+            self.restore_line = Some(stalled.join("; "));
+        }
+    }
+
+    fn wake_row_of(&self, name: &str) -> Option<WakeRow> {
+        let t = self.ticking.get(name)?;
+        let timers = t.armed.iter().filter_map(|id| self.timers.get(id).cloned()).collect();
+        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers })
     }
 
     /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
@@ -810,6 +910,7 @@ impl Engine {
                     runs_by_wake: t.map(|t| t.runs_by_wake.clone()).unwrap_or_default(),
                     sweep_found: t.map_or(0, |t| t.sweep_found),
                     refused: r.refused.clone(),
+                    stalled: self.ticking.get(&r.name).and_then(|t| t.stalled.clone()),
                 }
             })
             .collect();
@@ -1253,6 +1354,9 @@ impl Engine {
     /// Run a handler's commands for `ev`. What lands on `ev`'s own stream is also recorded in
     /// `written`, so the projection holds it before `ev`'s stream is dispatched again.
     fn apply(&mut self, cmds: Vec<Command>, ev: &Event, reg: &Registration, admitted: &mut usize) -> Result<()> {
+        if self.fired_wake.remove(&reg.name) {
+            self.dirty_wake.insert(reg.name.clone());
+        }
         let (handler, mode) = (reg.name.as_str(), reg.mode);
         let own = ev.stream.0 != HALT_STREAM;
         for (i, cmd) in cmds.into_iter().enumerate() {
@@ -1344,6 +1448,10 @@ impl Engine {
                         }
                     }
                     let id = format!("{}/{}", ev.stream.0, kind.tag);
+                    if let Some(t) = self.ticking.get_mut(handler) {
+                        t.armed.insert(id.clone());
+                        self.dirty_wake.insert(handler.into());
+                    }
                     self.timers.insert(id.clone(), ScheduleRow { id, at, stream: ev.stream.clone(), kind, cause: Some(ev.id.clone()), correlation: ev.correlation.clone() });
                 }
                 Command::Due { at } => {
@@ -1351,6 +1459,7 @@ impl Engine {
                         if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.is_some()) {
                             let at = at.max(self.clock.now_ms().saturating_add(1));
                             t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
+                            self.dirty_wake.insert(handler.into());
                         }
                     }
                 }
@@ -1405,13 +1514,21 @@ impl Engine {
         }
         let (now, rev) = (self.clock.now_ms(), self.sweep.as_ref().and_then(|w| w.changes.rev()));
         if let Some(t) = self.ticking.get_mut(name) {
+            let moved = t.stream.as_ref() != Some(&ev.stream) || t.tag != ev.kind.tag || t.due_at.is_some();
             if t.stream.is_none() {
                 t.body = ev.kind.body.clone();
             }
             t.stream = Some(ev.stream.clone());
             t.tag = ev.kind.tag.clone();
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
+            t.stalled = None;
             t.heard.clear();
+            if moved || self.read_woken.remove(name) {
+                self.dirty_wake.insert(name.to_string());
+                self.rev_now.insert(name.to_string());
+            } else {
+                self.rev_pending.insert(name.to_string());
+            }
             return std::mem::take(&mut t.pending_files).into_iter().collect();
         }
         Vec::new()
@@ -1550,7 +1667,13 @@ impl Engine {
         let Some(t) = self.ticking.get_mut(name) else { return };
         let Some(stream) = t.stream.clone() else { return };
         let (tag, body) = (t.tag.clone(), t.body.clone());
-        (t.signal_at, t.due_at) = (None, None);
+        if wake != Wake::Timer {
+            self.read_woken.insert(name.into());
+        }
+        if t.due_at.take().is_some() {
+            self.dirty_wake.insert(name.into());
+        }
+        t.signal_at = None;
         t.sweep_run = None;
         t.sweep_heard = if wake == Wake::Sweep { std::mem::take(&mut t.heard) } else { BTreeSet::new() };
         t.heard.clear();
@@ -1971,6 +2094,31 @@ impl Engine {
             changed.push((SCHEDULER_TASK.into(), HALTED_KEY.into(), halted.clone(), halted));
             changed.push((SCHEDULER_TASK.into(), HELD_KEY.into(), held.clone(), held));
         }
+        let (mut rows, mut moved_only) = (vec![], vec![]);
+        for name in std::mem::take(&mut self.dirty_wake) {
+            let Some(row) = self.wake_row_of(&name) else { continue };
+            let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
+            let saved = self.kept.get(&key).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
+            match saved {
+                Some(saved) if (saved.rev == row.rev || !self.rev_now.contains(&name)) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
+                _ => rows.push((key, row)),
+            }
+        }
+        self.rev_now.clear();
+        let busy = !self.turn.is_empty() || !changed.is_empty() || !rows.is_empty();
+        if busy {
+            for name in std::mem::take(&mut self.rev_pending) {
+                if let Some(row) = self.wake_row_of(&name) {
+                    moved_only.push(((SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}")), row));
+                }
+            }
+        }
+        let moved_only = moved_only.into_iter().filter(|_| busy);
+        for ((task, skey), row) in rows.into_iter().chain(moved_only) {
+            if let Ok(value) = serde_json::to_string(&row) {
+                changed.push((task, skey, value.clone(), value));
+            }
+        }
         for key in dropped {
             self.turn.state.retain(|r| !(r.task == key.0 && r.skey == key.1));
             self.staged.remove(&key);
@@ -2079,6 +2227,11 @@ impl Engine {
         due.sort();
         for (_, id) in due {
             if let Some(row) = self.timers.remove(&id) {
+                for (name, t) in self.ticking.iter_mut() {
+                    if t.armed.remove(&id) {
+                        self.fired_wake.insert(name.clone());
+                    }
+                }
                 if let Some(t) = self.ticking.values_mut().find(|t| t.stream.as_ref() == Some(&row.stream) && t.tag == row.kind.tag) {
                     (t.signal_at, t.due_at) = (None, None);
                     t.sweep_run = None;
@@ -2139,6 +2292,11 @@ impl Executor for Engine {
 
     fn run_until_idle(&mut self) -> Result<()> {
         self.rss.reset();
+        if let Some(detail) = self.restore_line.take() {
+            let wide = self.unit("scheduler.restore", None);
+            wide.set("restore.stalled", detail);
+            self.finish(&wide);
+        }
         let run = (|| loop {
             let fired = self.tick()?;
             let dispatched = self.pump()?;
@@ -3850,5 +4008,239 @@ mod tests {
         let found = audit.0.lock().unwrap().clone();
         assert_eq!(found.len(), 1);
         assert!(found[0].changed.is_empty(), "{:?}", found[0].changed);
+    }
+
+    /// A task that arms one timer and one due time on its boot tick, each at an absolute time.
+    struct Armer {
+        tags: [&'static str; 2],
+        timer: Option<u64>,
+        due: Option<u64>,
+    }
+
+    impl Handler for Armer {
+        fn interests(&self) -> &[EventKindTag] {
+            &self.tags
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            if ev.at != 0 || ev.kind.tag != self.tags[0] {
+                return vec![];
+            }
+            self.timer.map(|at| Command::Timer { at, kind: EventKind::new(self.tags[1], "") }).into_iter().chain(self.due.map(|at| Command::Due { at })).collect()
+        }
+    }
+
+    /// A tick that re-arms its period from the moment it runs.
+    struct Cadence;
+
+    impl Handler for Cadence {
+        fn interests(&self) -> &[EventKindTag] {
+            &["a"]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            vec![Command::Timer { at: ctx.now() + 30_000, kind: EventKind::new("a", "") }]
+        }
+    }
+
+    fn cadence() -> Registration {
+        Registration::new("a", Cadence).with_wake(crate::event::Wake { reads: vec!["a/"], period_ms: Some(30_000), ..Default::default() })
+    }
+
+    fn armer(timer: Option<u64>, due: Option<u64>) -> Registration {
+        Registration::new("a", Armer { tags: ["a", "a.late"], timer, due }).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })
+    }
+
+    /// An engine on `journal` that was never handed a boot tick: what a restart is.
+    fn restarted(journal: &Arc<MemJournal>, regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>, sink: &Arc<crate::wide::MemSink>) -> Engine {
+        Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone())
+    }
+
+    fn first_life(journal: &Arc<MemJournal>, regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) {
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        e.start("a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+    }
+
+    #[test_id(tu3c9wk)]
+    #[test]
+    fn a_restarted_task_whose_reads_have_not_moved_does_not_run_and_a_change_then_runs_it_once() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        clock.advance(10_000);
+        let sink = crate::wide::MemSink::new();
+        let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes, &sink);
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 0, "the store is where the task last ran");
+        changes.set(2);
+        changed_at(&mut e, "c2", 2, &["a/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), wake_runs(&e, "a", "signal")), (1, 1));
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+    }
+
+    #[test_id(tn7s4vd)]
+    #[test]
+    fn a_timer_armed_before_a_restart_fires_once_whether_it_fell_due_in_the_gap_or_not() {
+        for (restart_at, fires_at) in [(30_000u64, 60_000u64), (90_000, 90_000)] {
+            let (clock, changes) = quiet();
+            let journal = MemJournal::new();
+            first_life(&journal, vec![armer(Some(60_000), None)], &clock, &changes);
+            clock.advance(restart_at);
+            let mut e = restarted(&journal, vec![armer(Some(60_000), None)], &clock, &changes, &crate::wide::MemSink::new());
+            e.run_until_idle().unwrap();
+            let fired = |e: &Engine| wake_runs(e, "a", "timer");
+            assert_eq!(fired(&e), u64::from(restart_at >= 60_000), "restart at {restart_at}");
+            clock.advance(fires_at - restart_at);
+            e.run_until_idle().unwrap();
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            assert_eq!(fired(&e), 1, "restart at {restart_at}");
+        }
+    }
+
+    #[test_id(tq2m8ze)]
+    #[test]
+    fn a_due_time_armed_before_a_restart_fires_once_whether_it_fell_due_in_the_gap_or_not() {
+        for (restart_at, fires_at) in [(30_000u64, 60_000u64), (90_000, 90_000)] {
+            let (clock, changes) = quiet();
+            let journal = MemJournal::new();
+            first_life(&journal, vec![armer(None, Some(60_000))], &clock, &changes);
+            clock.advance(restart_at);
+            let mut e = restarted(&journal, vec![armer(None, Some(60_000))], &clock, &changes, &crate::wide::MemSink::new());
+            e.run_until_idle().unwrap();
+            assert_eq!(wake_runs(&e, "a", "timer"), u64::from(restart_at >= 60_000), "restart at {restart_at}");
+            clock.advance(fires_at - restart_at);
+            e.run_until_idle().unwrap();
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            assert_eq!(wake_runs(&e, "a", "timer"), 1, "restart at {restart_at}");
+        }
+    }
+
+    #[test_id(tb5r1xh)]
+    #[test]
+    fn a_period_armed_before_a_restart_fires_once_whether_it_fell_due_in_the_gap_or_not() {
+        for restart_at in [30_000u64, 90_000] {
+            let (clock, changes) = quiet();
+            let journal = MemJournal::new();
+            first_life(&journal, vec![cadence()], &clock, &changes);
+            clock.advance(restart_at);
+            let mut e = restarted(&journal, vec![cadence()], &clock, &changes, &crate::wide::MemSink::new());
+            e.run_until_idle().unwrap();
+            clock.advance(30_000u64.saturating_sub(restart_at));
+            e.run_until_idle().unwrap();
+            assert_eq!(runs(&e, "a"), 1, "restart at {restart_at}: the period fired once");
+            assert_eq!(e.next_timer_at().filter(|t| *t > clock.now_ms()).map(|t| t - clock.now_ms()), Some(30_000), "restart at {restart_at}: and was re-armed");
+        }
+    }
+
+    #[test_id(tz8k3pa)]
+    #[test]
+    fn a_saved_revision_that_is_absent_unreadable_or_ahead_is_named_and_the_task_does_not_run() {
+        for case in ["absent", "unreadable", "ahead"] {
+            let (clock, changes) = quiet();
+            let journal = MemJournal::new();
+            first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+            let row = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
+            let mut saved = journal.state_row(&row).expect("the first life kept its wake row");
+            match case {
+                "absent" => journal.forget_state(&row),
+                "unreadable" => saved.value = "{not json".into(),
+                _ => {
+                    let mut row: WakeRow = serde_json::from_str(&saved.value).unwrap();
+                    row.rev = Some(9);
+                    saved.value = serde_json::to_string(&row).unwrap();
+                }
+            }
+            if case != "absent" {
+                journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+            }
+            clock.advance(10_000);
+            let sink = crate::wide::MemSink::new();
+            let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes, &sink);
+            e.run_until_idle().unwrap();
+            changes.set(2);
+            changed_at(&mut e, "c2", 2, &["a/x"], false);
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            assert_eq!(runs(&e, "a"), 0, "{case}");
+            let why = e.status().tasks[0].stalled.clone().unwrap_or_default();
+            assert!(why.contains("saved revision"), "{case}: {why}");
+            let lines: Vec<_> = sink.records().into_iter().filter(|r| r.get("unit") == Some(&"scheduler.restore".into())).collect();
+            assert_eq!(lines.len(), 1, "{case}");
+            assert!(lines[0].get("restore.stalled").is_some_and(|v| format!("{v:?}").contains("a: saved revision")), "{case}: {:?}", lines[0]);
+        }
+    }
+
+    #[test_id(tm3u5ry)]
+    #[test]
+    fn a_restart_that_cannot_read_the_stores_revision_names_the_task_and_does_not_run_it() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let unread = Arc::new(crate::changes::ScriptedChanges::default());
+        let sink = crate::wide::MemSink::new();
+        let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &unread, &sink);
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 0);
+        assert!(e.status().tasks[0].stalled.as_deref().is_some_and(|why| why.contains("revision is unreadable")));
+    }
+
+    #[test_id(tpxa76w)]
+    #[test]
+    fn a_task_that_ran_at_a_later_revision_does_not_run_again_after_a_restart_while_the_store_is_there() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let regs = || vec![woken("a", &["a/"], false, 0, &[], false)];
+        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1).unwrap().with_sweep(60_000, changes.clone());
+        first.start("a", EventKind::new("a", ""));
+        first.run_until_idle().unwrap();
+        changes.set(2);
+        changed_at(&mut first, "c2", 2, &["a/x"], false);
+        first.run_until_idle().unwrap();
+        assert_eq!(runs(&first, "a"), 2);
+        clock.advance(10_000);
+        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 0);
+    }
+
+    #[test_id(tx0w5nc)]
+    #[test]
+    fn a_timer_re_armed_under_its_id_for_a_later_time_fires_at_the_later_time_after_a_restart() {
+        struct Backoff;
+        impl Handler for Backoff {
+            fn interests(&self) -> &[EventKindTag] {
+                &["a", "a.late"]
+            }
+            fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+                vec![Command::Timer { at: ctx.now() + 100_000, kind: EventKind::new("a.late", "") }]
+            }
+        }
+        let regs = || vec![Registration::new("a", Backoff).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })];
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1).unwrap().with_sweep(60_000, changes.clone());
+        first.start("a", EventKind::new("a", ""));
+        first.run_until_idle().unwrap();
+        clock.advance(100_000);
+        first.run_until_idle().unwrap();
+        clock.advance(50_000);
+        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        e.run_until_idle().unwrap();
+        clock.advance(40_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 0, "the re-armed time is still ahead");
+        clock.advance(10_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 1);
     }
 }
