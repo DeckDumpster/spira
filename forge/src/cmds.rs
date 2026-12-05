@@ -858,11 +858,7 @@ fn failed_step_section(log: &str) -> String {
 fn step_log_tail(log: &str, n: usize) -> Vec<String> {
     let lines: Vec<&str> = log
         .lines()
-        .map(|l| {
-            l.split_once(' ')
-                .filter(|(t, _)| t.ends_with('Z') && t.contains('T'))
-                .map_or(l, |(_, r)| r)
-        })
+        .map(without_timestamp)
         .filter(|l| !l.trim().is_empty())
         .collect();
     let end = lines
