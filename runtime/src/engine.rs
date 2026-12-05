@@ -339,7 +339,7 @@ impl WakeRow {
     fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
         let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
         let (mine, theirs) = (later(self), later(other));
-        (&self.stream, &self.tag, self.due_at) == (&other.stream, &other.tag, other.due_at)
+        (&self.stream, &self.tag, self.due_at, &self.pending_files) == (&other.stream, &other.tag, other.due_at, &other.pending_files)
             && theirs.iter().all(|(id, new)| mine.get(id).is_some_and(|at| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
     }
 }
