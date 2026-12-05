@@ -66,8 +66,6 @@ pub struct FileChanges {
     pub declared: Vec<PathBuf>,
     /// Declared files whose change is their content: a rewrite with the content they held is no change.
     pub content_only: Vec<PathBuf>,
-    /// Where the stamps of what was last delivered are kept across a restart; `None` keeps none.
-    pub stamps: Option<PathBuf>,
 }
 
 impl Source for FileChanges {
@@ -81,7 +79,7 @@ impl Source for FileChanges {
                 return;
             }
             match super::watch::platform() {
-                Ok(watch) => run_on(&self.declared, &self.content_only, self.stamps.as_deref(), watch, tx, &Real).await,
+                Ok(watch) => run_with(&self.declared, &self.content_only, watch, tx).await,
                 Err(e) => say(e).await,
             }
         })
@@ -168,17 +166,12 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
 
 /// [`run`] with `content_only` files: a write that leaves one holding the content it held wakes nobody.
 pub async fn run_with(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
-    run_on(declared, content_only, None, watch, tx, &Real).await
-}
-
-/// [`run_with`] that, at start, delivers what changed on disk since the stamps kept at `stamps` and keeps them current after.
-pub async fn run_stamped(declared: &[PathBuf], content_only: &[PathBuf], stamps: &Path, watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
-    run_on(declared, content_only, Some(stamps), watch, tx, &Real).await
+    run_on(declared, content_only, watch, tx, &Real).await
 }
 
 /// [`run`] on `disk`. Rebuilds the placement table for an overflow, a nameless event, or a
 /// directory entry created, deleted or renamed at a declared path or one of its ancestors.
-async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], stamps: Option<&Path>, watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>, disk: &dyn Disk) {
+async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>, disk: &dyn Disk) {
     let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
     let mut placed = watching(declared, disk);
     for dir in placed.values().collect::<BTreeSet<_>>() {
@@ -188,25 +181,6 @@ async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], stamps: Option<&
     let index = FileIndex::of(declared.iter().cloned());
     let mut content = Content { only: content_only.iter().cloned().collect(), ..Content::default() };
     let mut seq = 0;
-    let mut kept = None;
-    if let Some(file) = stamps {
-        let Some((stamped, start)) = start_delivery(declared, content_only, file).await else {
-            return;
-        };
-        for (path, stamp) in &stamped {
-            if let Some(sum) = stamp.strip_prefix(SUM) {
-                content.seen.insert(path.clone(), u64::from_str_radix(sum, 16).unwrap_or_default());
-            }
-        }
-        if let Some(change) = start {
-            seq += 1;
-            if tx.send(change.submit()).await.is_err() {
-                return;
-            }
-        }
-        save(file, &stamped).await;
-        kept = Some((file, stamped));
-    }
     loop {
         let changed = {
             let mut guard = watch.lock().await;
@@ -247,141 +221,10 @@ async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], stamps: Option<&
         placed = now;
         if let Some(change) = change {
             seq += 1;
-            let sent = tx.send(change.submit()).await.is_ok();
-            if !sent {
+            if tx.send(change.submit()).await.is_err() {
                 return;
             }
-            if let Some((file, stamped)) = kept.as_mut() {
-                restamp(stamped, &change, declared, content_only).await;
-                save(file, stamped).await;
-            }
         }
-    }
-}
-
-pub const STAMPS_FILE: &str = "file-stamps.json";
-const SUM: &str = "sum:";
-const UNREADABLE: &str = "unreadable";
-
-/// The stamp of `path`: `None` when it is not there. A file moves its stamp when its identity, mtime or size does,
-/// a content-only file when its digest does, a directory when its identity does.
-fn stamp_of(path: &Path, content_only: bool) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => Some(UNREADABLE.into()),
-        Ok(m) if m.is_dir() => Some(format!("dir:{}:{}", m.dev(), m.ino())),
-        Ok(_) if content_only => Some(std::fs::read(path).map_or_else(|_| UNREADABLE.into(), |b| format!("{SUM}{:x}", digest(&b)))),
-        Ok(m) => Some(format!("file:{}:{}:{}:{}:{}", m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.len())),
-    }
-}
-
-type Stamps = BTreeMap<String, String>;
-
-/// The stamp of every declared path and of each file directly inside a declared directory.
-fn snapshot(declared: &[PathBuf], content_only: &[PathBuf]) -> Stamps {
-    let mut out = Stamps::new();
-    for d in declared {
-        let Some(stamp) = stamp_of(d, content_only.contains(d)) else {
-            continue;
-        };
-        let dir = stamp.starts_with("dir:");
-        out.insert(d.to_string_lossy().into_owned(), stamp);
-        if dir {
-            match std::fs::read_dir(d) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if let Some(s) = stamp_of(&p, content_only.contains(&p)) {
-                            out.insert(p.to_string_lossy().into_owned(), s);
-                        }
-                    }
-                }
-                Err(_) => {
-                    out.insert(d.to_string_lossy().into_owned(), UNREADABLE.into());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// What the kept stamps hold: `None` for a first start, `Err` for stamps that cannot be trusted.
-fn load(file: &Path) -> Result<Option<Stamps>, String> {
-    match std::fs::read_to_string(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: unreadable: {e}", file.display())),
-        Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|e| format!("{}: unparseable: {e}", file.display())),
-    }
-}
-
-/// The change from `kept` to `now`: every path whose stamp moved, appeared or went, and every path that cannot be read.
-fn delta(kept: &Stamps, now: &Stamps, seq: u64) -> Option<FileChanged> {
-    let (mut paths, mut gone) = (vec![], vec![]);
-    for path in kept.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        match (kept.get(path), now.get(path)) {
-            (Some(was), Some(is)) if was == is && is != UNREADABLE => {}
-            (_, Some(_)) => paths.push(path.clone()),
-            (Some(_), None) => {
-                paths.push(path.clone());
-                gone.push(path.clone());
-            }
-            (None, None) => {}
-        }
-    }
-    (!paths.is_empty()).then(|| FileChanged { seq, paths, overflow: false, gone, ..Default::default() })
-}
-
-/// The current stamps and the change since the kept ones. Stamps that cannot be read are an overflow; a first start keeps a baseline and delivers nothing.
-/// `None` when the pool is gone.
-async fn start_delivery(declared: &[PathBuf], content_only: &[PathBuf], file: &Path) -> Option<(Stamps, Option<FileChanged>)> {
-    let (d, c, f) = (declared.to_vec(), content_only.to_vec(), file.to_path_buf());
-    let (kept, now) = on_pool(FILE_STREAM, Arc::new(move || (load(&f), snapshot(&d, &c)))).await.ok()?;
-    let change = match kept {
-        Ok(None) => None,
-        Ok(Some(kept)) => delta(&kept, &now, 0),
-        Err(why) => {
-            say(format!("{why}: every declared path is delivered as changed")).await;
-            Some(FileChanged { seq: 0, paths: vec![], overflow: true, ..Default::default() })
-        }
-    };
-    for path in now.iter().filter(|(_, s)| *s == UNREADABLE).map(|(p, _)| p) {
-        say(format!("{path}: cannot be read: delivered as changed")).await;
-    }
-    Some((now, change))
-}
-
-/// Brings the stamps of the paths `change` names up to date: all of them when it overflowed.
-async fn restamp(stamped: &mut Stamps, change: &FileChanged, declared: &[PathBuf], content_only: &[PathBuf]) {
-    let (d, c, named, overflow) = (declared.to_vec(), content_only.to_vec(), change.paths.clone(), change.overflow);
-    let fresh = on_pool(FILE_STREAM, Arc::new(move || if overflow { (snapshot(&d, &c), vec![]) } else { (Stamps::new(), named.iter().map(|p| (p.clone(), stamp_of(Path::new(p), c.iter().any(|x| x == Path::new(p))))).collect()) })).await;
-    match fresh {
-        Ok((all, _)) if change.overflow => *stamped = all,
-        Ok((_, some)) => {
-            for (path, stamp) in some {
-                match stamp {
-                    Some(s) => stamped.insert(path, s),
-                    None => stamped.remove(&path),
-                };
-            }
-        }
-        Err(_) => {}
-    }
-}
-
-/// Keeps `stamped` at `file`, by a rename so a stop mid-write leaves the earlier stamps whole.
-async fn save(file: &Path, stamped: &Stamps) {
-    let (f, body) = (file.to_path_buf(), serde_json::to_string(stamped).unwrap_or_default());
-    let wrote = on_pool(
-        FILE_STREAM,
-        Arc::new(move || {
-            let tmp = f.with_extension("tmp");
-            std::fs::write(&tmp, &body).and_then(|_| std::fs::rename(&tmp, &f))
-        }),
-    )
-    .await;
-    if let Ok(Err(e)) | Err(e) = wrote.map_err(|e| std::io::Error::other(e.to_string())) {
-        say(format!("{}: stamps not kept: {e}", file.display())).await;
     }
 }
 
@@ -573,7 +416,7 @@ mod tests {
         for d in dirs {
             watch.add_all(d).unwrap();
         }
-        let running = tokio::spawn(async move { run_on(&declared, &[], None, watch, tx, &*counting).await });
+        let running = tokio::spawn(async move { run_on(&declared, &[], watch, tx, &*counting).await });
         (rx, running)
     }
 
@@ -632,111 +475,5 @@ mod tests {
         assert!(next_paths(&mut rx, "the removed directory").await.contains(&want));
         assert!(counting.calls() > after_make);
         running.abort();
-    }
-
-    struct Layout {
-        _dir: testkit::TempDir,
-        root: PathBuf,
-    }
-
-    impl Layout {
-        fn new() -> Layout {
-            let dir = testkit::TempDir::new("files-source-restart");
-            let root = dir.path().to_path_buf();
-            std::fs::create_dir_all(root.join("watched")).unwrap();
-            std::fs::create_dir_all(root.join("probe")).unwrap();
-            for f in ["f.json", "gone.json", "seen.json", "watched/old.txt"] {
-                std::fs::write(root.join(f), "one").unwrap();
-            }
-            Layout { _dir: dir, root }
-        }
-        fn at(&self, p: &str) -> PathBuf {
-            self.root.join(p)
-        }
-        fn declared(&self) -> Vec<PathBuf> {
-            ["f.json", "gone.json", "seen.json", "watched", "made", "probe"].iter().map(|p| self.at(p)).collect()
-        }
-        fn name(&self, p: &str) -> String {
-            self.at(p).to_string_lossy().into_owned()
-        }
-        /// A source life: starts over the declared paths and the stamps, ends once the stamps are kept again, and returns what it delivered.
-        async fn life(&self) -> Vec<FileChanged> {
-            let (tx, mut rx) = mpsc::channel(16);
-            let (declared, content_only, stamps) = (self.declared(), vec![self.at("seen.json")], self.at("stamps.json"));
-            let watch = crate::sources::watch::platform().unwrap();
-            let mut kept = crate::sources::watch::platform().unwrap();
-            kept.add_all(&self.root).unwrap();
-            let running = tokio::spawn(async move { run_stamped(&declared, &content_only, &stamps, watch, tx).await });
-            'kept: loop {
-                let heard = tokio::time::timeout(Duration::from_secs(10), kept.changed()).await.expect("the stamps were kept").unwrap();
-                if heard.iter().flat_map(|(_, names)| names).any(|h| h.name == "stamps.json") {
-                    break 'kept;
-                }
-            }
-            running.abort();
-            let _ = running.await;
-            let mut delivered = vec![];
-            while let Ok(got) = rx.try_recv() {
-                delivered.push(FileChanged::parse(&got.kind.body).unwrap());
-            }
-            delivered
-        }
-        async fn restarted_after(&self, change: impl FnOnce(&Layout)) -> Vec<FileChanged> {
-            self.life().await;
-            change(self);
-            self.life().await
-        }
-    }
-
-    #[test_id(tfs0003)]
-    #[tokio::test]
-    async fn a_declared_file_rewritten_with_other_bytes_while_stopped_is_delivered_once_at_start() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::write(l.at("f.json"), "different bytes").unwrap()).await;
-        assert_eq!(got.iter().map(|c| c.paths.clone()).collect::<Vec<_>>(), vec![vec![l.name("f.json")]]);
-    }
-
-    #[test_id(tfs0004)]
-    #[tokio::test]
-    async fn a_declared_file_removed_while_stopped_is_delivered_once_at_start_as_gone() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::remove_file(l.at("gone.json")).unwrap()).await;
-        assert_eq!(got.iter().map(|c| (c.paths.clone(), c.gone.clone())).collect::<Vec<_>>(), vec![(vec![l.name("gone.json")], vec![l.name("gone.json")])]);
-    }
-
-    #[test_id(tfs0005)]
-    #[tokio::test]
-    async fn a_declared_directory_made_while_stopped_is_delivered_once_at_start() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::create_dir(l.at("made")).unwrap()).await;
-        assert_eq!(got.iter().map(|c| c.paths.clone()).collect::<Vec<_>>(), vec![vec![l.name("made")]]);
-    }
-
-    #[test_id(tfs0006)]
-    #[tokio::test]
-    async fn a_file_written_into_a_watched_directory_while_stopped_is_delivered_once_at_start() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::write(l.at("watched/new.txt"), "n").unwrap()).await;
-        assert_eq!(got.iter().map(|c| c.paths.clone()).collect::<Vec<_>>(), vec![vec![l.name("watched/new.txt")]]);
-    }
-
-    #[test_id(tfs0007)]
-    #[tokio::test]
-    async fn nothing_changed_while_stopped_delivers_nothing_at_start_and_a_same_bytes_content_only_rewrite_is_nothing() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::write(l.at("seen.json"), "one").unwrap()).await;
-        assert_eq!(got, vec![], "the matcher found a change where none was made");
-        let got = l.restarted_after(|_| ()).await;
-        assert_eq!(got, vec![]);
-        let got = l.restarted_after(|l| std::fs::write(l.at("seen.json"), "two").unwrap()).await;
-        assert_eq!(got.len(), 1, "other bytes in a content-only file are a change");
-    }
-
-    #[test_id(tfs0008)]
-    #[tokio::test]
-    async fn stamps_that_cannot_be_read_at_start_are_delivered_as_an_overflow() {
-        let l = Layout::new();
-        let got = l.restarted_after(|l| std::fs::write(l.at("stamps.json"), "{not json").unwrap()).await;
-        assert_eq!(got.iter().map(|c| c.overflow).collect::<Vec<_>>(), vec![true]);
     }
 }

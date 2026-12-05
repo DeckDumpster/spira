@@ -332,8 +332,6 @@ struct WakeRow {
     body: String,
     due_at: Option<u64>,
     timers: Vec<ScheduleRow>,
-    #[serde(default)]
-    pending_files: Vec<String>,
 }
 
 impl WakeRow {
@@ -341,7 +339,7 @@ impl WakeRow {
     fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
         let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
         let (mine, theirs) = (later(self), later(other));
-        (&self.stream, &self.tag, self.due_at, &self.pending_files) == (&other.stream, &other.tag, other.due_at, &other.pending_files)
+        (&self.stream, &self.tag, self.due_at) == (&other.stream, &other.tag, other.due_at)
             && theirs.iter().all(|(id, new)| mine.get(id).is_some_and(|at| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
     }
 }
@@ -852,10 +850,6 @@ impl Engine {
                     let stream = StreamKey(row.stream);
                     self.boot_tags.insert(stream.0.clone(), row.tag.clone());
                     (t.stream, t.tag, t.body, t.last_rev, t.due_at) = (Some(stream), row.tag, row.body, row.rev, row.due_at);
-                    t.pending_files = row.pending_files.into_iter().collect();
-                    if let Some(delay) = t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min().filter(|_| !t.pending_files.is_empty()) {
-                        t.arm(now, delay, RunCause::new(CauseKind::File, t.pending_files.first().cloned().unwrap_or_default()));
-                    }
                     for mut timer in row.timers {
                         timer.at = timer.at.max(now);
                         t.armed.insert(timer.id.clone());
@@ -872,7 +866,7 @@ impl Engine {
     fn wake_row_of(&self, name: &str) -> Option<WakeRow> {
         let t = self.ticking.get(name)?;
         let timers = t.armed.iter().filter_map(|id| self.timers.get(id).cloned()).collect();
-        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers, pending_files: t.pending_files.iter().cloned().collect() })
+        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers })
     }
 
     /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
@@ -1664,7 +1658,6 @@ impl Engine {
             if t.pending_files.len() > WINDOW {
                 t.pending_files = t.wake.on_demand_files().into_iter().collect();
             }
-            self.dirty_wake.insert(name.clone());
             if let Some(delay) = delay {
                 t.arm(now, delay, RunCause::new(CauseKind::File, path));
             }
@@ -4321,64 +4314,5 @@ mod tests {
         clock.advance(10_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "timer"), 1);
-    }
-
-    fn both_tasks() -> (Vec<Registration>, Seen, Seen) {
-        let (a, seen_a) = watching("a", &["d/p"], None, 0, Delivery::AtOnce);
-        let (b, seen_b) = watching("b", &["d/q"], None, 60_000, Delivery::AtOnce);
-        (vec![a, b], seen_a, seen_b)
-    }
-
-    fn first_life_of_both(journal: &Arc<MemJournal>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> Engine {
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), both_tasks().0, 1).unwrap().with_sweep(60_000, changes.clone());
-        e.start("a", EventKind::new("a", ""));
-        e.start("b", EventKind::new("b", ""));
-        e.run_until_idle().unwrap();
-        e
-    }
-
-    #[test_id(tzote4l)]
-    #[test]
-    fn a_path_that_changed_while_the_scheduler_was_stopped_runs_the_task_declaring_it_once_and_no_other() {
-        for changed in [false, true] {
-            let (clock, changes) = quiet();
-            let journal = MemJournal::new();
-            first_life_of_both(&journal, &clock, &changes);
-            clock.advance(10_000);
-            let (regs, seen_a, seen_b) = both_tasks();
-            let mut e = restarted(&journal, regs, &clock, &changes, &crate::wide::MemSink::new());
-            e.run_until_idle().unwrap();
-            if changed {
-                file_changed(&mut e, 0, &["d/p"], false);
-            }
-            for _ in 0..3 {
-                clock.advance(60_000);
-                e.run_until_idle().unwrap();
-            }
-            assert_eq!(seen_a.lock().unwrap().clone(), if changed { vec![vec!["d/p".to_string()]] } else { vec![] }, "changed: {changed}");
-            assert!(seen_b.lock().unwrap().is_empty(), "changed: {changed}: a task declaring another path does not run");
-        }
-    }
-
-    #[test_id(ts60n8f)]
-    #[test]
-    fn a_file_change_heard_but_not_yet_run_when_the_scheduler_stopped_runs_its_task_after_the_restart() {
-        let (clock, changes) = quiet();
-        let journal = MemJournal::new();
-        let mut first = first_life_of_both(&journal, &clock, &changes);
-        clock.advance(1_000);
-        file_changed(&mut first, 0, &["d/q"], false);
-        first.run_until_idle().unwrap();
-        drop(first);
-        clock.advance(1_000);
-        let (regs, seen_a, seen_b) = both_tasks();
-        let mut e = restarted(&journal, regs, &clock, &changes, &crate::wide::MemSink::new());
-        e.run_until_idle().unwrap();
-        for _ in 0..3 {
-            clock.advance(60_000);
-            e.run_until_idle().unwrap();
-        }
-        assert_eq!(seen_b.lock().unwrap().clone(), vec![vec!["d/q".to_string()]], "the heard change is delivered again, once");
-        assert!(seen_a.lock().unwrap().is_empty());
     }
 }
