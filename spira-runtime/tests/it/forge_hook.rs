@@ -212,3 +212,35 @@ async fn connections_past_the_cap_are_answered_busy_while_the_held_ones_are_undi
     assert_eq!(status(addr, b"GET / HTTP/1.1\r\n\r\n").await, "HTTP/1.1 503 Service Unavailable");
     assert_eq!(counts.of(Reason::Busy), 1);
 }
+
+#[test_id(tt768qo)]
+#[test]
+fn under_virtual_time_a_scripted_forge_change_wakes_the_declaring_row_once_and_the_real_source_is_refused() {
+    use runtime::host::VirtualDriver;
+    use runtime::ports::{Clock, VirtualClock};
+    use runtime::sources::{ScriptedSource, Sources};
+    let clock = VirtualClock::new(0);
+    let (woke_tx, mut woke) = mpsc::unbounded_channel();
+    let pr = Wake { forge: vec![ForgeKind::PullRequest], delivery: Delivery::AtOnce, ..Default::default() };
+    let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    let c: Arc<dyn Clock> = Arc::new(clock.clone());
+    let mut engine = Engine::open(MemJournal::new(), c, vec![Registration::new("pr-row", Row(woke_tx)).with_wake(pr)], 1).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
+    engine.start("pr-row", EventKind::new("pr-row", ""));
+    let change = |id: &str, repository: &str| {
+        let c = runtime::ForgeChanged { repository: repository.into(), kind: ForgeKind::PullRequest, number: Some(1) };
+        Submit::new(&runtime::ForgeChanged::submit_id(id), runtime::FORGE_STREAM, c.kind())
+    };
+    let mut sources = Sources::default();
+    sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), vec![(100, change("a", REPO)), (200, change("b", "acme/unregistered"))]))).unwrap();
+    let mut driver = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sources(sources).unwrap();
+    driver.run_until(1_000).unwrap();
+    let mut runs = 0;
+    while woke.try_recv().is_ok() {
+        runs += 1;
+    }
+    assert_eq!(runs, 2, "the boot tick, and one wake for the delivery of the registered repository");
+    let mut real = Sources::default();
+    real.register(Box::new(hook(testkit::TempDir::new("forge-hook-virtual").path(), 1))).unwrap();
+    assert!(real.into_scripted().err().expect("refused").0.contains("forge.changed"));
+}

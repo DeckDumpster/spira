@@ -42,6 +42,7 @@ pub enum Reason {
     Repository,
     Kind,
     Duplicate,
+    InFlight,
     Ping,
 }
 
@@ -60,6 +61,7 @@ impl Reason {
             Reason::Repository => "repository",
             Reason::Kind => "kind",
             Reason::Duplicate => "duplicate",
+            Reason::InFlight => "in_flight",
             Reason::Ping => "ping",
         }
     }
@@ -72,7 +74,7 @@ impl Reason {
             Reason::Stalled => 408,
             Reason::Malformed => 400,
             Reason::Signature => 401,
-            Reason::Busy => 503,
+            Reason::Busy | Reason::InFlight => 503,
             Reason::Secret | Reason::Journal => 500,
             Reason::Repository | Reason::Kind | Reason::Duplicate | Reason::Ping => 200,
         }
@@ -84,6 +86,11 @@ impl Reason {
 pub struct Counts(Mutex<BTreeMap<&'static str, u64>>);
 
 impl Counts {
+    pub async fn note(&self, r: Reason) {
+        self.bump(r);
+        say(self, r).await;
+    }
+
     pub fn bump(&self, r: Reason) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(r.as_str()).or_default() += 1;
     }
@@ -134,6 +141,13 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
     Ok(Reduced::Change(ForgeChanged { repository, kind, number }))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    New,
+    Journaled,
+    Open,
+}
+
 /// Delivery ids met, newest last, bounded: a repeat is answered and submits nothing.
 #[derive(Default)]
 pub struct Dedupe {
@@ -149,9 +163,15 @@ impl Dedupe {
         d
     }
 
-    /// `true` for the first sight of `id`; it then counts as met until [`Dedupe::release`] or [`Dedupe::remember`].
-    pub fn claim(&mut self, id: &str) -> bool {
-        !self.seen.contains(id) && self.open.insert(id.to_string())
+    /// What `id` is: new (now claimed until [`Dedupe::release`] or [`Dedupe::remember`]), journaled, or being journaled by another request.
+    pub fn claim(&mut self, id: &str) -> Claim {
+        if self.seen.contains(id) {
+            Claim::Journaled
+        } else if self.open.insert(id.to_string()) {
+            Claim::New
+        } else {
+            Claim::Open
+        }
     }
 
     pub fn release(&mut self, id: &str) {
@@ -177,8 +197,15 @@ fn delivered_file(run_dir: &Path) -> PathBuf {
 }
 
 fn load_delivered(run_dir: &Path) -> Dedupe {
-    let text = std::fs::read_to_string(delivered_file(run_dir)).unwrap_or_default();
-    Dedupe::from_ids(text.lines().map(str::to_string))
+    let file = delivered_file(run_dir);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let ids: Vec<&str> = text.lines().collect();
+    let ids = &ids[ids.len().saturating_sub(REMEMBERED)..];
+    if ids.len() < text.lines().count() {
+        let staged = file.with_extension("tmp");
+        let _ = std::fs::write(&staged, ids.iter().map(|id| format!("{id}\n")).collect::<String>()).and_then(|()| std::fs::rename(&staged, &file));
+    }
+    Dedupe::from_ids(ids.iter().map(|id| id.to_string()))
 }
 
 fn record_delivered(run_dir: &Path, id: &str) -> std::io::Result<()> {
@@ -283,6 +310,24 @@ pub fn repositories(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<BTre
     Ok(slugs)
 }
 
+/// A claimed delivery id: remembered once journaled, released on any other end, a cancelled one included.
+struct Held<'a> {
+    ctx: &'a Ctx,
+    id: &'a str,
+    done: bool,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut ids = self.ctx.ids();
+        if self.done {
+            ids.remember(self.id.to_string());
+        } else {
+            ids.release(self.id);
+        }
+    }
+}
+
 /// What a connection needs to answer a delivery.
 struct Ctx {
     tx: mpsc::Sender<Submit>,
@@ -316,15 +361,15 @@ impl Ctx {
         verify_signature(&secret, req.header("x-hub-signature-256"), &req.body)?;
         let id = req.header("x-github-delivery").filter(|d| !d.is_empty() && d.len() <= 128 && !d.contains(['\n', '\r'])).ok_or(Reason::Malformed)?.to_string();
         let event = req.header("x-github-event").ok_or(Reason::Malformed)?.to_string();
-        if !self.ids().claim(&id) {
-            return Err(Reason::Duplicate);
+        match self.ids().claim(&id) {
+            Claim::New => {}
+            Claim::Journaled => return Err(Reason::Duplicate),
+            Claim::Open => return Err(Reason::InFlight),
         }
-        let outcome = self.journal(&id, &event, &req.body).await;
-        match outcome {
-            Ok(()) => self.ids().remember(id),
-            Err(_) => self.ids().release(&id),
-        }
-        outcome
+        let mut held = Held { ctx: self, id: &id, done: false };
+        self.journal(&id, &event, &req.body).await?;
+        held.done = true;
+        Ok(())
     }
 
     async fn journal(&self, id: &str, event: &str, body: &[u8]) -> Result<(), Reason> {
@@ -340,8 +385,8 @@ impl Ctx {
         }
         let (s, reply) = Submit::with_reply(&ForgeChanged::submit_id(id), FORGE_STREAM, change.kind());
         self.tx.send(s).await.map_err(|_| Reason::Journal)?;
-        match timeout(self.io, reply).await {
-            Ok(Ok(Ok(()))) => {}
+        match reply.await {
+            Ok(Ok(())) => {}
             _ => return Err(Reason::Journal),
         }
         let (run, id) = (self.run_dir.clone(), id.to_string());
@@ -373,22 +418,32 @@ async fn respond(tcp: &mut TcpStream, status: u16, io: Duration) {
 async fn connection(mut tcp: TcpStream, ctx: Arc<Ctx>) {
     let status = match timeout(ctx.io, read_request(&mut tcp, ctx.max_bytes)).await {
         Err(_) => {
-            ctx.counts.bump(Reason::Stalled);
+            ctx.counts.note(Reason::Stalled).await;
             Reason::Stalled.status()
         }
         Ok(Err(r)) => {
-            ctx.counts.bump(r);
+            ctx.counts.note(r).await;
             r.status()
         }
-        Ok(Ok(req)) => match ctx.answer(req).await {
-            Ok(()) => 200,
-            Err(r) => {
-                ctx.counts.bump(r);
+        Ok(Ok(req)) => match timeout(ctx.io, ctx.answer(req)).await {
+            Ok(Ok(())) => 200,
+            Ok(Err(r)) => {
+                ctx.counts.note(r).await;
                 r.status()
+            }
+            Err(_) => {
+                ctx.counts.note(Reason::Journal).await;
+                Reason::Journal.status()
             }
         },
     };
     respond(&mut tcp, status, ctx.io).await;
+}
+
+/// Says a refusal or drop with its running count, so the counts are read where the scheduler's log is.
+async fn say(counts: &Counts, r: Reason) {
+    let line = format!("spira-runtime: source {NAME}: {} (count {})", r.as_str(), counts.of(r));
+    let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
 }
 
 pub struct ForgeHook {
@@ -496,7 +551,7 @@ mod tests {
         }
     }
 
-    #[test_id(toetnh2)]
+    #[test_id(tq3r4pj)]
     #[test]
     fn each_kind_of_recorded_payload_reduces_to_its_repository_kind_and_number() {
         let repo = r#""repository":{"full_name":"Acme/Widgets","id":1,"private":false}"#;
@@ -514,7 +569,7 @@ mod tests {
         assert!(!json.contains("secret text"), "nothing of the payload but the three facts survives: {json}");
     }
 
-    #[test_id(tfsss91)]
+    #[test_id(tx0ueqx)]
     #[test]
     fn a_check_suite_not_completed_and_an_unknown_event_are_dropped_and_a_ping_is_named() {
         let body = br#"{"action":"requested","check_suite":{},"repository":{"full_name":"a/b"}}"#;
@@ -525,7 +580,7 @@ mod tests {
         assert_eq!(reduce("issues", br#"{"repository":{"full_name":"a/b"}}"#), Err(Reason::Malformed));
     }
 
-    #[test_id(tq8qouz)]
+    #[test_id(t08bw6v)]
     #[test]
     fn a_correct_signature_verifies_and_a_wrong_missing_or_altered_one_is_refused() {
         let (secret, body) = (b"s3cret".as_slice(), br#"{"a":1}"#.as_slice());
@@ -538,17 +593,64 @@ mod tests {
         assert_eq!(verify_signature(secret, Some(&good["sha256=".len()..]), body), Err(Reason::Signature));
     }
 
-    #[test_id(tfb8191)]
+    #[test_id(tsou9qh)]
     #[test]
     fn a_repeated_delivery_id_is_dropped_and_one_that_failed_may_be_tried_again() {
         let mut d = Dedupe::default();
-        assert!(d.claim("a"));
-        assert!(!d.claim("a"), "in flight");
+        assert_eq!(d.claim("a"), Claim::New);
+        assert_eq!(d.claim("a"), Claim::Open, "being journaled by another request: not yet a success to give");
         d.release("a");
-        assert!(d.claim("a"), "a refused one is tried again");
+        assert_eq!(d.claim("a"), Claim::New, "a refused one is tried again");
         d.remember("a".into());
-        assert!(!d.claim("a"), "journaled");
+        assert_eq!(d.claim("a"), Claim::Journaled);
         let mut loaded = Dedupe::from_ids(["x".to_string()]);
-        assert!(!loaded.claim("x"), "ids from before a restart");
+        assert_eq!(loaded.claim("x"), Claim::Journaled, "ids from before a restart");
+    }
+
+    fn cfg<'a>(port: &'a str, secret: &'a str) -> impl Fn(&str) -> Result<String, String> + 'a {
+        move |k: &str| {
+            Ok(match k {
+                "SPIRA_FORGE_HOOK_PORT" => port.into(),
+                "SPIRA_FORGE_HOOK_SECRET_FILE" => secret.into(),
+                "SPIRA_FORGE_HOOK_MAX_BYTES" => "100".into(),
+                "SPIRA_FORGE_HOOK_IO_SECS" => "3".into(),
+                "SPIRA_FORGE_HOOK_MAX_CONNS" => "2".into(),
+                "SPIRA_RUN" => "run".into(),
+                _ => String::new(),
+            })
+        }
+    }
+
+    #[test_id(tacwjji)]
+    #[test]
+    fn the_source_is_dormant_while_the_port_or_the_secret_file_is_empty_and_a_bad_port_is_refused() {
+        let hook = |port, secret| ForgeHook::configured(&cfg(port, secret), Default::default(), Default::default());
+        assert_eq!(hook("", "s").unwrap().port, None);
+        assert_eq!(hook("8123", "").unwrap().port, None);
+        let live = hook("8123", "s").unwrap();
+        assert_eq!((live.port, live.max_bytes, live.io, live.max_conns), (Some(8123), 100, Duration::from_secs(3), 2));
+        assert!(hook("80", "s").is_err() && hook("many", "s").is_err());
+    }
+
+    #[test_id(tzdnkmz)]
+    #[tokio::test]
+    async fn a_dormant_source_binds_nothing_and_returns_once_its_channel_closes() {
+        let hook = ForgeHook::configured(&cfg("", ""), Default::default(), Default::default()).unwrap();
+        let (tx, rx) = mpsc::channel::<Submit>(1);
+        drop(rx);
+        Box::new(hook).run(tx).await;
+    }
+
+    #[test_id(t1vj6ip)]
+    #[test]
+    fn a_delivered_file_longer_than_the_memory_is_cut_to_it_on_load() {
+        let dir = testkit::TempDir::new("forge-hook-delivered");
+        for i in 0..REMEMBERED + 5 {
+            record_delivered(dir.path(), &format!("id-{i}")).unwrap();
+        }
+        let mut loaded = load_delivered(dir.path());
+        assert_eq!(loaded.claim("id-0"), Claim::New, "the oldest is forgotten");
+        assert_eq!(loaded.claim(&format!("id-{}", REMEMBERED + 4)), Claim::Journaled);
+        assert_eq!(std::fs::read_to_string(delivered_file(dir.path())).unwrap().lines().count(), REMEMBERED, "and the file is cut");
     }
 }

@@ -748,12 +748,12 @@ impl Engine {
         self
     }
 
-    /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
     pub fn with_forge_repos(mut self, repos: BTreeSet<String>) -> Self {
         self.forge_repos = Some(repos);
         self
     }
 
+    /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
     pub fn with_routine_units(mut self, patterns: Vec<String>) -> Self {
         self.routine_units = patterns;
         self

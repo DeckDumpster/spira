@@ -858,8 +858,8 @@ mod waking_tests {
     #[test]
     fn a_rows_declared_files_units_period_and_prefixes_reach_its_registration_wake() {
         let s = settings::fixture();
-        let row = tasks::Task { files: |_| vec!["d/x".into()], units: |_| vec!["x.service".into()], period: None, reads: tasks::Reads::Only(&["lifecycle/"]), ..*tasks::all().next().unwrap() };
+        let row = tasks::Task { files: |_| vec!["d/x".into()], units: |_| vec!["x.service".into()], period: None, forge: &[runtime::ForgeKind::PullRequest], reads: tasks::Reads::Only(&["lifecycle/"]), ..*tasks::all().next().unwrap() };
         let wake = waking(&row, &s, (row.build)(&s)).wake.expect("every row has a wake");
-        assert_eq!((wake.files, wake.units, wake.period_ms, wake.reads), (vec![std::path::PathBuf::from("d/x")], vec!["x.service".to_string()], None, vec!["lifecycle/"]));
+        assert_eq!((wake.files, wake.units, wake.period_ms, wake.reads, wake.forge), (vec![std::path::PathBuf::from("d/x")], vec!["x.service".to_string()], None, vec!["lifecycle/"], vec![runtime::ForgeKind::PullRequest]));
     }
 }
