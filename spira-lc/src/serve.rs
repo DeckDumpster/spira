@@ -1319,7 +1319,6 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let abandonable = only_reads(&req.argv);
     let ledgered = req.request_id.clone().filter(|_| !abandonable);
     let request_id = req.request_id.clone();
-    let req = Request { task: None, ..req };
     let worker_rec = Arc::clone(&recorder);
     let finished = Arc::clone(&recorder);
     let work = Arc::clone(&door.work);

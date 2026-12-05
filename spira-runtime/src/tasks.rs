@@ -360,7 +360,7 @@ pub static CORE: &[Task] = &[
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
     Task { name: wake_audit::NAME, reads: Reads::Only(&["task-reads/"]), plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[wake_audit::READS, WATCH_PUBLISH], runners: &[(wake_audit::READS, |e, _, _| e.world.task_reads_undeclared())], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
-    Task { name: supersede_duty::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
+    Task { name: supersede_duty::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/"], looks: &["locks/lifecycle/", "planning/"] }, plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
         let asked: supersede_duty::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(&asked.watch);
         e.world.supersede_snapshot(&serde_json::to_string(&asked.known).unwrap_or_default())
@@ -1035,6 +1035,7 @@ mod tests {
             assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
         };
         pin("readiness-dependents", &["lifecycle/"], &["planning/", "readiness/"]);
+        pin("supersede-duty", &["lifecycle/", "readiness/"], &["locks/lifecycle/", "planning/"]);
         pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/", "history/"]);
         pin("incident.alarms", &["telemetry/sections/", "intents/", "telemetry/reconciler/"], &[]);
         pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
