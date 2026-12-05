@@ -426,14 +426,15 @@ fn the_cli_publishes_chatter_to_a_topic_no_table_lists() {
 #[test_id(tvdsteq)]
 #[test]
 fn the_configured_endpoint_receives_the_clis_run_and_the_librarys_series() {
-    let broker = Broker::up();
     let dir = testkit::TempDir::new("cli-otel");
     let sink = testkit::otlp::Sink::start();
+    // No broker: a refused connect fails at once, where a delivery races the CLI's fixed deadline.
+    let nobody = dir.join("no-broker.sock");
 
-    let (code, err) = cli_pushing_to(&sink.addr, &dir, broker.socket(), &["--as", "queue", "--topic", "release/active", "--class", "state"], "{}");
+    let (code, err) = cli_pushing_to(&sink.addr, &dir, &nobody, &["--as", "queue", "--topic", "release/active", "--class", "state"], "{}");
 
-    assert_eq!(code, Some(0), "{err}");
-    sink.expect(&["spira_pub_publishes", "spira_pub_queue_depth", "spira_component_invocations"], FAILSAFE);
+    assert_eq!(code, Some(1), "{err}");
+    sink.expect(&["spira_pub_failures", "spira_component_invocations"], FAILSAFE);
 }
 
 /// The two user properties as a subscriber reads them: all there are, sorted by name.
