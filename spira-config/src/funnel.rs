@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-pub const PATH: &str = "/github";
+pub const PATH: &str = "/github"; // not a path: the URL path GitHub posts to
 
 /// Why Funnel is not forwarding the webhook path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +79,7 @@ mod tests {
     }
 
     fn serve(proxy: &str) -> Value {
-        json!({"TCP": {"8443": {"HTTPS": true}}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": proxy}}}}, "AllowFunnel": {"box.tail.ts.net:8443": true}})
+        json!({"TCP": {"8443": {"HTTPS": true}}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": proxy}}}}, "AllowFunnel": {"box.tail.ts.net:8443": true}}) // not a path: a serve-config handler key
     }
 
     #[test_id(tei9xz3)]

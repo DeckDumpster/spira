@@ -147,8 +147,9 @@ impl Bus {
     }
 }
 
-async fn request(socket: &Path, target: &str) -> Result<(Incoming, Conn), String> {
-    let stream = UnixStream::connect(socket).await.map_err(|e| format!("{}: {e}", socket.display()))?;
+async fn request(socket: &Path, target: &str, io: Duration) -> Result<(Incoming, Conn), String> {
+    let connecting = tokio::time::timeout(io, UnixStream::connect(socket)); // loop-safe: tokio's async socket, bounded by this timeout
+    let stream = connecting.await.map_err(|_| format!("{}: no answer within the deadline", socket.display()))?.map_err(|e| format!("{}: {e}", socket.display()))?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(hyper_util::rt::TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
     let req = hyper::Request::get(target).header(hyper::header::HOST, LOCAL_HOST).body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
     let mut conn = Conn { fut: Box::pin(conn), done: false };
@@ -168,8 +169,8 @@ async fn request(socket: &Path, target: &str) -> Result<(Incoming, Conn), String
     Ok((resp.into_body(), conn))
 }
 
-async fn get_json(socket: &Path, target: &str) -> Result<Value, String> {
-    let (mut body, mut conn) = request(socket, target).await?;
+async fn get_json(socket: &Path, target: &str, io: Duration) -> Result<Value, String> {
+    let (mut body, mut conn) = request(socket, target, io).await?;
     let mut all = Vec::new();
     loop {
         let frame = tokio::select! {
@@ -197,7 +198,7 @@ async fn get_json(socket: &Path, target: &str) -> Result<Value, String> {
 }
 
 async fn judged(socket: &Path, io: Duration, funnel_port: u16, hook_port: u16) -> FunnelState {
-    let read = async { Ok::<_, String>((get_json(socket, "/localapi/v0/status").await?, get_json(socket, "/localapi/v0/serve-config").await?)) };
+    let read = async { Ok::<_, String>((get_json(socket, "/localapi/v0/status", io).await?, get_json(socket, "/localapi/v0/serve-config", io).await?)) }; // not a path: a LocalAPI route
     match tokio::time::timeout(io, read).await {
         Ok(Ok((status, serve))) => match judge(&status, &serve, funnel_port, hook_port) {
             Ok(()) => FunnelState { forwarding: true, why: String::new() },
@@ -260,7 +261,7 @@ impl Tailnet for LocalApi {
             if self.parked {
                 self.away().await;
             }
-            let opened = tokio::time::timeout(self.io, request(&self.socket, &format!("/localapi/v0/watch-ipn-bus?mask={BUS_MASK}"))).await;
+            let opened = tokio::time::timeout(self.io, request(&self.socket, &format!("/localapi/v0/watch-ipn-bus?mask={BUS_MASK}"), self.io)).await; // not a path: a LocalAPI route
             match opened {
                 Ok(Ok((body, conn))) => {
                     self.bus = Some(Bus { body, conn, buf: Vec::new() });
@@ -335,7 +336,7 @@ mod tests {
     fn fake_tailscaled(socket: &Path) -> FakeTailscaled {
         let listener = UnixListener::bind(socket).unwrap();
         let status = Arc::new(Mutex::new(json!({"BackendState": "Running", "Self": {"DNSName": "box.tail.ts.net.", "CapMap": {"funnel": null}}})));
-        let serve = Arc::new(Mutex::new(json!({"TCP": {"8443": {"HTTPS": true}}, "AllowFunnel": {"box.tail.ts.net:8443": true}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": "http://127.0.0.1:9123"}}}}})));
+        let serve = Arc::new(Mutex::new(json!({"TCP": {"8443": {"HTTPS": true}}, "AllowFunnel": {"box.tail.ts.net:8443": true}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": "http://127.0.0.1:9123"}}}}}))); // not a path: a serve-config handler key
         let (notify, notified) = mpsc::unbounded_channel::<()>();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let (s, v) = (status.clone(), serve.clone());
@@ -353,7 +354,7 @@ mod tests {
                     let n = conn.read(&mut head).await.unwrap();
                     let head = String::from_utf8_lossy(&head[..n]).to_string();
                     let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                    if path.starts_with("/localapi/v0/watch-ipn-bus") {
+                    if path.starts_with("/localapi/v0/watch-ipn-bus") { // not a path: a LocalAPI route
                         conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                         let message = b"{\"State\":6}\n";
                         let chunk = format!("{:x}\r\n{}\r\n", message.len(), String::from_utf8_lossy(message));
@@ -368,7 +369,7 @@ mod tests {
                             }
                         }
                     }
-                    let body = if path.ends_with("/status") { s.lock().unwrap().to_string() } else { v.lock().unwrap().to_string() };
+                    let body = if path.ends_with("/status") { s.lock().unwrap().to_string() } else { v.lock().unwrap().to_string() }; // not a path: a LocalAPI route
                     conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
                 });
             }
