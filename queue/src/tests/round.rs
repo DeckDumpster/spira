@@ -204,6 +204,25 @@ fn open_certify_land_is_one_round_the_whole_way() {
     );
 }
 
+
+#[test_id(t447c19)]
+#[test]
+fn round_land_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered() {
+    let t = round_world();
+    *t.scripts.round_vm.borrow_mut() = RunOut::default();
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    for id in ["sp-a", "sp-b"] {
+        t.lc.bead_rows.borrow_mut().insert(id.into(), ("LANDED".into(), "9".into()));
+    }
+    let before = t.lc.calls.borrow().len();
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+    assert!(!t.err().contains("not LANDED on spira-lc"), "{}", t.err());
+    assert!(!t.lc.calls.borrow()[before..].iter().any(|c| c.starts_with("event bead")));
+}
+
 /// A [`RoundBus`](crate::round_bus::RoundBus) on the throwaway broker at `socket`.
 #[cfg(feature = "integration")]
 fn bus_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {

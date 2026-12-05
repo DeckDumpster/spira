@@ -850,7 +850,7 @@ pub fn lc_deliver(
     let Ok(mut v) = version.trim().parse::<u64>() else {
         return fail(format!("unreadable version {version:?}"));
     };
-    if ungated.is_some() && state == "LANDED" {
+    if state == "LANDED" {
         return true;
     }
     if let Some(g) = ungated.filter(|_| !matches!(state.as_str(), "CERTIFIED" | "IN_DELIVERY")) {
