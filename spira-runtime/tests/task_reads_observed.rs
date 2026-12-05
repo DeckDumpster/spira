@@ -89,7 +89,6 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("sentinel-pass.content_note", "not served by the memory door", "its work verb is not served by the door"),
     ("reconcile.section.publish", "no run directory", "writes to a run directory the door does not hold"),
     ("watch.sop_lint.file_incident", "cannot resolve spira-lc", "files through the incident library, which launches spira-lc"),
-    ("reconciler-flow.mail", "no concierge mail environment", "sends mail, and the rig builds no mail environment"),
 ];
 
 /// Acts run on their own, because the handler requests them only from a state the fixture does not hold. The input is made from the three seeded beads: submitted, working, filed.
