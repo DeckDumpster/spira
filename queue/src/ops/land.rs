@@ -721,11 +721,7 @@ pub fn land_local_deferring(
         "queue land-local: {base} fast-forwarded to {head} (round {n}, archived at {archive})"
     ));
     if name == c.s.home_repo {
-        let tree = worktree.unwrap_or(&path);
-        let r = w.scripts.boundary_sync(tree);
-        if r.rc != 0 {
-            w.err(format!("queue land-local: boundary.sh sync failed (rc={}): {}; run `spira/boundary.sh sync`", r.rc, r.err.trim()));
-        }
+        sync_boundary_from_landed_tree(w, &c.s.run, &path, &head, worktree);
     }
     if !w.scripts.rebase_waiting_start(&name) {
         w.err(format!("queue land-local: could not start the rebase of the waiting beads; run `queue rebase-waiting {name}`"));
@@ -737,6 +733,38 @@ pub fn land_local_deferring(
         return (FAIL, pending);
     }
     (OK, pending)
+}
+
+/// Runs the boundary sync from a tree at the landed head: the handed worktree when it is at that
+/// tree, else a scratch worktree. The registered path's working tree is never read.
+fn sync_boundary_from_landed_tree(w: &World, run: &Path, repo: &Path, head: &str, worktree: Option<&Path>) {
+    let fail = |why: String| {
+        w.err(format!("queue land-local: boundary.sh sync failed ({why}); run `spira/boundary.sh sync`"));
+    };
+    let landed_tree = w.git.rev_parse(repo, &format!("{head}^{{tree}}"));
+    if let Some(wt) = worktree {
+        if landed_tree.is_some() && w.git.rev_parse(wt, "HEAD^{tree}") == landed_tree {
+            return sync_in(w, wt, fail);
+        }
+    }
+    let wt = run.join("worktree").join(format!(".boundary-sync-{}", w.env.pid()));
+    w.git.worktree_prune(repo);
+    w.git.worktree_remove(repo, &wt);
+    if let Some(p) = wt.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    if !w.git.worktree_add_detached(repo, &wt, head) {
+        return fail(format!("cannot check out {head} to read its spira/boundary.sh"));
+    }
+    sync_in(w, &wt, fail);
+    w.git.worktree_remove(repo, &wt);
+}
+
+fn sync_in(w: &World, tree: &Path, fail: impl Fn(String)) {
+    let r = w.scripts.boundary_sync(tree);
+    if r.rc != 0 {
+        fail(format!("rc={}: {}", r.rc, r.err.trim()));
+    }
 }
 
 /// The member's `land` record: its tip, and the commit its `reverts:` label names. The record is
