@@ -92,7 +92,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     }
     s.register(Box::new(ctx_status::CtxStatus::configured(cfg, ctx_status_dir)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![] })).map_err(|e| e.to_string())?;
+    s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![], stamps: Some(PathBuf::from(cfg("SPIRA_RUN")?)).filter(|r| !r.as_os_str().is_empty()).map(|r| r.join(files::STAMPS_FILE)) })).map_err(|e| e.to_string())?;
     s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge, clock.clone())?)).map_err(|e| e.to_string())?;
     s.register(Box::new(funnel::Funnel::configured(cfg)?)).map_err(|e| e.to_string())?;
     Ok(s)
