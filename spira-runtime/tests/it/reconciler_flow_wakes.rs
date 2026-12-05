@@ -12,9 +12,8 @@ use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::sentinel_call;
 use spira_runtime::watchers::reconciler_flow::{self as flow, FlowSnapshot, RepoVelocity, Slots, Stage};
-use spira_runtime::open_engine;
+use spira_runtime::{open_engine, start_tasks};
 
-use crate::look_all;
 
 const NOW: u64 = 1_794_294_300_000;
 const DAY_MS: u64 = 86_400_000;
@@ -70,7 +69,7 @@ fn drive(backlog: u64, slides_at: Option<u64>, writes: Vec<(u64, Submit)>, until
     let changes = Arc::new(ScriptedChanges::default());
     changes.set(1);
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes);
-    look_all(&mut engine);
+    start_tasks(&mut engine);
     let mut sources = Sources::default();
     sources.register(Box::new(ScriptedSource::new("store.script", Arc::new(clock.clone()), writes))).unwrap();
     let mut d = VirtualDriver::new(engine, clock, world.clone()).with_sources(sources).unwrap();
