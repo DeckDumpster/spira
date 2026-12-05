@@ -81,7 +81,7 @@ pub(crate) fn forward_with(socket_path: &str, args: &[String], stdin: Option<&st
     forward_within(socket_path, args, stdin, limit, NOT_RUNNING_WAIT)
 }
 
-fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration) -> (i32, String, String) {
+pub(crate) fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration) -> (i32, String, String) {
     use spira_store::lc_call::{connect_within, retrying_resent};
     let path = std::path::Path::new(socket_path);
     let answer = retrying_resent(args, path, limit, not_running_wait, |left| spira_store::lc_call::exchange_once(connect_within(path, left)?, args, stdin));
@@ -284,14 +284,13 @@ mod tests {
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
-    #[test_id(txkvb5p)]
+    #[test_id(ty3emwm)]
     #[test]
-    fn a_write_dropped_by_a_restarting_service_is_cannot_tell_after_one_attempt() {
+    fn a_write_dropped_by_a_restarting_service_is_sent_again_and_answered() {
         let (_dir, path, seen) = flaky_socket(1);
         let (code, out, err) = super::super::forward_with(&path, &["hold".to_string(), "sp-a".to_string()], None);
-        assert_eq!((code, out.as_str()), (2, ""), "{err}");
-        assert!(err.starts_with("cannot tell"), "{err}");
-        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!((code, out.as_str()), (0, "ok"), "{err}");
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test_id(tmbx0ld)]

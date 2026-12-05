@@ -277,12 +277,19 @@ impl Broker {
         self.child = Some(Process::start(&self.dir, &self.dir.join("mosquitto.conf")));
     }
 
-    /// Kills the broker, which keeps nothing: every retained value is gone with it.
+    /// Kills the broker: a killed broker writes nothing, so every retained value is gone with it.
     pub fn stop(&mut self) {
         self.child = None;
     }
 
-    /// A new broker process on the same socket, holding no state.
+    /// A clean stop (SIGTERM, as systemd restarts it) and a start on the same socket: what the
+    /// broker persists comes back.
+    pub fn restart_clean(&mut self) {
+        self.child.take().expect("the broker is running").stop_clean();
+        self.start();
+    }
+
+    /// A new broker process on the same socket after a kill, holding no state.
     pub fn restart(&mut self) {
         self.stop();
         self.start();

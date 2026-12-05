@@ -748,6 +748,41 @@ fn a_completed_activation_publishes_release_active_with_its_sha() {
 }
 
 #[cfg(feature = "integration")]
+#[test_id(t5oq1uo)]
+#[test]
+fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is_present_after_with_its_current_value() {
+    let broker = std::rc::Rc::new(std::cell::RefCell::new(testkit::broker::Broker::up()));
+    let socket = broker.borrow().socket().to_path_buf();
+    let seeded: Vec<_> = [("gate/spira/main", "red"), ("incident/inc-1", "open"), ("release/active", "{\"sha\":\"old\"}")].map(|(t, v)| (t.to_string(), v.to_string())).to_vec();
+    testkit::broker::retain(&socket, &seeded);
+    let listed = |b: &testkit::broker::Broker| {
+        let mut held: Vec<_> = b.retained("#").into_iter().filter(|(t, _)| !t.starts_with("publisher/")).collect();
+        held.sort();
+        held
+    };
+    let before = listed(&broker.borrow());
+    assert_eq!(before.len(), seeded.len(), "{before:?}");
+
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let mut sc = broker_running(&w);
+    let restarter = std::rc::Rc::clone(&broker);
+    sc.on_restart = Some(Box::new(move || {
+        restarter.borrow_mut().restart_clean();
+        String::new()
+    }));
+    let out = activate_publishing(&w, &sc, B, &socket).unwrap();
+    assert_eq!(*sc.restarts.borrow(), [BROKER], "the broker was restarted by the activation");
+    assert!(out.restarted.contains(&BROKER.to_string()));
+
+    let after = listed(&broker.borrow());
+    let (active, others): (Vec<_>, Vec<_>) = after.into_iter().partition(|(t, _)| t == "release/active");
+    let unchanged: Vec<_> = before.into_iter().filter(|(t, _)| t != "release/active").collect();
+    assert_eq!(others, unchanged, "every other retained topic kept its value");
+    let said: serde_json::Value = serde_json::from_str(&active[0].1).unwrap();
+    assert_eq!(said["sha"].as_str(), Some(B), "release/active is the activation's own, published after the broker came back");
+}
+
+#[cfg(feature = "integration")]
 #[test_id(tfgt1xj)]
 #[test]
 fn a_failed_activation_publishes_nothing() {

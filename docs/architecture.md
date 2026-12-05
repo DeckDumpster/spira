@@ -44,7 +44,7 @@ machine gets is in [install/README.md](../install/README.md).
 | Store server | `lc-serve.service`, or `spira-lc.service` when it runs as its own system user | `spira-lc serve`. The only process that opens the control store, the only writer of lifecycle, and the door through which bead content is read and written. Serves a Unix socket. |
 | Planning store | `dolt-beads.service` | A Dolt SQL server over the bead content. Before start and after stop it runs `store-persist` to restore from and save to the durable copy. |
 | Planning store persistence | `dolt-persist.service` | `store-persist run`. Copies a RAM-backed planning store to disk on an interval. Installed only when a durable copy is configured. |
-| Message broker | `spira-broker.service` | `mosquitto` on a Unix socket, no TCP, no persistence. Names no release, so an activation does not restart it. |
+| Message broker | `spira-broker.service` | `mosquitto` on a Unix socket, no TCP. Keeps retained values across a restart. Every activation restarts it. |
 | Subscribers | `spira-sub@<name>.service` | `spira-sub run`, one per subscribing session. Holds the session's topic filters and delivers news into it. |
 | Web view | `spira-loom.service` | `loom`. Read-only HTTP pages over the stores and the cockpit's snapshot files. |
 | Compiler cache | `sccache-dav.service` | `sccache-dav`. The cache store shared by round builds. Installed only when its address is configured. |

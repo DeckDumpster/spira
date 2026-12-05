@@ -22,7 +22,7 @@ nothing enables it; something else starts it when needed.
 | Template | Runs | Type | Started by | Scope |
 |---|---|---|---|---|
 | `spira-runtime.service` | `spira-runtime serve`, the scheduler that hosts the loop's tasks. It sends watchdog pings; 30 seconds without one restarts it. | service (`notify`, always restarted) | enabled | user |
-| `spira-broker.service` | `mosquitto -c <run>/mosquitto.conf`, the message broker on a Unix socket. Names no release, so activating a release does not restart it. | service (`notify`, always restarted) | enabled | user |
+| `spira-broker.service` | `mosquitto -c <run>/mosquitto.conf`, the message broker on a Unix socket. Every activation restarts it; its retained values persist. | service (`notify`, always restarted) | enabled | user |
 | `lc-serve.service` | `spira-lc serve <runtime-dir>/spira-lc/sock`, the lifecycle store's service as the operator's own user. Runs only when the store path exists. | service (`notify`, restarted on failure) | enabled, unless the system-user variant is installed | user |
 | `spira-lc.service` | `spira-lc serve` as its own Unix user `spira-lc`, with the store credential readable only to that user. | service (`simple`, restarted on failure) | the root installer's `--system-user` phase enables it | system |
 | `dolt-beads.service` | `dolt sql-server` over the store's data directory. Before start it runs `store-persist restore`; after stop, `store-persist pass --offline`. Refuses a manual stop. | service (`simple`, always restarted) | enabled when a Dolt data directory is configured | user |
@@ -52,7 +52,7 @@ when the scheduler is wedged or absent.
 
 | File | What it is | Placed by |
 |---|---|---|
-| `mosquitto.conf` | The broker's config: one Unix-socket listener, no TCP, no persistence. Rendered into `<run>`. | `install` and release activation |
+| `mosquitto.conf` | The broker's config: one Unix-socket listener, no TCP, retained values persisted. Rendered into `<run>`. | `install` and release activation |
 | `dolt-server.yaml` | The Dolt server's config: port, connection limit, long read and write timeouts, automatic collection. Copied into the data directory once and never overwritten. | `install` |
 | `dovecot-tailnet.conf` | A drop-in for an existing `dovecot.service`: order it after the overlay network daemon and retry on failure. Written only where that service is installed. | `install` |
 

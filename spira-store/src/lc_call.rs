@@ -27,6 +27,9 @@ pub const CANNOT_TELL: i32 = 2;
 /// law-calls-have-deadlines: the service stops 3 s after receiving; a client waits 5 s.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
+/// What the service says of a call it was still working on when it stopped for a restart.
+pub const RESTART_CUT_MESSAGE: &str = "spira-lc stopped for a restart before this request finished";
+
 /// What the service says of a call it cut at its own deadline, and the text it is built on.
 pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
@@ -225,10 +228,12 @@ fn mint_request_id() -> String {
 }
 
 /// [`retrying`] for a call whose answer is a [`Reply`]. A write goes out under one request id
-/// (the one in scope, else a minted one) and, when the service answers that it cut it at its
-/// deadline, is sent again under that id while `budget` can cover another attempt: the service's
-/// ledger answers the re-send with the first send's result. Reads, refusals and dropped
-/// connections are as in [`retrying`].
+/// (the one in scope, else a minted one) and is sent again under that id while `budget` can cover
+/// another attempt when the service cut it at its deadline, stopped for a restart before
+/// answering it, or dropped the connection: the service's ledger answers the re-send with the
+/// first send's result, and the store applies a request id once. A write still unanswered when
+/// the budget ends fails saying it is not known whether it landed. Reads and refusals are as in
+/// [`retrying`].
 pub fn retrying_resent(argv: &[String], target: &Path, budget: Duration, not_running_wait: Duration, mut once: impl FnMut(Duration) -> Result<Reply, Fail>) -> Result<Reply, Fail> {
     if is_read(argv) {
         return retrying(argv, target, budget, not_running_wait, once);
@@ -239,20 +244,33 @@ pub fn retrying_resent(argv: &[String], target: &Path, budget: Duration, not_run
         let mut resent = false;
         loop {
             let left = budget.saturating_sub(began.elapsed());
-            let answer = retrying(argv, target, left, not_running_wait, &mut once);
-            match &answer {
-                Ok(r) if r.code == CANNOT_TELL && r.text() == DEADLINE_ANSWER && began.elapsed() + RETRY_EVERY * 2 < budget => {
+            let answer = retrying(argv, target, left, if resent { not_running_wait.min(left) } else { not_running_wait }, &mut once);
+            let cut = match &answer {
+                Ok(r) => r.code == CANNOT_TELL && (r.text() == DEADLINE_ANSWER || r.text().contains(RESTART_CUT_MESSAGE)),
+                Err(Fail::Dropped(_)) => true,
+                Err(Fail::NotRunning(_)) => resent,
+                Err(Fail::Final(_)) => false,
+            };
+            let time_left = began.elapsed() + RETRY_EVERY * 2 < budget;
+            match answer {
+                Ok(r) if resent && r.code == 0 => {
+                    eprintln!("spira-lc: the store cut the write; re-sent under request {id}");
+                    return Ok(r);
+                }
+                answer if cut && time_left => {
                     resent = true;
                     std::thread::sleep(RETRY_EVERY);
+                    drop(answer);
                 }
-                Ok(r) if resent && r.code == 0 => {
-                    eprintln!("spira-lc: the store cut the write at its deadline; re-sent under request {id}");
-                    return answer;
-                }
-                _ => return answer,
+                Err(Fail::Dropped(_) | Fail::NotRunning(_)) if resent => return Err(Fail::Dropped(unanswered_write(&id, began.elapsed()))),
+                answer => return answer,
             }
         }
     })
+}
+
+fn unanswered_write(id: &str, waited: Duration) -> String {
+    format!("cannot tell whether the write landed: the store cut it and did not answer again within {} s; it was sent under request {id}, which the store applies at most once", waited.as_secs())
 }
 
 /// Runs `once` (given the time left) until it answers. A `NotRunning` attempt is tried again
@@ -855,13 +873,13 @@ mod tests {
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
-    #[test_id(t1i5wnl)]
+    #[test_id(tmd0qow)]
     #[test]
-    fn a_write_whose_reply_was_lost_is_never_sent_twice() {
+    fn a_write_whose_reply_was_lost_is_sent_again_and_answered() {
         let (_dir, path, seen) = flaky(1);
-        let e = call(&path, &["hold", "sp-a"]).unwrap_err();
-        assert!(e.to_string().starts_with("cannot tell"), "{e}");
-        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let r = call(&path, &["hold", "sp-a"]).expect("a write cut by a restart is answered once the service is back");
+        assert_eq!(r.out, "ok");
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test_id(tloz7he)]
@@ -1239,14 +1257,43 @@ mod tests {
 
     #[test_id(tu6flc1)]
     #[test]
-    fn a_write_whose_connection_dropped_gets_one_attempt_from_the_resending_step() {
+    fn a_write_whose_connection_dropped_is_sent_again_under_its_id_and_gets_the_second_result() {
         let argv = vec!["hold".to_string(), "sp-a".to_string()];
-        let mut sends = 0;
-        let got = retrying_resent(&argv, std::path::Path::new("sock"), DEADLINE, Duration::ZERO, |_| {
-            sends += 1;
-            Err(Fail::Dropped("gone".into()))
+        let mut sent = Vec::new();
+        let got = retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_secs(5), Duration::ZERO, |_| {
+            sent.push(current_request_id());
+            match sent.len() {
+                1 => Err(Fail::Dropped("gone".into())),
+                2 => Err(Fail::NotRunning("restarting".into())),
+                _ => Ok(Reply { code: 0, out: "held".into(), err: String::new(), read_ended: false }),
+            }
         });
-        assert_eq!((sends, got), (1, Err(Fail::Dropped("gone".into()))));
+        assert_eq!(got.unwrap().out, "held");
+        assert!(sent.len() == 3 && sent[0].is_some() && sent.iter().all(|s| *s == sent[0]), "{sent:?}");
+    }
+
+    #[test_id(t5wpm0c)]
+    #[test]
+    fn a_write_cut_by_a_restart_answer_is_sent_again() {
+        let cut = format!("cannot tell: {RESTART_CUT_MESSAGE} (drain bound 60 s); it may have applied");
+        let (got, sent) = scripted(&[(2, &cut), (0, "")], &["hold", "sp-a", "x"], None);
+        assert_eq!(got.unwrap().code, 0);
+        assert_eq!(sent.len(), 2);
+    }
+
+    #[test_id(tq3zx8m)]
+    #[test]
+    fn a_write_the_store_never_answers_again_fails_saying_it_is_not_known_whether_it_landed() {
+        let argv = vec!["hold".to_string(), "sp-a".to_string()];
+        let began = Instant::now();
+        let mut sends = 0;
+        let got = retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_millis(300), Duration::from_secs(60), |_| {
+            sends += 1;
+            if sends == 1 { Err(Fail::Dropped("gone".into())) } else { Err(Fail::NotRunning("refused".into())) }
+        });
+        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
+        assert!(why.contains("whether the write landed") && why.contains("request call:"), "{why}");
+        assert!(sends >= 2 && began.elapsed() < Duration::from_secs(1), "{sends} sends in {:?}", began.elapsed());
     }
 
     #[test_id(tmkobyd)]

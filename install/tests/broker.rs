@@ -38,22 +38,48 @@ fn placed_config(dir: &Path) -> (PathBuf, PathBuf) {
     (dir.join(install::broker::CONF_FILE), socket)
 }
 
-#[test_id(t3naf6o)]
+#[test_id(tso7e69)]
 #[test]
-fn a_keepalive_zero_client_gets_connack_and_the_broker_leaves_no_database() {
+fn a_keepalive_zero_client_gets_connack_from_the_placed_config() {
     let dir = testkit::TempDir::new("mq");
     let (conf, socket) = placed_config(&dir);
 
     let broker = Process::start(&dir, &conf);
     assert_eq!(connect_with_keepalive_zero(&socket), [0x20, 0x02, 0x00, 0x00], "CONNACK, return code 0");
     broker.stop_clean();
-    assert!(!dir.join("mosquitto.db").exists(), "persistence is off");
+}
 
-    // Positive control: with persistence on, this same stop writes the database here.
-    let persisting = std::fs::read_to_string(&conf).unwrap().replace("persistence false", "persistence true");
-    std::fs::write(&conf, persisting).unwrap();
-    Process::start(&dir, &conf).stop_clean();
-    assert!(dir.join("mosquitto.db").exists(), "the check above could have found a database");
+#[test_id(tkqu7fs)]
+#[test]
+fn every_retained_topic_is_present_again_with_its_value_after_the_broker_stops_and_starts() {
+    let dir = testkit::TempDir::new("mq");
+    let (conf, socket) = placed_config(&dir);
+    let values: Vec<_> = [("gate/spira/main", "red"), ("incident/inc-1", "open"), ("release/active", "aaaa")].map(|(t, v)| (t.to_string(), v.to_string())).to_vec();
+    let sorted = |mut held: Vec<(String, String)>| {
+        held.sort();
+        held
+    };
+    let cycle = |conf: &Path| {
+        let broker = Process::start(&dir, conf);
+        testkit::broker::retain(&socket, &values);
+        let before = sorted(testkit::broker::retained(&socket, "#"));
+        broker.stop_clean();
+        let again = Process::start(&dir, conf);
+        let after = sorted(testkit::broker::retained(&socket, "#"));
+        again.stop_clean();
+        (before, after)
+    };
+    let (before, after) = cycle(&conf);
+    assert_eq!(before.len(), values.len(), "{before:?}");
+    assert_eq!(after, before);
+
+    // Positive control: without persistence the same restart loses them, so the check above could have failed.
+    let _ = std::fs::remove_file(dir.join("mosquitto.db"));
+    let forgetting = std::fs::read_to_string(&conf).unwrap().replace("persistence true", "persistence false");
+    std::fs::write(&conf, forgetting).unwrap();
+    let (before, after) = cycle(&conf);
+    assert_eq!(before.len(), values.len(), "{before:?}");
+    assert!(after.is_empty(), "{after:?}");
 }
 
 #[test_id(tn4c89y)]
