@@ -2614,6 +2614,42 @@ mod topic_tests {
             rig.deliver(FORGE_STREAM, ForgeChanged { repository: REPO.into(), kind: ForgeKind::Issue, number: Some(n) }.kind()).unwrap();
         }
 
+        fn closed_seven() -> Closed {
+            Closed { slug: REPO.into(), number: 7, reason: "completed".into(), commit: String::new(), pr: None, at: 1, gone: false }
+        }
+
+        #[test_id(t6ievcs)]
+        #[test]
+        fn the_deferral_alarm_is_a_due_at_the_last_good_read_plus_three_hours_and_is_armed_once() {
+            let alarm_s = gh::RATE_LIMIT_ALARM_SECS as u64 + 1;
+            let far = 30 * 24 * 3_600;
+            let (mut rig, calls, _) = rig(vec![limited(far, 0), Snapshot { now: alarm_s, ..limited(far, alarm_s) }], |_| Ok(String::new()));
+            rig.advance(alarm_s * 1_000 - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "not before the alarm");
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "the alarm's pass runs at last good plus 3 h");
+            assert!(rig.requested().iter().any(|q| q.name == WATCH_PUBLISH && q.input.contains("rate limit")), "and raises the condition");
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "once raised, only the reset is a cause, and it is days off");
+        }
+
+        #[test_id(tbg8hpz)]
+        #[test]
+        fn a_carried_open_number_no_answer_settled_is_looked_for_again_and_a_settled_one_arms_nothing() {
+            let page_with_7 = trusted(&[1, 7], &[1, 7]);
+            let page = trusted(&[1], &[1]);
+            let answered = Snapshot { closed: vec![closed_seven()], ..trusted(&[1], &[1]) };
+            let (mut rig, calls, _) = rig(vec![page_with_7.clone(), page.clone(), answered], |_| Ok(String::new()));
+            woken(&mut rig, 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "the page lost #7 and nothing answered for it");
+            rig.advance(RETRY_MS - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "the pass armed a due for it");
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "an answered number leaves nothing to look for");
+        }
+
         fn limited(reset: u64, now: u64) -> Snapshot {
             Snapshot { now, ..snap(true, Pages::RateLimited { reset }) }
         }
@@ -2660,9 +2696,6 @@ mod topic_tests {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             rig.advance(1).unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 2);
-            let at = look_after_ms(&Carry { last_ok_hour: Some(0), ..Carry::default() }, &Snapshot { now: 3_600, ..limited(100_000, 3_600) }, false);
-            assert_eq!(at, Some((gh::RATE_LIMIT_ALARM_SECS as u64 + 1 - 3_600) * 1_000), "the alarm falls due before a far reset");
-            assert_eq!(look_after_ms(&Carry { last_ok_hour: Some(0), ..Carry::default() }, &limited(100_000, 3_600), true), Some(96_400_000), "an alarm already raised arms no due");
         }
 
         #[test_id(tm8z216)]
@@ -2690,10 +2723,6 @@ mod topic_tests {
             issue_delivered(&mut rig, 2);
             rig.advance(RETRY_MS).unwrap();
             assert_eq!(filed.lock().unwrap().len(), 2, "the failed filing was retried");
-            let carried = Carry { open: BTreeMap::from([("o/r".to_string(), vec![1, 7])]), ..Carry::default() };
-            let page = |nums: &[u64]| Snapshot { ..snap(true, Pages::Issues(nums.iter().map(|n| GhIssue { number: *n, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }).collect())) };
-            assert_eq!(look_after_ms(&carried, &page(&[1]), false), Some(RETRY_MS), "#7 left the page and nothing answered for it");
-            assert_eq!(look_after_ms(&Carry { open: BTreeMap::from([("o/r".to_string(), vec![1])]), ..Carry::default() }, &page(&[1]), false), None, "a settled page arms nothing");
         }
     }
 }
