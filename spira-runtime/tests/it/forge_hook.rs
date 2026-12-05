@@ -31,6 +31,10 @@ impl Handler for Row {
     }
 }
 
+fn route(name: &str) -> String {
+    format!("/{name}")
+}
+
 fn sign(body: &[u8]) -> String {
     let tag = ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SECRET), body);
     format!("sha256={}", tag.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
@@ -41,7 +45,7 @@ fn pr_body(repo: &str) -> Vec<u8> {
 }
 
 fn signed(delivery: &str, event: &str, body: &[u8]) -> Vec<u8> {
-    request("POST", "/github", &[("X-GitHub-Delivery", delivery), ("X-GitHub-Event", event), ("X-Hub-Signature-256", &sign(body))], body)
+    request("POST", &route("github"), &[("X-GitHub-Delivery", delivery), ("X-GitHub-Event", event), ("X-Hub-Signature-256", &sign(body))], body)
 }
 
 fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
@@ -152,11 +156,11 @@ async fn every_refusal_and_drop_is_answered_and_counted_by_its_reason() {
     let r = rig().await;
     let body = pr_body(REPO);
     let cases: Vec<(Vec<u8>, &str, Reason)> = vec![
-        (request("POST", "/github", &[("X-GitHub-Delivery", "u"), ("X-GitHub-Event", "pull_request")], &body), "HTTP/1.1 401 Unauthorized", Reason::Signature),
-        (request("POST", "/github", &[("X-GitHub-Delivery", "w"), ("X-GitHub-Event", "pull_request"), ("X-Hub-Signature-256", &sign(b"other"))], &body), "HTTP/1.1 401 Unauthorized", Reason::Signature),
-        (request("GET", "/github", &[], b""), "HTTP/1.1 405 Method Not Allowed", Reason::Method),
-        (request("POST", "/elsewhere", &[], &body), "HTTP/1.1 404 Not Found", Reason::Path),
-        (request("POST", "/github", &[], &vec![b'x'; (1 << 20) + 1]), "HTTP/1.1 413 Payload Too Large", Reason::TooLarge),
+        (request("POST", &route("github"), &[("X-GitHub-Delivery", "u"), ("X-GitHub-Event", "pull_request")], &body), "HTTP/1.1 401 Unauthorized", Reason::Signature),
+        (request("POST", &route("github"), &[("X-GitHub-Delivery", "w"), ("X-GitHub-Event", "pull_request"), ("X-Hub-Signature-256", &sign(b"other"))], &body), "HTTP/1.1 401 Unauthorized", Reason::Signature),
+        (request("GET", &route("github"), &[], b""), "HTTP/1.1 405 Method Not Allowed", Reason::Method),
+        (request("POST", &route("elsewhere"), &[], &body), "HTTP/1.1 404 Not Found", Reason::Path),
+        (request("POST", &route("github"), &[], &vec![b'x'; (1 << 20) + 1]), "HTTP/1.1 413 Payload Too Large", Reason::TooLarge),
         (signed("d-other", "pull_request", &pr_body("acme/unread")), "HTTP/1.1 200 OK", Reason::Repository),
         (signed("d-issue", "issues", br#"{"issue":{"number":1},"repository":{"full_name":"acme/widgets"}}"#), "HTTP/1.1 200 OK", Reason::Kind),
     ];
