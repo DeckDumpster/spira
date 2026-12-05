@@ -23,6 +23,7 @@ pub mod replay;
 pub mod replay_run;
 pub mod screen;
 pub mod vm;
+pub mod watchdog;
 
 use std::path::PathBuf;
 
@@ -141,6 +142,7 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
         ),
         orphan_redrive_after: cfg_parse::<u64>("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS")?,
         pause_lift_after: cfg_parse::<u64>("SPIRA_BATCHER_PAUSE_LIFT_SECS")?,
+        round_slack: cfg_parse::<u64>("SPIRA_BATCHER_ROUND_SLACK_SECS")?,
         results_retention: spira_config::results_retention::Retention::from_config()?,
         commit: manifest_field("commit"),
         repo: manifest_field("repo"),

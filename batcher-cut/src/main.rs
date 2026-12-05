@@ -38,7 +38,7 @@ use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::{blocks_attribution, named_suites};
 use batcher_cut::opts::{parse, Opts};
-use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm};
+use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm, watchdog};
 mod telemetry;
 
 use spira_otel::exit::ExitCode;
@@ -2041,7 +2041,18 @@ fn paced_cut(env_: &Env, name: &str, one: &Opts) -> Result<(), pace::CutError> {
         |id: &str, why: &str| io::file_orphan_round_incident(env_, &repo, id, why),
     );
     let opened = |id: &str| io::round_is_opened(env_, &repo, id);
+    let head_of = |id: &str| io::open_rounds(env_, &repo).ok().and_then(|rs| rs.into_iter().find(|r| r.id == id)).map(|r| r.head);
+    let stalled = |id: &str| watchdog::stalled_in(&env_.run, &head_of(id)?, now(), env_.round_slack);
+    let abandon = |id: &str, why: &str| {
+        let gone = io::round_abandon(env_, &repo, id, &format!("its pass stalled: {why}"), "stalled");
+        if gone {
+            watchdog::clear(&env_.run);
+        }
+        gone
+    };
     let orphans = pace::Orphans {
+        stalled: &stalled,
+        abandon: &abandon,
         fit: &fit,
         redrive: &redrive,
         incident: &incident,

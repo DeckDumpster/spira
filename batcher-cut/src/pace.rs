@@ -231,6 +231,10 @@ pub struct Orphans<'a> {
     pub redrive: &'a dyn Fn(&str) -> Result<(), String>,
     pub incident: &'a dyn Fn(&str, &str) -> Result<String, String>,
     pub opened: &'a dyn Fn(&str) -> bool,
+    /// Why the open round's own progress shows its pass stopped, when it does.
+    pub stalled: &'a dyn Fn(&str) -> Option<String>,
+    /// Abandons the round and clears its progress; true when the round is gone.
+    pub abandon: &'a dyn Fn(&str, &str) -> bool,
 }
 
 pub struct Files {
@@ -549,6 +553,14 @@ pub fn paced(
         return Ok(());
     }
     if let Some(id) = open_round()? {
+        if let Some(why) = (orphans.stalled)(&id) {
+            if (orphans.abandon)(&id, &why) {
+                println!("batcher rounds: {}: round {id} stalled ({why}) — abandoned; the next cut proceeds", sm.repo);
+                files.save(&State { orphan: String::new(), orphan_since: 0, ..st })?;
+                return Ok(());
+            }
+            println!("batcher rounds: {}: round {id} stalled ({why}) — the abandon was refused", sm.repo);
+        }
         if driven(&id) {
             println!(
                 "batcher rounds: {}: round {id} is open and being certified — not re-cut",
@@ -667,6 +679,8 @@ mod tests {
             redrive: &|_| Ok(()),
             incident: &|_, _| Ok(String::new()),
             opened: &|_| false,
+            stalled: &|_| None,
+            abandon: &|_, _| false,
         };
         let r = paced(
             &Files::new(d, repo),
@@ -1098,6 +1112,8 @@ mod tests {
             redrive: &redrive_f,
             incident: &incident_f,
             opened: &opened_f,
+            stalled: &|_| None,
+            abandon: &|_, _| false,
         };
         let cut = Cell::new(false);
         paced(
@@ -1114,6 +1130,33 @@ mod tests {
         )
         .unwrap();
         cut.get()
+    }
+
+    #[test_id(tcd36wg)]
+    #[test]
+    fn a_stalled_driven_round_is_abandoned_and_not_re_cut_in_the_same_pass() {
+        let t = dir("stalled");
+        let abandoned = std::cell::RefCell::new(Vec::new());
+        let o = Orphans {
+            fit: &|_| Ok(()),
+            redrive: &|_| Ok(()),
+            incident: &|_, _| Ok(String::new()),
+            opened: &|_| false,
+            stalled: &|id| Some(format!("{id} frozen")),
+            abandon: &|id, why| {
+                abandoned.borrow_mut().push(format!("{id}: {why}"));
+                true
+            },
+        };
+        let sm = Seams { repo: "a", now: 5, redrive_after: WAIT, pause_lift_after: LIFT, landing_head: None };
+        let cut = Cell::new(false);
+        paced(&Files::new(t.path(), "a"), &sm, || Ok(Some("b-1".into())), |_| true, || None, &o, || {
+            cut.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*abandoned.borrow(), ["b-1: b-1 frozen"]);
+        assert!(!cut.get());
     }
 
     #[test_id(tefukt3)]

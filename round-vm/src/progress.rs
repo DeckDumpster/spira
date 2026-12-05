@@ -357,6 +357,7 @@ impl Progress {
             "build_started": self.build_started,
             "suites_started": self.suites_started,
             "cap": self.cap,
+            "pid": std::process::id(),
             "place": self.place,
             "placement": self.placement,
         });
@@ -437,6 +438,16 @@ mod tests {
         assert!(read(&run)["place"].is_null());
         p.place(&res, "proxmox");
         assert_eq!(read(&run)["place"], "proxmox");
+    }
+
+    #[test_id(t9hlxk0)]
+    #[test]
+    fn the_file_names_the_driver_process_so_a_watchdog_can_tell_it_is_gone() {
+        let d = TempDir::new();
+        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        fs::create_dir_all(&res).unwrap();
+        Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
+        assert_eq!(read(&run)["pid"], std::process::id());
     }
 
     #[test_id(t523so8)]
