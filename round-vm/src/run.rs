@@ -537,18 +537,18 @@ fs_line() {
     log_line "$disk_out" "round-vm: DISK $phase $label $used $path"
 }
 own_dirs() {
-    local phase="$1" label path bytes
-    for label in round-work cargo-target cargo-target-release round-scratch round-releases; do
+    local phase="$1" label path bytes skip
+    for label in round-work cargo-target round-scratch round-releases; do
+        skip=()
         case "$label" in
-            round-work) path="$HOME/round-work" ;;
+            round-work) path="$HOME/round-work"; skip=(--exclude="$HOME/round-work/target") ;;
             cargo-target) path="$HOME/round-work/target" ;;
-            cargo-target-release) path="$HOME/round-work/target/release" ;;
             round-scratch) path="$HOME/round-scratch" ;;
             round-releases) path="$HOME/round-releases" ;;
         esac
         if [ ! -d "$path" ]; then
             bytes=0
-        elif ! bytes="$(du -sxB1 "$path" 2>/dev/null | cut -f1)"; then
+        elif ! bytes="$(du -sxB1 "${skip[@]}" "$path" 2>/dev/null | cut -f1)"; then
             path="$path (du could not read all of it: a lower bound)"
         fi
         case "$bytes" in ''|*[!0-9]*) bytes=unread ;; esac
@@ -4765,7 +4765,7 @@ mod tests {
     #[test]
     fn a_directory_du_cannot_read_is_never_a_zero_and_never_ends_the_pass() {
         let func = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()..REMOTE_SCRIPT.find("disk_report start").unwrap()];
-        assert!(func.contains("elif ! bytes=\"$(du -sxB1 \"$path\" 2>/dev/null | cut -f1)\"; then"), "du's failure is tested, so errexit cannot end the pass: {func}");
+        assert!(func.contains("elif ! bytes=\"$(du -sxB1 \"${skip[@]}\" \"$path\" 2>/dev/null | cut -f1)\"; then"), "du's failure is tested, so errexit cannot end the pass: {func}");
         assert!(func.contains("a lower bound"), "a partial read says it is partial");
         assert!(func.contains("''|*[!0-9]*) bytes=unread"), "no number read is unread, not 0");
         assert!(func.contains("used=unread"), "an unnamed or unreadable filesystem is unread, not 0");
@@ -4779,6 +4779,35 @@ mod tests {
         assert!(REMOTE_SCRIPT[export..].contains("mkdir -p \"$TMPDIR\" ||"), "a TMPDIR that cannot be made refuses the round");
         assert!(export < REMOTE_SCRIPT.find("disk_report start").unwrap(), "before any report or tool runs");
         assert!(script_fn("disk_report").contains("fs_line \"$phase\" fs-shared-tmp /tmp"), "the shared /tmp keeps its own line");
+    }
+
+    #[test_id(tn0ovlp)]
+    #[test]
+    fn own_dirs_walks_no_byte_twice() {
+        let own = script_fn("own_dirs");
+        assert!(!own.contains("target/release"), "a walk of target/release sits inside the walk of target: {own}");
+        assert!(own.contains("--exclude=\"$HOME/round-work/target\""), "round-work is walked without the cargo target: {own}");
+        let d = TempDir::new();
+        let home = d.path();
+        for (f, n) in [("round-work/target/release/a", 100_000), ("round-work/src/b", 1000), ("round-scratch/c", 1000)] {
+            let p = home.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, vec![0u8; n]).unwrap();
+        }
+        let du = home.join("du-calls");
+        let script = format!("log_line() {{ echo \"$2\" >> \"$1\"; }}\ndisk_out=\"$HOME/out\"\ndu() {{ echo \"$*\" >> \"$HOME/du-calls\"; command du \"$@\"; }}\n{}\nown_dirs t\n", own);
+        let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home).env("PATH", std::env::var("PATH").unwrap()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let calls = fs::read_to_string(&du).unwrap();
+        let paths: Vec<&str> = calls.lines().map(|l| l.split(' ').next_back().unwrap()).collect();
+        for a in &paths {
+            for b in &paths {
+                assert!(a == b || !b.starts_with(&format!("{a}/")) || calls.contains(&format!("--exclude={a}/")) , "du over {b} sits inside du over {a} with no exclusion: {calls}");
+            }
+        }
+        let lines = fs::read_to_string(home.join("out")).unwrap();
+        let bytes = |label: &str| -> u64 { lines.lines().find(|l| l.contains(&format!(" {label} "))).unwrap().split(' ').nth(4).unwrap().parse().unwrap() };
+        assert!(bytes("cargo-target") >= 100_000 && bytes("round-work") < 50_000, "the target's bytes are counted once, under its own label: {lines}");
     }
 
     #[test_id(t55ikol)]
