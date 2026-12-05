@@ -426,8 +426,8 @@ mod tests {
         let spec = ProcSpec { prog: "sh".into(), args: vec!["-c".into(), script], stdin: vec![], deadline: Duration::from_millis(200) };
         let err = SysProc.run(&spec).unwrap_err();
         assert!(err.contains("exceeded its"), "{err}");
-        let pid = std::fs::read_to_string(&pidfile).unwrap();
-        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists(), "the program that ignores SIGTERM outlived the run");
+        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(!testkit::alive(pid), "the program that ignores SIGTERM outlived the run");
     }
 
     #[test_id(t3roh3w)]
