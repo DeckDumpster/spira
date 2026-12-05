@@ -438,7 +438,7 @@ mod tests {
     #[test_id(tnhh7eq)]
     #[test]
     fn a_green_deploy_of_an_earlier_commit_leaves_a_later_failure_standing() {
-        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000, ..Deploy::default() };
+        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000 };
         let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
         let both = RepoObs { runs: BTreeMap::from([(OLD.to_string(), ran(20, "failure")), (NEW.to_string(), ran(10, "success"))]), ..RepoObs::default() };
         let (c, _) = decide(&cfg(), &carry, &one(both), 1100);
@@ -451,7 +451,7 @@ mod tests {
     #[test_id(tkr0rsi)]
     #[test]
     fn an_earlier_commits_failure_that_finishes_after_a_later_green_holds_nothing() {
-        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000, ..Deploy::default() };
+        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000 };
         let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
         let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, ran(20, "success"))), 1100);
         let (c, say) = decide(&cfg(), &c, &one(answered(OLD, ran(10, "failure"))), 1110);
