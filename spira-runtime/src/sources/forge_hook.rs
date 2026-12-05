@@ -45,6 +45,7 @@ pub enum Reason {
     Secret,
     Busy,
     Journal,
+    Record,
     Repository,
     Kind,
     Duplicate,
@@ -64,6 +65,7 @@ impl Reason {
             Reason::Secret => "secret",
             Reason::Busy => "busy",
             Reason::Journal => "journal",
+            Reason::Record => "record",
             Reason::Repository => "repository",
             Reason::Kind => "kind",
             Reason::Duplicate => "duplicate",
@@ -82,7 +84,7 @@ impl Reason {
             Reason::Signature => 401,
             Reason::Busy | Reason::InFlight => 503,
             Reason::Secret | Reason::Journal => 500,
-            Reason::Repository | Reason::Kind | Reason::Duplicate | Reason::Ping => 200,
+            Reason::Repository | Reason::Kind | Reason::Duplicate | Reason::Ping | Reason::Record => 200,
         }
     }
 }
@@ -274,7 +276,7 @@ fn record_delivered(run_dir: &Path, id: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(file)?, "{id}")
+    std::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{id}\n").as_bytes())
 }
 
 #[derive(Debug)]
@@ -457,8 +459,17 @@ impl Ctx {
             Ok(Ok(())) => {}
             _ => return Err(Reason::Journal),
         }
-        let (run, id, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
-        let _ = on_pool("forge hook delivered", Arc::new(move || record_delivered(&run, &id).and(catchup.moved(&id, at)))).await;
+        let (run, owned, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
+        let recorded = on_pool("forge hook delivered", Arc::new(move || record_delivered(&run, &owned).and(catchup.moved(&owned, at)))).await;
+        if let Some(why) = match recorded {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(e) => Some(e.to_string()),
+        } {
+            let line = format!("spira-runtime: source {NAME}: delivery {id} journaled but not recorded: {why}");
+            let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+            self.counts.note(Reason::Record).await;
+        }
         Ok(())
     }
 }

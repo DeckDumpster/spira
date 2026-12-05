@@ -665,3 +665,78 @@ async fn every_proxy_target_the_funnel_judge_accepts_delivers_a_signed_delivery_
     assert!(accepted >= 1, "the judge accepts at least one target");
     assert_eq!(journaled.load(Ordering::SeqCst), accepted, "every accepted target's delivery was journaled");
 }
+
+fn acking() -> mpsc::Sender<Submit> {
+    let (tx, mut rx) = mpsc::channel::<Submit>(8);
+    tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            if let Some(r) = s.reply {
+                let _ = r.send(Ok(()));
+            }
+        }
+    });
+    tx
+}
+
+#[test_id(tbr847b)]
+#[tokio::test]
+async fn deliveries_journaled_together_are_each_recorded_once_on_a_line_of_their_own_and_all_answered_as_repeats_after_a_restart() {
+    const N: usize = 48;
+    let dir = testkit::TempDir::new("forge-hook-overlap");
+    let mut first = hook(dir.path(), 1 << 20);
+    first.max_conns = N + 1;
+    let (addr, _) = listen_to(first, acking()).await;
+    let ids: Vec<String> = (0..N).map(|n| format!("00000000-0000-4000-8000-{n:012}")).collect();
+    let gate = Arc::new(tokio::sync::Barrier::new(N));
+    let sent: Vec<_> = ids.iter().map(|id| {
+        let (bytes, gate) = (signed(id, "pull_request", &pr_body(REPO)), gate.clone());
+        tokio::spawn(async move {
+            gate.wait().await;
+            status(addr, &bytes).await
+        })
+    }).collect();
+    for s in sent {
+        assert_eq!(s.await.unwrap(), "HTTP/1.1 200 OK");
+    }
+    let text = std::fs::read_to_string(dir.path().join("run").join("forge-hook").join("delivered")).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort();
+    let mut want: Vec<&str> = ids.iter().map(String::as_str).collect();
+    want.sort();
+    assert_eq!(lines, want, "each id exactly once on a line of its own, no blank line");
+    let (tx, _rx) = mpsc::channel(8);
+    let forwarded = Arc::new(AtomicUsize::new(0));
+    let (again, counts) = listen(hook(dir.path(), 1 << 20), tx, forwarded.clone(), Default::default()).await;
+    for id in &ids {
+        assert_eq!(status(again, &signed(id, "pull_request", &pr_body(REPO))).await, "HTTP/1.1 200 OK");
+    }
+    assert_eq!((forwarded.load(Ordering::SeqCst), counts.of(Reason::Duplicate)), (0, N as u64));
+}
+
+#[test_id(t3h5c0g)]
+#[tokio::test]
+async fn a_delivery_journaled_whose_record_write_fails_is_answered_200_and_counted_under_record() {
+    use spira_otel::metrics::{fixture::Capture, MetricsSink};
+    let dir = testkit::TempDir::new("forge-hook-record");
+    let cap = Capture::start();
+    let mut counted = hook(dir.path(), 1 << 20);
+    counted.counts = Arc::new(Counts::pushing_to(MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30))));
+    std::fs::create_dir_all(dir.path().join("run").join("forge-hook").join("delivered")).unwrap();
+    let (tx, mut rx) = mpsc::channel::<Submit>(8);
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let seen = submitted.clone();
+    tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if let Some(r) = s.reply {
+                let _ = r.send(Ok(()));
+            }
+        }
+    });
+    let (addr, counts) = listen_to(counted, tx).await;
+    assert_eq!(status(addr, &signed("r-1", "pull_request", &pr_body(REPO))).await, "HTTP/1.1 200 OK");
+    counts.flush(WAIT);
+    assert_eq!((submitted.load(Ordering::SeqCst), counts.of(Reason::Record)), (1, 1));
+    let got = cap.settled();
+    assert!(got.iter().any(|s| s.name == spira_runtime::sources::forge_hook::DROPPED && s.label("reason") == Some("record") && s.value as u64 == 1), "{got:?}");
+}
