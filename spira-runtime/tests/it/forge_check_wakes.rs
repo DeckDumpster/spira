@@ -55,6 +55,10 @@ fn delivery_for(id: &str, repository: &str, kind: ForgeKind) -> runtime::host::S
 }
 
 fn run(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, until: u64) -> Arc<Forge> {
+    drive(check, deliveries, until).0
+}
+
+fn drive(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, until: u64) -> (Arc<Forge>, VirtualDriver) {
     let clock = VirtualClock::new(NOW);
     let forge = Arc::new(Forge { clock: clock.clone(), check, asked: Mutex::new(vec![]) });
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
@@ -65,7 +69,7 @@ fn run(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, 
     sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
     let mut d = VirtualDriver::new(engine, clock, forge.clone()).with_sources(sources).unwrap();
     d.run_until(until).unwrap();
-    forge
+    (forge, d)
 }
 
 #[test_id(tnwtkhc)]
@@ -123,4 +127,33 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
     let other = delivery_for("other", "acme/elsewhere", ForgeKind::PullRequest);
     let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, other)], NOW + DAY_MS);
     assert_eq!((forge.times(batcher_forge::OBSERVE).len(), forge.times(queue_step::OBSERVE).len()), (1, 1));
+}
+
+/// Every task row that re-arms on a period, with that period in ms (one entry per row). The
+/// instants a day may visit are at most one per period of each, plus the hourly sweeps.
+const PERIODS_MS: [(&str, u64); 15] = [
+    ("reconciler-flow", 5_000),
+    ("pr-notify", 5_000),
+    ("reconciler", 7_000),
+    ("heartbeat", 7_000),
+    ("watch.off_box", 15_000),
+    ("watch.unit_usage", 60_000),
+    ("watch.dwarf_usage", 60_000),
+    ("incident.alarms", 60_000),
+    ("watch.perf", 300_000),
+    ("landing", 600_000),
+    ("intake.kit_bump", 600_000),
+    ("intake.filings", 600_000),
+    ("incident.probe", 3_600_000),
+    ("sweep", 3_600_000),
+    ("boot", DAY_MS),
+];
+
+#[test_id(tbq8n2w)]
+#[test]
+fn a_day_with_no_delivery_visits_no_more_instants_than_the_declared_periods_arm() {
+    let (_, d) = drive(queue_step::Check::Pending, vec![], NOW + DAY_MS);
+    let bound: u64 = PERIODS_MS.iter().map(|(_, period)| DAY_MS.div_ceil(*period)).sum();
+    assert!(d.instants() <= bound, "{} instants in a day; the declared periods arm at most {bound}", d.instants());
+    assert!(d.instants() > bound / 2, "the day must reach the periodic rows ({} instants of {bound})", d.instants());
 }
