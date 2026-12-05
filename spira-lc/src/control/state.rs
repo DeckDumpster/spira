@@ -23,6 +23,7 @@ pub fn is_verb(verb: &str) -> bool {
         || rounds::VERBS.contains(&verb)
         || cascades::VERBS.contains(&verb)
         || asks::VERBS.contains(&verb)
+        || duties::VERBS.contains(&verb)
         || mending::VERBS.contains(&verb)
         || conditions::VERBS.contains(&verb)
         || incidents::VERBS.contains(&verb)
@@ -51,6 +52,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if rounds::VERBS.contains(&v) => rounds::run(store, args, call),
         Some(v) if cascades::VERBS.contains(&v) => cascades::run(store, args, call),
         Some(v) if asks::VERBS.contains(&v) => asks::run(store, args, call),
+        Some(v) if duties::VERBS.contains(&v) => duties::run(store, args, call),
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
@@ -715,6 +717,7 @@ fn fill_missing_repo<B: Backend>(store: &Store<B>, id: &str, repo: Option<&str>,
 mod asks;
 mod cascades;
 mod conditions;
+mod duties;
 mod incidents;
 mod mending;
 mod rounds;

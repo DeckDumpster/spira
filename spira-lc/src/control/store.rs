@@ -1239,6 +1239,7 @@ mod asks;
 #[cfg(test)]
 pub(crate) mod counting;
 mod direct;
+mod duties;
 mod gh_closeout;
 mod mending;
 mod readiness;
@@ -1246,6 +1247,7 @@ mod rounds;
 
 pub use asks::{AskClose, AskRecord};
 pub use direct::{Carrier, Edge, RepoSet};
+pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};
 #[cfg(test)]
 pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};

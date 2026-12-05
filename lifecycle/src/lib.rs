@@ -10,6 +10,7 @@ pub mod ask;
 pub mod batch;
 pub mod bead;
 pub mod delivery;
+pub mod duty;
 pub mod provenance;
 pub mod mending;
 pub mod reason;

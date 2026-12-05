@@ -1,0 +1,20 @@
+//! `duty <add|list|show|change|done|withdraw>`: see `duty -h`.
+
+use spira_store::lc_call::LcClient;
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let client = LcClient::configured();
+    let mut lc = |args: &[String]| -> Result<(i32, String), String> {
+        let r = client.as_ref().map_err(|e| e.clone())?.call(args).map_err(|e| e.to_string())?;
+        Ok((r.code, r.text()))
+    };
+    let done = duty::run(&argv, &mut lc);
+    if !done.out.is_empty() {
+        println!("{}", done.out);
+    }
+    if !done.err.is_empty() {
+        eprintln!("{}", done.err);
+    }
+    std::process::exit(done.code);
+}
