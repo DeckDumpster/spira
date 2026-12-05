@@ -448,8 +448,8 @@ impl Facts<'_> {
 
     fn working(&mut self) -> Result<bool, String> {
         if self.working.is_none() {
-            self.working = Some(!answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?.as_array().is_none_or(Vec::is_empty));
-            // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            let rows = answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            self.working = Some(!rows.as_array().is_none_or(Vec::is_empty));
         }
         Ok(self.working.unwrap_or_default())
     }
