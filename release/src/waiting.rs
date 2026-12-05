@@ -32,13 +32,24 @@ fn record_path(state: &Path) -> PathBuf {
     state.join(RECORD)
 }
 
+/// How long a reader's momentary share lock, or a record still being written, is waited out.
+const SETTLE_TRIES: u32 = 20;
+const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Records that `sha`'s activation waits on `units`. `Err` when another activation holds the
 /// record or it cannot be written.
 pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> {
     let path = record_path(state);
     let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(|e| said(&e))?;
-    lock(&file, libc::LOCK_EX).map_err(|e| said(&format!("another activation holds the record ({e})")))?;
+    let mut tries = 0;
+    while let Err(e) = lock(&file, libc::LOCK_EX) {
+        tries += 1;
+        if tries >= SETTLE_TRIES {
+            return Err(said(&format!("another activation holds the record ({e})")));
+        }
+        std::thread::sleep(SETTLE_PAUSE); // clock-safe: a reader's share lock lasts microseconds
+    }
     let body = serde_json::to_string(&Waiting { sha: sha.to_string(), units: units.to_vec() }).map_err(|e| said(&e))?;
     file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(body.as_bytes())).and_then(|()| file.sync_data()).map_err(|e| said(&e))?;
     Ok(Held(file))
@@ -61,10 +72,19 @@ pub fn query(state: &Path) -> Result<Option<Waiting>, String> {
     };
     match lock(&file, libc::LOCK_SH) {
         Ok(()) => Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => {
-            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
-        }
+        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&path),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+fn held_record(path: &Path) -> Result<Option<Waiting>, String> {
+    let mut text = String::new();
+    for _ in 0..SETTLE_TRIES {
+        text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !text.is_empty() {
+            break;
+        }
+        std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
+    }
+    serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
 }

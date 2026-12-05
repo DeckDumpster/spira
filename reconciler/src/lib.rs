@@ -4282,7 +4282,8 @@ mod tests {
     #[test_id(ttczcl5)]
     #[test]
     fn a_unit_a_live_activation_waits_on_reads_deliberate_with_no_remedy_and_no_mail_past_grace() {
-        let (checks, acts, _) = starting_pass(Ok(Some(live_activation())));
+        let (checks, acts, asked) = starting_pass(Ok(Some(live_activation())));
+        assert_eq!(asked, 1, "one question per pass");
         let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
         assert_eq!(check.raw, RawStatus::Deliberate { reason: "waiting on activation 17965beb22".into() });
         assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. } | Act::Mail { .. })), "{acts:?}");
@@ -4315,6 +4316,22 @@ mod tests {
         assert_eq!(parse_activation("none\n"), Ok(None));
         assert_eq!(parse_activation(r#"{"sha":"abc","units":["u.service"]}"#), Ok(Some(Activation { sha: "abc".into(), units: vec!["u.service".into()] })));
         assert!(parse_activation("").is_err() && parse_activation("{}").is_err());
+    }
+
+    #[test_id(t9zhru4)]
+    #[test]
+    fn with_no_host_the_activation_is_what_the_release_program_prints() {
+        let d = testkit::TempDir::new("release-activating");
+        let said = |script: &str| {
+            let program = d.path().join("release");
+            testkit::write_exe(&program, script);
+            let mut cfg = test_config();
+            cfg.seams.release = program.display().to_string();
+            cfg.activation()
+        };
+        assert_eq!(said("#!/bin/sh\n[ \"$1\" = activating ] && echo none\n"), Ok(None));
+        assert_eq!(said("#!/bin/sh\necho '{\"sha\":\"abc\",\"units\":[\"u.service\"]}'\n"), Ok(Some(Activation { sha: "abc".into(), units: vec!["u.service".into()] })));
+        assert!(said("#!/bin/sh\necho 'no run directory' >&2\nexit 1\n").is_err());
     }
 
     #[test_id(tdlmg0p)]

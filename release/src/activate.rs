@@ -513,7 +513,13 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let _waiting = if out.restarted.is_empty() {
         None
     } else {
-        cfg.state_dir().and_then(|state| crate::waiting::begin(&state, sha, &out.restarted)).map_err(|e| eprintln!("release: WARN: the reconciler is not told this activation waits on its units: {e}")).ok()
+        match cfg.state_dir().and_then(|state| crate::waiting::begin(&state, sha, &out.restarted)) {
+            Ok(held) => Some(held),
+            Err(e) => {
+                let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
+                return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
+            }
+        }
     };
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
