@@ -1018,15 +1018,29 @@ fn a_held_submitted_bead_past_the_stall_bound_is_not_waiting_and_files_nothing()
 
 #[test_id(tggedxj)]
 #[test]
-fn a_bead_sent_back_for_rework_is_not_waiting_to_land_and_files_nothing() {
+fn a_bead_in_rework_is_not_waiting_to_land_but_a_submitted_one_beside_it_is() {
+    let mut reworked = submitted("sp-red", 9_000, "[]");
+    reworked["state"] = "REWORK".into();
+    let (snap, _) = snapshot_of_rows("throughput-rework", vec![reworked, submitted("sp-live", 7_200, "[]")], &[]);
+    assert_eq!(snap.landings[0].beads, ["sp-live"]);
+}
+
+#[test_id(tnu5v7m)]
+#[test]
+fn a_bead_whose_delivery_exited_is_not_waiting_to_land_but_a_submitted_one_beside_it_is() {
+    let mut exited = submitted("sp-exited", 9_000, "[]");
+    exited["delivery"] = "EXITED".into();
+    let (snap, _) = snapshot_of_rows("throughput-exited", vec![exited, submitted("sp-live", 7_200, "[]")], &[]);
+    assert_eq!(snap.landings[0].beads, ["sp-live"]);
+}
+
+#[test_id(t2iwibw)]
+#[test]
+fn a_lone_bead_in_rework_files_nothing() {
     let mut reworked = submitted("sp-red", 7_200, "[]");
     reworked["state"] = "REWORK".into();
-    let mut exited = submitted("sp-exited", 7_200, "[]");
-    exited["delivery"] = "EXITED".into();
-    let (snap, _) = snapshot_of_rows("throughput-rework", vec![reworked, exited], &[]);
+    let (snap, _) = snapshot_of_rows("throughput-rework-alone", vec![reworked], &[]);
     assert!(filings(&snap).is_empty(), "{:?}", filings(&snap));
-    let l = &snap.landings[0];
-    assert_eq!((l.waiting, l.oldest.clone(), l.beads.len()), (0, None, 0));
 }
 
 #[test_id(trfo7rw)]
