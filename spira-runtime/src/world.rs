@@ -83,9 +83,16 @@ type RunVolumeRead = Arc<dyn Fn(&Path, &Path) -> crate::tasks::e::watch_transiti
 /// How long the observe waits for its run-volume reads before it goes on with what the last ones found.
 const RUN_VOLUME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
+#[derive(Default)]
+struct Last {
+    facts: Option<crate::tasks::e::watch_transitions::RunFacts>,
+    began: u64,
+    reading: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct RunVolume {
-    last: Arc<Mutex<Option<crate::tasks::e::watch_transitions::RunFacts>>>,
+    last: Arc<Mutex<Last>>,
     /// The read itself; `None` reads the files. A test holds it.
     pub read: Option<RunVolumeRead>,
 }
@@ -106,18 +113,38 @@ impl Eq for RunVolume {}
 
 impl RunVolume {
     /// A fresh read when the volume answers within `RUN_VOLUME_WAIT`, else the last one that did.
-    /// Only the very first read has nothing to fall back on, and waits for the volume.
+    /// One read is in flight at a time, so a stuck volume holds one thread, and a read that began
+    /// before the held one is dropped. Only the very first read has nothing to fall back on.
     fn facts(&self, run_dir: &Path, releases: &Path) -> crate::tasks::e::watch_transitions::RunFacts {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (last, read, run_dir, releases) = (Arc::clone(&self.last), self.read.clone(), run_dir.to_path_buf(), releases.to_path_buf());
-        std::thread::spawn(move || {
-            let facts = match read {
-                Some(read) => read(&run_dir, &releases),
-                None => crate::tasks::e::watch_transitions::RunFacts::read(&run_dir, &releases),
-            };
-            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(facts.clone());
-            let _ = tx.send(facts);
-        });
+        let began = {
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.reading {
+                None
+            } else {
+                last.reading = true;
+                Some(wall_ms())
+            }
+        };
+        match began {
+            Some(began) => {
+                let (last, read, run_dir, releases) = (Arc::clone(&self.last), self.read.clone(), run_dir.to_path_buf(), releases.to_path_buf());
+                std::thread::spawn(move || {
+                    let facts = match read {
+                        Some(read) => read(&run_dir, &releases),
+                        None => crate::tasks::e::watch_transitions::RunFacts::read(&run_dir, &releases),
+                    };
+                    let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
+                    held.reading = false;
+                    if held.facts.is_none() || began >= held.began {
+                        held.facts = Some(facts.clone());
+                        held.began = began;
+                    }
+                    let _ = tx.send(facts);
+                });
+            }
+            None => drop(tx),
+        }
         match rx.recv_timeout(RUN_VOLUME_WAIT) {
             Ok(fresh) => fresh,
             Err(_) => self.last().unwrap_or_else(|| rx.recv().unwrap_or_default()),
@@ -125,7 +152,7 @@ impl RunVolume {
     }
 
     fn last(&self) -> Option<crate::tasks::e::watch_transitions::RunFacts> {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).facts.clone()
     }
 }
 
@@ -2750,10 +2777,11 @@ mod bounded_store_tests {
             let world = super::super::World { observe_bound: Some((std::time::Instant::now(), bound)), ..world.clone() };
             serde_json::from_str::<crate::tasks::e::watch_transitions::Snapshot>(&world.transitions_phased(&input, Arc::new(|_| {})).unwrap()).unwrap()
         };
-        assert!(observe(&world).readable, "the first observe reads the volume");
+        let first = observe(&world);
+        assert!(first.readable && first.activated_at.is_some(), "the first observe reads the volume");
         *held.0.lock().unwrap() = true;
         let snap = observe(&world);
-        assert!(snap.readable, "{}", snap.why);
+        assert!(snap.readable && snap.activated_at == first.activated_at, "{}", snap.why);
         *held.0.lock().unwrap() = false;
         held.1.notify_all();
     }

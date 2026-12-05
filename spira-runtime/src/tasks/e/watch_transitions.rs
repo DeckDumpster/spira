@@ -1057,12 +1057,11 @@ pub struct RunFacts {
 
 impl RunFacts {
     pub fn read(run_dir: &std::path::Path, releases_dir: &std::path::Path) -> RunFacts {
-        let pace = std::fs::read_dir(run_dir.join("rounds-pace")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path().join("pause")).ok())).collect();
         RunFacts {
             releases: Some(release::machine::all(&run_dir.join("release")).map_err(|e| e.to_string())),
             current: in_effect_commit(releases_dir),
             progress: std::fs::read_to_string(run_dir.join("round-progress.json")).ok(),
-            pace,
+            pace: read_pace(run_dir),
             maintenance: spira_world::freeze::read_maintenance(run_dir),
             halt: crate::world::read_halt(run_dir),
         }
@@ -1213,7 +1212,11 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
 
 /// Each repo's cut owner under `<run_dir>/rounds-pace/`: the batcher's `beat`, failed by a `pause`.
 pub fn pace_owners(run_dir: &std::path::Path, beat: Option<u64>) -> Vec<(String, Owner)> {
-    pace_owners_of(&RunFacts::read(run_dir, &run_dir.join("absent")).pace, beat)
+    pace_owners_of(&read_pace(run_dir), beat)
+}
+
+fn read_pace(run_dir: &std::path::Path) -> Vec<(String, Option<String>)> {
+    std::fs::read_dir(run_dir.join("rounds-pace")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path().join("pause")).ok())).collect()
 }
 
 fn pace_owners_of(pace: &[(String, Option<String>)], beat: Option<u64>) -> Vec<(String, Owner)> {
