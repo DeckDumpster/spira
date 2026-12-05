@@ -676,7 +676,7 @@ mod tests {
             match out.refusal {
                 Some(Refusal::PassRunning { state, exit }) => {
                     assert!(state.contains("pass 3") && state.contains(phase.as_str()), "{state}");
-                    assert!(exit.contains("hold") && exit.contains("round abandon"), "{exit}");
+                    assert!(exit.contains("--red") && exit.contains("round abandon"), "{exit}");
                 }
                 other => panic!("{other:?}"),
             }

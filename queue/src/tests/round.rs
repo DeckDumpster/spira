@@ -4701,7 +4701,7 @@ fn assert_eject_refused_while_the_pass_builds(extra: &[&str]) {
     assert_eq!(t.run(&argv), crate::ops::round::PASS_RUNNING, "{}", t.err());
     let e = t.err();
     assert!(e.contains("pass 3") && e.contains("phase build"), "{e}");
-    assert!(e.contains("spira-lc hold") && e.contains("round abandon"), "{e}");
+    assert!(e.contains("--red") && e.contains("round abandon"), "{e}");
     let after = kv_of(&t, "round");
     assert_eq!((after["head"].to_string(), after["members"].to_string()), (before["head"].to_string(), before["members"].to_string()));
     assert!(!t.lc.has("eject-member"));
