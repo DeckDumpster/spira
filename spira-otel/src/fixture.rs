@@ -119,6 +119,11 @@ fn read_request(c: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     }
 }
 
+/// The points in an OTLP metrics request body, decoded; a body that does not decode holds none.
+pub fn points_in(body: &[u8]) -> Vec<Seen> {
+    ExportMetricsServiceRequest::decode(body).map(|r| flatten(&r)).unwrap_or_default()
+}
+
 fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
     let mut out = Vec::new();
     for rm in &req.resource_metrics {
@@ -382,6 +387,22 @@ fn flatten_stamped(req: &ExportMetricsServiceRequest) -> Vec<Stored> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod points_tests {
+    use crate::metrics::{MetricsSink, Point};
+    use prost::Message;
+
+    #[test_id(tka9icv)]
+    #[test]
+    fn a_gauge_is_read_whatever_bytes_its_timestamp_holds() {
+        let sink = MetricsSink::for_component(None, "spira-runtime");
+        let stamped = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(0x1797_9cfe_362a_0021);
+        let body = sink.encode(&[Point::Gauge { name: "spira_observe_phase_seconds_open", value: 1.75 }], &[], stamped).encode_to_vec();
+        let seen = crate::fixture::points_in(&body);
+        assert_eq!(seen.iter().find(|p| p.name == "spira_observe_phase_seconds_open").map(|p| p.value), Some(1.75), "{seen:?}");
+    }
 }
 
 #[cfg(test)]
