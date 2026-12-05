@@ -113,20 +113,22 @@ impl World {
         spira_sub::client::receive(&spira_sub::run::socket_path(&self.dir.join("c"), "concierge")).unwrap()
     }
 
-    /// An `--once` subscription and a due timer, with the value that fires the first.
-    fn add_one_of_each_to_spend(&self, broker: &Path) {
+    /// Two `--once` subscriptions, each with the value that fires it.
+    fn add_two_once_to_spend(&self, broker: &Path) {
         self.ok(&["add", "release/active", "--once"]);
-        self.ok(&["add", "--at", "2000-01-01T00:00:00Z", "--note", "n"]);
-        publish(&publisher("t", broker), "release/active", json!({"release": "r1"}));
+        self.ok(&["add", "bead/sp-a/state", "--once"]);
+        let p = publisher("t", broker);
+        publish(&p, "release/active", json!({"release": "r1"}));
+        publish(&p, "bead/sp-a/state", json!({"state": "LANDED"}));
     }
 
-    /// Both of [`add_one_of_each_to_spend`](World::add_one_of_each_to_spend) are still held.
+    /// Both of [`add_two_once_to_spend`](World::add_two_once_to_spend) are still held.
     fn both_are_undelivered(&self) {
         let screen = self.ok(&["list"]);
         assert!(screen.replace("\n    ", "").lines().next().unwrap().ends_with("undelivered 2"), "{screen}");
         assert_eq!(screen.replace("\n    ", "").matches(", 1 undelivered").count(), 2, "{screen}");
         let saved = std::fs::read_to_string(self.set_file()).unwrap();
-        assert!(saved.contains("release/active") && saved.contains("at_ms"), "{saved}");
+        assert!(saved.contains("release/active") && saved.contains("bead/sp-a/state"), "{saved}");
     }
 
     /// `follow`, returned once it says it is attached.
@@ -217,7 +219,7 @@ fn both(mut receiving: Receiving) -> (Receiving, Vec<Delivery>) {
     got.sort_by(|a, b| a.subs.cmp(&b.subs));
     let said: Vec<(&[String], &str)> = got.iter().map(|d| (&d.subs[..], d.text.as_str())).collect();
     let (once, at) = (["s1".to_string()], ["s2".to_string()]);
-    assert_eq!(said, [(&once[..], "[sub:s1] release/active release=r1"), (&at[..], "[sub:s2] at 2000-01-01T00:00:00Z — n")]);
+    assert_eq!(said, [(&once[..], "[sub:s1] release/active release=r1"), (&at[..], "[sub:s2] bead/sp-a/state state=LANDED")]);
     (receiving, got)
 }
 
@@ -693,47 +695,6 @@ fn a_plain_follow_prints_a_once_line_and_the_subscription_survives_it() {
     assert!(!saved.contains("delivered"), "an observer marks nothing as seen: {saved}");
 }
 
-#[test_id(t9crb6f)]
-#[test]
-fn a_timer_a_follow_printed_stays_due_until_the_channel_that_gets_it_acks() {
-    let broker = Broker::up();
-    let world = World::new(broker.socket());
-    world.record_session("sess-a");
-    world.append("sess-a", &channel_row("0", "sess-a"));
-    let _run = world.run(broker.socket());
-    let follow = world.follow();
-    let line = "[sub:s1] at 2000-01-01T00:00:00Z — look again";
-
-    world.ok(&["add", "--at", "2000-01-01T00:00:00Z", "--note", "look again"]);
-
-    assert_eq!(follow.next(), line);
-    assert!(world.screen().contains("s1 at "), "{}", world.screen());
-    let (channel, greeting) = world.concierge();
-    world.append("sess-a", &channel_row(&greeting, "sess-a"));
-    let pushed = channel.delivery();
-    assert_eq!(pushed.content, line);
-    assert_eq!(follow.next(), line, "a copy of what the channel is sent");
-    assert!(world.screen().contains("s1 at "), "unacked: {}", world.screen());
-
-    world.append("sess-a", &channel_row(&pushed.seq, "sess-a"));
-
-    world.until_spent("at_ms");
-    assert!(world.screen().contains("no subscriptions"), "{}", world.screen());
-}
-
-#[test_id(t2x9ze1)]
-#[test]
-fn an_at_timer_set_in_the_past_arrives_on_follow() {
-    let broker = Broker::up();
-    let world = World::new(broker.socket());
-    let _run = world.run(broker.socket());
-    let follow = world.follow();
-
-    world.ok(&["add", "--at", "2000-01-01T00:00:00Z", "--note", "look again"]);
-
-    assert_eq!(follow.next(), "[sub:s1] at 2000-01-01T00:00:00Z — look again");
-}
-
 #[test_id(t32stn8)]
 #[test]
 fn follow_started_before_any_run_waits_for_it_and_then_streams() {
@@ -754,19 +715,17 @@ fn follow_started_before_any_run_waits_for_it_and_then_streams() {
     assert_eq!(follow.next(), "[sub:s1] release/active release=r1");
 }
 
-#[test_id(tbp2ghh)]
+#[test_id(t4qgdmo)]
 #[test]
-fn an_at_timer_ahead_of_now_is_woken_for_and_delivered() {
+fn add_at_is_refused_on_one_line_naming_the_duty_that_replaces_it() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
     let _run = world.run(broker.socket());
-    let receiving = world.receive();
-    let soon = strand::timefmt::utc_stamp(i64::try_from(spira_config::vtime::wall_epoch()).unwrap() + 2);
 
-    world.ok(&["add", "--at", &soon, "--note", "now"]);
+    let (code, _, err) = world.call(&["add", "--at", "2999-01-01T00:00:00Z", "--note", "n"]);
 
-    let _receiving = acked(receiving, &format!("[sub:s1] at {soon} — now"));
-    world.until_spent("at_ms");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.trim().lines().count() == 1 && err.contains("duty add --text \"<what>\" --by <instant>"), "{err}");
     assert!(world.ok(&["list"]).contains("no subscriptions"));
 }
 
@@ -815,8 +774,6 @@ fn a_change_the_set_file_cannot_hold_fails_and_says_what_is_live() {
 
     let (code, _, err) = world.call(&["add", "release/active"]);
     assert!(code == Some(1) && err.contains("s1 is live but not saved"), "{code:?} {err}");
-    let (code, _, err) = world.call(&["add", "--at", "2999-01-01T00:00:00Z", "--note", "n"]);
-    assert!(code == Some(1) && err.contains("s2 is set but not saved"), "{code:?} {err}");
     let (code, _, err) = world.call(&["drop", "s1"]);
     assert!(code == Some(1) && err.contains("s1 is dropped but not saved"), "{code:?} {err}");
 }
@@ -828,7 +785,7 @@ fn what_a_receiving_reader_never_acks_is_sent_again_and_only_an_ack_spends_it() 
     let world = World::new(broker.socket());
     let (_run, logged) = world.run_noted(broker.socket());
     let first = world.receive();
-    world.add_one_of_each_to_spend(broker.socket());
+    world.add_two_once_to_spend(broker.socket());
     let (first, _) = both(first);
     world.both_are_undelivered();
 
@@ -845,7 +802,7 @@ fn what_a_receiving_reader_never_acks_is_sent_again_and_only_an_ack_spends_it() 
     let screen = world.ok(&["list"]);
     assert!(screen.contains("no subscriptions") && !screen.contains("undelivered"), "{screen}");
     let saved = std::fs::read_to_string(world.set_file()).unwrap();
-    assert!(!saved.contains("release/active") && !saved.contains("at_ms"), "{saved}");
+    assert!(!saved.contains("release/active") && !saved.contains("bead/sp-a/state"), "{saved}");
 }
 
 #[test_id(tp9g64m)]
@@ -855,7 +812,7 @@ fn a_run_restarted_before_the_ack_sends_both_again() {
     let world = World::new(broker.socket());
     let run = world.run(broker.socket());
     let first = world.receive();
-    world.add_one_of_each_to_spend(broker.socket());
+    world.add_two_once_to_spend(broker.socket());
     let (first, _) = both(first);
 
     let mut watching = Subscriber::to(broker.socket(), &["subscriber/concierge"]);
@@ -875,7 +832,7 @@ fn a_new_receiving_reader_cuts_off_the_one_before_and_anything_but_an_ack_ends_i
     let world = World::new(broker.socket());
     let (_run, logged) = world.run_noted(broker.socket());
     let first = world.receive();
-    world.add_one_of_each_to_spend(broker.socket());
+    world.add_two_once_to_spend(broker.socket());
     let (first, _) = both(first);
 
     let (second, _) = both(world.receive());
@@ -903,18 +860,18 @@ fn a_follow_beside_a_receiver_is_shown_what_is_unacked_and_none_of_it_is_spent_w
     let world = World::new(broker.socket());
     let (_run, logged) = world.run_noted(broker.socket());
     let first = world.receive();
-    world.add_one_of_each_to_spend(broker.socket());
+    world.add_two_once_to_spend(broker.socket());
     let (first, _) = both(first);
 
     let follow = world.follow();
 
     let mut shown = [follow.next(), follow.next()];
     shown.sort();
-    assert_eq!(shown, ["[sub:s1] release/active release=r1", "[sub:s2] at 2000-01-01T00:00:00Z — n"]);
+    assert_eq!(shown, ["[sub:s1] release/active release=r1", "[sub:s2] bead/sp-a/state state=LANDED"]);
     drop(first);
     while !logged.recv_timeout(FAILSAFE).expect("run never dropped the reader").contains("receiving reader went") {}
     let screen = world.screen();
-    assert!(screen.contains("readers 1") && screen.contains("s1 release/active") && screen.contains("s2 at ") && !screen.contains("undelivered"), "{screen}");
+    assert!(screen.contains("readers 1") && screen.contains("s1 release/active") && screen.contains("s2 bead/sp-a/state") && !screen.contains("undelivered"), "{screen}");
     let (_second, _) = both(world.receive());
 }
 

@@ -1116,6 +1116,7 @@ mod tests {
         assert_eq!(c.flush_due(Mode::Spending), Out::default());
         assert!(c.attach(Mode::Spending).lines.is_empty());
         assert_eq!(c.len(), 1, "it stays until dropped");
+        assert!(c.set_class("s0", Some(600), Mode::Spending).unwrap_err().contains("--at"));
         c.remove("s0").unwrap();
         assert!(c.is_empty());
     }

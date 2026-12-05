@@ -69,8 +69,8 @@ line was read. `render.rs` produces the two things a person reads: a delivery li
 **Subscriptions.** Each gets an id `s<n>` that is never reused. A filter subscription matches topics by MQTT
 rules. Three delivery modes exist: at once (the default); `--once`, which is removed after its first
 delivery is acknowledged; and `--batch <interval>`, which collects lines and delivers them together at the
-next multiple of the interval under a header `[batch] n=<k> since <instant>`. An `--at` subscription has no
-filter and fires at its instant.
+next multiple of the interval under a header `[batch] n=<k> since <instant>`. `--at` is gone: a promise with a
+deadline is a `duty add`. An `--at` entry in an old set file is listed, droppable and never fired.
 
 **Connect.** `run` uses one MQTT connection with the client id `spira-sub-<name>`. On connect it subscribes
 to its own presence topic, `publisher/+` and every filter (QoS 1), then publishes `up`. Because the broker
@@ -91,7 +91,7 @@ characters flattened to spaces so one delivery is one line.
 lines and spends nothing. A `channel` (or `receive`) reader is the *acking reader*, and there is only one at
 a time; a newer one displaces the older, which is sent `{"superseded":true}` and does not come back. Each
 delivery to the acking reader is a JSON line `{seq, subs, text}` and stays owed until the reader answers
-`ack` with that `seq`. Only an ack spends a `--once`, an `--at` or a batch, and only an ack records a digest
+`ack` with that `seq`. Only an ack spends a `--once` or a batch, and only an ack records a digest
 as delivered. An unacknowledged line is sent again after five seconds. Sequence numbers start from the
 clock, so a restarted `run` never reuses one.
 
