@@ -533,12 +533,34 @@ fn test(args: &[String]) -> i32 {
         println!("work test: the diff touches no crate — nothing to run");
         return 0;
     }
-    let runner = std::path::Path::new(&root).join("tools/test-sandbox/runner");
+    let deadlines = match work::TestDeadlines::read(spira_config::process::cfg) {
+        Ok(d) => d,
+        Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
+    };
+    let root = std::path::Path::new(&root);
+    let config = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root).join("work-test-nextest.toml");
+    if let Err(e) = config.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&config, deadlines.config())) {
+        return refuse(R::TestRunner, &[("err", &format!("{}: {e}", config.display()))]);
+    }
+    let runner = root.join("tools/test-sandbox/runner");
     let ran = work::run_plan(&plan, |argv| {
+        let argv = work::nextest_words(argv, &config);
         println!("work test: {} --around {}", runner.display(), argv.join(" "));
-        // batch-job: a build or a test run takes as long as the crates need; no deadline.
-        let status = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(argv).current_dir(&root).status();
-        status.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)))
+        // batch-job: a build takes as long as the crates need; a test is bounded by its own deadline.
+        let mut child = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(&argv).current_dir(root).stderr(std::process::Stdio::piped()).spawn()?;
+        let mut log = String::new();
+        if let Some(err) = child.stderr.take() {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok) {
+                eprintln!("{line}");
+                log.push_str(&line);
+                log.push('\n');
+            }
+        }
+        let status = child.wait()?;
+        let ended = work::ended_at_deadline(&log, &deadlines);
+        ended.iter().for_each(|l| eprintln!("{l}"));
+        let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+        Ok::<_, std::io::Error>(if code == 0 && !ended.is_empty() { 1 } else { code })
     });
     ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }

@@ -49,6 +49,7 @@ pub enum R {
     TestGit,
     TestCargo,
     TestSelect,
+    TestDeadline,
     TestRunner,
     SubmitScratch,
     SubmitReads,
@@ -60,7 +61,7 @@ impl R {
         R::SubmitTipArg, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
         R::StatuteNoteNotRecorded, R::CratesGit, R::CratesCargo, R::CratesSelect, R::HelpUsage, R::HelpUnknown, R::LawUsage, R::LawNotFound,
         R::ReviewArgs, R::ReviewShow, R::ReviewGit, R::ReviewConfig, R::ReviewAgentUnset, R::ReviewTimedOut, R::ReviewFailed,
-        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::TestWorkspace, R::TestWorktree, R::TestGit, R::TestCargo, R::TestSelect, R::TestRunner, R::SubmitScratch, R::SubmitReads,
+        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::TestWorkspace, R::TestWorktree, R::TestGit, R::TestCargo, R::TestSelect, R::TestDeadline, R::TestRunner, R::SubmitScratch, R::SubmitReads,
     ];
 }
 
@@ -288,13 +289,14 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "test",
         group: Group::Verify,
-        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. It compiles as the gate does, with `--features integration`, and first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
+        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo nextest run`), printing each command before it runs. It compiles as the gate does, with `--features integration`, and first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
         when: "To run Rust tests; bare `cargo test` is refused. With no target flag it runs `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`.",
-        args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
+        args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo nextest run` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
             "the build step runs whenever a selected crate declares test-bins, in the gate's words; a caller's own `--features integration` spelling is kept",
-            "a failed build exits with its code and runs no tests; otherwise the exit code is cargo test's",
+            "a failed build exits with its code and runs no tests; otherwise the exit code is nextest's",
+            "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bins`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
         ],
         refusals: &[
@@ -303,6 +305,7 @@ pub static ENTRIES: &[Entry] = &[
             Refusal { id: R::TestGit, text: "git diff {base}...HEAD failed", fix: "check `local/main` exists, or name the crates with `-p`" },
             Refusal { id: R::TestCargo, text: "cargo metadata failed", fix: "run it from inside the workspace" },
             Refusal { id: R::TestSelect, text: "{err}", fix: "if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names" },
+            Refusal { id: R::TestDeadline, text: "{err}", fix: "set the named key to a positive number (see spira/conf.d)" },
             Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "run it from a worktree that holds `tools/test-sandbox/runner`" },
         ],
     },
