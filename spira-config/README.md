@@ -308,15 +308,14 @@ variable and the literal compiler arguments, so:
 `SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes a compile whose cache server vanished run the compiler locally instead
 of failing the build.
 
-When a shared store is configured, `Wrapper::env` also makes sure the host's one `sccache` server is on it,
-because a server fixes its backend when it starts and ignores the environment of later calls. The server runs
+When a shared store is configured, `Wrapper::env` starts the host's one `sccache` server on it. The server runs
 as the transient user unit `spira-sccache-server`, started with `systemd-run`, restarted always, with no idle
 timeout and with its temporary directory at `<run>/sccache-server/tmp`, so that no session's removed temporary
-directory can break a compile. If the unit is not active after the start, a server started by some other
-command holds the port: it is stopped and the unit started again, with one line on standard error. A running
-server that reports a backend other than the store is stopped so that the next start is on the store. Neither
-case refuses the build, and a host that names no store builds through whatever backend its own `sccache`
-configuration names.
+directory can break a compile. Build setup runs no `sccache` command: it never starts a server in the caller's
+process tree and never stops the unit's server. If the unit is not active after the start, setup says so in
+one line on standard error and the build compiles uncached. To restart the server, restart the unit
+(`systemctl --user restart spira-sccache-server`), never `sccache --stop-server`. A host that names no store
+builds through whatever backend its own `sccache` configuration names.
 
 ### Shared rule modules
 

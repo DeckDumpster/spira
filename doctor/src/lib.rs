@@ -657,9 +657,8 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
 /// configured for it — a daemon fixes its backend at spawn time and ignores every later
 /// invocation's environment, so a stale one silently answers every build from the local disk
 /// cache even on a box that built sccache correctly and whose config names a store. Read-only:
-/// unlike `spira_config::build`'s own `ensure_store_backend`, doctor never stops the server —
-/// it only reports (`A failed probe renders ?, never 0` is this check's whole job; the
-/// self-heal lives where a build is actually about to happen).
+/// doctor never stops the server —
+/// it only reports (`A failed probe renders ?, never 0` is this check's whole job).
 pub fn check_sccache_backend(w: &dyn World) -> Vec<Line> {
     let Some(addr) = w.sccache_dav_addr() else {
         return vec![ok("no shared store configured (SPIRA_SCCACHE_DAV_ADDR unset) — nothing to check")];
@@ -684,8 +683,9 @@ pub fn check_sccache_backend(w: &dyn World) -> Vec<Line> {
                 "the operator's own config names a shared store ({addr}) but the running sccache \
                  server was started on a different backend — a build that restarted it since \
                  (or one that never has) silently lands on the local-disk cache instead. \
-                 `spira_config::build::Wrapper` stops a wrong-backend server itself the next \
-                 time it builds through it; `sccache --stop-server` does the same by hand."
+                 The box's one server is the user unit `spira-sccache-server`: restart it \
+                 with `systemctl --user restart spira-sccache-server`, which brings it back on the \
+                 configured store."
             ),
         )]
     }

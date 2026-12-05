@@ -267,7 +267,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
             deploy_fault::run(n, &PathBuf::from(reg("SPIRA_QUEUE_DIR")?), &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
         "sccache-wedge-check" => {
-            let cfg = sccache_wedge::Cfg { sccache: getenv("SPIRA_SCCACHE_BIN").unwrap_or_else(|| "sccache".into()), stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, cmd_timeout_secs: getenv_i64("SPIRA_SCCACHE_CMD_TIMEOUT", 30).max(1) as u64, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
+            let cfg = sccache_wedge::Cfg { stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
             sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()).sccache);
         }
         "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()))?)),

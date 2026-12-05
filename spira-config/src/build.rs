@@ -127,75 +127,8 @@ impl Store {
     }
 }
 
-/// What [`ensure_store_backend`] found and did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BackendCheck {
-    /// No server answered `--show-stats` (none running and none could be started, or the
-    /// binary itself could not be run) — nothing to compare against; never refuses a build
-    /// over a diagnostic that could not run.
-    Unknown,
-    /// A server answered and is already on the configured webdav store.
-    Matches,
-    /// A server answered on a DIFFERENT backend (almost always the local-disk default from a
-    /// build that started it before `SCCACHE_WEBDAV_ENDPOINT` was ever set) and was stopped —
-    /// the next cargo invocation this process's own [`Wrapper::env`]
-    /// already point at the store starts a fresh one on the right backend. Carries the stale
-    /// `Cache location` line that was seen, for the caller's own log line.
-    Restarted(String),
-}
-
-/// `sccache --show-stats`'s `Cache location` line, verbatim (trimmed), or `None` if the
-/// binary could not be run at all. Querying a server that is already running only reads its
-/// socket; one that is not running is started by this call — on whatever backend ITS OWN
-/// environment (this process's, via `extra_env`) names, which is exactly why callers pass the
-/// configured store's own vars here rather than the bare ambient environment.
-fn show_stats_cache_location(sccache_bin: &Path, extra_env: &[(String, String)]) -> Option<String> {
-    let out = crate::bounded::bounded(sccache_bin).arg("--show-stats").envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).output().ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find(|l| l.trim_start().starts_with("Cache location"))
-        .map(|l| l.trim().to_string())
-}
-
-/// A `Cache location` line names the webdav backend — matched case-insensitively and by
-/// substring, not by the exact phrasing sccache 0.18.0 happens to use today (`"webdav, name:
-/// ..., prefix: ..."`), which is sccache's own `fmt::Display`, not this crate's contract.
-fn is_webdav_location(line: &str) -> bool {
-    line.to_ascii_lowercase().contains("webdav")
-}
-
-/// Before trusting a build to `store`, make sure the sccache CLIENT DAEMON already running on
-/// this box (if any) is actually on it (sp-xtdqi): sccache fixes a daemon's backend at spawn
-/// time and ignores every later invocation's environment once one is listening, so a server a
-/// previous build (or a gate that has since exited) started before the store was configured
-/// silently keeps every later build on the LOCAL DISK cache, a correctly-wired `Wrapper::env`
-/// notwithstanding.
-///
-/// RESTARTS, NEVER REFUSES, on a mismatch. A refusal would turn a one-line, idempotent
-/// self-heal into a hard stop for every build on the box until an operator happens to notice
-/// and runs the same stop by hand — worse for throughput and no safer, since every caller of
-/// [`Wrapper::env`] already sets `SCCACHE_IGNORE_SERVER_IO_ERROR=1`
-/// for exactly a server vanishing mid-build (see `env`'s own comment): a build concurrent with
-/// the stop falls back to an uncached `rustc` rather than failing. Call once per build setup
-/// (inside `env` itself, not once per `cargo` invocation) — `--show-stats`
-/// always talks to, or spawns, the daemon, so this is not free.
-fn ensure_store_backend(sccache_bin: &Path, store: &Store) -> BackendCheck {
-    let extra = store.env_pairs();
-    ensure_server_unit_on_host(sccache_bin, store);
-    match show_stats_cache_location(sccache_bin, &extra) {
-        None => BackendCheck::Unknown,
-        Some(line) if is_webdav_location(&line) => BackendCheck::Matches,
-        Some(line) => {
-            SystemEffectors.stop_server(sccache_bin);
-            ensure_server_unit_on_host(sccache_bin, store);
-            BackendCheck::Restarted(line)
-        }
-    }
-}
-
 /// The transient user unit the box's one sccache server runs in. A server a client spawns
-/// lives in that client's cgroup (a round pass's scope, a builder's session) and keeps it
-/// alive for as long as the server answers every other build.
+/// lives in that client's cgroup and environment, so build setup only ever starts this unit.
 pub const SERVER_UNIT: &str = "spira-sccache-server";
 
 /// `systemd-run` arguments that run the sccache server in the foreground as [`SERVER_UNIT`].
@@ -210,7 +143,6 @@ pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<St
 trait ServerEffectors {
     fn start_unit(&self, args: &[String]);
     fn unit_active(&self) -> bool;
-    fn stop_server(&self, sccache_bin: &Path);
 }
 
 struct SystemEffectors;
@@ -231,74 +163,39 @@ impl ServerEffectors for SystemEffectors {
         }
         true
     }
-
-    fn stop_server(&self, sccache_bin: &Path) {
-        let _ = crate::bounded::bounded(sccache_bin).arg("--stop-server").output();
-    }
 }
 
-/// What [`ensure_server_unit`] did.
+/// What [`ensure_server_unit`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ServerUnit {
     Running,
-    StrayReplaced,
+    NotActive,
 }
 
 /// The folder the unit's server's temporary files live in: its own, so no session's removed
-/// `TMPDIR` can break a compile. Created here, before the unit starts.
-fn server_tmp_dir(fx: &dyn ServerEffectors, sccache_bin: &Path) -> Result<PathBuf, String> {
+/// `TMPDIR` can break a compile. Created here, before the unit starts, and recreated if gone.
+fn server_tmp_dir() -> Result<PathBuf, String> {
     let dir = Path::new(&crate::process::cfg("SPIRA_RUN")?).join("sccache-server").join("tmp");
-    reclaim_if_root_missing(fx, sccache_bin, &dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 
-/// A running server whose scratch root is gone would lose its compile outputs: stop it so the
-/// next start gets a fresh root. Returns whether it did.
-fn reclaim_if_root_missing(fx: &dyn ServerEffectors, sccache_bin: &Path, root: &Path) -> bool {
-    if root.exists() {
-        return false;
-    }
-    fx.stop_server(sccache_bin);
-    true
-}
-
-/// Starts [`SERVER_UNIT`]. A unit that is not active afterwards lost its port to a server some
-/// client spawned (in that client's cgroup and environment): stop that one and start the unit.
+/// Starts [`SERVER_UNIT`] and never stops a server: a unit that is not active (restarting, or
+/// failed) leaves this build compiling uncached, which sccache does by itself when no server
+/// answers.
 fn ensure_server_unit(fx: &dyn ServerEffectors, sccache_bin: &Path, store: &Store, tmp: &Path) -> ServerUnit {
-    let args = server_unit_args(sccache_bin, store, tmp);
-    fx.start_unit(&args);
+    fx.start_unit(&server_unit_args(sccache_bin, store, tmp));
     if fx.unit_active() {
         return ServerUnit::Running;
     }
-    fx.stop_server(sccache_bin);
-    fx.start_unit(&args);
-    eprintln!("spira_config::build: a sccache server outside {SERVER_UNIT} held the port — stopped it and started the unit");
-    ServerUnit::StrayReplaced
+    eprintln!("spira_config::build: {SERVER_UNIT} is not active — this build compiles uncached until it is");
+    ServerUnit::NotActive
 }
 
-fn ensure_server_unit_on_host(sccache_bin: &Path, store: &Store) -> Option<ServerUnit> {
-    match server_tmp_dir(&SystemEffectors, sccache_bin) {
-        Ok(tmp) => Some(ensure_server_unit(&SystemEffectors, sccache_bin, store, &tmp)),
-        Err(e) => {
-            eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}");
-            None
-        }
+fn ensure_server_unit_on_host(sccache_bin: &Path, store: &Store) {
+    if let Err(e) = server_tmp_dir().map(|tmp| ensure_server_unit(&SystemEffectors, sccache_bin, store, &tmp)) {
+        eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}");
     }
-}
-
-/// [`ensure_store_backend`] plus the two `SCCACHE_WEBDAV_*` vars, in one call — the one place
-/// [`Wrapper::env`] reaches for either, so it cannot add the vars
-/// without also running the check (or vice versa).
-fn sync_and_append(sccache_bin: &Path, store: &Store, v: &mut Vec<(String, String)>) {
-    if let BackendCheck::Restarted(line) = ensure_store_backend(sccache_bin, store) {
-        eprintln!(
-            "spira_config::build: sccache server was not on the shared store ({line}) — \
-             stopped it; the next build starts a fresh one on {}",
-            store.endpoint
-        );
-    }
-    v.extend(store.env_pairs());
 }
 
 impl Wrapper {
@@ -311,20 +208,19 @@ impl Wrapper {
     /// exactly what an absent `SPIRA_SCCACHE_DAV_ADDR` means: no shared store, build through
     /// whatever backend the operator's own `~/.cargo/config.toml` (if any) already names.
     /// `Some` is taken only for [`Wrapper::Sccache`] — [`Wrapper::Off`] runs no wrapper at all,
-    /// so a store to point it at is moot — and, before the vars are added, synchronises the
-    /// box's one sccache client daemon onto it (see [`ensure_store_backend`]'s own doc for why
-    /// this restarts a wrong-backend daemon rather than refusing the build).
+    /// so a store to point it at is moot — and, before the vars are added, starts
+    /// [`SERVER_UNIT`] on it. Setup runs no sccache command, so no server starts in the caller.
     pub fn env(&self, store: Option<&Store>) -> Vec<(String, String)> {
         match self {
             Wrapper::Sccache(p) => {
                 let mut v = vec![
                     ("RUSTC_WRAPPER".into(), p.display().to_string()),
-                    // The server dies with whichever client's unit spawned it; a compile whose
-                    // server vanished runs rustc locally instead of failing the build.
+                    // A compile whose server vanished runs rustc locally instead of failing.
                     ("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into()),
                 ];
                 if let Some(s) = store {
-                    sync_and_append(p, s, &mut v);
+                    ensure_server_unit_on_host(p, s);
+                    v.extend(s.env_pairs());
                 }
                 v
             }
@@ -653,9 +549,6 @@ codegen-units = 4
             self.calls.borrow_mut().push("is-active");
             self.active
         }
-        fn stop_server(&self, _: &Path) {
-            self.calls.borrow_mut().push("stop-server");
-        }
     }
 
     fn ensure_with(active: bool) -> (ServerUnit, Vec<&'static str>) {
@@ -667,10 +560,10 @@ codegen-units = 4
 
     #[test_id(t9o4dn2)]
     #[test]
-    fn an_inactive_unit_after_the_first_start_means_a_stray_holds_the_port_and_is_replaced() {
+    fn a_unit_that_is_not_active_after_the_start_runs_nothing_that_could_start_or_stop_a_server() {
         let (r, calls) = ensure_with(false);
-        assert_eq!(calls, ["start", "is-active", "stop-server", "start"]);
-        assert_eq!(r, ServerUnit::StrayReplaced);
+        assert_eq!(calls, ["start", "is-active"]);
+        assert_eq!(r, ServerUnit::NotActive);
     }
 
     #[test_id(tuiycp7)]
@@ -679,19 +572,6 @@ codegen-units = 4
         let (r, calls) = ensure_with(true);
         assert_eq!(calls, ["start", "is-active"]);
         assert_eq!(r, ServerUnit::Running);
-    }
-
-    #[test_id(thi3wbe)]
-    #[test]
-    fn a_server_whose_scratch_root_is_gone_is_stopped_and_a_present_root_is_left_alone() {
-        let tmp = testkit::TempDir::new("spira-config-scratch-root");
-        let base = tmp.to_path_buf();
-        let fx = Recorder { calls: Default::default(), active: true };
-        assert!(reclaim_if_root_missing(&fx, Path::new("opt/bin/sccache"), &base.join("gone")));
-        assert_eq!(fx.calls.borrow().as_slice(), ["stop-server"]);
-        let fx = Recorder { calls: Default::default(), active: true };
-        assert!(!reclaim_if_root_missing(&fx, Path::new("opt/bin/sccache"), &base));
-        assert!(fx.calls.borrow().is_empty());
     }
 
     // ------------------------------------------------------------- Store (sp-xtdqi)
@@ -716,6 +596,4 @@ codegen-units = 4
         assert!(Store::from_values(|_| Some("   ".to_string())).is_none(), "blank value");
         assert!(Store::from_values(|_| Some(String::new())).is_none(), "empty value");
     }
-
-    // ---------------------------------------------------- backend sync (sp-xtdqi, part c)
 }
