@@ -147,10 +147,10 @@ armed by a failed call.
 | L7b | `queue.step` | `CADENCE_MS` after a harness fault on the batch (`fault_at_ms`), the spacing of the re-run | retry | stays |
 | L8 | `queue.step` | the judgement cap, `JUDGEMENT_CAP_MS` (600 s) past a leg's start | deadline | stays |
 | L9 | `queue.step` | `CADENCE_MS` after a failed effect, `kit::Retrying` | retry | stays |
-| L10 | `landing` | none on this tree: `period` is none and no due is armed | | a poll period is being added for G1 to G4 (600 s, "a forge's PR state, which it does not push to this host"); it is a re-look, and G1 to G5 all have events |
+| L10 | `landing` | none: `period` is none and no due is armed; it declares the `pull_request` kind of `forge.changed` | | a merged or closed pull request is announced by its delivery (G1 to G5 all have events) |
 | L11 | `landing` | `CADENCE_MS` (90 s) after a failed effect, `kit::Retrying` | retry | stays |
-| L12 | `hel.sweep` | the calendar `SPIRA_RUNTIME_HEL_SWEEP_CALENDAR` (`*-*-* *:35:00`) plus up to `SPIRA_RUNTIME_HEL_SWEEP_JITTER_SECS` (300 s) of jitter; the pass walks every branch | re-look for the one forge read (H1); the pass also sweeps git and worktrees that no delivery announces | `pull_request` closed (merged) for H1 only. The rest of the sweep reads git and the store and keeps its calendar. The pass runs only on the calendar and on the store prefixes it declares; no store change announces a merge made on the forge. |
-| L13 | `hel.sweep` | no retry timer: a failed effect is asked again by L12 | retry, carried by L12 | |
+| L12 | `hel.sweep` | none: no calendar or jitter; it declares the `pull_request` kind of `forge.changed`, the store prefixes and the files it reads, and arms a due at the end of a pass's budget and when a pass stops at it | | `pull_request` closed (merged) for H1; the rest of the sweep reads git and the store and runs when they change |
+| L13 | `hel.sweep` | no retry timer: a failed send, archive or free is recorded against the branch and asked again by the next wake that finds its tip, row state or base moved | retry, carried by the next wake | |
 | L14 | `publish` | `look_in_s`: a deferral behind a round on the hypervisor is counted at most once per `CADENCE_MS / 2000` (900 s), until `SPIRA_PUBLISH_SETTLE_DEFER_MAX` is spent | deadline: armed when the first deferral started | stays |
 | L15 | `publish` | `look_in_s`: `SPIRA_PUBLISH_NO_RUN_SECS` past the PR's open or CI start, while the PR's CI is `no_run` | deadline: a staleness moment; no event exists for a workflow that never started (P2) | stays; it is the only cause for that case |
 | L16 | `publish` | `CADENCE_MS` (30 min) after a failed effect, `kit::Retrying` | retry | stays |
@@ -201,7 +201,7 @@ Not reads; listed so every call site is accounted for.
 - Reads with no event: I2, I7's hidden-membership answer, Q5 (the log text, final after
   `workflow_job` completed), Q6, the `no_run` case of P2, runner status in `reconciler`, and
   `mergeable` for `pr-mergeability`.
-- Re-looks: L1 (`intake.gh` period), L10 (`landing` period being added), L12 (`hel.sweep` calendar, for H1 only),
+- Re-looks: L1 (`intake.gh` period; L10 and L12 are gone),
   and L7 (the spacing between legs on a still-red batch).
 - Replacements a period removal must add first: L2 and L3 (a retry due and a rate-limit reset due for
   `intake.gh`), and a cause for I7's hidden-membership answer.

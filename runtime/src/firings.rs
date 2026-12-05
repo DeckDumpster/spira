@@ -16,6 +16,7 @@ pub enum CauseKind {
     Forge,
     Event,
     Sweep,
+    Look,
 }
 
 impl CauseKind {
@@ -30,6 +31,7 @@ impl CauseKind {
             CauseKind::Forge => "forge",
             CauseKind::Event => "event",
             CauseKind::Sweep => "sweep",
+            CauseKind::Look => "look",
         }
     }
 }

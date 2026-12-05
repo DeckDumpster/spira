@@ -1,13 +1,12 @@
-//! T1–T6 for `hel.sweep` (a P2 machine on a calendar tick, per the corrections), from the
+//! T1–T6 for `hel.sweep` (a P2 machine woken by what it reads, per the corrections), from the
 //! Acceptance section of `wiki/projects/spira/designs/tasks/hel-sweep.md`. Red until ported.
 
 use runtime::units::{Exit, UnitHandle, UnitRan};
 use spira_runtime::tasks::b::kit::{names, testing as t, Act, Input};
 use spira_runtime::tasks::c::hel_sweep::{self as task, Base, Bead, Branch, Carry, HelSweep as H, Pass, Phase, Snapshot, Walk};
 
-const SPEC: &str = "*-*-* *:35:00";
-const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, SPEC), (task::JITTER_KEY, "300"), (task::BUDGET_KEY, "900")];
-const AT_35: u64 = 35 * 60_000;
+const SET: &[(&str, &str)] = &[(task::BUDGET_KEY, "900")];
+const NOW: u64 = 35 * 60_000;
 
 fn branch(id: &str, content_on_base: bool) -> Branch {
     Branch { id: id.into(), br: format!("spira/{id}"), tip: "abc123".into(), ahead: 2, content_on_base, merges_clean: true, has_own_commit: true, ..Branch::default() }
@@ -24,8 +23,8 @@ fn json(s: &Snapshot) -> String {
 
 #[test_id(t1kj4z0)]
 #[test]
-fn t1_registered_boots_and_arms_the_next_35() {
-    t::t1_registered_and_boots::<H>(SET, AT_35);
+fn t1_registered_boots_with_no_tick_because_time_passed() {
+    t::t1_registered_and_boots::<H>(SET, task::MIN_GAP_MS);
 }
 
 #[test_id(ts5tfeo)]
@@ -39,18 +38,18 @@ fn t2_a_keep_unlanded_branch_and_a_halted_world_are_the_probe_alone() {
 #[test]
 fn t3_a_pass_observes_acts_and_ends_and_a_tick_while_acting_is_refused() {
     let h = t::handler::<H>(SET);
-    let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Fire, AT_35).unwrap();
+    let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Fire, NOW).unwrap();
     assert_eq!(c, Carry::default(), "a tick changes nothing: only what is observed does");
-    let (c, acts) = task::decide(&h.cfg, &c, &Input::Observed(Snapshot { branches: vec![branch("sp-a", true)], ..keep() }), AT_35).unwrap();
+    let (c, acts) = task::decide(&h.cfg, &c, &Input::Observed(Snapshot { branches: vec![branch("sp-a", true)], ..keep() }), NOW).unwrap();
     assert_eq!((c.phase, names(&acts)), (Phase::Acting, vec![task::SEND]));
-    let refused = task::decide(&h.cfg, &c, &Input::Fire, AT_35 + 3_600_000).unwrap_err();
+    let refused = task::decide(&h.cfg, &c, &Input::Fire, NOW + 3_600_000).unwrap_err();
     assert!(refused.contains("acting"), "{refused}");
     let ran = UnitRan { handle: UnitHandle::of(task::NAME, "spira:spira/sp-a:abc123").unwrap(), exit: Exit::Code(0), duration_ms: 30_000 };
     assert!(ran.key_for(task::NAME).is_some());
-    let (c, _) = task::decide(&h.cfg, &c, &Input::Ran(ran), AT_35 + 30_000).unwrap();
+    let (c, _) = task::decide(&h.cfg, &c, &Input::Ran(ran), NOW + 30_000).unwrap();
     assert_eq!(c.phase, Phase::Idle, "the last leg ended, the pass is done");
-    let spent = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35 }), walk: Walk { repos_left: vec!["spira".into()], live: true }, ..Carry::default() };
-    let (c, acts) = task::decide(&h.cfg, &spent, &Input::Outcome { effect: task::SEND.into(), ok: true, body: "sent".into() }, AT_35 + 901_000).unwrap();
+    let spent = Carry { phase: Phase::Acting, pass: Some(Pass { started: NOW }), walk: Walk { repos_left: vec!["spira".into()], live: true }, ..Carry::default() };
+    let (c, acts) = task::decide(&h.cfg, &spent, &Input::Outcome { effect: task::SEND.into(), ok: true, body: "sent".into() }, NOW + 901_000).unwrap();
     assert_eq!(c.phase, Phase::BudgetSpent);
     assert!(acts.is_empty(), "past the 900 s budget nothing more is issued: {acts:?}");
 }
@@ -68,10 +67,10 @@ fn t5_one_disposition_per_branch_as_hel_dry_run_would() {
     let h = t::handler::<H>(SET);
     let observing = Carry { phase: Phase::Observing, ..Carry::default() };
     let landed = Snapshot { branches: vec![branch("sp-a", true), branch("sp-k", false)], rows: [("sp-a".to_string(), "SUBMITTED".to_string()), ("sp-k".to_string(), "SUBMITTED".to_string())].into(), ..keep() };
-    let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(landed), AT_35).unwrap();
+    let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(landed), NOW).unwrap();
     assert_eq!(names(&acts), [task::SEND], "WOULD send sp-a (content landed); KEEP sp-k");
     let held = Snapshot { holders: [("sp-a".to_string(), "store did not answer".to_string())].into(), ..Snapshot { branches: vec![branch("sp-a", true)], ..keep() } };
-    let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(held), AT_35).unwrap();
+    let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(held), NOW).unwrap();
     assert!(acts.is_empty(), "a held bead is skipped: {acts:?}");
 }
 
@@ -128,7 +127,7 @@ fn superseded_unsafe() -> Snapshot {
 }
 
 fn step(carry: &Carry, input: Input<Snapshot>) -> (Carry, Vec<Act>) {
-    task::decide(&t::handler::<H>(SET).cfg, carry, &input, AT_35).unwrap()
+    task::decide(&t::handler::<H>(SET).cfg, carry, &input, NOW).unwrap()
 }
 
 fn pass(carry: &Carry, world: Snapshot) -> (Carry, Vec<Act>) {
@@ -235,7 +234,7 @@ fn a_record_is_dropped_when_its_branch_is_gone_but_not_when_the_observe_did_not_
 fn a_pass_forgotten_past_twice_its_budget_keeps_the_records() {
     let (mut c, _) = pass(&Carry::default(), same());
     c.refused.insert("spira:spira/sp-z".into(), "t|-|b".into());
-    let (c, _) = task::decide(&t::handler::<H>(SET).cfg, &c, &answer(task::SEND, true, ""), AT_35 + 1_801_000).unwrap();
+    let (c, _) = task::decide(&t::handler::<H>(SET).cfg, &c, &answer(task::SEND, true, ""), NOW + 1_801_000).unwrap();
     assert_eq!(c.phase, Phase::Idle);
     assert!(c.refused.contains_key("spira:spira/sp-z"), "{c:?}");
 }
@@ -253,11 +252,10 @@ fn a_store_that_would_not_answer_the_branch_read_fails_the_pass_naming_the_repo_
     assert!(e.starts_with("hel.sweep: spira:") && e.contains("refused"), "{e}");
 }
 
-/// A pass whose scheduler restarts before its next slot: the timer that held the slot is gone,
-/// and the boot must run the sweep that was due rather than wait an hour for the next one.
+/// A scheduler that restarts mid-pass holds no timer or due: the boot observes at once.
 #[test_id(tclkcl3)]
 #[test]
-fn a_slot_missed_across_a_restart_runs_when_the_scheduler_comes_back() {
+fn a_pass_lost_across_a_restart_is_observed_again_when_the_scheduler_comes_back() {
     let worlds = [json(&Snapshot { branches: vec![branch("sp-a", true)], rows: [("sp-a".to_string(), "SUBMITTED".to_string())].into(), ..keep() }), json(&Snapshot { branches: vec![branch("sp-b", true)], rows: [("sp-b".to_string(), "SUBMITTED".to_string())].into(), ..keep() })];
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let observe = move |_: &str| Ok(worlds[asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(1)].clone());
@@ -267,23 +265,12 @@ fn a_slot_missed_across_a_restart_runs_when_the_scheduler_comes_back() {
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-a")), "the pass sends sp-a");
 
-    let down_until = 2 * AT_35 / 3 * 2;
-    assert!(down_until > AT_35 && down_until < AT_35 + 3_600_000);
+    let down_until = 2 * NOW / 3 * 2;
+    assert!(down_until > NOW && down_until < NOW + 3_600_000);
     r.clock.advance_to(down_until);
     r.reopen(t::handler::<H>(SET).registration()).unwrap();
     r.tick(stream, boot).unwrap();
-    assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-b")), "the sweep due while the scheduler was down runs at its boot: {:?}", r.requested().iter().map(|q| (&q.name, &q.input)).collect::<Vec<_>>());
-}
-
-#[test_id(td8tnx5)]
-#[test]
-fn a_restart_observes_the_first_repository_at_once_whatever_the_carry_held() {
-    let cadence = runtime::calendar::Calendar::parse(SPEC).map(|c| spira_runtime::tasks::b::kit::Cadence::Calendar(c, 0)).unwrap();
-    let between = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35 }), ..Carry::default() };
-    assert_eq!(task::catch_up(&between, AT_35 + 60_000, &cadence), Some(String::new()));
-    let idle_and_current = Carry { last_fired: Some(AT_35), ..Carry::default() };
-    assert_eq!(task::catch_up(&idle_and_current, AT_35 + 60_000, &cadence), Some(String::new()), "a restart loses the due the last observe armed");
-    assert_eq!(task::catch_up(&Carry::default(), AT_35 + 7_200_000, &cadence), Some(String::new()), "a fresh journal observes too");
+    assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-b")), "the boot observes again: {:?}", r.requested().iter().map(|q| (&q.name, &q.input)).collect::<Vec<_>>());
 }
 
 #[test_id(t5aqvhz)]
@@ -506,7 +493,7 @@ fn a_failure_that_names_none_of_two_jobs_is_recorded_against_neither() {
 fn a_failure_that_answers_past_the_budget_is_recorded_and_issues_nothing() {
     for late in [901_000, 1_801_000] {
         let (c, _) = pass(&Carry::default(), same());
-        let (c, acts) = task::decide(&t::handler::<H>(SET).cfg, &c, &Input::Ran(leg_ran(1)), AT_35 + late).unwrap();
+        let (c, acts) = task::decide(&t::handler::<H>(SET).cfg, &c, &Input::Ran(leg_ran(1)), NOW + late).unwrap();
         assert!(acts.is_empty(), "{late}: {acts:?}");
         let (c, acts) = pass(&c, same());
         assert!(acts.is_empty(), "{late}: {acts:?}");
@@ -519,9 +506,9 @@ fn a_failure_that_answers_past_the_budget_is_recorded_and_issues_nothing() {
 fn a_leg_that_fails_after_the_budget_closed_the_pass_is_still_recorded() {
     let cfg = t::handler::<H>(SET).cfg;
     let (c, _) = pass(&Carry::default(), same());
-    let (c, _) = task::decide(&cfg, &c, &answer(task::SEND, true, "started"), AT_35 + 901_000).unwrap();
+    let (c, _) = task::decide(&cfg, &c, &answer(task::SEND, true, "started"), NOW + 901_000).unwrap();
     assert_eq!(c.phase, Phase::BudgetSpent);
-    let (c, acts) = task::decide(&cfg, &c, &Input::Ran(leg_ran(1)), AT_35 + 950_000).unwrap();
+    let (c, acts) = task::decide(&cfg, &c, &Input::Ran(leg_ran(1)), NOW + 950_000).unwrap();
     assert!(acts.is_empty(), "{acts:?}");
     assert!(c.refused.contains_key("spira:spira/sp-a"), "{c:?}");
 }
@@ -566,7 +553,7 @@ fn a_leg_that_answers_after_the_tick_following_a_spent_budget_issues_nothing() {
     let cfg = t::handler::<H>(SET).cfg;
     for (code, recorded) in [(0, false), (1, true)] {
         let (c, _) = pass(&Carry::default(), same());
-        let (c, _) = task::decide(&cfg, &c, &answer(task::SEND, true, "started"), AT_35 + 901_000).unwrap();
+        let (c, _) = task::decide(&cfg, &c, &answer(task::SEND, true, "started"), NOW + 901_000).unwrap();
         let (c, _) = step(&c, Input::Fire);
         let (c, acts) = step(&c, Input::Ran(leg_ran(code)));
         assert!(acts.is_empty(), "{code}: {acts:?}");
@@ -603,7 +590,7 @@ fn every_leg_failing_past_twice_the_budget_is_recorded_and_counted() {
     for id in ["sp-a", "sp-b"] {
         let ran = UnitRan { handle: UnitHandle::of(task::NAME, &format!("spira:spira/{id}:abc123")).unwrap(), exit: Exit::Code(1), duration_ms: 1 };
         let acts;
-        (c, acts) = task::decide(&cfg, &c, &Input::Ran(ran), AT_35 + 1_801_000).unwrap();
+        (c, acts) = task::decide(&cfg, &c, &Input::Ran(ran), NOW + 1_801_000).unwrap();
         assert!(acts.is_empty(), "{acts:?}");
     }
     assert_eq!(c.refused.keys().collect::<Vec<_>>(), ["spira:spira/sp-a", "spira:spira/sp-b"], "{c:?}");
@@ -616,9 +603,9 @@ fn a_lost_send_is_charged_to_the_leg_it_was_asked_for() {
     let h = t::handler::<H>(SET);
     let observing = Carry { phase: Phase::Observing, ..Carry::default() };
     let two = Snapshot { branches: vec![branch("sp-a", true), branch("sp-b", true)], rows: [("sp-a".to_string(), "SUBMITTED".to_string()), ("sp-b".to_string(), "SUBMITTED".to_string())].into(), ..keep() };
-    let (acting, acts) = task::decide(&h.cfg, &observing, &Input::Observed(two), AT_35).unwrap();
+    let (acting, acts) = task::decide(&h.cfg, &observing, &Input::Observed(two), NOW).unwrap();
     assert_eq!(names(&acts), [task::SEND, task::SEND]);
-    let (next, _) = task::decide(&h.cfg, &acting, &Input::Lost(acts[1].clone()), AT_35 + 1_000).unwrap();
+    let (next, _) = task::decide(&h.cfg, &acting, &Input::Lost(acts[1].clone()), NOW + 1_000).unwrap();
     assert_eq!(next.refused.keys().collect::<Vec<_>>(), ["spira:spira/sp-b"]);
     assert_eq!(next.jobs.keys().collect::<Vec<_>>(), ["spira:spira/sp-a:abc123"]);
 }

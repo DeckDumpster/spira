@@ -273,6 +273,57 @@ pub fn firings_args(args: &[String]) -> Option<(u64, bool)> {
     since.map(|s| (s, json))
 }
 
+/// Exit of a `scheduler-look` whose arguments are refused, before anything is sent.
+pub const RC_USAGE: i32 = 64;
+
+pub const LOOK_HELP: &str = "usage: world scheduler-look (--task NAME | --all) --reason TEXT
+  Makes the named task, or every task, run once now as an ordinary run, counted by
+  `scheduler-firings` under the cause `look`; the actor and the reason are recorded with the run.
+  --task NAME     the task to run; an unknown name is refused and the known names listed
+  --all           every task; exactly one of --task and --all
+  --reason TEXT   why the look is made (required)
+  -h, --help      this text
+exit: 0 the scheduler took the look, 1 the scheduler refused it or did not answer, 64 the arguments were refused (nothing sent)";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LookArgs {
+    pub task: Option<String>,
+    pub reason: String,
+}
+
+/// `scheduler-look`'s named arguments; a refusal is the line that names the fix, and the caller exits [`RC_USAGE`] with it.
+pub fn look_args(args: &[String]) -> Result<LookArgs, String> {
+    let (mut task, mut all, mut reason, mut it) = (None, false, None, args.iter());
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} takes a value: {flag} <value>"));
+        match a.as_str() {
+            "--all" => all = true,
+            "--task" => task = Some(value("--task")?),
+            "--reason" => reason = Some(value("--reason")?),
+            bare if !bare.starts_with("--") => return Err(format!("{bare:?} is a bare word; name it: --task {bare}")),
+            flag => return Err(format!("unknown argument {flag}; scheduler-look takes --task NAME or --all, and --reason TEXT")),
+        }
+    }
+    let reason = reason.filter(|r| !r.trim().is_empty()).ok_or("a look needs --reason TEXT: who looked and why is recorded with the run")?;
+    if task.is_some() == all {
+        return Err("name exactly one of --task NAME or --all".into());
+    }
+    Ok(LookArgs { task, reason })
+}
+
+/// `world scheduler-look`: the scheduler runs the task, or every task, once now. Exit codes as [`firings`]'s: [`RC_RUNNING`] when the scheduler took the look, [`RC_UNANSWERED`] when it refused it or did not answer.
+pub fn look(c: &dyn Control, args: &LookArgs, actor: &str) -> (i32, Vec<String>) {
+    let target: Vec<&str> = match &args.task {
+        Some(t) => vec!["--task", t],
+        None => vec!["--all"],
+    };
+    let argv: Vec<&str> = ["scheduler", "look"].into_iter().chain(target).chain(["--actor", actor, "--reason", &args.reason]).collect();
+    match c.call(&argv) {
+        Ok(reply) => (RC_RUNNING, vec![reply]),
+        Err(e) => (RC_UNANSWERED, vec![format!("spira: scheduler look not taken — {e}")]),
+    }
+}
+
 /// `world scheduler-firings --since <secs>`: one line per task that ran, largest total first, then a total line; with `json` the scheduler's document as it sent it. Exit codes as [`report`]'s: [`RC_RUNNING`] answered, [`RC_UNANSWERED`] not.
 pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String>) {
     let unanswered = |e: String| (RC_UNANSWERED, vec![format!("spira: scheduler UNKNOWN — {e}")]);
@@ -420,6 +471,30 @@ mod tests {
         for bad in [&["90"][..], &["--since"], &["--since", "soon"], &["--since", "0"], &["--window", "5"]] {
             assert_eq!(args(bad), None, "{bad:?}");
         }
+    }
+
+    #[test_id(ty9lrg6)]
+    #[test]
+    fn look_arguments_take_one_of_task_or_all_with_a_reason_and_refuse_a_bare_word() {
+        let args = |a: &[&str]| look_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&["--task", "heartbeat", "--reason", "restore"]), Ok(LookArgs { task: Some("heartbeat".into()), reason: "restore".into() }));
+        assert_eq!(args(&["--reason", "r", "--all"]), Ok(LookArgs { task: None, reason: "r".into() }));
+        assert!(args(&["heartbeat", "--reason", "r"]).unwrap_err().contains("--task heartbeat"));
+        for (bad, names) in [(&["--task", "a"][..], "--reason"), (&["--all", "--reason", " "], "--reason"), (&["--task", "a", "--all", "--reason", "r"], "exactly one"), (&["--reason", "r"], "exactly one"), (&["--task"], "--task"), (&["--now", "--reason", "r"], "--now")] {
+            assert!(args(bad).unwrap_err().contains(names), "{bad:?}");
+        }
+    }
+
+    #[test_id(tpmj2jx)]
+    #[test]
+    fn look_sends_the_target_actor_and_reason_and_exits_as_firings_does_when_nothing_answers() {
+        let f = Fake::ok("scheduler.look x");
+        let a = LookArgs { task: Some("heartbeat".into()), reason: "restore of the store".into() };
+        assert_eq!(look(&f, &a, "ada"), (RC_RUNNING, vec!["scheduler.look x".to_string()]));
+        assert_eq!(*f.calls.borrow(), vec![["scheduler", "look", "--task", "heartbeat", "--actor", "ada", "--reason", "restore of the store"].map(String::from).to_vec()]);
+        let none = Fake { calls: RefCell::new(Vec::new()), reply: Err("the scheduler is not answering".into()) };
+        assert_eq!(look(&none, &LookArgs { task: None, reason: "r".into() }, "ada").0, RC_UNANSWERED);
+        assert_eq!(none.calls.borrow()[0][2], "--all");
     }
 
     struct Fake {

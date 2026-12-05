@@ -58,6 +58,32 @@ pub const HALT_STREAM: &str = "scheduler.halt";
 pub const SCHEDULER_HALTED: EventKindTag = "scheduler.halted";
 pub const SCHEDULER_RESUMED: EventKindTag = "scheduler.resumed";
 
+/// A look: an operator's request that a task (or every task) run once now. Memory-only: a restart must not replay it.
+pub const SCHEDULER_LOOK: EventKindTag = "scheduler.look";
+pub const LOOK_STREAM: &str = "scheduler.look";
+
+/// The body of a [`SCHEDULER_LOOK`] event, as JSON: `task` is `None` for every task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub task: Option<String>,
+    pub actor: String,
+    pub reason: String,
+}
+
+impl Look {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(SCHEDULER_LOOK, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+
+    pub fn detail(&self) -> String {
+        format!("{}: {}", self.actor, self.reason)
+    }
+}
+
 /// The store changed under the scheduler's watch. Memory-only: the engine never journals it, and
 /// one lost is what a later sweep of [`crate::changes::Changes`] catches.
 pub const STORE_CHANGED: EventKindTag = "store.changed";
@@ -238,7 +264,7 @@ impl FunnelState {
 
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
+    [SCHEDULER_LOOK, STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
@@ -517,6 +543,7 @@ pub struct Projection {
     streams: std::collections::BTreeMap<StreamKey, Vec<Event>>,
     pushed: std::collections::BTreeMap<StreamKey, usize>,
     local: std::collections::BTreeSet<EventId>,
+    local_held: std::collections::BTreeMap<StreamKey, usize>,
 }
 
 /// Events of one stream a handler is guaranteed to see: the newest `WINDOW`, however long the
@@ -530,7 +557,9 @@ impl Projection {
         seen.push(ev.clone());
         if seen.len() >= 2 * WINDOW {
             for gone in seen.drain(..seen.len() - WINDOW) {
-                self.local.remove(&gone.id);
+                if self.local.remove(&gone.id) {
+                    *self.local_held.entry(ev.stream.clone()).or_default() -= 1;
+                }
             }
         }
     }
@@ -539,23 +568,23 @@ impl Projection {
     /// `keep`, except the newest of each kind (a handler's carried state) and those `protect` names.
     pub fn push_local(&mut self, ev: &Event, keep: usize, protect: impl Fn(&EventId) -> bool) {
         self.push(ev);
-        self.local.insert(ev.id.clone());
-        let held = self.streams.entry(ev.stream.clone()).or_default();
-        let mut over = held.iter().filter(|e| self.local.contains(&e.id)).count().saturating_sub(keep);
-        if over == 0 {
-            return;
+        if self.local.insert(ev.id.clone()) {
+            *self.local_held.entry(ev.stream.clone()).or_default() += 1;
         }
-        let mut newest = std::collections::BTreeSet::new();
-        let latest: std::collections::BTreeSet<EventId> = held.iter().rev().filter(|e| self.local.contains(&e.id) && newest.insert(e.kind.tag.clone())).map(|e| e.id.clone()).collect();
-        let local = &mut self.local;
-        held.retain(|e| {
-            if over == 0 || !local.contains(&e.id) || latest.contains(&e.id) || protect(&e.id) {
-                return true;
+        let held = self.streams.entry(ev.stream.clone()).or_default();
+        let count = self.local_held.entry(ev.stream.clone()).or_default();
+        let mut i = 0;
+        while *count > keep && i < held.len() {
+            let e = &held[i];
+            let newest_of_kind = !held[i + 1..].iter().any(|later| later.kind.tag == e.kind.tag && self.local.contains(&later.id));
+            if self.local.contains(&e.id) && !newest_of_kind && !protect(&e.id) {
+                self.local.remove(&e.id);
+                held.remove(i);
+                *count -= 1;
+            } else {
+                i += 1;
             }
-            over -= 1;
-            local.remove(&e.id);
-            false
-        });
+        }
     }
 
     pub fn events(&self, stream: &StreamKey) -> &[Event] {
@@ -744,5 +773,26 @@ mod tests {
         }
         assert!(index.matches("run/world.halted").next().is_some() && index.matches("run/world.halted/x").next().is_some(), "the matcher must be able to find something");
         assert!(!index.covers("zzz/q/r"));
+    }
+
+    fn local_event(n: usize, stream: &str, tag: &str) -> Event {
+        Event { id: EventId(format!("e{n}")), stream: StreamKey(stream.into()), kind: EventKind::new(tag, ""), at: n as u64, cause: None, correlation: CorrelationId(format!("e{n}")) }
+    }
+
+    #[test_id(t3264qk)]
+    #[test]
+    fn local_events_past_the_keep_drop_oldest_first_but_the_newest_of_each_kind_and_the_protected_stay() {
+        let mut p = Projection::default();
+        let stream = StreamKey("s".into());
+        p.push(&local_event(0, "s", "journaled"));
+        p.push_local(&local_event(1, "s", "a"), 2, |_| false);
+        p.push_local(&local_event(2, "s", "b"), 2, |_| false);
+        for n in 3..8 {
+            p.push_local(&local_event(n, "s", "b"), 2, |id| id.0 == "e4");
+        }
+        let held: Vec<&str> = p.events(&stream).iter().map(|e| e.id.0.as_str()).collect();
+        assert_eq!(held, ["e0", "e1", "e4", "e7"], "the journaled event, the newest `a`, the protected one and the newest `b`");
+        p.push_local(&local_event(8, "other", "a"), 2, |_| false);
+        assert_eq!(p.events(&StreamKey("other".into())).len(), 1, "the keep is per stream");
     }
 }

@@ -99,6 +99,7 @@ fn env(dir: &Path) -> Env {
         land_lock_wait: Duration::from_secs(1),
         orphan_redrive_after: 1,
         pause_lift_after: 1,
+        round_slack: 1,
         land_unpause: None,
         results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         commit: Err("no release".into()),

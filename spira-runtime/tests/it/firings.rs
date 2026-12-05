@@ -142,3 +142,96 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     let refused = lc_call(&path, &["scheduler", "firings", "soon"]).unwrap_err();
     assert!(refused.is_refused(), "{refused}");
 }
+
+struct Rig {
+    e: Engine,
+    clock: VirtualClock,
+    path: std::path::PathBuf,
+    sink: Arc<runtime::wide::MemSink>,
+    submitted: std::sync::mpsc::Receiver<(String, String, EventKind)>,
+    _dir: testkit::TempDir,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let clock = VirtualClock::new(0);
+        let (board, sink) = (Arc::new(StatusBoard::default()), runtime::wide::MemSink::new());
+        let regs = vec![task("alpha", false, false, Default::default()), task("beta", false, false, Default::default())];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_status_board(board.clone()).with_sink(sink.clone());
+        for s in ["alpha", "beta"] {
+            e.start(s, EventKind::new(s, ""));
+        }
+        let (tx, submitted) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let submit: status::SubmitFn = Arc::new(move |id: &str, stream: &str, kind: EventKind| tx.lock().unwrap().send((id.into(), stream.into(), kind)).map_err(|e| e.to_string()));
+        let dir = testkit::TempDir::new("look-sock");
+        let path = dir.path().join("control.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let control = status::Control::new(board, submit, Arc::new(clock.clone()));
+        std::thread::spawn(move || answer(&listener, &|argv| control.respond(argv)));
+        e.run_until_idle().unwrap();
+        Rig { e, clock, path, sink, submitted, _dir: dir }
+    }
+
+    fn look(&mut self, args: &[&str]) -> std::result::Result<String, runtime::RuntimeError> {
+        let argv: Vec<&str> = ["scheduler", "look"].into_iter().chain(args.iter().copied()).collect();
+        let answered = lc_call(&self.path, &argv);
+        while let Ok((id, stream, kind)) = self.submitted.try_recv() {
+            self.clock.advance(1_000);
+            self.e.submit(&id, &stream, kind).unwrap();
+            self.e.run_until_idle().unwrap();
+        }
+        answered
+    }
+
+    fn looks(&self) -> Vec<(String, String)> {
+        let runs = self.sink.records();
+        let looked = runs.iter().filter(|r| r.get("unit") == Some(&runtime::engine::RUN_UNIT.into()) && r.get("cause") == Some(&"look".into()));
+        looked.map(|r| (format!("{:?}", r["task"]), format!("{:?}", r["cause.detail"]))).collect()
+    }
+}
+
+#[test_id(tg9zcrl)]
+#[test]
+fn a_look_runs_the_named_task_once_under_its_own_cause_and_records_who_and_why() {
+    let mut l = Rig::new();
+    l.look(&["--task", "alpha", "--actor", "ada", "--reason", "restored the store"]).unwrap();
+    let doc = ask(&l.path, "600");
+    assert_eq!(details(&doc, "alpha"), vec![("boot".to_string(), "alpha".to_string(), 1), ("look".to_string(), "ada: restored the store".to_string(), 1)], "{doc}");
+    assert_eq!(details(&doc, "beta"), vec![("boot".to_string(), "beta".to_string(), 1)], "{doc}");
+    let looks = l.looks();
+    assert_eq!(looks.len(), 1, "{looks:?}");
+    assert!(looks[0].0.contains("alpha") && looks[0].1.contains("ada") && looks[0].1.contains("restored the store"), "{looks:?}");
+}
+
+#[test_id(tea9a95)]
+#[test]
+fn a_look_at_all_runs_every_task_once() {
+    let mut l = Rig::new();
+    l.look(&["--all", "--actor", "ada", "--reason", "r"]).unwrap();
+    let doc = ask(&l.path, "600");
+    for name in ["alpha", "beta"] {
+        assert_eq!(row(&doc, name).unwrap()["by_kind"]["look"], 1, "{doc}");
+        assert_eq!(row(&doc, name).unwrap()["runs"], 2, "{doc}");
+    }
+}
+
+#[test_id(twyqm83)]
+#[test]
+fn a_malformed_look_is_refused_with_the_fix_and_runs_nothing() {
+    let mut l = Rig::new();
+    let cases: [(&[&str], &str); 6] = [
+        (&["--task", "nope", "--actor", "a", "--reason", "r"], "alpha, beta"),
+        (&["--task", "alpha", "--actor", "a"], "--reason"),
+        (&["--task", "alpha", "--all", "--actor", "a", "--reason", "r"], "exactly one"),
+        (&["alpha", "--actor", "a", "--reason", "r"], "--task alpha"),
+        (&["--task", "alpha", "--reason", "r"], "--actor"),
+        (&["--actor", "a", "--reason", "r"], "exactly one"),
+    ];
+    for (args, fix) in cases {
+        let refused = l.look(args).unwrap_err();
+        assert!(refused.0.contains(fix), "{args:?}: {refused}");
+    }
+    let doc = ask(&l.path, "600");
+    assert!(l.looks().is_empty() && row(&doc, "alpha").unwrap()["by_kind"].get("look").is_none(), "{doc}");
+}

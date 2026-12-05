@@ -591,6 +591,7 @@ pub struct VirtualDriver {
     sources: Vec<Box<dyn Source>>,
     held: BTreeSet<String>,
     effects_run: u64,
+    instants: u64,
     sink: Option<Arc<dyn WideSink>>,
     spent: SpentLedger,
 }
@@ -598,7 +599,7 @@ pub struct VirtualDriver {
 impl VirtualDriver {
     pub fn new(engine: Engine, clock: VirtualClock, runner: Arc<dyn EffectRunner>) -> Self {
         let engine = classified(engine, &runner);
-        VirtualDriver { engine, clock, runner, sources: Vec::new(), held: BTreeSet::new(), effects_run: 0, sink: None, spent: SpentLedger::default() }
+        VirtualDriver { engine, clock, runner, sources: Vec::new(), held: BTreeSet::new(), effects_run: 0, instants: 0, sink: None, spent: SpentLedger::default() }
     }
 
     /// Refuses a set holding any source that reads the real world.
@@ -638,6 +639,11 @@ impl VirtualDriver {
     /// Effects and probes answered by the runner so far.
     pub fn effects_run(&self) -> u64 {
         self.effects_run
+    }
+
+    /// Instants the clock has been moved to by `step`.
+    pub fn instants(&self) -> u64 {
+        self.instants
     }
 
     pub fn submit(&mut self, s: Submit) -> Result<()> {
@@ -699,6 +705,7 @@ impl VirtualDriver {
         let now = self.clock.now_ms();
         let next = [self.engine.next_timer_at(), sources::next_at(&mut self.sources)].into_iter().flatten().min();
         let more = matches!(next, Some(t) if t <= limit_ms && now < limit_ms);
+        self.instants += u64::from(more);
         self.clock.advance_to(match next {
             Some(t) if more => t.max(now + 1),
             _ => limit_ms,

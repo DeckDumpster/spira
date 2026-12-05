@@ -84,6 +84,13 @@ impl HostSlot {
         }))
     }
 
+    /// Whether a host round holds the slot now. Holds nothing past the call and writes nothing; an
+    /// unreadable slot reads as free.
+    pub fn is_held(state_dir: &Path) -> bool {
+        let path = state_dir.join(SLOT_FILE);
+        path.exists() && matches!(FileLock::try_exclusive(&path), Ok(None))
+    }
+
     /// Who holds the slot, as its holder recorded it.
     pub fn holder(state_dir: &Path) -> String {
         fs::read_to_string(state_dir.join(SLOT_FILE)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a holder that recorded no pid".into())
@@ -545,6 +552,18 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("unset|{LOGIN_PATH}|{}", home.path().display()));
     }
 
+    #[test_id(tlildv0)]
+    #[test]
+    fn the_slot_reads_as_held_only_while_a_round_holds_it_and_is_not_taken_by_the_asking() {
+        let d = dir("slot-held");
+        assert!(!HostSlot::is_held(d.path()), "no slot file yet");
+        let held = HostSlot::try_take(d.path()).unwrap().expect("free");
+        assert!(HostSlot::is_held(d.path()));
+        drop(held);
+        assert!(!HostSlot::is_held(d.path()));
+        assert!(free(d.path()), "asking left the slot free");
+    }
+
     #[test_id(tzk2yvj)]
     #[test]
     fn a_second_host_round_finds_the_slot_taken_until_the_first_ends() {
@@ -684,7 +703,9 @@ mod tests {
         let straggler: i32 = fs::read_to_string(home.path().join("straggler")).expect("the script started its job").trim().parse().unwrap();
         remote.stop_pass();
         let _ = child.wait();
-        let gone = !testkit::alive(straggler as u32);
+        // A missed kill leaves the job alive for its 300s; a killed one can still be exiting
+        // after its group's leader is an unreaped zombie, so the stop is judged within the cap.
+        let gone = (0..300).any(|_| !testkit::alive(straggler as u32) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap, under the unit deadline, on the wait for a killed job to exit
         if !gone {
             // SAFETY: SIGKILL to the one process this test started and found still running.
             unsafe { libc::kill(straggler, libc::SIGKILL) };

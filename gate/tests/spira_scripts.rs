@@ -54,6 +54,11 @@ impl Rig {
     }
 
     fn script_rc(&self, name: &str, args: &[&str], env: &[(&str, &Path)]) -> (i32, String) {
+        let o = self.command(name, args, env).output().unwrap();
+        (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+
+    fn command(&self, name: &str, args: &[&str], env: &[(&str, &Path)]) -> Command {
         let mut c = Command::new("bash");
         c.arg(spira().join(name)).args(args).env_clear();
         c.env("PATH", format!("{}:{}", self.dir.join("bin").display(), sys_path()))
@@ -65,8 +70,7 @@ impl Rig {
         for (k, v) in env {
             c.env(k, v);
         }
-        let o = c.output().unwrap();
-        (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        c
     }
 }
 
@@ -359,4 +363,184 @@ fn suite_coverage_json_files_each_rust_cover_under_its_own_source_path_at_the_tr
             "{args:?}"
         );
     }
+}
+
+const STUB_PODMAN: &str = r#"#!/bin/bash
+d="$STUB_PODMAN"; echo "$*" >> "$d/calls"
+last="${@: -1}"
+case "$1" in
+run)
+    while [ $# -gt 0 ]; do [ "$1" = --name ] && n="$2"; shift; done
+    printf '%s' "$STUB_LOG_TEXT" > "$d/held/$n"
+    [ -n "${STUB_UP:-}" ] && echo up > "$STUB_UP"
+    echo id ;;
+logs) cat "$d/held/$last" ;;
+inspect) [ -e "$d/held/$last" ] && echo true || exit 1 ;;
+exec) exit 0 ;;
+ps) ls "$d/held" ;;
+rm)
+    fast=0; prev=""
+    for a in "$@"; do [ "$prev" = -t ] && [ "$a" = 0 ] && fast=1; prev="$a"; done
+    [ -n "${STUB_SLOW_STOP:-}" ] && [ "$fast" = 0 ] && exec sleep 8
+    rm -f "$d/held/$last" ;;
+esac
+"#;
+
+const STUB_GATE: &str = "#!/bin/bash\ninput=\"$(cat)\"\ncase \"$input\" in *level=error*) exit 1 ;; *READY*) exit 0 ;; *) exit 3 ;; esac\n";
+
+struct Load {
+    rig: Rig,
+    tree: PathBuf,
+    podman: PathBuf,
+}
+
+impl Load {
+    fn new() -> Load {
+        let rig = Rig::new(&[]);
+        let tree = rig.dir.join("tree");
+        std::fs::create_dir_all(tree.join("spira/metrics/grafana/provisioning")).unwrap();
+        std::fs::create_dir_all(tree.join("spira/metrics/grafana/dashboards")).unwrap();
+        std::fs::write(tree.join("spira/metrics/grafana/provisioning/a.yaml"), "a").unwrap();
+        std::fs::write(tree.join("spira/metrics/grafana/dashboards/b.json"), "b").unwrap();
+        std::fs::write(tree.join("spira/metrics/stack.env"), "GRAFANA_IMAGE=img\nVL_PLUGIN=plug\n").unwrap();
+        let podman = rig.dir.join("podman-state");
+        std::fs::create_dir_all(podman.join("held")).unwrap();
+        testkit::write_exe(rig.dir.join("bin/podman"), STUB_PODMAN);
+        testkit::write_exe(rig.dir.join("gate-stub"), STUB_GATE);
+        Load { rig, tree, podman }
+    }
+
+    fn command(&self, extra: &[&str], log: &str, slow_stop: bool, up: Option<&Path>) -> Command {
+        let (tree, gate) = (self.tree.display().to_string(), self.rig.dir.join("gate-stub").display().to_string());
+        let mut args = vec!["--force", "--tree", &tree, "--gate-bin", &gate];
+        args.extend_from_slice(extra);
+        let mut c = self.rig.command("grafana-load.sh", &args, &[("STUB_PODMAN", &self.podman)]);
+        c.env("STUB_LOG_TEXT", log);
+        if slow_stop {
+            c.env("STUB_SLOW_STOP", "1");
+        }
+        if let Some(up) = up {
+            c.env("STUB_UP", up);
+        }
+        c
+    }
+
+    fn held(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.podman.join("held")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    fn fifo(&self, name: &str) -> PathBuf {
+        let fifo = self.rig.dir.join(name);
+        let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a plain mkfifo(3) on a path this test just built.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        fifo
+    }
+
+    /// A run left waiting on a Grafana that never finishes, returned once its container is up.
+    fn waiting(&self, fifo: &Path) -> std::process::Child {
+        #[allow(clippy::disallowed_methods, reason = "test scaffolding: no scheduler task starts it")]
+        let child = self.command(&["--timeout", "60"], "", false, Some(fifo)).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(std::fs::File::open(fifo).unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "up");
+        child
+    }
+
+    fn run(&self, extra: &[&str], log: &str, slow_stop: bool) -> (i32, String) {
+        let o = self.command(extra, log, slow_stop, None).output().unwrap();
+        (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+
+    fn sweep(&self) -> String {
+        let repo = self.rig.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let (_, out) = {
+            let o = self.rig.command("gate-sweep.sh", &[repo.to_str().unwrap()], &[("STUB_PODMAN", &self.podman)]).output().unwrap();
+            (0, String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        out
+    }
+}
+
+fn signal(child: &std::process::Child, sig: i32) {
+    // SAFETY: kill(2) on a child this test spawned and has not yet waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, sig) }, 0);
+}
+
+#[test_id(tnqsg33)]
+#[test]
+fn grafana_load_removes_its_container_when_grafana_is_green_red_never_finishes_or_is_slow_to_stop() {
+    let l = Load::new();
+    let (rc, out) = l.run(&[], "READY", false);
+    assert_eq!((rc, l.held()), (0, vec![]), "green: {out}");
+    assert!(out.contains("fence: grafana-load checked 2 files"), "{out}");
+    let (rc, out) = l.run(&[], "level=error boom", false);
+    assert_eq!((rc, l.held()), (1, vec![]), "red: {out}");
+    let (rc, out) = l.run(&["--timeout", "1"], "", false);
+    assert_eq!((rc, l.held()), (1, vec![]), "never finishing: {out}");
+    let (rc, out) = l.run(&[], "READY", true);
+    assert_eq!((rc, l.held()), (0, vec![]), "a stop that outlasts 5s: {out}");
+}
+
+#[test_id(tnffrkv)]
+#[test]
+fn grafana_load_reports_what_podman_answered_when_it_cannot_remove_its_container() {
+    let l = Load::new();
+    testkit::write_exe(l.rig.dir.join("bin/podman"), &STUB_PODMAN.replace("rm -f \"$d/held/$last\" ;;", "echo 'no such container state' >&2; exit 125 ;;"));
+    let (_, out) = l.run(&[], "READY", false);
+    assert!(out.contains("could not remove spira-grafana-load-") && out.contains("no such container state"), "{out}");
+}
+
+#[test_id(toj6apy)]
+#[test]
+fn grafana_load_removes_its_container_when_the_step_is_sent_sigterm_mid_wait() {
+    let l = Load::new();
+    let mut child = l.waiting(&l.fifo("up"));
+    assert_eq!(l.held().len(), 1);
+    signal(&child, libc::SIGTERM);
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert_eq!(l.held(), Vec::<String>::new());
+}
+
+#[test_id(tnrxrwc)]
+#[test]
+fn a_sigkilled_grafana_load_step_leaves_no_container_once_the_gate_sweeps_at_the_end_of_its_run() {
+    let l = Load::new();
+    let mut child = l.waiting(&l.fifo("up"));
+    signal(&child, libc::SIGKILL);
+    child.wait().unwrap();
+    assert_eq!(l.held().len(), 1, "a SIGKILL runs no trap");
+    let out = l.sweep();
+    assert_eq!(l.held(), Vec::<String>::new(), "{out}");
+}
+
+#[test_id(ttqi5n2)]
+#[test]
+fn a_concurrent_grafana_load_run_keeps_its_container_through_another_runs_cleanup_and_sweep() {
+    let l = Load::new();
+    let mut live = l.waiting(&l.fifo("up"));
+    let (rc, out) = l.run(&[], "READY", false);
+    assert_eq!(rc, 0, "{out}");
+    let out = l.sweep();
+    assert_eq!(l.held(), vec![format!("spira-grafana-load-{}", live.id())], "{out}");
+    signal(&live, libc::SIGTERM);
+    live.wait().unwrap();
+}
+
+#[test_id(tl441mu)]
+#[test]
+fn grafana_load_skips_without_starting_a_container_when_the_diff_touches_no_grafana_input() {
+    let l = Load::new();
+    git(&l.tree, &["init", "-q", "-b", "main"]);
+    git(&l.tree, &["add", "-A"]);
+    git(&l.tree, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"]);
+    let tree = l.tree.display().to_string();
+    let (rc, out) = l.rig.script_rc("grafana-load.sh", &["--base", "HEAD", "--tree", &tree], &[("STUB_PODMAN", &l.podman)]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("fence: grafana-load checked 2 files (0 touched, Grafana not started)"), "{out}");
+    assert!(!l.podman.join("calls").exists(), "podman was never called");
 }

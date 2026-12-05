@@ -308,6 +308,9 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
         }
     };
     let counts = || (sentinel::tower::detector_runs(), sentinel::edge::strand_reads());
+    // A ref written under git_refs::RACY_SECS ago moves the refs digest once more when that window passes.
+    settle(&alpha);
+    settle(&beta);
     observe();
     let settled = observe();
     let (runs, strands) = counts();

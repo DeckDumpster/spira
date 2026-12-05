@@ -116,6 +116,7 @@ pub struct Env {
     /// Seconds an open round may go undriven before the rounds loop re-drives it.
     pub orphan_redrive_after: u64,
     pub pause_lift_after: u64,
+    pub round_slack: u64,
     /// The Concierge's cut-pause file; a landing clears it unless it starts with `hold:`. `None` is off.
     pub land_unpause: Option<PathBuf>,
     /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX` / `SPIRA_ROUNDS_KEEP`: how a write of results prunes its folder.
@@ -6567,6 +6568,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         land_lock_wait: Duration::from_millis(1),
         orphan_redrive_after: 600,
         pause_lift_after: 900,
+        round_slack: 600,
         land_unpause: None,
         results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         commit: Err("no release".into()),

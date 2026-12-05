@@ -23,6 +23,7 @@ pub struct Entry {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// A timer an older set file holds: listed and droppable, never fired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_ms: Option<u64>,
     #[serde(default)]
@@ -112,7 +113,7 @@ pub(crate) struct Sub {
     /// Per publisher, the line saying it is back while not yet acked: until then, still told
     /// that it went.
     returning: BTreeMap<String, u64>,
-    /// The unacked line that spends this `--once` or `--at`: it sends nothing more meanwhile.
+    /// The unacked line that spends this `--once`: it sends nothing more meanwhile.
     spent_by: Option<u64>,
     /// Per topic whose digest was taken back, why, until it is sent again.
     forgotten: BTreeMap<String, Why>,
@@ -365,7 +366,7 @@ impl Sub {
         Some(render::line(&self.entry.id, topic, value, &self.entry.note))
     }
 
-    /// Spends this `--once` or `--at` on the line `seq`: true when it is to be dropped now,
+    /// Spends this `--once` on the line `seq`: true when it is to be dropped now,
     /// false when only that line's ack drops it.
     fn spend(&mut self, mode: Mode, seq: u64) -> bool {
         if mode == Mode::Acking {
@@ -594,10 +595,10 @@ impl Core {
         self.subs.iter().filter_map(|s| s.filter().map(str::to_string)).collect()
     }
 
-    fn push(&mut self, filter: Option<String>, at_ms: Option<u64>, note: &str, once: bool) -> String {
+    fn push(&mut self, filter: String, note: &str, once: bool) -> String {
         let id = format!("s{}", self.next);
         self.next += 1;
-        let entry = Entry { id: id.clone(), filter, at_ms, note: note.to_string(), once, batch_s: None, delivered: BTreeMap::new() };
+        let entry = Entry { id: id.clone(), filter: Some(filter), at_ms: None, note: note.to_string(), once, batch_s: None, delivered: BTreeMap::new() };
         self.subs.push(Sub::new(entry));
         id
     }
@@ -623,19 +624,13 @@ impl Core {
         } else {
             None
         };
-        let id = self.push(Some(filter.to_string()), None, note, once);
+        let id = self.push(filter.to_string(), note, once);
         let mut out = Out { changed: true, warning, ..Out::default() };
         let now = self.now_ms();
         let just_pushed = self.subs.len() - 1;
         tell_all_gone(&mut self.subs[just_pushed..], &self.publishers, &self.goings, self.gone_grace_ms, &self.topics, now, mode, &mut self.ledger, &mut out);
         self.subs.last_mut().expect("just pushed").entry.batch_s = batch_s;
         Ok((id, out))
-    }
-
-    /// A subscription that fires once, at `at_ms`.
-    pub fn add_at(&mut self, at_ms: u64, note: &str) -> (String, Out) {
-        let id = self.push(None, Some(at_ms), note, true);
-        (id, Out { changed: true, ..Out::default() })
     }
 
     fn position(&self, id: &str) -> Result<usize, String> {
@@ -796,7 +791,7 @@ impl Core {
     }
 
     /// What a newly attached reader is told first: each subscribed state value not yet
-    /// delivered, every batch already due and every timer already due.
+    /// delivered and every batch already due.
     pub fn attach(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
         let now = self.now_ms();
@@ -827,20 +822,18 @@ impl Core {
             }
         }
         self.discard(&spent, &mut out);
-        for due in [self.flush_due(mode), self.fire_due(mode)] {
-            out.lines.extend(due.lines);
-            out.receipts.extend(due.receipts);
-            out.unsubscribe.extend(due.unsubscribe);
-            out.changed |= due.changed;
-            out.owed.add(due.owed);
-        }
+        let due = self.flush_due(mode);
+        out.lines.extend(due.lines);
+        out.receipts.extend(due.receipts);
+        out.unsubscribe.extend(due.unsubscribe);
+        out.changed |= due.changed;
+        out.owed.add(due.owed);
         out
     }
 
-    /// When the earliest timer, batch or untold going is due.
+    /// When the earliest batch or untold going is due.
     pub fn next_due_ms(&self) -> Option<u64> {
-        // A fired timer awaiting its ack stays in the set, and must not be woken for again.
-        let subs = self.subs.iter().flat_map(|s| [s.entry.at_ms.filter(|_| s.spent_by.is_none()), s.due_ms]).flatten();
+        let subs = self.subs.iter().filter_map(|s| s.due_ms);
         let goings = self.goings.values().filter(|g| !g.told).map(|g| g.heard_ms.saturating_add(self.gone_grace_ms));
         subs.chain(goings).min()
     }
@@ -893,27 +886,6 @@ impl Core {
             block.insert(0, header);
             self.ledger.send(mode, now, batch_seq, held_by, block.join("\n"), &mut out);
         }
-        out
-    }
-
-    /// Fires each due timer, once, unless there is [`Mode::Nobody`], for which it stays due.
-    pub fn fire_due(&mut self, mode: Mode) -> Out {
-        let mut out = Out::default();
-        if mode == Mode::Nobody {
-            return out;
-        }
-        let now = self.now_ms();
-        let mut spent = Vec::new();
-        for (at, sub) in self.subs.iter_mut().enumerate() {
-            let Some(due) = sub.entry.at_ms.filter(|due| *due <= now && sub.spent_by.is_none()) else { continue };
-            let seq = self.ledger.next();
-            let line = render::at_line(&sub.entry.id, due, &sub.entry.note);
-            self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
-            if sub.spend(mode, seq) {
-                spent.push(at);
-            }
-        }
-        self.discard(&spent, &mut out);
         out
     }
 
@@ -1128,29 +1100,24 @@ mod tests {
         assert!(c.is_empty());
     }
 
-    #[test_id(te1stx6)]
-    #[test]
-    fn an_at_timer_fires_once_at_its_instant_and_not_again() {
-        let (mut c, clock) = core();
-        let at = clock.now_ms() + 60_000;
-        let (id, _) = c.add_at(at, "look again");
-        assert_eq!(c.next_due_ms(), Some(at));
-        clock.advance_to(at - 1);
-        assert_eq!(c.fire_due(Mode::Spending), Out::default());
-        clock.advance_to(at);
-        assert_eq!(c.fire_due(Mode::Spending).lines, [format!("[sub:{id}] at 1970-01-01T00:17:40Z — look again")]);
-        clock.advance(60_000);
-        assert_eq!(c.fire_due(Mode::Spending), Out::default());
-        assert_eq!(c.next_due_ms(), None);
+    fn old_timer(at_ms: u64) -> Entry {
+        Entry { id: "s0".into(), filter: None, at_ms: Some(at_ms), note: "look again".into(), once: true, batch_s: None, delivered: BTreeMap::new() }
     }
 
-    #[test_id(tylt1hd)]
+    #[test_id(tnwb27r)]
     #[test]
-    fn a_timer_due_with_no_reader_is_delivered_when_one_attaches() {
-        let (mut c, clock) = core();
-        c.add_at(clock.now_ms(), "n");
-        assert_eq!(c.fire_due(Mode::Nobody), Out::default());
-        assert_eq!(c.attach(Mode::Spending).lines.len(), 1);
+    fn an_at_timer_in_an_old_set_file_loads_is_listed_and_dropped_and_delivers_nothing() {
+        let clock = VirtualClock::new(1_000_000);
+        let at = clock.now_ms() + 60_000;
+        let mut c = recorded(&clock, Saved { next: 1, subs: vec![old_timer(at)], ..Saved::default() });
+        assert!(c.list("concierge", true, 1, ReadingState::Gone).contains("s0 at 1970-01-01T00:17:40Z"));
+        assert_eq!(c.next_due_ms(), None, "no wakeup is armed for it");
+        clock.advance_to(at + 1);
+        assert_eq!(c.flush_due(Mode::Spending), Out::default());
+        assert!(c.attach(Mode::Spending).lines.is_empty());
+        assert_eq!(c.len(), 1, "it stays until dropped");
+        assert!(c.set_class("s0", Some(600), Mode::Spending).unwrap_err().contains("--at"));
+        c.remove("s0").unwrap();
         assert!(c.is_empty());
     }
 
@@ -1493,30 +1460,28 @@ mod tests {
     #[test_id(tqv67vu)]
     #[test]
     fn batch_with_once_or_on_a_timer_is_refused_and_changes_nothing() {
-        let (mut c, clock) = core();
+        let (mut c, _) = core();
         let why = c.add_classed("release/active", "", true, TEN_MINUTES, Mode::Spending).unwrap_err();
         assert!(why.contains("--batch") && why.contains("--once"), "{why}");
         assert!(c.is_empty());
         c.add("release/active", "", true, Mode::Spending).unwrap();
-        c.add_at(clock.now_ms() + 1000, "n");
         assert!(c.set_class("s1", TEN_MINUTES, Mode::Spending).unwrap_err().contains("--once"));
-        assert!(c.set_class("s2", TEN_MINUTES, Mode::Spending).unwrap_err().contains("--at"));
         assert!(c.saved().subs.iter().all(|s| s.batch_s.is_none()));
     }
 
     #[test_id(t2qin32)]
     #[test]
     fn the_list_screen_fits_a_phone_and_says_which_publishers_are_up() {
-        let (mut c, clock) = core();
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = recorded(&clock, Saved { next: 1, subs: vec![old_timer(clock.now_ms() + 1000)], ..Saved::default() });
         c.add("bead/+/state", &"a long note ".repeat(12), true, Mode::Spending).unwrap();
         c.add("session/+/age/+", "", false, Mode::Spending).unwrap();
-        c.add_at(clock.now_ms() + 1000, "later");
         say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1}));
         say(&mut c, "session/sp-a/age/15m", json!({"sessions": 1}));
         clock.advance(120_000);
         let screen = c.list("concierge", true, 1, ReadingState::Gone);
         assert!(screen.lines().all(|l| l.chars().count() <= 40), "{screen}");
-        for want in ["s1 bead/+/state", "once", "fired 2m ago", "fired never", "lc-serve up", "on demand", "s3 at 1970-01-01T00:16:41Z"] {
+        for want in ["s1 bead/+/state", "once", "fired 2m ago", "fired never", "lc-serve up", "on demand", "s0 at 1970-01-01T00:16:41Z"] {
             assert!(screen.contains(want), "{want}: {screen}");
         }
         say(&mut c, "publisher/lc-serve", gone());
@@ -1697,29 +1662,6 @@ mod tests {
         assert!(c.ack(9_999).given.is_empty(), "no such line");
     }
 
-    #[test_id(tsq80ao)]
-    #[test]
-    fn an_unacked_timer_is_not_woken_for_again_until_its_reader_goes() {
-        let (mut c, clock) = core();
-        c.add_at(clock.now_ms(), "look again");
-
-        let sent = c.fire_due(Mode::Acking);
-
-        assert_eq!(sent.lines, ["[sub:s1] at 1970-01-01T00:16:40Z — look again"]);
-        assert_eq!(c.next_due_ms(), None, "the timer thread would spin on it");
-        assert_eq!(c.fire_due(Mode::Acking), Out::default());
-        assert_eq!(c.saved().subs.len(), 1);
-
-        c.released();
-
-        assert_eq!(c.next_due_ms(), Some(clock.now_ms()));
-        let again = c.fire_due(Mode::Acking);
-        assert_eq!(again.lines, sent.lines);
-        assert!(only_seq(&again) > only_seq(&sent), "a seq rises");
-        assert!(c.ack(only_seq(&sent)) == Out::default() && c.saved().subs.len() == 1, "a released line's ack is nothing");
-        assert!(c.ack(only_seq(&again)).changed && c.saved().subs.is_empty());
-    }
-
     #[test_id(tyqzplt)]
     #[test]
     fn a_state_value_counts_as_given_only_once_acked_and_an_unacked_one_is_replayed() {
@@ -1837,19 +1779,15 @@ mod tests {
         let (mut c, clock) = core();
         batched(&mut c, "release/active");
         batched(&mut c, "bead/+/state");
-        c.add_at(clock.now_ms(), "n");
         say_acking(&mut c, "release/active", json!({"release": "r1"}));
         say_acking(&mut c, "bead/sp-a/state", json!({"state": "LANDED"}));
-        let timer = c.fire_due(Mode::Acking);
         clock.advance_to(c.next_due_ms().unwrap());
         let batch = c.flush_due(Mode::Acking);
-        assert_eq!(c.unacked(), 2, "positive control");
+        assert_eq!(c.unacked(), 1, "positive control");
 
-        c.remove("s3").unwrap();
         c.remove("s1").unwrap();
-
-        assert_eq!((c.unacked(), c.awaits(only_seq(&timer))), (1, false));
-        assert!(c.ack(only_seq(&batch)).changed, "the shared batch is still acked for the one left");
+        assert_eq!(c.unacked(), 1, "the shared batch is still awaited for the one left");
+        assert!(c.ack(only_seq(&batch)).changed);
         assert!(c.saved().subs[0].delivered.contains_key("bead/sp-a/state"));
         assert_eq!(c.unacked(), 0);
     }

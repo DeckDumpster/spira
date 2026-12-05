@@ -5,12 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use spira_config::holds::Consumer;
 use spira_pub::{Class, Publisher};
 
 pub const TOPIC: &str = "host/pressure";
 pub const CPU_LINE_KEY: &str = "SPIRA_PRESSURE_CPU_AVG300";
 pub const IO_LINE_KEY: &str = "SPIRA_PRESSURE_IO_AVG300";
 const FLUSH: Duration = Duration::from_secs(1);
+const TOP_CONSUMERS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lines {
@@ -32,7 +34,7 @@ pub fn lines(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Lines, Stri
 /// The payload to publish, when the side either reading is on differs from `last`'s. Nothing
 /// published yet counts as both under.
 pub fn crossing(last: Option<&Band>, cpu: f64, io: f64, lines: &Lines, at: u64) -> Option<Band> {
-    let now = Band { cpu, io, cpu_over: cpu >= lines.cpu, io_over: io >= lines.io, at };
+    let now = Band { cpu, io, cpu_over: cpu >= lines.cpu, io_over: io >= lines.io, at, ..Band::default() };
     let was = last.map_or((false, false), |b| (b.cpu_over, b.io_over));
     (was != (now.cpu_over, now.io_over)).then_some(now)
 }
@@ -53,10 +55,89 @@ fn record(path: &Path, band: &Band) -> Result<(), String> {
         .map_err(|e| format!("cannot record the band in {}: {e}", path.display()))
 }
 
+/// The pressure file of the resource whose side changed (io first), so a fall names who stopped.
+fn resource_of(now: &Band, was: Option<&Band>) -> &'static str {
+    let (was_cpu, was_io) = was.map_or((false, false), |w| (w.cpu_over, w.io_over));
+    if now.io_over != was_io || now.cpu_over == was_cpu {
+        "io.pressure"
+    } else {
+        "cpu.pressure"
+    }
+}
+
+fn some_avgs(text: &str) -> Option<(f64, f64)> {
+    let line = text.lines().find(|l| l.starts_with("some "))?;
+    let get = |key: &str| line.split_whitespace().find_map(|w| w.strip_prefix(key))?.parse::<f64>().ok();
+    Some((get("avg10=")?, get("avg60=")?))
+}
+
+/// The item id in a unit name, after undoing the systemd `_xx` escaping.
+fn item_of(unit: &str) -> Option<String> {
+    let b = unit.as_bytes();
+    let mut plain = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let escaped = (b[i] == b'_').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match escaped {
+            Some(c) => (plain.push(c as char), i += 3),
+            None => (plain.push(b[i] as char), i += 1),
+        };
+    }
+    let at = plain.match_indices("sp-").map(|(i, _)| i).find(|&i| i == 0 || !plain.as_bytes()[i - 1].is_ascii_alphanumeric())?;
+    let id: String = plain[at..].chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+    let tail = id.strip_prefix("sp-")?.split('-').next().filter(|t| !t.is_empty())?;
+    Some(format!("sp-{tail}"))
+}
+
+fn units_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subs.sort();
+    for sub in subs {
+        let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.ends_with(".service") || name.ends_with(".scope") {
+            out.push(sub.clone());
+        }
+        units_under(&sub, out);
+    }
+}
+
+/// The top consumers of `file` among the units under `root`, and how many units had no readable reading.
+pub fn top_consumers(root: &Path, file: &str) -> (Vec<Consumer>, u32) {
+    let mut dirs = Vec::new();
+    units_under(root, &mut dirs);
+    let (mut read, mut unread) = (Vec::new(), 0);
+    for dir in dirs {
+        let unit = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        match std::fs::read_to_string(dir.join(file)).ok().as_deref().and_then(some_avgs) {
+            Some((avg10, avg60)) => read.push(Consumer { item: item_of(&unit), unit, avg10, avg60 }),
+            None => unread += 1,
+        }
+    }
+    read.sort_by(|a, b| b.avg60.total_cmp(&a.avg60).then_with(|| a.unit.cmp(&b.unit)));
+    read.truncate(TOP_CONSUMERS);
+    (read, unread)
+}
+
+/// The `user@<uid>.service` cgroup under `cgroup_root` that the cgroup file `own` (a `/proc/self/cgroup`) sits in.
+pub fn manager_cgroup(own: &Path, cgroup_root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(own).ok()?;
+    let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
+    let mut path = cgroup_root.to_path_buf();
+    for part in rel.split('/') {
+        path.push(part);
+        if part.starts_with("user@") && part.ends_with(".service") {
+            return Some(path);
+        }
+    }
+    None
+}
+
 pub struct Pressure {
     publisher: Publisher,
     record: PathBuf,
     flush: Duration,
+    units: Option<PathBuf>,
 }
 
 impl Pressure {
@@ -70,7 +151,7 @@ impl Pressure {
                 let _ = again.publish(Class::State, TOPIC, &serde_json::json!(band));
             }
         });
-        Pressure { publisher, record: path, flush: FLUSH }
+        Pressure { publisher, record: path, flush: FLUSH, units: None }
     }
 
     /// Replaces the most [`pass`](Pressure::pass) waits for the broker to take a crossing.
@@ -78,9 +159,21 @@ impl Pressure {
         Pressure { flush, ..self }
     }
 
+    /// Names the cgroup the user's units are read from for a crossing's consumers.
+    pub fn units_in(self, root: PathBuf) -> Pressure {
+        Pressure { units: Some(root), ..self }
+    }
+
     /// On the broker the configuration names.
-    pub fn configured(run: &Path) -> Result<Pressure, String> {
-        Publisher::new("watchtower").map(|p| Pressure::new(p, run)).map_err(|e| e.to_string())
+    pub fn configured(run: &Path, cgroup_root: &str) -> Result<Pressure, String> {
+        let p = Publisher::new("watchtower").map(|p| Pressure::new(p, run)).map_err(|e| e.to_string())?;
+        Ok(match manager_cgroup(&Path::new(system_paths::PROC_SELF).join("cgroup"), Path::new(cgroup_root)) {
+            Some(root) => p.units_in(root),
+            None => {
+                crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
+                p
+            }
+        })
     }
 
     /// Connects now when a band is recorded, so a long-lived process republishes it rather than
@@ -103,9 +196,13 @@ impl Pressure {
         // The kernel reports system-wide cpu `full` as zero, so cpu is judged on `some`.
         let cpu = read("cpu", "some", crate::probes::psi_some_avg300)?;
         let io = read("io", "full", crate::probes::psi_full_avg300)?;
-        let Some(band) = crossing(recorded(&self.record).as_ref(), cpu, io, lines, at) else {
+        let last = recorded(&self.record);
+        let Some(mut band) = crossing(last.as_ref(), cpu, io, lines, at) else {
             return Ok(None);
         };
+        if let Some(root) = &self.units {
+            (band.consumers, band.unread) = top_consumers(root, resource_of(&band, last.as_ref()));
+        }
         self.publisher.publish(Class::State, TOPIC, &serde_json::json!(band)).and_then(|()| self.publisher.flush(self.flush)).map_err(|e| format!("{TOPIC} not published: {e}"))?;
         record(&self.record, &band)?;
         Ok(Some(format!("published {TOPIC} (cpu {cpu} over={}, io {io} over={})", band.cpu_over, band.io_over)))
@@ -129,7 +226,7 @@ mod tests {
     #[test]
     fn a_rise_over_a_line_and_a_fall_back_under_it_are_each_published() {
         let rose = crossing(None, 1.0, 31.0, &LINES, 5).expect("a rise");
-        assert_eq!(rose, Band { cpu: 1.0, io: 31.0, cpu_over: false, io_over: true, at: 5 });
+        assert_eq!(rose, Band { cpu: 1.0, io: 31.0, io_over: true, at: 5, ..Band::default() });
         let fell = crossing(Some(&rose), 1.0, 29.0, &LINES, 6).expect("a fall");
         assert_eq!((fell.io_over, fell.at), (false, 6));
         let cpu = crossing(Some(&fell), 20.0, 29.0, &LINES, 7).expect("reaching the line is over it");

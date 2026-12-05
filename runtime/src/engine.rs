@@ -472,6 +472,8 @@ pub struct Engine {
     wake_order: VecDeque<EventId>,
     /// The tick each stream was booted with: its later fires are sweeps.
     boot_tags: BTreeMap<String, String>,
+    /// The boot tick each stream was started with, which a look hands again.
+    boot_kinds: BTreeMap<String, EventKind>,
     ticking: BTreeMap<String, Ticking>,
     /// The wake rows the journal held at boot, applied once the store's revision is known.
     saved_wake: BTreeMap<String, String>,
@@ -678,6 +680,7 @@ impl Engine {
             wakes: BTreeMap::new(),
             wake_order: VecDeque::new(),
             boot_tags: BTreeMap::new(),
+            boot_kinds: BTreeMap::new(),
             causes: BTreeMap::new(),
             ticking,
             saved_wake: BTreeMap::new(),
@@ -1185,6 +1188,21 @@ impl Engine {
         Ok(())
     }
 
+    /// Hands the boot tick again to the named task, or to every task, as a run begun by a look.
+    fn look(&mut self, ev: &Event) {
+        let Some(look) = Look::parse(&ev.kind.body) else { return };
+        let cause = RunCause::new(CauseKind::Look, look.detail());
+        let ticks: Vec<(String, EventKind)> = self
+            .regs
+            .iter()
+            .filter(|r| look.task.as_deref().is_none_or(|t| t == r.name))
+            .flat_map(|r| self.boot_kinds.iter().filter(|(_, k)| r.handler.interests().contains(&k.tag.as_str())).map(|(s, k)| (s.clone(), k.clone())))
+            .collect();
+        for (stream, kind) in ticks {
+            self.begin(&stream, kind, cause.clone());
+        }
+    }
+
     pub fn is_halted(&self) -> bool {
         self.halted
     }
@@ -1280,6 +1298,9 @@ impl Engine {
         let wide = self.unit(RUN_UNIT, None);
         wide.set("task", task);
         wide.set("cause", cause.kind.as_str());
+        if cause.kind == CauseKind::Look {
+            wide.set("cause.detail", cause.detail.as_str());
+        }
         self.finish(&wide);
     }
 
@@ -1317,9 +1338,14 @@ impl Engine {
     /// re-arms its memory-only timers each time it starts.
     pub fn start(&mut self, stream: &str, kind: EventKind) {
         self.boot_tags.insert(stream.into(), kind.tag.clone());
+        self.boot_kinds.insert(stream.into(), kind.clone());
+        self.begin(stream, kind, RunCause::new(CauseKind::Boot, stream));
+    }
+
+    fn begin(&mut self, stream: &str, kind: EventKind, cause: RunCause) {
         let ev = self.local_event(&StreamKey(stream.into()), kind, self.clock.now_ms(), None);
         self.set_wake(&ev.id, Wake::Sweep, true);
-        self.set_cause(&ev.id, CauseKind::Boot, stream);
+        self.causes.insert(ev.id.clone(), cause);
         let id = format!("{stream}/{}", ev.kind.tag);
         self.tick_of.insert(ev.id.clone(), ScheduleRow { id, at: ev.at, stream: ev.stream.clone(), kind: ev.kind.clone(), cause: None, correlation: ev.correlation.clone() });
         self.queue.push_back((ev, true));
@@ -1338,6 +1364,7 @@ impl Engine {
             return self.start(stream, kind);
         }
         self.boot_tags.insert(stream.into(), kind.tag.clone());
+        self.boot_kinds.insert(stream.into(), kind.clone());
         let id = format!("{stream}/{}", kind.tag);
         let correlation = CorrelationId(derive_id(format!("start/{id}/{at}")));
         self.timers.insert(id.clone(), ScheduleRow { id, at, stream: StreamKey(stream.into()), kind, cause: None, correlation });
@@ -1802,6 +1829,9 @@ impl Engine {
         }
         if !local && ev.stream.0 == HALT_STREAM {
             self.gate(ev)?;
+        }
+        if ev.kind.tag == SCHEDULER_LOOK {
+            self.look(ev);
         }
         if ev.kind.tag == STORE_CHANGED {
             self.wake_on_change(ev);

@@ -313,7 +313,7 @@ mod overload_holds {
     }
 
     fn band(cpu_over: bool, io_over: bool) -> Option<BandRead> {
-        Some(BandRead::Band(Band { cpu: 1.0, io: if io_over { 45.0 } else { 2.0 }, cpu_over, io_over, at: 1_796_411_900 }))
+        Some(BandRead::Band(Band { cpu: 1.0, io: if io_over { 45.0 } else { 2.0 }, cpu_over, io_over, at: 1_796_411_900, ..Band::default() }))
     }
 
     /// A pool of four builder slots with `live` taken, five builder beads ready, a roomy fleet ceiling.
@@ -433,7 +433,7 @@ mod overload_holds {
         let read = || Snapshot { holds: spira_config::holds::standing(run.path()).unwrap(), band: Some(spira_config::holds::read_band(run.path())), ..pool(3, vec![], None) };
         let (before, _) = decide(&Carry::default(), &read());
         assert!(before.uncalled.unwrap()["builder"].contains(&h.id), "the hold stands with no band recorded");
-        let cleared = Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 7 };
+        let cleared = Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 7, ..Band::default() };
         std::fs::create_dir_all(spira_config::holds::band_path(run.path()).parent().unwrap()).unwrap();
         std::fs::write(spira_config::holds::band_path(run.path()), serde_json::to_string(&cleared).unwrap()).unwrap();
         let (_, acts) = decide(&Carry::default(), &read());
@@ -744,7 +744,7 @@ mod observe_store_calls {
             let (held, _) = rig.pass();
             assert_eq!(held.holds, std::slice::from_ref(&h), "a new hold ends the answer a quiet pass kept");
             assert!(matches!(held.band, Some(spira_config::holds::BandRead::Unreadable(_))), "{:?}", held.band);
-            let clear = spira_config::holds::Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 9 };
+            let clear = spira_config::holds::Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 9, ..Default::default() };
             std::fs::create_dir_all(spira_config::holds::band_path(&run).parent().unwrap()).unwrap();
             std::fs::write(spira_config::holds::band_path(&run), serde_json::to_string(&clear).unwrap()).unwrap();
             assert_eq!(rig.pass().0.band, Some(spira_config::holds::BandRead::Band(clear)));

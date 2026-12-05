@@ -2111,6 +2111,11 @@ impl<'w, W: World> Trial<'w, W> {
         }
         vd = settle(vd);
         self.conclude(&vd);
+        if !self.s.repo.as_os_str().is_empty() {
+            if let Some(sweep) = w.which("gate-sweep.sh") {
+                w.sweep(&sweep, &self.s.repo);
+            }
+        }
         if let Some(t) = self.s.tmpdir.take() {
             w.remove_dir_all(&t);
         }

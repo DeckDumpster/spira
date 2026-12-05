@@ -53,10 +53,6 @@ fn instant(ms: u64) -> String {
     strand::timefmt::utc_stamp(i64::try_from(ms / 1000).unwrap_or(i64::MAX))
 }
 
-pub(crate) fn at_line(id: &str, at_ms: u64, note: &str) -> String {
-    tagged(id, &format!("at {}", instant(at_ms)), note)
-}
-
 pub(crate) fn attached(subscriber: &str) -> String {
     flat(&format!("[spira-sub] channel attached to {subscriber}"))
 }

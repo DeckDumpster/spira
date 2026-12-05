@@ -25,7 +25,7 @@ pub const REMEDY: &str = "reconciler.remedy";
 pub const MAIL: &str = "reconciler.mail";
 pub const NAME: &str = "reconciler";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "pending", drop: &[] }, Part::Map { name: "alerted", drop: &[] }, Part::Map { name: "stranded", drop: &[] }, Part::Field("reminded")];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "pending", drop: &[] }, Part::Map { name: "alerted", drop: &[] }, Part::Map { name: "noted", drop: &[] }, Part::Map { name: "stranded", drop: &[] }, Part::Field("reminded")];
 
 /// A pass runs the fences of a whole checkout of the landing ref; the old unit allowed it five minutes.
 pub const OBSERVE_DEADLINE_MS: u64 = 280_000;
@@ -129,10 +129,14 @@ impl Reconciler {
             book.stranded.retain(|key, due| !(asked.stranded.contains(slug_of(key)) && *due <= asked.at));
         }
         let rules = Rules { now_secs: obs.now_secs, ..self.rules.clone() };
+        let before: Vec<String> = book.state.keys().cloned().collect();
         prune(&mut book.state, &obs.groups);
+        for key in before.iter().filter(|k| !book.state.contains_key(*k)) {
+            book.noted.remove(key);
+        }
         let checks = checks_of(obs.groups);
         ctx.event().set("reconciler.checks", checks.len() as u64);
-        let mut acts: Vec<Act> = checks.into_iter().flat_map(|c| decide(&rules, &mut book.state, &mut book.pending, &mut book.alerted, c)).collect();
+        let mut acts: Vec<Act> = checks.into_iter().flat_map(|c| decide(&rules, &mut book.state, &mut book.pending, &mut book.alerted, &mut book.noted, c)).collect();
         acts.extend(judge_holds(&rules, &mut book.pending, &obs.holds));
 
         book.reminded.retain(|m| obs.reminders.live.contains(m));

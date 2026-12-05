@@ -20,7 +20,7 @@
 //!
 //! ```text
 //! Snapshot { replies: Vec<Reply>, unread: BTreeMap<mailbox, BTreeMap<id, {from,subject,kind,at}>> }
-//! Reply { key, in_reply_to, actor, para, orig: Option<Orig>, done: BTreeSet<String>, fails: BTreeMap<String,u32> }
+//! Reply { key, in_reply_to, actor, para, body, orig: Option<Orig>, done: BTreeSet<String>, fails: BTreeMap<String,u32> }
 //! Orig  { bead, kind, work_bead, subject }
 //! ```
 //!
@@ -164,6 +164,7 @@ pub struct Reply {
     pub in_reply_to: String,
     pub actor: String,
     pub para: String,
+    pub body: String,
     pub orig: Option<Orig>,
     /// The ledger's done steps and failure counts for this message.
     pub done: BTreeSet<String>,
@@ -264,6 +265,7 @@ pub struct Job {
     pub work_bead: String,
     pub actor: String,
     pub para: String,
+    pub body: String,
     pub subject: String,
     /// A note's text, or an inbox row's body.
     pub text: String,
@@ -272,7 +274,7 @@ pub struct Job {
 
 fn job(r: &Reply, step: &str, text: String, retries: u32) -> Job {
     let o = r.orig.clone().unwrap_or_default();
-    Job { key: r.key.clone(), step: step.into(), bead: o.bead, kind: o.kind, work_bead: o.work_bead, actor: r.actor.clone(), para: r.para.clone(), subject: o.subject, text, conn_retries: retries }
+    Job { key: r.key.clone(), step: step.into(), bead: o.bead, kind: o.kind, work_bead: o.work_bead, actor: r.actor.clone(), para: r.para.clone(), body: r.body.clone(), subject: o.subject, text, conn_retries: retries }
 }
 
 fn act(name: &str, j: &Job, deadline_ms: u64) -> Act {
@@ -355,7 +357,7 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
         acts.push(act(name, &job(r, step, text, retries), deadline));
     };
     let tracked = matches!(o.kind.as_str(), "question" | "decision" | "suit");
-    let (actor, subject, para) = (&r.actor, &o.subject, &r.para);
+    let (actor, subject, para) = (&r.actor, &o.subject, &r.body);
     if !o.bead.is_empty() && !tracked {
         want(NOTE, "note-orig", format!("Reply from {actor} to \"{subject}\": {para}"), STORE_MS, &mut acts);
     } else if !o.bead.is_empty() && !r.done.contains("close") {
@@ -518,7 +520,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
             Ok(())
         }
         NOTE => bd().and_then(|bd| mail::bead::note(&bd, if j.step == "note-work" { &j.work_bead } else { &j.bead }, &j.text)),
-        CLOSE => bd().and_then(|bd| match mail::bead::sendmail_close_bead(&bd, true, &j.bead, &j.kind, &j.para) {
+        CLOSE => bd().and_then(|bd| match mail::bead::sendmail_close_bead(&bd, true, &j.bead, &j.kind, &j.para, &j.body) {
             Ok(_) => Ok(()),
             Err(_) if mail::bead::bead_status(&bd, true, &j.bead).as_deref() == Some("closed") => Ok(()),
             Err(LcError::Refused(_)) => {
@@ -606,6 +608,66 @@ mod tests {
         assert!(event.text.starts_with("Mail reply to sp-q refused as a close: "), "{event:?}");
         reply.fails.insert("refused-inbox".into(), 1);
         assert_eq!(reports_of(&reply), vec![]);
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    const BODY: &str = "Your default, with two additions.\n\n1. First.\n\n2. Second.";
+
+    fn planned(kind: &str, headers: &str) -> Vec<Job> {
+        let d = testkit::TempDir::new("mail-reconcile-body");
+        let box_ = d.path().join("mail/builder");
+        mail::maildir::mail_ensure(&box_).unwrap();
+        for (id, raw) in [
+            ("q1", format!("From: B <builder@spira>\nSubject: May I?\nX-Spira-Kind: {kind}\n{headers}Message-ID: <q1@spira>\n\nq\n")),
+            ("a1", format!("From: Concierge <concierge@spira>\nSubject: Re: May I?\nMessage-ID: <a1@spira>\nIn-Reply-To: <q1@spira>\n\n\n{BODY}\n\n")),
+        ] {
+            std::fs::write(box_.join("tmp").join(id), raw).unwrap();
+            mail::maildir::mail_deliver(&box_, id, false).unwrap();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let pending = mail::reconcile::pending(&d.path().join("mail"), &d.path().join("state"), now);
+        let reply: Reply = serde_json::from_str(&serde_json::to_string(&pending[0]).unwrap()).unwrap();
+        plan(&reply, 1).iter().map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+    }
+
+    fn text_of(jobs: &[Job], step: &str) -> String {
+        jobs.iter().find(|j| j.step == step).unwrap_or_else(|| panic!("no {step} in {jobs:?}")).text.clone()
+    }
+
+    #[test_id(t7kib0u)]
+    #[test]
+    fn a_refused_closes_note_and_inbox_row_carry_the_whole_answer() {
+        let o = Orig { bead: "sp-q".into(), kind: "decision".into(), subject: "S".into(), ..Orig::default() };
+        let r = Reply { key: "m1".into(), actor: "a".into(), para: "one".into(), body: "one\n\ntwo".into(), orig: Some(o), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
+        let jobs: Vec<Job> = plan(&r, 1).iter().map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        assert!(text_of(&jobs, "refused-note").ends_with(": one\n\ntwo"));
+        assert!(text_of(&jobs, "refused-inbox").ends_with(":\none\n\ntwo"));
+    }
+
+    #[test_id(tf1mjd5)]
+    #[test]
+    fn a_routed_questions_answer_is_noted_on_the_work_bead_whole() {
+        let jobs = planned("question", "X-Spira-Work-Bead: sp-work1\n");
+        assert_eq!(text_of(&jobs, "note-work"), format!("Answer from concierge to \"May I?\": {BODY}"));
+    }
+
+    #[test_id(tblwpve)]
+    #[test]
+    fn a_notices_reply_is_noted_on_its_bead_whole() {
+        let jobs = planned("alert", "X-Spira-Bead: sp-alert1\n");
+        assert_eq!(text_of(&jobs, "note-orig"), format!("Reply from concierge to \"May I?\": {BODY}"));
+    }
+
+    #[test_id(tmovhl9)]
+    #[test]
+    fn a_tracked_answer_keeps_its_first_paragraph_for_the_close_and_the_quote() {
+        let jobs = planned("decision", "X-Spira-Bead: sp-dec1\n");
+        let close = jobs.iter().find(|j| j.step == "close").unwrap();
+        assert_eq!((close.para.as_str(), close.body.as_str()), ("Your default, with two additions.", BODY));
     }
 }
 
