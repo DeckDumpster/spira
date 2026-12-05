@@ -673,8 +673,8 @@ fn scheduler_env() -> Vec<(String, String)> {
     [
         ("AWS_ACCESS_KEY_ID", "sched-key-id"),
         ("AWS_SECRET_ACCESS_KEY", SECRET),
-        ("SPIRA_RELEASE", "/sched/release"),
-        ("SPIRA_RUN", "/sched/run"),
+        ("SPIRA_RELEASE", "sched/release"),
+        ("SPIRA_RUN", "sched/run"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .to_vec()

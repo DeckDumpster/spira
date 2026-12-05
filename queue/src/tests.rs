@@ -2084,10 +2084,12 @@ impl Clock for FClock {
     }
 }
 
+type EnvVars = Vec<(String, String)>;
+
 thread_local! {
     /// The environment this thread's fake process holds now, and what each child step saw of it.
-    static AMBIENT: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-    static SEEN: RefCell<Vec<(String, Vec<(String, String)>)>> = const { RefCell::new(Vec::new()) };
+    static AMBIENT: RefCell<EnvVars> = const { RefCell::new(Vec::new()) };
+    static SEEN: RefCell<Vec<(String, EnvVars)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Records the environment a child step of `step` would inherit now.
@@ -2099,7 +2101,7 @@ fn saw_env(step: &str) {
 #[derive(Default)]
 struct FEnv {
     /// What the scheduler unit's environment reads as; unset reads as an empty one.
-    scheduler: RefCell<Option<Result<Vec<(String, String)>, String>>>,
+    scheduler: RefCell<Option<Result<EnvVars, String>>>,
     vars: RefCell<BTreeMap<String, String>>,
     resolved: RefCell<BTreeMap<String, String>>,
     stdin: RefCell<String>,
