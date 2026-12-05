@@ -1550,8 +1550,8 @@ mod row_dirs_tests {
     #[test]
     fn only_a_cargo_test_command_becomes_a_nextest_run_and_keeps_every_argument() {
         let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let cfg = std::path::Path::new("/c.toml");
-        assert_eq!(nextest_words(&argv("cargo test -p a -- t1"), cfg).join(" "), "cargo nextest run --config-file /c.toml --no-fail-fast -p a -- t1");
+        let cfg = std::path::Path::new("c.toml");
+        assert_eq!(nextest_words(&argv("cargo test -p a -- t1"), cfg).join(" "), "cargo nextest run --config-file c.toml --no-fail-fast -p a -- t1");
         assert_eq!(nextest_words(&argv("cargo build -p a"), cfg), argv("cargo build -p a"));
     }
 
