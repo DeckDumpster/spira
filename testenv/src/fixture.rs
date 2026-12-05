@@ -1217,6 +1217,8 @@ pub mod fake {
     use super::*;
     use std::sync::Mutex;
 
+    type RunOnceHook = Box<dyn Fn(&crate::runtime::RunRequest) + Send + Sync>;
+    type TestenvHook = Box<dyn Fn(&[String]) + Send + Sync>;
     type Answer = std::sync::Arc<dyn Fn(&ExecRequest) -> ExecOutcome + Send + Sync>;
     type Rule = (Box<dyn Fn(&ExecRequest) -> bool + Send + Sync>, Answer);
 
@@ -1225,7 +1227,7 @@ pub mod fake {
         pub execs: Mutex<Vec<ExecRequest>>,
         pub testenv_calls: Mutex<Vec<Vec<String>>>,
         /// Called with the arguments of each `testenv container` call as it is made.
-        pub on_testenv: Mutex<Option<Box<dyn Fn(&[String]) + Send + Sync>>>,
+        pub on_testenv: Mutex<Option<TestenvHook>>,
         pub purged: Mutex<Vec<String>>,
         rules: Mutex<Vec<Rule>>,
         pub running: Mutex<Vec<Option<String>>>,
@@ -1242,7 +1244,7 @@ pub mod fake {
         /// Foreign-repository tiers run (`run_once`), and the rc each tier name answers.
         pub once_calls: Mutex<Vec<crate::runtime::RunRequest>>,
         /// Called with each `run_once` request as the container starts.
-        pub on_run_once: Mutex<Option<Box<dyn Fn(&crate::runtime::RunRequest) + Send + Sync>>>,
+        pub on_run_once: Mutex<Option<RunOnceHook>>,
         pub once_rc: Mutex<std::collections::HashMap<String, i32>>,
         /// Tiers that run until the run is cancelled, then answer the cancelled rc.
         pub once_hang: Mutex<std::collections::HashSet<String>>,

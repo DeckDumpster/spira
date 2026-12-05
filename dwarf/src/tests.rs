@@ -582,7 +582,7 @@ pub(crate) mod verdict_run {
     fn the_end_of_a_session_removes_its_containers_by_its_bead_and_says_which_went() {
         let release = testkit::TempDir::new("dwarf-reap-release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        testkit::write_exe(&release.join("bin/testenv"), "#!/bin/sh\n");
+        testkit::write_exe(release.join("bin/testenv"), "#!/bin/sh\n");
         let _g = testkit::env(&[(spira_config::RELEASE_ENV, release.path().to_str())]);
         let vars = crate::tests::complete_vars();
         let exec = Reaper(Default::default());
@@ -597,7 +597,7 @@ pub(crate) mod verdict_run {
         let calls = exec.0.lock().unwrap();
         let reap = calls.iter().find(|c| c.get(1).map(String::as_str) == Some("session-reap")).unwrap_or_else(|| panic!("no reap: {calls:?}"));
         assert_eq!(reap[2..], ["--bead", "sp-x"]);
-        assert!(reap[0].ends_with("/bin/testenv"), "{reap:?}");
+        assert!(Path::new(&reap[0]).ends_with("bin/testenv"), "{reap:?}");
     }
 
     #[test_id(ttzu41x)]

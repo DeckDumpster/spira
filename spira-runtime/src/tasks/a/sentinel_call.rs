@@ -1348,7 +1348,7 @@ mod start_props_tests {
         std::fs::create_dir_all(rel.join("bin")).unwrap();
         let none = start_props("3600", 20, rel.path().to_str());
         assert!(none.is_err(), "a release that ships no testenv cannot start a dwarf that nothing will clean up after: {none:?}");
-        testkit::write_exe(&rel.join("bin/testenv"), "#!/bin/sh\n");
+        testkit::write_exe(rel.join("bin/testenv"), "#!/bin/sh\n");
         let p = start_props("3600", 20, rel.path().to_str()).unwrap();
         assert_eq!(p.exec_stop_post, [vec![format!("{}/bin/testenv", rel.display()), "session-reap".into(), "--unit".into(), "%n".into()]]);
         assert_eq!(p.start_timeout_ms, Some(3_600_000));

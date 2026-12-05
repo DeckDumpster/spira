@@ -6,22 +6,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const DIR: &str = "session-containers";
-pub const BEAD_ENV: &str = "SPIRA_WORK_BEAD_ID";
-pub const UNIT_ENV: &str = "SPIRA_SESSION_UNIT";
 
-/// The session a container is started for.
+/// The session a container is started for: its bead, and the unit it runs in (empty when it runs in none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owner {
     pub bead: String,
     pub unit: String,
-}
-
-impl Owner {
-    /// `None` outside a builder session: no bead is bound.
-    pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Option<Owner> {
-        let bead = get(BEAD_ENV).filter(|b| !b.trim().is_empty())?;
-        Some(Owner { bead, unit: get(UNIT_ENV).unwrap_or_default() })
-    }
 }
 
 /// Which session's containers a reap takes.
@@ -157,21 +147,6 @@ mod tests {
     }
 
     #[test_id(tmjiqd1)]
-    #[test]
-    fn a_run_outside_a_builder_session_has_no_owner() {
-        let none = |_: &str| None;
-        assert_eq!(Owner::from_env(&none), None);
-        let blank = |k: &str| (k == BEAD_ENV).then(|| " ".to_string());
-        assert_eq!(Owner::from_env(&blank), None);
-        let bound = |k: &str| match k {
-            BEAD_ENV => Some("sp-a".to_string()),
-            UNIT_ENV => Some("u".to_string()),
-            _ => None,
-        };
-        assert_eq!(Owner::from_env(&bound), Some(owner("sp-a", "u")));
-    }
-
-    #[test_id(tyjechx)]
     #[test]
     fn a_reap_that_printed_nothing_and_failed_is_an_error_not_a_clean_reap() {
         assert_eq!(read_output("", true, ""), Ok(vec![]));

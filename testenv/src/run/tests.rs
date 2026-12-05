@@ -469,7 +469,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
         };
         let after = || {};
-        let more = [(spira_config::session_containers::BEAD_ENV, "sp-bt")];
+        let more = [("SPIRA_WORK_BEAD_ID", "sp-bt")];
         let (_, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &more, &setup, &after);
         let started = seen.lock().unwrap().clone().unwrap_or_else(|| panic!("the container came up: {lines:?}"));
         assert_eq!(started.len(), 1, "{started:?}");

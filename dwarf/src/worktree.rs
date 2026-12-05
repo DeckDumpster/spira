@@ -307,7 +307,7 @@ mod tests {
     fn refusing_an_occupied_path() -> Scripted {
         Scripted::new(|_, a, _| match a {
             ["show-ref", ..] => Out::ok(""),
-            ["worktree", "add", "-q", path, _] if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) => Out::fail(128, &format!("fatal: '{path}' already exists")),
+            ["worktree", "add", "-q", path, _] if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) => Out::fail(128, format!("fatal: '{path}' already exists")),
             ["worktree", "list", ..] => Out::ok(""),
             _ => Out::ok(""),
         })

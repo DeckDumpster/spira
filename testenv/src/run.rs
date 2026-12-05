@@ -544,7 +544,7 @@ fn run_foreign(
     let t0 = Instant::now();
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
-    let owner = spira_config::session_containers::Owner::from_env(&|k| (deps.env)(k));
+    let owner = session_owner(deps);
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
@@ -1030,6 +1030,13 @@ fn note(r: Result<(), String>) {
 /// The dwarf's bead this run works for, if any.
 fn bound_bead(deps: &Deps) -> Option<String> {
     ["SPIRA_WORK_BEAD_ID", "BEAD_ID"].iter().find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
+}
+
+/// The builder session this run works for: its bead and the dwarf unit it runs in.
+fn session_owner(deps: &Deps) -> Option<spira_config::session_containers::Owner> {
+    let cgroup = fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
+    let unit = runtime::units::dwarf_units_in_cgroup(&cgroup).last().map(|u| u.to_string()).unwrap_or_default();
+    bound_bead(deps).map(|bead| spira_config::session_containers::Owner { bead, unit })
 }
 
 /// The label an admission lease of this run carries: the dwarf's bead, else the branch.
@@ -1979,7 +1986,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     }
     let home = deps.owner_dir.join(format!("spira-batch-{instance}"));
     let _ = fs::create_dir_all(&home);
-    let recorded_in = spira_config::session_containers::Owner::from_env(&|k| (deps.env)(k))
+    let recorded_in = session_owner(deps)
         .filter(|_| !session.name.starts_with(warm::PREFIX))
         .and_then(|owner| match spira_config::session_containers::register(&s.run, &owner, &session.name) {
             Ok(()) => Some(s.run.clone()),

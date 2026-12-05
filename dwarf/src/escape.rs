@@ -387,7 +387,7 @@ mod tests {
         let dir = testkit::TempDir::new("escape-argv");
         let rel = dir.join("rel");
         std::fs::create_dir_all(rel.join("bin")).unwrap();
-        testkit::write_exe(&rel.join("bin/testenv"), "#!/bin/sh\n");
+        testkit::write_exe(rel.join("bin/testenv"), "#!/bin/sh\n");
         let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
         let _g = testkit::env(&[(spira_config::RELEASE_ENV, Some(rel.to_str().unwrap())), ("HOME", Some("h")), (spira_config::process::TOML_ENV, toml.to_str())]);
         let a = spira_config::process::with_fresh(|| call_argv(&dir, "stretchy", None)).unwrap();
