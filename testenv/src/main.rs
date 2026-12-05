@@ -126,7 +126,6 @@ fn real_main() -> ExitCode {
     // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
     // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
     if args.first().map(String::as_str) == Some("session-reap") {
-        let env = |k: &str| std::env::var(k).ok();
         let run = match spira_config::resolve::declared_run_dir_for_process() {
             Ok(r) => r,
             Err(e) => {
