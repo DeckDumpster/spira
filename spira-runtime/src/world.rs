@@ -2972,9 +2972,16 @@ mod bounded_store_tests {
     #[test_id(tgvt6j8)]
     #[test]
     fn a_dwell_held_in_the_run_volume_reads_is_blind_not_store_naming_them() {
-        let (snap, body, raw) = slow_phase_pushed("dwell");
+        let entered: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let note = Arc::clone(&entered);
+        let (snap, body, raw, out) = slow_phase_timed("dwell", Arc::new(move |phase| {
+            if phase == "dwell" {
+                *note.lock().unwrap() = Some(std::time::Instant::now());
+            }
+        }));
+        let at_least = out.saturating_duration_since(entered.lock().unwrap().expect("the dwell phase began")).as_secs_f64();
         assert!(!snap.readable && snap.not_store && snap.why.contains("run-volume reads") && !snap.why.contains("store"), "{}", snap.why);
-        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= 1.5, "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= at_least, "{body}");
     }
 
     #[test_id(tx3m9pa)]
