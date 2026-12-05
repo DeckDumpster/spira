@@ -79,8 +79,10 @@ process), and by the judgement unit (`queue verdict`, a child) through `queue::r
 | Q6 | `GET .../actions/variables/SPILL_MARKET` | in process, forge verb | none; GitHub raises no webhook when an Actions variable changes | The runner-market named in a rerun's cause line; a stale value changes a message, not a verdict |
 | Q7 | `GET .../actions/runs/{id}/artifacts` and `.../artifacts/{id}/zip` (red-suites artifact) | in process / child, forge verb | `workflow_run`: completed, *after*; no event is raised for the artifact itself | |
 | Q8 | `GET .../check-runs/{id}/annotations` (red-suites annotations) | in process / child, forge verb | `check_run`: completed | |
-| Q9 | the judgement unit's reads: `pr-state`, `pr-checks` (`gh pr view --json statusCheckRollup`), `check-status`, `run-id`, `run-metadata` (`actions/runs/{id}`, `contents/{workflow}?ref={sha}`, jobs, logs), `fail-lines`, `pr-list-open` (`gh pr list --state open --json number,headRefName`), and the refusal reads of `workflow-rerun` (`actions/runs/{id}`, jobs, `gh run view --json status`) | child (`queue verdict`), forge verb | `pull_request`: opened, closed, reopened, synchronize; `check_run`: completed, rerequested; `check_suite`: completed; `status`; `workflow_run`: requested, in_progress, completed; `workflow_job`: queued, in_progress, completed | |
+| Q9 | the judgement unit's reads: `pr-state`, `pr-checks` (`gh pr view --json statusCheckRollup`), `check-status`, `run-id`, `run-metadata` (`actions/runs/{id}`, `contents/{workflow}?ref={sha}`, jobs, logs), `fail-lines`, `pr-list-open` (`gh pr list --state open --json number,headRefName`), `pr-merge-commit` (Q11), and the refusal reads of `workflow-rerun` (`actions/runs/{id}`, jobs, `gh run view --json status`) | child (`queue verdict`), forge verb | `pull_request`: opened, closed, reopened, synchronize; `check_run`: completed, rerequested; `check_suite`: completed; `status`; `workflow_run`: requested, in_progress, completed; `workflow_job`: queued, in_progress, completed | |
 | Q10 | `contents/{workflow}?ref={sha}` of Q9, the workflow file's declared timeout | child, forge verb | `push`, *after*: a workflow file at a commit never changes | |
+| Q11 | `gh pr view <pr> --json mergeCommit -q .mergeCommit.oid` (`pr-merge-commit`), in the verdict pass's reconcile of a merged batch (`queue::ops::reconcile`; run by the judgement and `reconcile` units) | child (`queue verdict`), forge verb | `pull_request`: closed with `merged` true, *after*: the payload's `merge_commit_sha` carries it | |
+| Q12 | the batch sweep's reads (`queue batch sweep`, run by `edge::sweep`; `queue::ops::batch`): `pr-state`, `pr-list-open`, and `pr-preflight` (`gh pr list --state open --author @me ...`, the guard before a batch PR is created) | child (`queue batch sweep`), forge verb | `pull_request`: opened, closed, reopened | |
 
 `queue.step` also runs `run-id` and `workflow-rerun` (`edge::rerun`), `pr-close` (`edge::pr_close`)
 and `cancel_branch_runs` (`runs-for-branch`, then `run-cancel` per run). `runs-for-branch` is a read
@@ -121,7 +123,7 @@ Made by `publish::edge::observe` through `forge_call` (in process), and by its e
 | # | Read | Where | Event announcing a change | If none, what the decision depends on |
 |---|---|---|---|---|
 | P1 | `gh pr view <n> --json state` (`pr-state`), for the publish record | in process, forge verb | `pull_request`: closed, reopened | |
-| P2 | `check-status <n> <branch>` (rows Q2 to Q8) | in process, forge verb | `workflow_run`: requested, in_progress, completed; and as Q3 to Q8 | the `no_run` verdict: a PR whose workflow never started has no event at all; see look L9 |
+| P2 | `check-status <n> <branch>` (rows Q2 to Q8) | in process, forge verb | `workflow_run`: requested, in_progress, completed; and as Q3 to Q8 | the `no_run` verdict: a PR whose workflow never started has no event at all; see look L15 |
 | P3 | `gh pr list --state open --json number,headRefName` (`pr-list-open`), filtered to `spira/publish/` branches | in process, forge verb | `pull_request`: opened, closed, reopened | |
 | P4 | `pr-preflight` (`gh pr list --state open --author @me ...`, the one-open-PR guard of `pr-create`) | in process, forge verb | `pull_request`: opened, closed, reopened | |
 | P5 | `run-id`, `check-status` and `workflow-rerun`'s refusal reads, in `publish::edge::rerun` | in process, forge verb | `workflow_run`: requested, in_progress, completed; and as Q9 | |
@@ -141,7 +143,7 @@ armed by a failed call.
 | L4 | `intake.gh` | the 45 s budget on one probe's closed-issue lookups, 30 lookups at most | not a look: a bound inside one probe | none |
 | L5 | `batcher.forge` | none of its own: `period` is none, and `due` returns none | | |
 | L6 | `batcher.forge` | `CADENCE_MS` (30 s) after a failed effect, `kit::Retrying` | retry | stays |
-| L7 | `queue.step` | `CADENCE_MS` (120 s) after a judgement leg started on a red batch that is still waiting (`next_due`, `too_soon`): the batch is driven again no sooner | re-look: armed by a leg's start, but it re-asks a batch whose leg ended with nothing failed | the `workflow_run`, `check_run` and `pull_request` events of Q1, Q2 and Q9 wake the batch; the spacing stays as a floor between legs, not as a cause |
+| L7 | `queue.step` | `CADENCE_MS` (120 s) after a judgement leg started on a red batch that is still waiting (`next_due`, `too_soon`): the batch is driven again no sooner | re-look, and the one rows 5 to 8 remove for `queue.step`: it is armed by a leg's start but re-asks a batch whose leg ended with nothing failed | the `workflow_run`, `check_run` and `pull_request` events of Q1, Q2 and Q9 wake the batch. `too_soon` stays as a guard inside the handler (a wake does not start a second leg inside the spacing); only the due it arms goes. |
 | L7b | `queue.step` | `CADENCE_MS` after a harness fault on the batch (`fault_at_ms`), the spacing of the re-run | retry | stays |
 | L8 | `queue.step` | the judgement cap, `JUDGEMENT_CAP_MS` (600 s) past a leg's start | deadline | stays |
 | L9 | `queue.step` | `CADENCE_MS` after a failed effect, `kit::Retrying` | retry | stays |
@@ -155,8 +157,11 @@ armed by a failed call.
 
 ### Other task rows that call GitHub on a period
 
-Rows outside the six that make a GitHub read from the clock. Each row's `why` is quoted from its
-`Period`, where it has one.
+Rows outside the six that make a GitHub read from the clock. `pr-notify` and `reconciler` declare
+`Duty::Poll` and their `why` is quoted from the `Period` in `tasks.rs`. `watch.skew` and
+`intake.gh_closeout` declare no `Period`; they are listed because they read GitHub on a cadence
+(`cadence_ms`) and have none declared (`why`: none). `sentinel.pass` was checked: it only pins
+`SPIRA_GH` as an environment value and makes no GitHub call itself.
 
 | Task | Period | `why` | GitHub reads | Event |
 |---|---|---|---|---|
