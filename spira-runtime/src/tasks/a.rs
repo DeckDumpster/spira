@@ -256,7 +256,7 @@ pub static TASKS: &[Task] = &[
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host", |_| landing::CADENCE_MS)),
+        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host", |_| landing::POLL_MS)),
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
@@ -420,7 +420,8 @@ mod tests {
         for _ in 0..61 {
             rig.advance(60_000);
         }
-        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n)).collect();
+        let polled = TASKS.iter().filter(|t| t.period.is_some()).map(|t| t.effects[0]).collect::<Vec<_>>();
+        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n) && !polled.contains(o)).collect();
         assert!(ran.is_empty(), "an observe ran in an idle hour: {ran:?}");
     }
 
@@ -463,7 +464,8 @@ mod tests {
                 let before = rig.observes_of(observe);
                 cause(rig);
                 rig.advance(gap);
-                assert_eq!(rig.observes_of(observe) - before, 1, "{}: {what} wakes it once", row.name);
+                let polls = row.period.map_or(0, |p| gap / (p.every)(&s));
+                assert_eq!(rig.observes_of(observe) - before, 1 + polls, "{}: {what} wakes it once, besides its {polls} poll(s)", row.name);
                 causes += 1;
             };
             for (n, prefix) in row.reads.prefixes().iter().enumerate() {

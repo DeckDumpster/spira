@@ -165,6 +165,8 @@ pub const PR_CREATE: &str = "landing.pr_create";
 pub const PR_AUTOMERGE: &str = "landing.pr_automerge";
 
 pub const CADENCE_MS: u64 = 90_000;
+/// How often the forge is asked for the state of the PRs this task opened.
+pub const POLL_MS: u64 = 600_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
 pub const ACTS: &[(&str, u64)] = &[
@@ -925,7 +927,11 @@ impl Handler for Landing {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK || ev.kind.tag == LAND_WANTED {
-            return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default());
+            let mut cmds = kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default());
+            if ev.kind.tag == TICK {
+                cmds.push(Command::Timer { at: ev.at + POLL_MS, kind: EventKind::new(TICK, "") });
+            }
+            return cmds;
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         let (next, acts) = if spec.name == OBSERVE {
