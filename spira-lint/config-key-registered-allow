@@ -464,7 +464,6 @@ SPIRA_RUNE spira-lc/src/bd.rs
 SPIRA_RUNE statute-check/src/main.rs
 SPIRA_RUNE work/src/main.rs
 SPIRA_SCCACHE_BIN sentinel/src/tower.rs
-SPIRA_SCCACHE_CMD_TIMEOUT sentinel/src/tower.rs
 SPIRA_SCCACHE_WEDGE_MINS sentinel/src/tower.rs
 SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS testenv/src/run.rs
 SPIRA_SCRATCH_SWEEP_PREFIXES testenv/src/run.rs

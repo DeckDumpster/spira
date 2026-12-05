@@ -87,7 +87,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | gate compile check | For each registered repository whose path holds a `Cargo.toml`: the resolved gate definition. | `FAIL` unless it contains `build-fence.sh`; advice is to add `step bash spira/build-fence.sh` to the gate steps. |
 | time series query layer | `SPIRA_DUCKDB_BIN` (default `duckdb`) on `PATH`. | `FAIL duckdb is not on PATH`. |
 | compilation cache | `sccache` on `PATH`; the `WebDAV:` line of its `--help` output. | `FAIL` when absent, silent, or built without the backend, with the reinstall command; `warn` on a fixture. |
-| compilation cache backend | Only when `SPIRA_SCCACHE_DAV_ADDR` is set: the `Cache location` line of `sccache --show-stats`. | `FAIL` unless it names `webdav`: `sccache --stop-server`; `warn` on a fixture. |
+| compilation cache backend | Only when `SPIRA_SCCACHE_DAV_ADDR` is set: the `Cache location` line of `sccache --show-stats`. | `FAIL` unless it names `webdav`: `systemctl --user restart spira-sccache-server`; `warn` on a fixture. |
 | host cargo config | `config.toml` and `config` under the cargo home and under each ancestor `.cargo` of `<run>/worktree`. | `warn <file> sets <keys>` for keys the harness states on every cargo call: delete them. |
 | dwarf build directories | The configured build bases. | `FAIL SPIRA_DWARF_BUILD_BASE is not set`; `warn` for a base on a memory filesystem. |
 | disk placement | For each heavy-write directory: the filesystem its canonical path (symlinks followed) lands on, and the mounted disks. | `FAIL` when it lands on the root filesystem and the machine mounts more than one disk, or the disks cannot be counted. `ok` when the machine has one disk. `warn` when the path is unknown or unresolvable. |

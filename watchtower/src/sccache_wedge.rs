@@ -1,21 +1,17 @@
 //! `--sccache-wedge-check` — a wedged sccache server leaves every build blocked on its socket
 //! at zero CPU while nothing times out. A live build unit with processes whose cgroup CPU
-//! counter has not moved for the bound is the stall; the remedy is `sccache --stop-server`,
-//! after which the next client starts a fresh server.
+//! counter has not moved for the bound is the stall; the remedy is a restart of the server's
+//! unit, the one server on the box.
 
 use crate::incident::{self, Finding};
 use crate::log::log;
 use runtime::units::{self, UnitHandle, UnitState, Units};
-use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 
 pub struct Cfg {
-    pub sccache: String,
     pub stale_secs: i64,
-    pub cmd_timeout_secs: u64,
     pub units: Arc<dyn Units>,
     pub cgroup_root: String,
 }
@@ -58,18 +54,6 @@ fn flat_units(now: i64, cfg: &Cfg, seen: &mut Seen) -> Option<Vec<(String, i64)>
     Some(flat)
 }
 
-fn sccache(cfg: &Cfg, arg: &str) -> String {
-    let out = Command::new("timeout").arg(cfg.cmd_timeout_secs.to_string()).arg(&cfg.sccache).arg(arg).counted().output();
-    match out {
-        Ok(o) => {
-            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
-            s.push_str(&String::from_utf8_lossy(&o.stderr));
-            format!("exit {}\n{}", o.status.code().map_or("signal".to_string(), |c| c.to_string()), s.trim_end())
-        }
-        Err(e) => format!("could not run {}: {e}", cfg.sccache),
-    }
-}
-
 pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg, seen: &mut Seen) {
     let Some(flat) = flat_units(now, cfg, seen) else {
         log("watchtower: sccache-wedge-check — skipped: units cannot be listed");
@@ -80,11 +64,14 @@ pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg, seen:
         return;
     }
     let named = flat.iter().map(|(u, s)| format!("{u} ({}m flat)", s / 60)).collect::<Vec<_>>().join(", ");
-    log(&format!("watchtower: sccache-wedge-check — WEDGED ({named}); stopping server"));
-    let stats = sccache(cfg, "--show-stats");
-    let stop = sccache(cfg, "--stop-server");
+    let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
+    log(&format!("watchtower: sccache-wedge-check — WEDGED ({named}); restarting {unit}"));
+    let restarted = match cfg.units.restart(&UnitHandle::named(&unit)) {
+        Ok(()) => "restarted".to_string(),
+        Err(e) => format!("restart failed: {}", e.0),
+    };
     let body = format!(
-        "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The server was restarted with `sccache --stop-server`; the next client starts a fresh one.\n\n--show-stats before restart:\n{stats}\n\n--stop-server:\n{stop}\n"
+        "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The unit {unit} that runs it was restarted: {restarted}.\n"
     );
     let f = Finding::new(db, home_repo, "SCCACHE WEDGED: server restarted", &body)
         .priority(2)
@@ -110,7 +97,7 @@ mod tests {
             Rig { dir: testkit::TempDir::new("wt-sccache-units"), units: Arc::new(ScriptedUnits::new(Arc::new(ports::VirtualClock::new(0)))) }
         }
         fn cfg(&self) -> Cfg {
-            Cfg { sccache: "nonexistent/sccache".into(), stale_secs: STALE, cmd_timeout_secs: 1, units: self.units.clone(), cgroup_root: self.dir.join("cg").to_string_lossy().into_owned() }
+            Cfg { stale_secs: STALE, units: self.units.clone(), cgroup_root: self.dir.join("cg").to_string_lossy().into_owned() }
         }
         fn unit(&self, name: &str, usec: u64, pids: u64) {
             let cg = self.dir.join("cg").join(name);
@@ -205,12 +192,11 @@ mod tests {
 
     #[test_id(t53b1ej)]
     #[test]
-    fn a_wedge_stats_then_stops_the_server_and_raises_the_alarm_and_a_quiet_pass_clears_it() {
+    fn a_wedge_restarts_the_server_unit_and_raises_the_alarm_and_a_quiet_pass_clears_it() {
         let rig = Rig::new();
-        let log = rig.dir.join("calls");
-        let bin = rig.dir.join("sccache");
-        testkit::write_exe(&bin, &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()));
-        let cfg = Cfg { sccache: bin.to_string_lossy().into_owned(), ..rig.cfg() };
+        let server = format!("{}.service", spira_config::build::SERVER_UNIT);
+        rig.units.install(&server, UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+        let cfg = rig.cfg();
         let name = gate_worker();
         rig.unit(&name, 1, 2);
         let mut seen = Seen::new();
@@ -219,7 +205,7 @@ mod tests {
         run(0, &rig.dir, "db", "spira", &cfg, &mut seen);
         run(STALE, &rig.dir, "db", "spira", &cfg, &mut seen);
         crate::log::capture::take();
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), "--show-stats\n--stop-server\n");
+        assert_eq!(rig.units.calls(), [format!("restart {server}")]);
         let raised = incident::recorder::raised_text();
         assert!(raised.starts_with("incident:sccache-wedge|2|SCCACHE WEDGED: server restarted\n"), "{raised}");
         std::fs::write(rig.dir.join("incident-alarms.tsv"), "incident:sccache-wedge\t1000\n").unwrap();
