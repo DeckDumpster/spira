@@ -62,6 +62,8 @@
 //! | Attributing | `unit.ran` land | Certifying, certify held until no pass of the round is running (a scope its pass has left is stopped, not waited on) |
 //! | Certifying | `unit.ran` exit 75, the VM lost under the pass | Certifying (`certify` again: same head, a new VM), at most [`LOST_VM_RECERTIFIES`] times; then Done (pace Infra, the round left open, never abandoned) (sp-e30jhh) |
 //! | Certifying | `unit.ran` exit 77, the VM produced no output | Certifying (`certify` again, a fresh VM), at most [`NO_OUTPUT_RECERTIFIES`] times; then Done (pace Infra, the round parked open, never abandoned) |
+//! | Certifying | `unit.ran` exit 78, the host round slot stayed taken past the run's wall | Certifying (`certify` again: same head), at most [`HOST_SLOT_HELD_RECERTIFIES`] times; then Done (pace Infra, the round left open, one operator note naming the round, its head and the holder) |
+//! | Certifying | `unit.ran` exit 80, another certify of the round is running | Certifying (`certify` held until no pass of the round runs, then again; nothing judged, no pause) |
 //! | Attributing | `unit.ran` runner-difference (the red tier is green on the host it last ran green on) | Certifying (`certify` again, its one next pass pinned to the host with `--place host`; no member charged, nothing ejected) |
 //! | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 //! | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
@@ -747,6 +749,9 @@ pub struct RepoCarry {
     /// Certify passes of this round whose VM answered ssh and never started the round.
     #[serde(default)]
     pub no_output_vms: u32,
+    /// Certify passes of this round that never got the host round slot.
+    #[serde(default)]
+    pub host_slot_held: u32,
     /// The unit key of the live leg, when it started, and which run of the corpus it is.
     #[serde(default)]
     pub leg: Option<String>,
@@ -949,6 +954,7 @@ impl RepoCarry {
             base: self.base.clone(),
             own_testenv: self.own_testenv,
             lost_vms: self.lost_vms,
+            host_slot_held: self.host_slot_held,
             host_pin: self.host_pin,
             attributed: self.attributed,
             confirmed: self.confirmed,
@@ -991,6 +997,7 @@ impl RepoCarry {
             base: round.base.clone(),
             own_testenv: round.own_testenv,
             lost_vms: round.lost_vms,
+            host_slot_held: round.host_slot_held,
             host_pin: round.host_pin,
             attributed: round.attributed,
             confirmed: round.confirmed,
@@ -1270,6 +1277,9 @@ pub const LOST_VM_RECERTIFIES: u32 = 2;
 /// How many times a round whose VM produced no output is certified again, on a fresh VM, before
 /// it is parked: a second such VM says the image or the provider is at fault, not the members.
 pub const NO_OUTPUT_RECERTIFIES: u32 = 1;
+/// How many times a round whose certify never got the host round slot is certified again on
+/// the same head before the operator is told who holds it.
+pub const HOST_SLOT_HELD_RECERTIFIES: u32 = 2;
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
     table_step(NAME, TABLE, state, event)
@@ -2639,6 +2649,8 @@ impl Machine<'_> {
             }
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::VM_LOST) => self.vm_lost(),
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::VM_NO_OUTPUT) => self.vm_no_output(),
+            (State::Certifying, false) if exit == Exit::Code(queue::ops::round::CERTIFY_BUSY) => self.hold_certify(),
+            (State::Certifying, false) if exit == Exit::Code(queue::ops::round::HOST_SLOT_HELD) => self.host_slot_held(out),
             (State::Certifying, false) if out.lines().any(|l| l.starts_with(queue::ops::round::EJECT_REFUSED)) => {
                 let said = out.lines().rev().find_map(|l| l.strip_prefix(queue::ops::round::EJECT_REFUSED)).unwrap_or_default().trim().to_string();
                 self.go(Trigger::LegLost);
@@ -2745,6 +2757,30 @@ impl Machine<'_> {
         }
         self.go(Trigger::CertifyLostSpent);
         self.finish(pace::Outcome::Infra, &format!("certify exited {}: the VM produced no output under {} passes of {batch} running; the round is parked open", queue::ops::round::VM_NO_OUTPUT, self.rc.no_output_vms + 1));
+    }
+
+    /// `queue round certify` exited HOST_SLOT_HELD: round-vm never got the host round slot, so
+    /// the pass is incomplete and judges no member. Certified again on the same head; past
+    /// [`HOST_SLOT_HELD_RECERTIFIES`] the operator gets one note naming the holder.
+    fn host_slot_held(&mut self, out: &str) {
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        if self.rc.host_slot_held < HOST_SLOT_HELD_RECERTIFIES {
+            self.rc.host_slot_held += 1;
+            self.go(Trigger::CertifyLost);
+            self.rc.run += 1;
+            self.certify();
+            return;
+        }
+        let holder = out.lines().rev().find_map(|l| l.strip_prefix(queue::ops::round::HOST_SLOT_HOLDER_PREFIX)).map_or("a holder that was not named", str::trim);
+        let passes = self.rc.host_slot_held + 1;
+        let head = self.rc.head.clone();
+        let key = format!("{}:slot-held:{batch}:{head}", self.repo);
+        let body = format!("Round {batch} of {} ended {passes} certify passes running on {head} without the host round slot, which {holder} held past the run's wall. No member is implicated and nobody was ejected; the round is left open and unjudged. Free the slot or stop {holder}, then certify the round again (`queue round certify {batch}`).\n", self.repo);
+        let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("Round {batch} of {} left unjudged on {head}: the host round slot is held by {holder}", self.repo), kind: "question".into(), class: Some("policy".into()), default: format!("Certify round {batch} again once {holder} releases the host round slot."), body };
+        let send = crate::tasks::b::incident_alarms::Send { reference: key.clone(), kind: "slot-held".into(), message, rows: vec![], binding: Some(key.clone()) };
+        self.acts.push(Act::new(PAUSE_ASK, key).with_input(serde_json::to_string(&send).unwrap_or_default()));
+        self.go(Trigger::CertifyLostSpent);
+        self.finish(pace::Outcome::Infra, &format!("certify exited {}: the host round slot stayed taken by {holder} under {passes} passes of {batch} running; the round is left open", queue::ops::round::HOST_SLOT_HELD));
     }
 
     /// The outcome of one of this task's own effects.

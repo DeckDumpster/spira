@@ -315,6 +315,7 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | "refusing to destroy VM ..." | the machine lacks the pool's tag or is not named as the pool named it | nothing is touched; inspect the machine by hand |
 | exit 75 | the hypervisor says the machine is gone | run the pass again |
 | exit 77 | no round script output within `SPIRA_ROUND_VM_NO_OUTPUT_SECS` | the boot log tail is kept as `vm-boot.tail`; run again |
+| exit 78 | the host round slot stayed taken past the run's wall | the holder is kept as `host-slot-holder`; certify again |
 | exit 124 | the wall cap fired | `round-fault-kind` reads `over-cap`; the caller decides |
 | "refusing binaries: tree sha ... does not match" | the machine built another tree | nothing is installed; the pass has no verdict |
 | a machine held after a dropped session | results could not be pulled | `round-vm release <handle>` once they are |

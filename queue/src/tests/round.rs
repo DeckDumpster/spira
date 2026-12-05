@@ -9439,6 +9439,25 @@ fn a_ci_entry_whose_vm_was_lost_says_so_on_stdout() {
     assert!(t.out().lines().any(|l| l.starts_with("fault=FAULT vm-lost")), "{}", t.out());
 }
 
+#[test_id(twr0hmh)]
+#[test]
+fn a_round_vm_refused_the_host_slot_exits_78_incomplete_naming_the_holder_and_charges_no_member() {
+    let t = round_world();
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    *t.scripts.round_vm.borrow_mut() = RunOut { rc: 78, out: String::new(), err: "round-vm run: the host round slot stayed taken by pid 41 for 900s, past the run's 900s wall; no VM is leased\n".into() };
+    *t.scripts.round_vm_files.borrow_mut() = vec![("host-slot-holder".into(), "pid 41\n".into())];
+    for _ in 0..3 {
+        assert_eq!(t.run(&["round", "certify", &batch]), 78, "{}", t.err());
+    }
+    assert!(t.out().lines().any(|l| l == "host-slot-holder=pid 41"), "{}", t.out());
+    let events = events_of(&t, &batch);
+    assert!(events.last().unwrap().starts_with("{\"PassIncomplete\""), "{events:?}");
+    assert!(!events.iter().any(|e| e.starts_with("{\"PassRed\"") || e.starts_with("{\"PassGreen\"")), "{events:?}");
+    assert!(!t.lib.has("bead_reopen") && !t.lib.has("notify"), "no member is charged and nobody is paged by the queue: {:?}", t.lib.calls.borrow());
+    assert!(!kv_of(&t, "round").contains_key("infra-fault"), "{:?}", kv_of(&t, "round"));
+}
+
 fn no_output_next_pass(t: &T) {
     *t.scripts.round_vm.borrow_mut() = RunOut { rc: 77, out: String::new(), err: "round-vm run: INCOMPLETE reason=FAULT vm-no-output: VM produced no output within 180s of ssh being up\n".into() };
 }
