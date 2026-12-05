@@ -396,9 +396,7 @@ mod tests {
     #[test_id(tn4c7wd)]
     #[test]
     fn a_refused_push_leaves_the_checkpoint_at_the_previous_batch_and_names_the_stores_error() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        drop(l);
+        let refused = "127.0.0.1:1";
         let live = spira_otel::fixture::FakeStore::start();
         let mut saved = Vec::new();
         let mut n = 0;
@@ -407,7 +405,7 @@ mod tests {
             log_of(250),
             |rows| {
                 n += 1;
-                push_stage_rows(if n == 1 { live.addr() } else { &addr }, rows)
+                push_stage_rows(if n == 1 { live.addr() } else { refused }, rows)
             },
             |cp| {
                 saved.push(cp.last_seq);
