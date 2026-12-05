@@ -88,6 +88,8 @@ pub struct TaskRow {
     pub in_flight: bool,
     /// `None`: the task has no waits reader. `Some([])`: it reads waits and holds none.
     pub waits: Option<Vec<WaitRow>>,
+    /// Why a restart left the task unwoken, when it did.
+    pub stalled: Option<String>,
 }
 
 /// One outside wait of a task: the object, since when, and what ends it.
@@ -136,6 +138,7 @@ pub fn parse_status(doc: &str) -> Result<Status, String> {
                     next_due_at: u(t, "next_due_at"),
                     lag_ms: u(t, "lag_ms"),
                     last_outcome: s(t, "last_outcome"),
+                    stalled: s(t, "stalled"),
                     in_flight: t.get("in_flight").and_then(serde_json::Value::as_bool).unwrap_or(false),
                     waits: t.get("waits").and_then(serde_json::Value::as_array).map(|ws| {
                         ws.iter().map(|w| WaitRow { on: s(w, "on").unwrap_or_default(), id: s(w, "id").unwrap_or_default(), pr: u(w, "pr"), repo: s(w, "repo"), since_ms: u(w, "since_ms"), ends_by: s(w, "ends_by").unwrap_or_default() }).collect()
@@ -199,7 +202,8 @@ pub fn task_line(t: &TaskRow, at: u64) -> String {
         Some(ws) if ws.is_empty() => "  waits on nothing".to_string(),
         Some(ws) => ws.iter().map(|w| wait_text(w, at)).collect(),
     };
-    format!("  {:<30} {:<8} fired {fired:<10} due {due:<14} lag {lag:<6} {outcome}{flight}{waits}", t.name, t.mode)
+    let stalled = t.stalled.as_deref().map(|why| format!("  NOT RUN since restart: {why}")).unwrap_or_default();
+    format!("  {:<30} {:<8} fired {fired:<10} due {due:<14} lag {lag:<6} {outcome}{flight}{waits}{stalled}", t.name, t.mode)
 }
 
 fn wait_text(w: &WaitRow, at: u64) -> String {
@@ -521,6 +525,15 @@ mod tests {
         assert!(a.contains("sentinel-call") && a.contains("fired 60s ago") && a.contains("due in 60s") && a.contains("lag 1s") && a.contains("succeeded"), "{a}");
         let b = task_line(&s.tasks[1], s.at);
         assert!(b.contains("fired never") && b.contains("100s overdue") && b.contains("(in flight)"), "{b}");
+    }
+
+    #[test_id(tbmzlym)]
+    #[test]
+    fn a_task_a_restart_left_unwoken_is_named_with_the_reason_on_its_line() {
+        let doc = r#"{"at":1000,"halted":false,"tasks":[{"name":"a","mode":"act","stalled":"saved revision absent"},{"name":"b","mode":"act","stalled":null}]}"#;
+        let s = parse_status(doc).unwrap();
+        assert!(task_line(&s.tasks[0], s.at).ends_with("  NOT RUN since restart: saved revision absent"));
+        assert!(!task_line(&s.tasks[1], s.at).contains("NOT RUN"));
     }
 
     #[test_id(trfr5b6)]
