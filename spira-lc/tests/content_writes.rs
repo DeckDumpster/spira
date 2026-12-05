@@ -128,6 +128,11 @@ impl Drop for Store {
     }
 }
 
+/// A guard step gets a quarter of the request deadline; at the shipped one a cold policy load
+/// on a loaded host overruns it and answers "cannot tell: policy". This is the ceiling the key
+/// admits; a test of the cut pins its own.
+const UNHURRIED_REQUEST_DEADLINE_MS: &str = "3000";
+
 struct Lc {
     toml: PathBuf,
     home: PathBuf,
@@ -181,6 +186,7 @@ impl Lc {
                 ("SPIRA_MAIL_INDEX", &index),
                 ("SPIRA_MAIL_KINDS", &kinds),
         ];
+        declared.push(("SPIRA_LC_REQUEST_DEADLINE_MS", UNHURRIED_REQUEST_DEADLINE_MS));
         declared.extend_from_slice(keys);
         let collector = Collector::start();
         declared.push(("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()));
@@ -1256,7 +1262,7 @@ fn a_read_after_cut_reads_is_answered_because_their_statements_ended_with_them()
     let digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
     store.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) SELECT CONCAT('sp-s', x), 't', REPEAT('a', 60000), '', '', 'zz' FROM (SELECT a.n + 10 * b.n + 100 * c.n AS x FROM {digits} a, {digits} b, {digits} c) q"));
     let bead = store.create_bead();
-    let mut lc = Lc::new(&store, "cut", "");
+    let mut lc = Lc::with_keys(&store, "cut", "", &[("SPIRA_LC_REQUEST_DEADLINE_MS", "1000")]);
     provision(&lc);
     lc.serve();
     let (rc, out) = lc.settled(&["content", "label", "list", &bead, "--json"], None);
