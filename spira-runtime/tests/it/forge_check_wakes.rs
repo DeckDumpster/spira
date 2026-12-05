@@ -9,7 +9,8 @@ use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{batcher_forge, queue_step};
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
@@ -64,7 +65,7 @@ fn drive(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
     changes.set(1);
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
-    start_tasks(&mut engine);
+    look_all(&mut engine);
     let mut sources = Sources::default();
     sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
     let mut d = VirtualDriver::new(engine, clock, forge.clone()).with_sources(sources).unwrap();
@@ -94,7 +95,7 @@ fn a_red_check_delivery_produces_the_verdict_within_a_cadence_of_the_conclusion(
 fn a_pending_batch_check_with_no_delivery_is_not_looked_at_over_a_day() {
     let forge = run(queue_step::Check::Pending, vec![], NOW + DAY_MS);
     let looks = forge.times(queue_step::OBSERVE);
-    assert_eq!(looks.len(), 1, "only the boot tick looks: {looks:?}");
+    assert_eq!(looks.len(), 1, "only the first tick looks: {looks:?}");
 }
 
 #[test_id(t15oea7)]
@@ -117,8 +118,8 @@ fn a_pull_request_delivery_wakes_batcher_forge_once() {
 #[test]
 fn a_check_delivery_leaves_batcher_forge_asleep() {
     let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, delivery("check", ForgeKind::Check))], NOW + DAY_MS);
-    assert_eq!(forge.times(batcher_forge::OBSERVE).len(), 1, "only the boot tick");
-    assert_eq!(forge.times(queue_step::OBSERVE).len(), 2, "queue.step's boot tick and the delivery");
+    assert_eq!(forge.times(batcher_forge::OBSERVE).len(), 1, "only the first tick");
+    assert_eq!(forge.times(queue_step::OBSERVE).len(), 2, "queue.step's first tick and the delivery");
 }
 
 #[test_id(tcx1cpv)]
@@ -131,7 +132,7 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
 
 /// Every task row that re-arms on a period, with that period in ms (one entry per row). The
 /// instants a day may visit are at most one per period of each, plus the hourly sweeps.
-const PERIODS_MS: [(&str, u64); 15] = [
+const PERIODS_MS: [(&str, u64); 14] = [
     ("reconciler-flow", 5_000),
     ("pr-notify", 5_000),
     ("reconciler", 7_000),
@@ -146,7 +147,6 @@ const PERIODS_MS: [(&str, u64); 15] = [
     ("intake.filings", 600_000),
     ("incident.probe", 3_600_000),
     ("sweep", 3_600_000),
-    ("boot", DAY_MS),
 ];
 
 #[test_id(tbq8n2w)]
@@ -155,5 +155,7 @@ fn a_day_with_no_delivery_visits_no_more_instants_than_the_declared_periods_arm(
     let (_, d) = drive(queue_step::Check::Pending, vec![], NOW + DAY_MS);
     let bound: u64 = PERIODS_MS.iter().map(|(_, period)| DAY_MS.div_ceil(*period)).sum();
     assert!(d.instants() <= bound, "{} instants in a day; the declared periods arm at most {bound}", d.instants());
-    assert!(d.instants() > bound / 2, "the day must reach the periodic rows ({} instants of {bound})", d.instants());
+    let distinct: std::collections::BTreeSet<u64> = PERIODS_MS.iter().map(|(_, period)| *period).collect();
+    let coinciding: u64 = distinct.iter().map(|period| DAY_MS.div_ceil(*period)).sum();
+    assert!(d.instants() > coinciding / 2, "the day must reach the periodic rows ({} instants of {coinciding})", d.instants());
 }

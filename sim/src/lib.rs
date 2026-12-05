@@ -203,9 +203,8 @@ impl Sim {
         self.wf.effects = runner;
     }
 
-    /// Hands `tag` to `stream`'s handlers at `at` without journaling it, the way the service
-    /// boots its timers.
-    pub fn boot_workflow(&mut self, at: u64, stream: &str, tag: &str, body: &str) {
+    /// Hands `tag` to `stream`'s handlers at `at` without journaling it, as a look does.
+    pub fn start_workflow(&mut self, at: u64, stream: &str, tag: &str, body: &str) {
         self.schedule(at, EventKind::Start([stream, tag, body].join(&SEP.to_string())));
     }
 

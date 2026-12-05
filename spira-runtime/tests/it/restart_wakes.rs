@@ -1,5 +1,5 @@
 //! After a boot built the way `main.rs` builds it (`open_engine` over every registration, then
-//! `start_tasks`), batcher.local and gate.worker observe at boot and again at each restart; neither keeps a period.
+//! `look_all`), batcher.local and gate.worker observe at a look; neither keeps a period.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,8 @@ use runtime::{Command, StreamKey, Ctx, EffectSpec, Event, EventKindTag, FaultyJo
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::{OBSERVE as BATCHER_OBSERVE, STREAM as BATCHER_STREAM, TICK as BATCHER_TICK};
 use spira_runtime::tasks::a::gate_worker::OBSERVE as GATE_OBSERVE;
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 
 
 #[derive(Default)]
@@ -74,7 +75,7 @@ impl Journal for Lifting {
 fn boot(journal: Arc<dyn Journal>, clock: &VirtualClock, seen: &Arc<Seen>, extra: Vec<Registration>) -> VirtualDriver {
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let mut engine = open_engine(&fixture(), journal, c, Arc::new(NullMarker), Arc::new(NullSink), extra, std::time::Duration::from_secs(10)).unwrap();
-    start_tasks(&mut engine);
+    look_all(&mut engine);
     VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(seen.clone())))
 }
 

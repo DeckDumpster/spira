@@ -52,7 +52,7 @@ fn snap(live: u32) -> Snapshot {
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
     let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into()));
-    let (_, stream, kind) = CockpitTier60s::boot();
+    let (_, stream, kind) = CockpitTier60s::tick();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -95,7 +95,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_registry_probes
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.inflight", "cockpit.well", "cockpit.repo_labels", "cockpit.strands", "cockpit.ratelim", "cockpit.goodput", "cockpit.view_slow"]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }
@@ -210,7 +210,7 @@ fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, St
     let (a, b) = (pick(&first, 10), pick(&second, 20));
     let mut r = rig(1, move |n| if n == 0 { a.clone() } else { b.clone() });
     let (turns, asked) = (r.trace().len(), r.requested().len());
-    let (_, stream, kind) = CockpitTier60s::boot();
+    let (_, stream, kind) = CockpitTier60s::tick();
     r.tick(stream, kind).unwrap();
     (r, turns, asked)
 }

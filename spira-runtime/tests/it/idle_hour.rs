@@ -15,7 +15,8 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec, d::watch_tower::{self, Snapshot}};
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 
 const HOUR_MS: u64 = 3_600_000;
 const UNDECLARED_UNIT: &str = "undeclared-timer.service";
@@ -170,7 +171,7 @@ impl World {
         let clock = VirtualClock::new(1_000);
         let c: Arc<dyn Clock> = Arc::new(clock.clone());
         let mut engine = open_engine(&s, journal.clone(), c, Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-        start_tasks(&mut engine);
+        look_all(&mut engine);
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(1);
         let board = Arc::new(StatusBoard::default());

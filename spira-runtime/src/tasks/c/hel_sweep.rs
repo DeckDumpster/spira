@@ -1126,8 +1126,8 @@ impl Stub for HelSweep {
 }
 
 impl HelSweep {
-    pub fn boot() -> (&'static str, &'static str, runtime::event::EventKind) {
-        kit::boot::<HelSweep>()
+    pub fn tick() -> (&'static str, &'static str, runtime::event::EventKind) {
+        kit::tick::<HelSweep>()
     }
 
     pub fn registration(self) -> runtime::event::Registration {

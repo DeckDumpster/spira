@@ -50,7 +50,7 @@ fn snap(sent_failed: &str) -> Snapshot {
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
     let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into()));
-    let (_, stream, kind) = CockpitTier600s::boot();
+    let (_, stream, kind) = CockpitTier600s::tick();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -63,7 +63,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_five_probes() {
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.core_detail", "cockpit.dup_refs", "cockpit.unsent", "cockpit.czar_triggers", "cockpit.hel"]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }

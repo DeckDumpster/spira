@@ -11,7 +11,7 @@ use crate::watch_topics::{self, Watched};
 
 pub const NAME: &str = "forge-hook";
 pub const STREAM: &str = "task.forge-hook";
-pub const BOOT: EventKindTag = "forge-hook.boot";
+pub const TICK: EventKindTag = "forge-hook.tick";
 pub const STATE_TAG: EventKindTag = "forge-hook.state";
 pub const FUNNEL_RETURNED: &str = "forge-hook.funnel-returned";
 pub const SUBJECT: &str = "funnel";
@@ -38,8 +38,8 @@ impl ForgeHook {
         Registration::new(NAME, self)
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("forge-hook/boot", STREAM, EventKind::new(BOOT, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("forge-hook/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -63,7 +63,7 @@ fn decide(carry: &Carry, state: &FunnelState, at: u64) -> (Carry, Option<EffectS
 
 impl Handler for ForgeHook {
     fn interests(&self) -> &[EventKindTag] {
-        &[BOOT, FUNNEL_STATE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, FUNNEL_STATE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -72,7 +72,7 @@ impl Handler for ForgeHook {
             return vec![Command::Effect(again)];
         }
         match ev.kind.tag.as_str() {
-            BOOT => watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect).into_iter().collect(),
+            TICK => watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect).into_iter().collect(),
             FUNNEL_STATE => {
                 let Some(state) = FunnelState::parse(&ev.kind.body) else { return vec![] };
                 let (mut next, publish, cause) = decide(&carry, &state, ev.at);

@@ -7,7 +7,7 @@
 //! ## Tick
 //!
 //! `OnCalendar=daily` plus `OnBootSec=2min` (`spira-submission-provision-prod.timer`). Becomes
-//! `Calendar("daily").next_after(now)` (S8) with one boot tick 2 min after scheduler start.
+//! `Calendar("daily").next_after(now)` (S8) and the slot a restart missed.
 //! Single-flight. No event wakes it.
 //!
 //! ## Observe
@@ -584,9 +584,9 @@ impl SubmissionProvision {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, MIN_GAP_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick is the first pass.
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("submission-provision/boot", STREAM, EventKind::new(TICK, "boot"))
+    /// The tick the engine wakes this task on.
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("submission-provision/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -684,7 +684,7 @@ mod tests {
     fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {
         let task = SubmissionProvision::new(BTreeMap::new());
         let world = serde_json::to_string(&Snapshot::default()).unwrap();
-        let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::tick(), OBSERVE, world);
         rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
@@ -716,7 +716,7 @@ mod tests {
             .double(WATCH_PUBLISH, |_| Ok(String::new()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()))
             .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
+        let (_, stream, kind) = SubmissionProvision::tick();
         rig.tick(stream, kind).unwrap();
         let names = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().map(|r| r.name.clone()).filter(|n| n != "watch.publish").collect::<Vec<_>>();
         assert_eq!(names(&rig), vec![OBSERVE.to_string()]);
@@ -740,7 +740,7 @@ mod tests {
             .double(WATCH_PUBLISH, |_| Ok(String::new()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()))
             .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
+        let (_, stream, kind) = SubmissionProvision::tick();
         rig.tick(stream, kind).unwrap();
         let first = observe_count(&rig);
         rig.advance(5 * MIN_GAP_MS).unwrap();
@@ -762,7 +762,7 @@ mod tests {
             .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
             .double(WATCH_PUBLISH, |_| Ok(String::new()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
+        let (_, stream, kind) = SubmissionProvision::tick();
         rig.tick(stream, kind).unwrap();
         rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [set] = &watch_topics::asked(&rig)[..] else { panic!("one set: {:?}", watch_topics::asked(&rig)) };
@@ -783,7 +783,7 @@ mod tests {
             .double(WATCH_PUBLISH, |_| Ok(String::new()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()))
             .double(UNIT_RESTART, |_| Ok(String::new()));
-        let (_, stream, kind) = SubmissionProvision::boot();
+        let (_, stream, kind) = SubmissionProvision::tick();
         rig.tick(stream, kind).unwrap();
         rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let held = watch_topics::asked(&rig).last().map(|c| c.set.get("all").map(|v| v.text.clone()));

@@ -15,7 +15,7 @@ fn rig() -> TaskRig {
 }
 
 fn reopened(r: &mut TaskRig) {
-    let (_, stream, kind) = MarginComments::boot();
+    let (_, stream, kind) = MarginComments::tick();
     r.tick(stream, kind).unwrap();
 }
 

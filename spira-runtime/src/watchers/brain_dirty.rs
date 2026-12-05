@@ -91,8 +91,8 @@ impl BrainDirty {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("brain-dirty/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("brain-dirty/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -188,7 +188,7 @@ mod tests {
         use runtime::{Engine, Executor, MemJournal, Outcome};
         for out in [Outcome::Failed("git status exited Some(128)".into()), Outcome::TimedOut] {
             let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(VirtualClock::new(1_800_000_000_000)), vec![cfg().registration()], 0).unwrap();
-            let (id, stream, kind) = BrainDirty::boot();
+            let (id, stream, kind) = BrainDirty::tick();
             e.submit(id, stream, kind).unwrap();
             e.run_until_idle().unwrap();
             let observe = e.pending_effects().remove(0);
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn a_stale_path_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&Snapshot { not_repo: true, ..snap(&[]) }).unwrap();
-        let mut rig = watch_topics::fired(cfg().registration(), BrainDirty::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(cfg().registration(), BrainDirty::tick(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"), "{change:?}");
@@ -221,7 +221,7 @@ mod tests {
     fn a_path_dirty_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
         let world = serde_json::to_string(&Snapshot { wiki: "w".into(), not_repo: false, dirty: vec![("p.md".into(), 0)] }).unwrap();
         let mut rig = crate::watchers::due_rig(cfg().registration(), 1000).double(OBSERVE, move |_| Ok(world.clone()));
-        let (_, stream, kind) = BrainDirty::boot();
+        let (_, stream, kind) = BrainDirty::tick();
         rig.tick(stream, kind).unwrap();
         rig.advance(1_800_000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1);

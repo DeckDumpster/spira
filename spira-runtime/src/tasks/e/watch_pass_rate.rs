@@ -184,8 +184,8 @@ impl WatchPassRate {
         WatchPassRate { config: Config::pinned() }
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.pass_rate/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.pass_rate/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

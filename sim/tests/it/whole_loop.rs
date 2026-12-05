@@ -590,7 +590,7 @@ impl Rig {
     fn boot(&self, over: Arc<dyn Journal>) -> VirtualDriver {
         let settings = common::settings_with(&[("SPIRA_BATCHER_WALL_SECS", "3600"), ("SPIRA_ROUND_MAX_OPEN", "1")]);
         let mut engine = Engine::open(over, self.c.clone(), registrations(&settings), self.seed).expect("the service's registrations open").with_sweep(MIN, Arc::new(StoreRev(self.world.clone())));
-        for (_, stream, kind) in tasks::boots() {
+        for (_, stream, kind) in tasks::all().map(|t| (t.tick)()) {
             engine.start(stream, kind);
         }
         let mut sources = Sources::default();

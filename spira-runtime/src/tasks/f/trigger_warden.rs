@@ -181,8 +181,8 @@ impl TriggerWarden {
         Ok(TriggerWarden { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("trigger.warden/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("trigger.warden/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

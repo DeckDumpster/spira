@@ -205,8 +205,8 @@ pub fn run_sample(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<Str
 pub struct WatchUnitUsage;
 
 impl WatchUnitUsage {
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.unit_usage/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.unit_usage/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

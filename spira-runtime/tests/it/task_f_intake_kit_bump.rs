@@ -46,7 +46,7 @@ fn names(acts: &[runtime::EffectSpec]) -> Vec<&str> {
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
     let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(FILE, |_| Ok("sp-k1".into())).double(AMEND, |i| Ok(i.into()));
-    let (_, stream, kind) = IntakeKitBump::boot();
+    let (_, stream, kind) = IntakeKitBump::tick();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -58,7 +58,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }

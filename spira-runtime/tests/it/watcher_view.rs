@@ -21,7 +21,7 @@ fn a_review_seeded_then_ended() -> TaskRig {
         Ok(serde_json::to_string(&snap).unwrap())
     }).double(FLIP, |to| Ok(to.into())).double(FORGET, |f| Ok(f.into()));
     r.advance(1_000_000).unwrap();
-    let (_, stream, boot) = View::boot();
+    let (_, stream, boot) = View::tick();
     r.tick(stream, boot).unwrap();
     r.advance(50_000).unwrap();
     live.lock().unwrap().clear();
@@ -51,7 +51,7 @@ fn asks_over_ten_minutes(live: Vec<String>) -> usize {
         let snap = Snapshot { seed: input == SEED, live: Some(live.clone()), error: None, dismissed: Default::default() };
         Ok(serde_json::to_string(&snap).unwrap())
     }).double(FLIP, |to| Ok(to.into())).double(FORGET, |f| Ok(f.into()));
-    let (_, stream, boot) = View::boot();
+    let (_, stream, boot) = View::tick();
     rig.tick(stream, boot).unwrap();
     rig.advance(600_000).unwrap();
     let n = *asked.lock().unwrap();

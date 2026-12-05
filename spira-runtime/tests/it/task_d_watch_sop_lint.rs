@@ -27,7 +27,7 @@ fn blind() -> Snapshot {
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = WatchSopLint::boot();
+    let (_, stream, kind) = WatchSopLint::tick();
     let mut r = TaskRig::new(seed, WatchSopLint::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(FILE_INCIDENT, |_| Ok("{}".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -47,7 +47,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_hourly_tick() {
     assert_eq!((row.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (row.build)(&s)).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -122,5 +122,5 @@ fn a_stateless_task_journals_no_carry_row() {
 #[test_id(tr3e71h)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_finding, || WatchSopLint::new(config()).registration(), STREAM, WatchSopLint::boot().2);
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_finding, || WatchSopLint::new(config()).registration(), STREAM, WatchSopLint::tick().2);
 }

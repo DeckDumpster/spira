@@ -23,7 +23,7 @@ fn both() -> Snapshot {
 fn stuck(effect: &str, snap: &Snapshot) -> TaskRig {
     let seen = serde_json::to_string(snap).unwrap();
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(seen.clone())).hanging(effect);
-    let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
+    let (_, stream, kind) = spira_runtime::tasks::b::kit::tick::<H>();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -86,7 +86,7 @@ fn a_snapshot_drain_unanswered_does_not_hold_back_a_new_run() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(serde_json::to_string(&Snapshot { dir: "ship".into(), revlog: Queue::default(), snapshot: queue(1) }).unwrap()));
     let door = seen.clone();
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(door.lock().unwrap().clone())).hanging(task::DRAIN_SNAPSHOT);
-    let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
+    let (_, stream, kind) = spira_runtime::tasks::b::kit::tick::<H>();
     r.tick(stream, kind).unwrap();
     r.advance(2_000).unwrap();
     assert_eq!((asked(&r, task::DRAIN_SNAPSHOT), asked(&r, task::DRAIN)), (1, 0));
@@ -100,7 +100,7 @@ fn a_snapshot_drain_unanswered_does_not_hold_back_a_new_run() {
 fn a_refused_drain_is_asked_again_at_the_next_tick() {
     let seen = serde_json::to_string(&queued(1)).unwrap();
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(seen.clone())).double(task::DRAIN, |_| Err("403".into()));
-    let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
+    let (_, stream, kind) = spira_runtime::tasks::b::kit::tick::<H>();
     r.tick(stream, kind).unwrap();
     r.advance(3 * 2_000).unwrap();
     assert_eq!(asked(&r, task::DRAIN), 4);
@@ -284,7 +284,7 @@ fn a_restart_mid_drain_drains_again() {
     let before = rig.requested().iter().filter(|q| q.name == task::DRAIN).count();
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();
     assert!(rig.journal.state().is_empty(), "{:?}", rig.journal.state().keys());
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     rig.advance(2_000).unwrap();
     assert!(rig.requested().iter().filter(|q| q.name == task::DRAIN).count() > before);
@@ -373,14 +373,14 @@ fn a_phase_row_an_older_release_left_is_deleted_by_the_first_boot_and_not_writte
     let row = StateRow { task: "lc.ship".into(), skey: "phase".into(), value: "\"draining\"".into(), at: 1 };
     rig.journal.commit(&Turn { state: vec![row], ..Turn::default() }).unwrap();
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     assert!(rig.journal.state().keys().all(|(t, _)| t != "lc.ship"), "{:?}", rig.journal.state().keys());
     let cleared: Vec<_> = rig.journal.commits().iter().filter(|c| !c.cleared.is_empty()).map(|c| c.cleared.clone()).collect();
     assert_eq!(cleared, vec![vec![("lc.ship".to_string(), "phase".to_string())]]);
     let commits = rig.journal.commits().len();
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     assert_eq!(rig.journal.commits().len(), commits);
 }

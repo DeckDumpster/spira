@@ -48,8 +48,8 @@ impl Overrides {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("overrides/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("overrides/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -135,7 +135,7 @@ mod tests {
         use runtime::ports::VirtualClock;
         use runtime::{Engine, Executor, MemJournal};
         let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(VirtualClock::new(1_800_000_000_000)), vec![Overrides { interval_ms: 1000 }.registration()], 0).unwrap();
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(e.pending_effects().iter().filter(|p| p.spec.name == APPLY).count(), 1);
@@ -148,7 +148,7 @@ mod tests {
         use runtime::{Engine, Executor, MemJournal, Outcome};
         let clock = VirtualClock::new(1_800_000_000_000);
         let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 1000 }.registration()], 0).unwrap();
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         let mut published = vec![];
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn an_idle_hour_interval_asks_for_the_boot_pass_only() {
         let (clock, mut e) = engine(3_600_000);
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn a_failed_pass_publishes_the_condition_on_its_topic() {
         let mut rig = runtime::taskrig::TaskRig::new(1, Overrides { interval_ms: 3_600_000 }.registration()).unwrap().double(APPLY, |_| Err("bead sp-x is not in the store".into()));
-        let (_, stream, kind) = Overrides::boot();
+        let (_, stream, kind) = Overrides::tick();
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
@@ -231,7 +231,7 @@ mod tests {
         let why = "e".repeat(40_000);
         let failing = why.clone();
         let mut rig = runtime::taskrig::TaskRig::new(1, Overrides { interval_ms: 3_600_000 }.registration()).unwrap().double(APPLY, move |_| Err(failing.clone()));
-        let (_, stream, kind) = Overrides::boot();
+        let (_, stream, kind) = Overrides::tick();
         rig.tick(stream, kind).unwrap();
         let [first] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         let text = first.set["all"].text.clone();
@@ -264,7 +264,7 @@ mod tests {
     fn the_backstop_tick_writes_no_effect_row() {
         use runtime::Executor;
         let (journal, clock, mut e) = journaled_engine(60_000);
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         succeed_apply(&mut e);
@@ -291,7 +291,7 @@ mod tests {
     fn a_tick_asks_for_no_second_pass_while_one_is_unanswered_and_keeps_ticking() {
         use runtime::Executor;
         let (_journal, clock, mut e) = journaled_engine(1000);
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         for _ in 0..2 {
@@ -313,7 +313,7 @@ mod tests {
         let (_journal, _clock, mut e) = journaled_engine(3_600_000);
         e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT)).unwrap();
         e.run_until_idle().unwrap();
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
@@ -330,7 +330,7 @@ mod tests {
         e.run_until_idle().unwrap();
         drop(e);
         let mut e = runtime::Engine::open(journal, std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 3_600_000 }.registration()], 0).unwrap();
-        let (_, stream, kind) = Overrides::boot();
+        let (_, stream, kind) = Overrides::tick();
         e.start(stream, kind);
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
@@ -343,7 +343,7 @@ mod tests {
         let (inner, clock) = (runtime::MemJournal::new(), runtime::ports::VirtualClock::new(1_800_000_000_000));
         let faulty = runtime::journal::FaultyJournal::new(inner);
         let mut e = runtime::Engine::open(faulty.clone(), std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 200_000 }.registration()], 0).unwrap();
-        let (id, stream, kind) = Overrides::boot();
+        let (id, stream, kind) = Overrides::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         succeed_apply(&mut e);
@@ -361,7 +361,7 @@ mod tests {
     fn a_held_pass_looks_again_at_the_hold_plus_an_hour_and_not_before() {
         let held = format!("applied\n{HELD_SINCE}0");
         let mut rig = crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000).double(APPLY, move |_| Ok(held.clone()));
-        let (_, stream, kind) = Overrides::boot();
+        let (_, stream, kind) = Overrides::tick();
         rig.tick(stream, kind).unwrap();
         rig.advance(crate::wiki_git::HOLD_MS - 1).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn a_pass_with_nothing_held_arms_no_look() {
         let mut rig = crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000).double(APPLY, |_| Ok(String::new()));
-        let (_, stream, kind) = Overrides::boot();
+        let (_, stream, kind) = Overrides::tick();
         rig.tick(stream, kind).unwrap();
         rig.advance(crate::wiki_git::HOLD_MS * 2).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);

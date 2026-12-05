@@ -84,7 +84,7 @@ fn todays_case(now: u64) -> Snapshot {
 }
 
 fn rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -115,7 +115,7 @@ fn stalls(r: &TaskRig) -> Vec<String> {
 
 fn rig_at(make: impl Fn(u64) -> Snapshot) -> (TaskRig, Arc<Mutex<Snapshot>>) {
     let w = Arc::new(Mutex::new(make(T0)));
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let w2 = w.clone();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |input| {
         let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
@@ -210,7 +210,7 @@ fn an_unreadable_store_reports_blind_and_pages_never_clear() {
 #[test_id(tz6ku5k)]
 #[test]
 fn an_observe_that_fails_is_blind_too() {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, |_| Err("lc-serve: connection refused".into())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.tick(stream, kind).unwrap();
     let all = lines(&r);
@@ -1258,7 +1258,7 @@ fn a_second_unreadable_tick_does_not_page_again_and_a_readable_one_clears_blind(
 #[test_id(t60xow0)]
 #[test]
 fn a_timed_out_observe_pages_blind_once_and_the_next_timed_out_one_does_not() {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().timing_out().double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.advance(T0 * 1000).unwrap();
     r.tick(stream, kind).unwrap();
@@ -1621,7 +1621,7 @@ fn dependency_world_with(now: u64, blocker_state: &str) -> Snapshot {
 
 fn dependency_rig(make: impl Fn(u64) -> Snapshot, carry: Option<&str>) -> TaskRig {
     let w = Arc::new(Mutex::new(make(T0)));
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(gate_cfg()).registration()).unwrap().double(OBSERVE, move |input| {
         let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
         let mut s = w.lock().unwrap().clone();
@@ -1687,7 +1687,7 @@ fn a_real_cut_stall_still_pages_once() {
         None,
     );
     r.advance(300_000).unwrap();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     let pages: Vec<String> = stalls(&r).into_iter().filter(|l| l.contains("P0 STALL SUBMITTED→IN_DELIVERY (spira)")).collect();
     assert_eq!(pages.len(), 1, "{pages:?}");
@@ -1700,7 +1700,7 @@ fn the_forge_batchers_carry_is_read_too() {
     let mut r = dependency_rig(dependency_page_world, None);
     r.advance(300_000).unwrap();
     r.tick(batcher_forge::STREAM, EventKind::new(batcher_forge::STATE, r#"{"repos":{"spira":{"state":"Idle","round_key":null,"held":[],"base_moved":null,"conflict_streaks":{},"blocked":{"sp-um4jw9":"sp-f0cw5z"}}}}"#)).unwrap();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     let last_wait = log_lines(&r).into_iter().rev().find(|l| l.contains("WAIT ")).unwrap();
     assert!(last_wait.contains("sp-um4jw9 waiting on sp-f0cw5z"), "{last_wait}");
@@ -1727,7 +1727,7 @@ fn a_certified_bead_blocked_by_an_idle_ready_bead_still_pages_the_cut_edge() {
         Some(BLOCKED_CARRY),
     );
     r.advance(300_000).unwrap();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     let pages: Vec<String> = stalls(&r).into_iter().filter(|l| l.contains("P0 STALL SUBMITTED→IN_DELIVERY (spira)")).collect();
     assert_eq!(pages.len(), 1, "{pages:?}");
@@ -2172,7 +2172,7 @@ fn healthy_rig(cfg: Config) -> TaskRig {
 }
 
 fn start(mut r: TaskRig) -> TaskRig {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.advance(T0 * 1000).unwrap();
     r.tick(stream, kind).unwrap();
     r
@@ -2221,11 +2221,11 @@ fn an_observe_overtaken_by_a_restart_and_reopened_inside_the_window_never_pages_
     let cfg = restart_config(&dir);
     let mut r = healthy_rig(cfg.clone()).hanging(OBSERVE);
     r.advance(T0 * 1000).unwrap();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.deliver(stream, kind).unwrap();
     r.advance(35_000).unwrap();
     r.reopen(WatchTransitions::new(cfg).registration()).unwrap();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     r.advance(40_000).unwrap();
     assert!(blind_pages(&r).is_empty(), "{:?}", lines(&r));
@@ -2291,7 +2291,7 @@ fn an_ask_the_store_cannot_date_pages_blind_once_per_episode_and_a_beating_owner
 
 /// A rig whose world's times stand still while the clock runs, so its evidence ages pass by pass.
 fn standing_rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(LOG_APPEND, |_| Ok("appended".into())).double(WATCH_PUBLISH, |_| Ok("published".into()));
     r.clock.advance_to(T0 * 1000);
     r.tick(stream, kind).unwrap();
@@ -2311,7 +2311,7 @@ fn subjects(c: &Change) -> (Vec<&str>, Vec<&str>) {
 fn open_spell(r: &mut TaskRig, world: &Mutex<Snapshot>) {
     let reclaimed = world.lock().unwrap().clone();
     world.lock().unwrap().beads.iter_mut().for_each(|b| b.since = T0 - 92 * MIN);
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.clock.advance_to((T0 - 300) * 1000);
     r.tick(stream, kind).unwrap();
     *world.lock().unwrap() = reclaimed;
@@ -2417,7 +2417,7 @@ fn a_restarted_row_publishes_nothing_again_and_asks_its_observe_with_what_it_pub
     let mut r = spell_rig(w);
     r.reopen(registration()).unwrap();
     let mark = r.requested().len();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     let asked = &r.requested()[mark..];
     assert!(asked.iter().all(|q| q.name != WATCH_PUBLISH), "{asked:?}");
@@ -2520,7 +2520,7 @@ fn a_pass_over_an_unmoved_world_logs_nothing() {
 #[test_id(th1kplj)]
 #[test]
 fn events_ageing_out_of_the_dwell_answer_are_not_a_change() {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration())
         .unwrap()
         .double(OBSERVE, |input| {
@@ -2610,7 +2610,7 @@ fn a_standing_maintenance_or_restart_wait_logs_once() {
 #[test_id(tz5ulpx)]
 #[test]
 fn a_line_the_append_failed_to_write_is_asked_for_again() {
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     let world = healthy(T0);
     let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration())
         .unwrap()
@@ -2675,7 +2675,7 @@ fn a_restart_after_events_left_the_dwell_window_logs_nothing() {
     w.lock().unwrap().last.clear();
     r.reopen(registration()).unwrap();
     let seen = log_lines(&r).len();
-    let (_, stream, kind) = WatchTransitions::boot();
+    let (_, stream, kind) = WatchTransitions::tick();
     r.tick(stream, kind).unwrap();
     r.advance(300_000).unwrap();
     assert_eq!(log_lines(&r).len(), seen, "{:?}", log_lines(&r));

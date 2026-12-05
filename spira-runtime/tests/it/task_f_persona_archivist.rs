@@ -69,7 +69,7 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     for e in [COMMIT, SETTLE, DIGEST_SEND, MARK, FORGET, UNIT_START, UNIT_STOP] {
         r = r.double(e, |i| Ok(i.into()));
     }
-    let (_, stream, kind) = PersonaArchivist::boot();
+    let (_, stream, kind) = PersonaArchivist::tick();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -81,7 +81,7 @@ fn t1_the_task_is_registered_boots_and_declares_no_period() {
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(10, &[])).unwrap()));
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     running(&r);
     assert!(row.period.is_none(), "only a forge or remote poll keeps a period");

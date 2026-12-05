@@ -79,7 +79,7 @@ use spira_runtime::tasks::b::kit::FIRE;
 fn reaping_a_refused_removal() -> TaskRig {
     let world = json(&repo(vec![tree("sp-a", Some("LANDED"), false, 60, None)]));
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     r.tick(stream, kind).unwrap();
     r
 }

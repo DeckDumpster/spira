@@ -27,7 +27,7 @@ fn stop(reached: Result<bool, String>) -> Snapshot {
 type World = Arc<Mutex<Snapshot>>;
 
 fn rig(seed: u64, world: World) -> TaskRig {
-    let (_, stream, kind) = WatchMend::boot();
+    let (_, stream, kind) = WatchMend::tick();
     let mut r = TaskRig::new(seed, WatchMend::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -55,7 +55,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_two_minute_tick() {
     assert_eq!((row.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (row.build)(&s)).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -156,5 +156,5 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tdmoj4t)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_breach, || WatchMend::new(config()).registration(), STREAM, WatchMend::boot().2);
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_breach, || WatchMend::new(config()).registration(), STREAM, WatchMend::tick().2);
 }

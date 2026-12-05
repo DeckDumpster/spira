@@ -134,7 +134,7 @@ fn t6_thirty_days_renew_once_and_restart_once() {
     for e in EFFECTS.iter().filter(|e| ![OBSERVE, CERT_RENEW].contains(e)) {
         r = r.double(e, |_| Ok("{}".into()));
     }
-    let (_, stream, kind) = SubmissionProvision::boot();
+    let (_, stream, kind) = SubmissionProvision::tick();
     r.tick(stream, kind).unwrap();
     again(&mut r, 30);
     kit::assert_unpoisoned(&r, STREAM);
@@ -168,7 +168,7 @@ fn a_config_write_lost_at_a_restart_does_not_restart_the_unit() {
     for e in EFFECTS.iter().filter(|e| ![OBSERVE, CERT_RENEW].contains(e)) {
         r = r.double(e, |_| Ok("{}".into()));
     }
-    let (_, stream, kind) = SubmissionProvision::boot();
+    let (_, stream, kind) = SubmissionProvision::tick();
     r.tick(stream, kind).unwrap();
     let asked = |r: &TaskRig, n: &str| r.requested().iter().filter(|q| q.name == n).count();
     assert!(asked(&r, CONFIG_SET) > 0, "{:?}", r.requested());

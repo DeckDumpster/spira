@@ -491,9 +491,9 @@ pub fn run_hours_waking(f: &Fixture, names: &[&'static str], late: (&[&'static s
     }
     sim.set_effects(doubles(f, &every));
     for t in tasks::all().filter(|t| t.effects.iter().any(|e| every.contains(e))) {
-        let (_, stream, kind) = (t.boot)();
+        let (_, stream, kind) = (t.tick)();
         let at = if t.effects.iter().any(|e| late.0.contains(e)) { late.1 } else { START };
-        sim.boot_workflow(at, stream, &kind.tag, &kind.body);
+        sim.start_workflow(at, stream, &kind.tag, &kind.body);
     }
     for t in until {
         sim.run_until(*t);

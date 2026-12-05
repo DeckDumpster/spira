@@ -156,7 +156,7 @@ fn a_no_probe_incident_whose_fix_was_ejected_stays_open() {
 fn a_close_lost_at_a_restart_leaves_the_incident_open() {
     let landed = json(&Snapshot { incidents: vec![inc("sp-i1", vec![fix("sp-f1", "LANDED", Landing::InForce("abc123".into()))], Detector::Quiet)] });
     let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().hanging(task::CLOSE).double(task::OBSERVE, move |_| Ok(landed.clone()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     assert_eq!(rig.requested().iter().filter(|q| q.name == task::CLOSE).count(), 1);
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();

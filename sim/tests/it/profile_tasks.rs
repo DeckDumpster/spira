@@ -40,8 +40,8 @@ fn profile() {
         sim.add_workflow(Registration { name: name.clone(), handler: Box::new(Timed(name, handler)), mode, plane, signal_effects, effects, rows, wake, refused });
     }
     sim.set_effects(Arc::new(sim::doubles::service()));
-    for (_, stream, kind) in tasks::boots() {
-        sim.boot_workflow(0, stream, &kind.tag, &kind.body);
+    for (_, stream, kind) in tasks::all().map(|t| (t.tick)()) {
+        sim.start_workflow(0, stream, &kind.tag, &kind.body);
     }
     let t = std::time::Instant::now();
     sim.run_until(hours * 3_600_000);

@@ -240,8 +240,8 @@ impl TriggerMimir {
         Ok(TriggerMimir { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("trigger.mimir/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("trigger.mimir/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

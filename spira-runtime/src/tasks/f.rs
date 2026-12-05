@@ -28,7 +28,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: duties::READS, looks: duties::LOOKS },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: duties::Duties::boot,
+        tick: duties::Duties::tick,
         cadence_ms: |_| 1_000,
         files: duties::files, units: |_| vec![],
         forge: &[],
@@ -48,7 +48,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: intake_gh::IntakeGh::boot,
+        tick: intake_gh::IntakeGh::tick,
         cadence_ms: |_| intake_gh::WAKE_GAP_MS,
         files: |_| vec![], units: |_| vec![],
         forge: &[runtime::ForgeKind::Issue],
@@ -72,7 +72,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["gh-closeout/"], looks: &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: intake_gh_closeout::IntakeGhCloseout::boot,
+        tick: intake_gh_closeout::IntakeGhCloseout::tick,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
         files: intake_gh_closeout::files, units: |_| vec![],
         forge: &[],
@@ -87,7 +87,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["incidents/"], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: incident_file::IncidentFile::boot,
+        tick: incident_file::IncidentFile::tick,
         cadence_ms: |_| incident_file::CADENCE_MS,
         files: |_| vec![], units: |_| vec![],
         forge: &[],
@@ -102,7 +102,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: persona_ops::PersonaOps::boot,
+        tick: persona_ops::PersonaOps::tick,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
         files: persona_ops::files, units: |_| vec![],
         forge: &[],
@@ -123,7 +123,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: trigger_groom::TriggerGroom::boot,
+        tick: trigger_groom::TriggerGroom::tick,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
         files: trigger_groom::files, units: |_| vec![],
         forge: &[],
@@ -141,7 +141,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: trigger_warden::TriggerWarden::boot,
+        tick: trigger_warden::TriggerWarden::tick,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
         files: trigger_warden::files, units: |_| vec![],
         forge: &[],
@@ -159,7 +159,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: trigger_mimir::TriggerMimir::boot,
+        tick: trigger_mimir::TriggerMimir::tick,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
         files: trigger_mimir::files, units: |_| vec![],
         forge: &[],
@@ -177,7 +177,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: intake_filings::IntakeFilings::boot,
+        tick: intake_filings::IntakeFilings::tick,
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
         // remote poll: the outboxes are on other hosts, read over ssh
@@ -198,7 +198,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: intake_kit_bump::IntakeKitBump::boot,
+        tick: intake_kit_bump::IntakeKitBump::tick,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
         files: super::land_ref_files, units: |_| vec![],
         // remote poll: the crates index is read over HTTP
@@ -218,7 +218,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: persona_archivist::PersonaArchivist::boot,
+        tick: persona_archivist::PersonaArchivist::tick,
         cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
         files: persona_archivist::files, units: |_| vec![],
         forge: &[],
@@ -367,7 +367,7 @@ pub(crate) fn swept(name: &str, s: &crate::Settings) -> runtime::taskrig::TaskRi
 /// `rig` after its row's boot tick.
 #[cfg(test)]
 pub(crate) fn boot(t: &Task, mut rig: runtime::taskrig::TaskRig) -> runtime::taskrig::TaskRig {
-    let (_, stream, kind) = (t.boot)();
+    let (_, stream, kind) = (t.tick)();
     rig.tick(stream, kind).unwrap();
     rig
 }

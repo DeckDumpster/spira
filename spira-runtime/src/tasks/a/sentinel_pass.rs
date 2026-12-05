@@ -794,9 +794,9 @@ impl SentinelPass {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick is the first pass.
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("sentinel-pass/boot", STREAM, EventKind::new(TICK, "boot"))
+    /// The tick the engine wakes this task on.
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("sentinel-pass/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     fn observe(&self, carry: &Carry) -> Vec<Command> {

@@ -35,7 +35,7 @@ fn slow(name: &str, millis: u64) -> Snapshot {
 type World = Arc<Mutex<Snapshot>>;
 
 fn rig(seed: u64, world: World) -> TaskRig {
-    let (_, stream, kind) = WatchPerf::boot();
+    let (_, stream, kind) = WatchPerf::tick();
     let mut r = TaskRig::new(seed, WatchPerf::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -65,7 +65,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_five_minute_tick() {
     assert_eq!((row.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (row.build)(&s)).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -256,7 +256,7 @@ fn a_boot_repeats_no_side_effect_and_misses_none() {
     // One pass, which opened the alarm: the store holds all that memory does. A later quiet pass
     // would be remembered only, and the restarted runtime rightly runs it again.
     let opened = || rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(opened, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::boot().2);
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(opened, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::tick().2);
 }
 
 #[test_id(txo61vr)]
@@ -265,7 +265,7 @@ fn a_restart_with_a_standing_alarm_does_not_print_it_again_before_the_remind_win
     let mut r = standing_alarm();
     let journaled = states(&r);
     r.reopen(WatchPerf::new(config()).registration()).unwrap();
-    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.tick(STREAM, WatchPerf::tick().2).unwrap();
     r.advance(50 * MIN).unwrap();
     acc::assert_healthy(&r, STREAM);
     assert_eq!((said(&r).len(), states(&r)), (1, journaled));
@@ -281,7 +281,7 @@ fn a_restart_after_a_reminder_does_not_remind_again_inside_the_new_window() {
     r.advance(60 * MIN).unwrap();
     assert_eq!((said(&r).len(), states(&r)), (2, 2), "opened and reminded, each journaled once");
     r.reopen(WatchPerf::new(config()).registration()).unwrap();
-    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.tick(STREAM, WatchPerf::tick().2).unwrap();
     r.advance(50 * MIN).unwrap();
     acc::assert_healthy(&r, STREAM);
     assert_eq!(said(&r).len(), 2);
@@ -297,7 +297,7 @@ fn a_probe_cut_before_and_after_a_restart_is_paged_on_the_first_pass_after_it() 
     assert_eq!((said(&r).len(), states(&r)), (0, 1), "the first cut pages nothing and is journaled");
     r.reopen(WatchPerf::new(config()).registration()).unwrap();
     r.advance(CADENCE_MS).unwrap();
-    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.tick(STREAM, WatchPerf::tick().2).unwrap();
     acc::assert_healthy(&r, STREAM);
     let lines = said(&r);
     assert!(matches!(lines.as_slice(), [l] if l.starts_with("PERF TIMEOUT lc-list")), "{lines:?}");

@@ -593,8 +593,8 @@ impl GateWorker {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::event::RowCodec { stream: STREAM, also: &[], tag: STATE, split: split_slots, join: join_slots })
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("gate.worker/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("gate.worker/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 

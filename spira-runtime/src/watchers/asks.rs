@@ -70,8 +70,8 @@ impl Asks {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("asks/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("asks/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -237,7 +237,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         fn rig_every(interval_ms: u64, seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-            let (_, stream, kind) = Asks::boot();
+            let (_, stream, kind) = Asks::tick();
             let mut r = TaskRig::new(seed, Asks { interval_ms }.registration())
                 .unwrap()
                 .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))

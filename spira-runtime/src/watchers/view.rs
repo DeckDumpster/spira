@@ -110,8 +110,8 @@ impl View {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("view/boot", STREAM, EventKind::new(TICK, SEED))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("view/tick", STREAM, EventKind::new(TICK, SEED))
     }
 }
 
