@@ -1574,7 +1574,7 @@ fn a_gate_is_read_from_the_queue_and_the_admission_leases() {
     let job = |branch: &str, bead: &str| Job::new("spira", branch, bead, "t", false);
     let lease = |who: &str, since: u64| Lease { slot: 1, pid: 1, start: 1, who: who.into(), since, waited: 0, last: since, weight: 1, until: None };
     let jobs = vec![(Where::Inbox, job("spira/sp-q", "sp-q")), (Where::Claimed, job("spira/sp-a1", "sp-a1")), (Where::Claimed, job("spira/sp-w", "sp-w"))];
-    let got = gates_of(&jobs, &[lease("spira/sp-a1", 100)]);
+    let got = gates_of(&jobs, &[lease("spira/sp-a1", 100)], false);
     assert_eq!(got.get("sp-q"), Some(&Gating::Queued));
     assert_eq!(got.get("sp-a1"), Some(&Gating::Running { since: 100 }));
     assert_eq!(got.get("sp-w"), Some(&Gating::Queued));
@@ -2748,4 +2748,90 @@ fn a_marker_began_exactly_at_the_request_is_this_observes_and_a_garbled_one_is_n
     assert!(page.contains("the gate records"), "{page}");
     let page = timed_out_page(Some("not a marker".into()));
     assert!(page.contains("phase record could not be read"), "{page}");
+}
+
+fn passes_over(s: &mut Snapshot, now: u64, cfg: &Config, steps: &[(u64, Option<Gating>)]) -> Vec<Vec<String>> {
+    let mut carry = Carry::default();
+    steps
+        .iter()
+        .map(|(at, gate)| {
+            s.beads[0].gate = gate.clone();
+            s.gate_slots_free = 1;
+            let (next, acts) = decide(&carry, s, (now + at) * 1000, cfg);
+            carry = next;
+            said_in(&acts).into_iter().chain(acts.iter().filter(|a| a.name == LOG_APPEND).map(|a| a.input.clone())).collect()
+        })
+        .collect()
+}
+
+fn gate_of_queued_job(host_round_open: bool) -> Option<Gating> {
+    use landing_pass::gateq::{Job, Where};
+    let jobs = vec![(Where::Inbox, Job::new("spira", "spira/sp-0m57dx", "sp-0m57dx", "t", false))];
+    gates_of(&jobs, &[], host_round_open).remove("sp-0m57dx")
+}
+
+#[test_id(tyt6vv6)]
+#[test]
+fn a_queued_gate_held_behind_a_host_round_is_a_named_wait_not_an_over_or_a_stall() {
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
+    let cfg = gate_cfg();
+    let held = gate_of_queued_job(true);
+    assert_eq!(held, Some(Gating::HeldByHostRound));
+    let said = passes_over(&mut s, now, &cfg, &[(0, held.clone()), (5 * MIN, held.clone()), (10 * MIN, held.clone())]);
+    assert!(said.iter().flatten().all(|l| !l.contains("OVER SUBMITTED") && !l.contains("STALL")), "{said:?}");
+    assert!(said[0].iter().any(|l| l.contains("gate held behind host round: sp-0m57dx")), "{:?}", said[0]);
+    s.gate_slots_free = 1;
+    assert!(cut_stalls(&s, now + 10 * MIN).is_empty());
+}
+
+#[test_id(t8id6xk)]
+#[test]
+fn a_gate_released_by_the_host_round_counts_its_wait_from_the_first_uncovered_pass() {
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
+    let cfg = gate_cfg();
+    let (held, queued) = (gate_of_queued_job(true), gate_of_queued_job(false));
+    assert_eq!((held.clone(), queued.clone()), (Some(Gating::HeldByHostRound), Some(Gating::Queued)));
+    let said = passes_over(&mut s, now, &cfg, &[(0, held.clone()), (4 * MIN, held), (6 * MIN, queued.clone()), (10 * MIN, queued.clone()), (11 * MIN, queued)]);
+    let over: Vec<usize> = said.iter().enumerate().filter(|(_, l)| l.iter().any(|l| l.contains("OVER SUBMITTED"))).map(|(i, _)| i).collect();
+    assert_eq!(over, vec![4], "{said:?}");
+    let line = said[4].iter().find(|l| l.contains("OVER SUBMITTED")).unwrap();
+    assert!(line.contains("sp-0m57dx") && line.contains("queued, a gate slot free"), "{line}");
+}
+
+#[test_id(tvf8aai)]
+#[test]
+fn an_express_gate_queued_with_a_slot_free_is_reported_at_the_bound_though_a_host_round_is_open() {
+    use landing_pass::gateq::{Job, Where};
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
+    let jobs = vec![(Where::Inbox, Job::new("spira", "spira/sp-0m57dx", "sp-0m57dx", "t", false).with_express(true))];
+    let gate = gates_of(&jobs, &[], true).remove("sp-0m57dx");
+    assert_eq!(gate, Some(Gating::Queued));
+    let said = passes_over(&mut s, now, &gate_cfg(), &[(0, gate.clone()), (5 * MIN, gate.clone()), (10 * MIN, gate)]);
+    let n = said.iter().flatten().filter(|l| l.contains("OVER SUBMITTED") && l.contains("queued, a gate slot free")).count();
+    assert_eq!(n, 1, "{said:?}");
+}
+
+#[test_id(tfrpli0)]
+#[test]
+fn the_gate_marking_carries_the_host_round_and_each_jobs_express_flag() {
+    use landing_pass::gateq::{Job, Where};
+    let dir = testkit::TempDir::new("gate-marking-host-round");
+    let job = |bead: &str, express: bool| Job::new("spira", &format!("spira/{bead}"), bead, "t", false).with_express(express);
+    let jobs = vec![(Where::Inbox, job("sp-n", false)), (Where::Inbox, job("sp-x", true)), (Where::Claimed, job("sp-c", false))];
+    let open = |d: &std::path::Path| spira_runtime::tasks::a::gate_worker::host_round_open_in(Some(d));
+    assert!(!open(dir.path()));
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open_in(None), "an unread slot reads as no host round");
+    let slot = round_vm::host::HostSlot::try_take(dir.path()).unwrap().expect("free");
+    let held = gates_of(&jobs, &[], open(dir.path()));
+    assert_eq!((held.get("sp-n"), held.get("sp-x"), held.get("sp-c")), (Some(&Gating::HeldByHostRound), Some(&Gating::Queued), Some(&Gating::Queued)));
+    drop(slot);
+    let free = gates_of(&jobs, &[], open(dir.path()));
+    assert!(free.values().all(|g| *g == Gating::Queued), "{free:?}");
+}
+
+#[test_id(top41d6)]
+#[test]
+fn the_world_reads_the_host_round_slot_directory_from_the_round_vm_state_key() {
+    let settings = spira_runtime::fixture::fixture();
+    assert_eq!(settings.world.host_slot_dir, Some(std::path::PathBuf::from("q")));
 }

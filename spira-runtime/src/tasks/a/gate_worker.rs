@@ -474,7 +474,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let mut acts = vec![];
     let held: Vec<String> = carry.slots.iter().filter_map(|s| s.job.as_ref().map(Job::key)).collect();
     let mut free = snap.free_slots;
-    let startable = |j: &&Job| !held.contains(&j.key()) && (j.express || !snap.host_round_open);
+    let startable = |j: &&Job| !held.contains(&j.key()) && startable_now(j.express, snap.host_round_open);
     let mut queue = Snapshot { inbox: snap.inbox.iter().filter(startable).cloned().collect(), ..snap.clone() };
     for (i, slot) in next.slots.iter_mut().enumerate() {
         if watchdog(slot, snap.now_ms) {
@@ -662,9 +662,19 @@ fn read_leg(rc_path: &str, out_path: &str) -> (Option<i32>, String) {
     (rc, std::fs::read_to_string(out_path).unwrap_or_default())
 }
 
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
+}
+
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
 pub fn host_round_open(e: &crate::Effects) -> bool {
-    e.vm_pool.as_ref().is_some_and(|p| round_vm::host::HostSlot::is_held(&p.state_dir))
+    host_round_open_in(e.vm_pool.as_ref().map(|p| p.state_dir.as_path()))
+}
+
+/// `host_round_open` for the slot's state directory; no directory reads as no host round.
+pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
+    state_dir.is_some_and(round_vm::host::HostSlot::is_held)
 }
 
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
