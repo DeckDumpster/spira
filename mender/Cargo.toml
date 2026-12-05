@@ -7,6 +7,7 @@ description = "mender — what a mender dwarf is given and how it answers: the e
 [features]
 integration = ["lifecycle/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-test-id/integration"]
 [dependencies]
+batcher = { path = "../batcher" }
 lifecycle = { path = "../lifecycle" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

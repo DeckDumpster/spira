@@ -64,7 +64,28 @@ pub struct MendingRow {
     /// The round members the mender's return sends back; empty for a deadline expiry.
     #[serde(default)]
     pub returned: Vec<String>,
+    /// Every path reading and rerun the mender asked for, with its answer, in call order.
+    #[serde(default)]
+    pub probes: Vec<ProbeRecord>,
     pub version: Version,
+}
+
+/// One call a mender made to learn who a failure belongs to, and what it was answered.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProbeRecord {
+    /// `paths` or `rerun`.
+    pub call: String,
+    /// The members the call removed, stacked dependents included; empty for `paths`.
+    #[serde(default)]
+    pub without: Vec<String>,
+    #[serde(default)]
+    pub tests: Vec<String>,
+    /// `green`, `red`, `no verdict: <why>`, or for `paths` the members matched.
+    pub answer: String,
+    #[serde(default)]
+    pub failed: Vec<String>,
+    #[serde(default)]
+    pub kept: String,
 }
 
 impl MendingRow {
@@ -81,6 +102,7 @@ impl MendingRow {
             diagnosis: None,
             awaiting_ask: None,
             returned: Vec::new(),
+            probes: Vec::new(),
             version: 0,
         }
     }
@@ -124,6 +146,8 @@ pub enum MendingEventKind {
     },
     /// While MENDING: the mend waits on `ask`; the deadline stops binding until `Resume`.
     Await { ask: String },
+    /// While MENDING: records a path reading or rerun the mender made and its answer.
+    Probe { record: ProbeRecord },
     /// The machine's own, once the awaited ask is closed: a fresh deadline of `at + deadline_s`
     /// to record the mend the answer allowed; with none recorded the failure expires.
     Resume { at: i64, deadline_s: u64 },
@@ -208,6 +232,10 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.awaiting_ask = Some(ask.clone());
             Outcome::applied(new)
         }
+        (MendingState::Mending, MendingEventKind::Probe { record }) => {
+            new.probes.push(record.clone());
+            Outcome::applied(new)
+        }
         (MendingState::Mending, MendingEventKind::Resume { at, deadline_s }) if row.awaiting_ask.is_some() => {
             new.awaiting_ask = None;
             new.deadline = Some(at.saturating_add(i64::try_from(*deadline_s).unwrap_or(i64::MAX)));
@@ -264,6 +292,7 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Unsure { .. } => "Unsure",
         MendingEventKind::Return { .. } => "Return",
         MendingEventKind::Await { .. } => "Await",
+        MendingEventKind::Probe { .. } => "Probe",
         MendingEventKind::Resume { .. } => "Resume",
         MendingEventKind::Expire { .. } => "Expire",
     }
@@ -283,6 +312,7 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::Unsure { at: 50 },
         MendingEventKind::Return { at: 50, diagnosis: "d".into(), members: vec![] },
         MendingEventKind::Await { ask: "sp-ask".into() },
+        MendingEventKind::Probe { record: ProbeRecord { call: "rerun".into(), without: vec![], tests: vec![], answer: "green".into(), failed: vec![], kept: String::new() } },
         MendingEventKind::Resume { at: 50, deadline_s: PROBE_DEADLINE as u64 },
         MendingEventKind::Expire { at: PROBE_DEADLINE * 2 },
     ]
@@ -520,6 +550,18 @@ mod tests {
         assert!(has(MendingState::Waiting, "Flaky", MendingState::Flaky));
         assert!(edges.iter().all(|e| !e.from.is_terminal() && e.from != e.to));
         assert!(event_names().contains(&"Await"));
+    }
+
+    #[test_id(tl3ciq6)]
+    #[test]
+    fn a_probe_is_kept_on_a_mending_row_in_call_order_and_moves_nothing() {
+        let record = |answer: &str| ProbeRecord { call: "rerun".into(), without: vec!["sp-a".into()], tests: vec!["t".into()], answer: answer.into(), failed: vec![], kept: String::new() };
+        let r = step(&picked(1000), MendingEventKind::Probe { record: record("red") });
+        let r = step(&r, MendingEventKind::Probe { record: record("green") });
+        assert_eq!(r.probes.iter().map(|p| p.answer.as_str()).collect::<Vec<_>>(), ["red", "green"]);
+        assert_eq!((r.state, r.deadline), (MendingState::Mending, Some(1300)));
+        let waiting = apply(&MendingRow::failed("b1", 1, "s"), &MendingEvent { expect: MendingState::Waiting, version: 0, kind: MendingEventKind::Probe { record: record("red") }, actor: "mender".into() });
+        assert!(!waiting.applied, "a failure no mender picked has no probes");
     }
 
     fn picked(at: i64) -> MendingRow {

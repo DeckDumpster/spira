@@ -2259,6 +2259,8 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("mender pack", &["mender"]),
     ("mender diff", &["mender"]),
     ("mender bead", &["mender"]),
+    ("mender paths", &["mender"]),
+    ("mender rerun", &["mender"]),
     ("mender members", &["mender"]),
     ("mender failures", &["mender"]),
     ("mender passes", &["mender"]),
@@ -4812,7 +4814,7 @@ mod tests {
     #[test_id(t2m4mga)]
     #[test]
     fn only_the_mender_runs_the_mender_tool_and_it_forwards_verbatim() {
-        for sub in ["start", "pack", "diff", "bead", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome"] {
+        for sub in ["start", "pack", "diff", "bead", "paths", "rerun", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome"] {
             assert!(gate("mender", &v(&[sub, "s", "--actor", "mender"])).is_ok(), "{sub}");
             assert_eq!(gate("mender", &v(&[sub, "s", "--actor", "builder"])).unwrap_err().0, REFUSED, "{sub}");
         }

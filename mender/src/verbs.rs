@@ -3,6 +3,8 @@
 
 use crate::outcome::{self, Answer, Kind};
 use crate::pack::{Member, MergePack, Pack, Spec};
+use crate::probe::{self, ProbeAnswer, ProbeRequest};
+use lifecycle::mending::ProbeRecord;
 use crate::signature;
 
 pub const ACTOR: &str = "mender";
@@ -18,6 +20,13 @@ pub trait World {
     fn deadline_secs(&self) -> Result<u64, String>;
     /// `SPIRA_WIKI`: the root a bead's `wiki/...` design path is read under.
     fn wiki(&self) -> Result<String, String>;
+    /// Epoch seconds.
+    fn now(&self) -> i64;
+    fn sleep(&self, secs: u64);
+    /// Leaves `req` in the round's probe directory `dir` under `id`; the round runs it.
+    fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String>;
+    /// What the round answered to `id`, `None` while it has not.
+    fn probe_answer(&self, dir: &str, id: &str) -> Result<Option<ProbeAnswer>, String>;
 }
 
 type Reply = Result<String, String>;
@@ -147,6 +156,102 @@ pub fn verdicts(w: &dyn World, spec_path: &str) -> Reply {
 pub fn landing(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
     w.git(&spec.repo, &["log", "--format=%h %an %s", "-n", "20", &spec.base])
+}
+
+fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
+    match event(w, spec, serde_json::json!({"Probe": {"record": rec}})) {
+        Ok(_) => String::new(),
+        Err(e) => format!("\nWARNING: this call was not recorded on the failure: {e}"),
+    }
+}
+
+/// Which members' changed paths the failure's own output names, and whether a match is only the failing test's own file or the panic location.
+pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
+    let spec = load_spec(w, spec_path)?;
+    let matched = probe::match_members(&spec.output, &members(w, &spec)?);
+    let mut out = format!("paths {} pass {} {} names, per member:\n", spec.batch, spec.pass, spec.suite);
+    let mut hit: Vec<&str> = Vec::new();
+    for (bead, found) in &matched {
+        if found.is_empty() {
+            out.push_str(&format!("\n{bead}: no match"));
+            continue;
+        }
+        hit.push(bead);
+        out.push_str(&format!("\n{bead}:"));
+        for (path, marks) in found {
+            let marks: Vec<&str> = marks.iter().map(|m| m.label()).collect();
+            let marked = if marks.is_empty() { String::new() } else { format!("  [only {}]", marks.join("; ")) };
+            out.push_str(&format!("\n  {path}{marked}"));
+        }
+    }
+    let answer = if hit.is_empty() { "no member matched".to_string() } else { format!("matched: {}", hit.join(", ")) };
+    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new() }));
+    Ok(out)
+}
+
+fn earlier_probe(w: &dyn World, spec: &Spec, req: &ProbeRequest) -> Option<ProbeAnswer> {
+    let (code, listed) = w.lc(&["mending", "list", "--batch", &spec.batch]);
+    let rows: Vec<serde_json::Value> = if code == 0 { serde_json::from_str(&listed).ok()? } else { return None };
+    rows.iter().filter(|r| r["pass"] == spec.pass).flat_map(|r| r["probes"].as_array().cloned().unwrap_or_default()).find_map(|p| {
+        let rec: ProbeRecord = serde_json::from_value(p).ok()?;
+        let same = rec.call == "rerun" && rec.tests == req.tests && rec.without == req.without;
+        match (same, rec.answer.as_str()) {
+            (true, "green") => Some(ProbeAnswer::Green { kept: rec.kept }),
+            (true, "red") => Some(ProbeAnswer::Red { failed: rec.failed, kept: rec.kept }),
+            _ => None,
+        }
+    })
+}
+
+fn await_answer(w: &dyn World, spec: &Spec, dir: &str, req: &ProbeRequest) -> Result<ProbeAnswer, String> {
+    let id = req.id();
+    let deadline = match target_row(w, spec).and_then(|r| r["deadline"].as_i64()) {
+        Some(at) => at,
+        None => w.now().saturating_add(i64::try_from(w.deadline_secs()?).unwrap_or(i64::MAX)),
+    };
+    w.probe_request(dir, &id, req)?;
+    loop {
+        if let Some(answer) = w.probe_answer(dir, &id)? {
+            return Ok(answer);
+        }
+        if w.now() >= deadline {
+            return Ok(ProbeAnswer::NoVerdict { why: "deadline".into(), kept: String::new() });
+        }
+        w.sleep(1);
+    }
+}
+
+/// Runs the failing tests on the round's tree without `without` (and the members stacked on them), through the round.
+pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
+    let spec = load_spec(w, spec_path)?;
+    let removed = probe::removal(&spec, without)?;
+    let tests = probe::failing_tests(&spec.output);
+    if tests.is_empty() {
+        return Err(format!("rerun: {} pass {} {} lists no failing test to run", spec.batch, spec.pass, spec.suite));
+    }
+    let req = ProbeRequest { batch: spec.batch.clone(), pass: spec.pass, suite: spec.suite.clone(), tests, without: removed };
+    let (answer, source) = match earlier_probe(w, &spec, &req) {
+        Some(had) => (had, "answered from the probe already made in this pass"),
+        None => {
+            let dir = spec.probes.as_deref().ok_or("rerun: this failure has no probe directory, so the round cannot be asked")?;
+            (await_answer(w, &spec, dir, &req)?, "run on the round's tree")
+        }
+    };
+    let mut out = format!(
+        "rerun without {} ({source})\ntests: {}\nanswer: {}",
+        req.without.join(", "),
+        req.tests.iter().filter_map(|l| batcher::unitattr::failing_words(l).map(|[_, _, t]| t)).collect::<Vec<_>>().join(", "),
+        answer.label()
+    );
+    if !answer.failed().is_empty() {
+        out.push_str(&format!("\nfailed: {}", answer.failed().join(", ")));
+    }
+    if !answer.kept().is_empty() {
+        out.push_str(&format!("\noutput kept at: {}", answer.kept()));
+    }
+    let rec = ProbeRecord { call: "rerun".into(), without: req.without, tests: req.tests, answer: answer.label(), failed: answer.failed().to_vec(), kept: answer.kept().to_string() };
+    out.push_str(&record(w, &spec, rec));
+    Ok(out)
 }
 
 fn target(spec: &Spec) -> [String; 5] {
@@ -361,13 +466,17 @@ mod tests {
         lc_answers: HashMap<String, (i32, String)>,
         calls: RefCell<Vec<String>>,
         deadline: Result<u64, String>,
+        clock: std::cell::Cell<i64>,
+        asked: RefCell<Vec<ProbeRequest>>,
+        /// What the round answers to each request, in order; an empty script never answers.
+        script: RefCell<Vec<ProbeAnswer>>,
     }
 
     impl Fake {
         fn new() -> Fake {
             let spec = r#"{"batch":"r-9","pass":3,"suite":"test-x.sh","repo":"repo","base":"main","output":"ok 1\nfork: retry: Resource temporarily unavailable\n",
                 "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bbb"}]}"#;
-            let mut f = Fake { files: HashMap::new(), git_out: HashMap::new(), lc_answers: HashMap::new(), calls: RefCell::new(vec![]), deadline: Ok(417) };
+            let mut f = Fake { files: HashMap::new(), git_out: HashMap::new(), lc_answers: HashMap::new(), calls: RefCell::new(vec![]), deadline: Ok(417), clock: std::cell::Cell::new(1000), asked: RefCell::new(vec![]), script: RefCell::new(vec![]) };
             f.files.insert("spec".into(), spec.into());
             f.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","labels":[]}]"#.into()));
             f.lc_answers.insert("content show sp-b".into(), (0, r#"[{"id":"sp-b","labels":[]}]"#.into()));
@@ -400,6 +509,101 @@ mod tests {
         fn wiki(&self) -> Result<String, String> {
             Ok("wiki".into())
         }
+        fn now(&self) -> i64 {
+            self.clock.get()
+        }
+        fn sleep(&self, secs: u64) {
+            self.clock.set(self.clock.get() + secs as i64);
+        }
+        fn probe_request(&self, _dir: &str, _id: &str, req: &ProbeRequest) -> Result<(), String> {
+            self.asked.borrow_mut().push(req.clone());
+            Ok(())
+        }
+        fn probe_answer(&self, _dir: &str, _id: &str) -> Result<Option<ProbeAnswer>, String> {
+            let mut script = self.script.borrow_mut();
+            Ok((!script.is_empty()).then(|| script.remove(0)))
+        }
+    }
+
+    const TKFUIQ1: &str = "FAIL spira-runtime::task_reads_observed tkfuiq1\nthread 'tkfuiq1' panicked at spira-runtime/tests/task_reads_observed.rs:42:5:\nthe task read reconciler-flow/src/engine.rs wrongly\n";
+
+    fn round(output: &str) -> Fake {
+        let mut w = Fake::new();
+        let spec = serde_json::json!({
+            "batch": "r-9", "pass": 3, "suite": "unit-tests", "repo": "repo", "base": "main", "output": output, "probes": "spool",
+            "members": [
+                {"bead": "sp-etgz99", "tip": "e"},
+                {"bead": "sp-iudkox", "tip": "i"},
+                {"bead": "sp-other", "tip": "o"},
+                {"bead": "sp-onetgz", "tip": "s", "stack": ["sp-etgz99"]},
+            ],
+        });
+        w.files.insert("spec".into(), spec.to_string());
+        for (tip, files) in [("e", "spira-runtime/tests/task_reads_observed.rs\n"), ("i", "reconciler-flow/src/engine.rs\n"), ("o", "mender/src/pack.rs\n"), ("s", "docs/x.md\n")] {
+            w.git_out.insert(format!("diff --name-only main...{tip}"), files.into());
+            w.git_out.insert(format!("diff main...{tip}"), format!("+{tip}"));
+        }
+        w
+    }
+
+    fn rerun_records(w: &Fake) -> Vec<String> {
+        w.lc_calls().into_iter().filter(|c| c.contains("mending event") && c.contains("\"Probe\"")).collect()
+    }
+
+    #[test_id(tinhlon)]
+    #[test]
+    fn paths_marks_the_failing_tests_own_file_and_lists_a_member_with_no_match() {
+        let w = round(TKFUIQ1);
+        let out = paths(&w, "spec").unwrap();
+        assert!(out.contains("sp-etgz99:\n  spira-runtime/tests/task_reads_observed.rs  [only the failing test's own file; panic location]"), "{out}");
+        assert!(out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs\n"), "{out}");
+        assert!(out.contains("sp-other: no match"), "{out}");
+        assert_eq!(rerun_records(&w).len(), 1, "the call is recorded on the failure");
+    }
+
+    #[test_id(tjq2hps)]
+    #[test]
+    fn a_rerun_green_without_a_member_names_the_removal_the_kept_output_and_is_recorded() {
+        let w = round(TKFUIQ1);
+        w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+        let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+        assert!(out.contains("rerun without sp-iudkox") && out.contains("tests: tkfuiq1") && out.contains("answer: green") && out.contains("output kept at: probes/b4"), "{out}");
+        let asked = w.asked.borrow();
+        assert_eq!((asked.len(), asked[0].without.clone()), (1, vec!["sp-iudkox".to_string()]));
+        let records = rerun_records(&w);
+        assert!(records.len() == 1 && records[0].contains("\"answer\":\"green\"") && records[0].contains("probes/b4") && records[0].contains("sp-iudkox"), "{records:?}");
+    }
+
+    #[test_id(t1xyll4)]
+    #[test]
+    fn a_rerun_the_round_does_not_answer_by_the_mender_deadline_is_no_verdict_deadline() {
+        let mut w = round(TKFUIQ1);
+        w.lc_answers.insert("mending list --batch r-9".into(), (0, r#"[{"pass":3,"suite":"unit-tests","deadline":1005,"probes":[]}]"#.into()));
+        let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+        assert!(out.contains("answer: no verdict: deadline"), "{out}");
+        assert_eq!(w.now(), 1005, "it waited out the deadline and no longer");
+        assert!(rerun_records(&w)[0].contains("no verdict: deadline"));
+    }
+
+    #[test_id(t3g1uae)]
+    #[test]
+    fn a_rerun_already_probed_in_the_pass_answers_from_that_probe_and_runs_nothing() {
+        let mut w = round(TKFUIQ1);
+        let had = serde_json::json!([{"pass": 3, "suite": "other-suite", "probes": [{"call": "rerun", "without": ["sp-iudkox"], "tests": ["FAIL spira-runtime::task_reads_observed tkfuiq1"], "answer": "red", "failed": ["tkfuiq1"], "kept": "probes/b2"}]}]);
+        w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+        let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+        assert!(out.contains("answer: red") && out.contains("failed: tkfuiq1") && out.contains("probes/b2") && out.contains("already made in this pass"), "{out}");
+        assert!(w.asked.borrow().is_empty(), "the round was not asked again");
+    }
+
+    #[test_id(tlzsl4o)]
+    #[test]
+    fn removing_a_member_removes_the_members_stacked_on_it() {
+        let w = round(TKFUIQ1);
+        w.script.borrow_mut().push(ProbeAnswer::Red { failed: vec!["tkfuiq1".into()], kept: String::new() });
+        rerun(&w, "spec", &["sp-etgz99"]).unwrap();
+        assert_eq!(w.asked.borrow()[0].without, vec!["sp-etgz99".to_string(), "sp-onetgz".to_string()]);
+        assert!(rerun(&w, "spec", &["sp-nobody"]).unwrap_err().contains("not a member"));
     }
 
     #[test_id(tep9v8f)]

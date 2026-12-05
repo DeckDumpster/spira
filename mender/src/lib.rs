@@ -8,5 +8,6 @@ extern crate spira_test_id;
 pub mod telemetry;
 pub mod outcome;
 pub mod pack;
+pub mod probe;
 pub mod signature;
 pub mod verbs;
