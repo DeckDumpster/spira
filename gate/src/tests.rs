@@ -5672,6 +5672,7 @@ fn fences_fake(paths: &[&str]) -> Fake {
     f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config", "spawn-tally"]);
     f.prints("spira/round-image-preflight.sh", &["round-image-preflight"]);
     f.prints("spira/grafana-load.sh", &["grafana-load"]);
+    f.prints("spira/metrics-ready.sh", &["metrics-ready"]);
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
     f.prints("spira/boundary.sh", &["boundary"]);
     *f.mode.borrow_mut() = Ok(GateMode::Fences);
