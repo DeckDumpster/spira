@@ -64,49 +64,48 @@ check_config() {
     fi
 }
 
-# The environment spira-runtime.service gives the service: the caller's AWS_* are dropped and
-# the unit's EnvironmentFile= (named by the unit this release installs) is loaded in their
-# place, parsed as data. Sets unit_env and envfile in the caller; fails the registry check
-# itself when the file cannot be settled.
+# Sets unit_env to the AWS_*-free environment spira-runtime.service gives the service: every
+# EnvironmentFile= of the unit this release installs, read as data. Fails the registry check
+# when a file cannot be settled.
 unit_environment() {
-    local unit="$REL/systemd/spira-runtime.service" line f k v
+    local unit="$REL/systemd/spira-runtime.service" line f k v optional
     unit_env=()
-    envfile=""
+    envfile="$unit"
     if [ ! -r "$unit" ]; then
         fail registry "cannot read $unit to learn spira-runtime's EnvironmentFile="
         return 1
     fi
-    while IFS= read -r line; do
-        case "$line" in EnvironmentFile=*) f="${line#EnvironmentFile=}"; break ;; esac
-    done < "$unit"
     while IFS='=' read -r k _; do
         case "$k" in AWS_*) unit_env+=(-u "$k") ;; esac
     done < <(env)
-    [ -n "${f:-}" ] || return 0
-    local optional=0
-    case "$f" in -*) optional=1; f="${f#-}" ;; esac
-    f="${f//%h/$HOME}"
-    envfile="$f"
-    if [ ! -e "$f" ]; then
-        [ "$optional" -eq 1 ] && return 0
-        fail registry "$unit names EnvironmentFile $f, which does not exist"
-        return 1
-    fi
-    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-        fail registry "spira-runtime's EnvironmentFile $f cannot be read"
-        return 1
-    fi
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in ''|'#'*|';'*) continue ;; esac
-        k="${line%%=*}"
-        [ "$k" != "$line" ] || continue
-        v="${line#*=}"
-        case "$v" in
-            \"*\") v="${v#\"}"; v="${v%\"}" ;;
-            \'*\') v="${v#\'}"; v="${v%\'}" ;;
-        esac
-        unit_env+=("$k=$v")
-    done < "$f"
+    while IFS= read -r line; do
+        case "$line" in EnvironmentFile=*) ;; *) continue ;; esac
+        f="${line#EnvironmentFile=}"
+        optional=0
+        case "$f" in -*) optional=1; f="${f#-}" ;; esac
+        f="${f//%h/$HOME}"
+        envfile="$f"
+        if [ ! -e "$f" ]; then
+            [ "$optional" -eq 1 ] && continue
+            fail registry "$unit names EnvironmentFile $f, which does not exist"
+            return 1
+        fi
+        if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+            fail registry "spira-runtime's EnvironmentFile $f cannot be read"
+            return 1
+        fi
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*|';'*) continue ;; esac
+            k="${line%%=*}"
+            [ "$k" != "$line" ] || continue
+            v="${line#*=}"
+            case "$v" in
+                \"*\") v="${v#\"}"; v="${v%\"}" ;;
+                \'*\') v="${v#\'}"; v="${v%\'}" ;;
+            esac
+            unit_env+=("$k=$v")
+        done < "$f"
+    done < "$unit"
 }
 
 # --- registry: every key a binary reads is registered in the conf.d it will resolve against ---
@@ -128,10 +127,10 @@ check_registry() {
         local -a unit_env
         local envfile
         if unit_environment; then
-            out="$(env "${unit_env[@]}" SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/spira-runtime" check-config 2>&1)"
+            out="$(env ${unit_env[@]+"${unit_env[@]}"} SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/spira-runtime" check-config 2>&1)"
             rc=$?
             if [ "$rc" -ne 0 ]; then
-                fail registry "spira-runtime reads a key $REL/spira/conf.d does not register (environment from $envfile): $out"
+                fail registry "spira-runtime reads a key $REL/spira/conf.d does not register (environment from the unit's EnvironmentFile $envfile): $out"
             fi
         fi
     fi
