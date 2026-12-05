@@ -1159,6 +1159,27 @@ mod tests {
         assert!(!cut.get());
     }
 
+    #[test_id(t43mz7i)]
+    #[test]
+    fn a_stalled_round_whose_abandon_is_refused_still_gets_the_orphan_handling() {
+        let t = dir("stalled-refused");
+        let calls = Calls::default();
+        let sm = Seams { repo: "a", now: 5000, redrive_after: 0, pause_lift_after: LIFT, landing_head: None };
+        let o = Orphans {
+            fit: &|_| Ok(()),
+            redrive: &|id| {
+                calls.borrow_mut().push(format!("redrive {id}"));
+                Ok(())
+            },
+            incident: &|_, _| Ok(String::new()),
+            opened: &|_| false,
+            stalled: &|_| Some("frozen".into()),
+            abandon: &|_, _| false,
+        };
+        paced(&Files::new(t.path(), "a"), &sm, || Ok(Some("b-1".into())), |_| false, || None, &o, || Ok(())).unwrap();
+        assert_eq!(*calls.borrow(), ["redrive b-1"]);
+    }
+
     #[test_id(tefukt3)]
     #[test]
     fn an_open_round_with_no_driver_is_redriven_once_after_the_wait_and_never_re_cut() {

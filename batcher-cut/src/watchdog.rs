@@ -69,4 +69,18 @@ mod tests {
         assert!(stalled(&body("done", 0, Some(7)), "h1", 99999, 600, |_| false).is_none());
         assert!(stalled("not json", "h1", 99999, 600, |_| false).is_none());
     }
+
+    #[test_id(ty6surd)]
+    #[test]
+    fn the_progress_file_under_the_run_dir_is_judged_by_a_real_pid_and_cleared_on_request() {
+        let t = testkit::TempDir::new("watchdog-files");
+        let write = |pid: u64| std::fs::write(t.path().join(PROGRESS_FILE), body("build", 1000, Some(pid))).unwrap();
+        write(u64::from(std::process::id()));
+        assert!(stalled_in(t.path(), "h1", 1001, 600).is_none(), "a live driver inside its cap");
+        write(u64::from(u32::MAX));
+        assert!(stalled_in(t.path(), "h1", 1001, 600).unwrap().contains("no longer exists"));
+        clear(t.path());
+        assert!(!t.path().join(PROGRESS_FILE).exists());
+        assert!(stalled_in(t.path(), "h1", 1001, 600).is_none(), "no file, no verdict");
+    }
 }
