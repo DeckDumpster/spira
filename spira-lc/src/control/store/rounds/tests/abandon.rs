@@ -129,13 +129,64 @@ fn a_blocker_certified_at_the_tip_a_red_pass_abandoned_is_not_stacked_on_and_a_n
     assert!(matches!(claim_of_b_on(&r, T2), crate::control::store::Outcome::Applied { .. }));
 }
 
+#[test_id(tj7fk3v)]
+#[test]
+fn a_blocker_certified_at_the_tip_of_a_red_pass_that_a_restarted_pass_followed_is_not_stacked_on() {
+    let r = abandoned_at_the_pass(Some(true), true);
+    assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "blocked");
+    assert!(matches!(claim_of_b_on(&r, T1), crate::control::store::Outcome::BlockerMoved { .. }));
+}
+
 #[test_id(tbmffjk)]
 #[test]
 fn a_blocker_certified_after_a_pass_that_gave_no_verdict_is_still_stacked_on() {
-    for (ended, restarted) in [(Some(false), false), (None, false), (Some(true), true)] {
+    for (ended, restarted) in [(Some(false), false), (None, false)] {
         let r = abandoned_at_the_pass(ended, restarted);
         let ended = (ended, restarted);
         assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "claimable", "{ended:?}");
         assert!(matches!(claim_of_b_on(&r, T1), crate::control::store::Outcome::Applied { .. }), "{ended:?}");
     }
+}
+
+fn round_red_of(r: &Rig, id: &str) -> (Option<String>, Option<String>) {
+    let row = r.s.record(id).unwrap().unwrap().value.row;
+    (row.round_red_tip, row.round_red_cause)
+}
+
+#[test_id(tjqdjdi)]
+#[test]
+fn an_abandon_records_a_red_pass_against_the_tip_whatever_state_the_round_was_in() {
+    for (what, ended, restarted) in [("attributing", Some(true), false), ("ci running after the red pass", Some(true), true)] {
+        let r = abandoned_at_the_pass(ended, restarted);
+        let (tip, cause) = round_red_of(&r, "sp-a");
+        assert_eq!(tip.as_deref(), Some(T1), "{what}");
+        assert_eq!(cause.as_deref(), Some("round b-1 pass 1: x"), "{what}");
+    }
+}
+
+#[test_id(tco63m1)]
+#[test]
+fn an_abandon_of_a_round_rebuilt_open_after_a_red_pass_records_the_red_and_a_pass_with_no_red_records_none() {
+    let r = Rig::new();
+    r.submitted_with("sp-a", T1, CLAIM);
+    let one = vec![("sp-a".to_string(), T1.to_string())];
+    let p = r.s.plan_cut(&r.cut_spec(&one)).unwrap();
+    r.s.run_planned(p, &r.req(), "cut").unwrap();
+    let send = |expect: BatchState, kind: BatchEventKind| {
+        let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
+        let ev = BatchEvent { expect, version: rec.value.row.version, kind, actor: "test".into() };
+        r.s.batch_event_with("b-1", &ev, AT + 10, &r.req(), None).unwrap();
+    };
+    send(BatchState::Open, BatchEventKind::PassStarted { n: 1, head: "h1".into() });
+    send(BatchState::CiRunning, pass_event(1, true));
+    send(BatchState::Attributing, BatchEventKind::PassRebuilt { head: "h2".into() });
+    let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
+    assert_eq!(rec.value.row.state, BatchState::Open);
+    let ev = batch_ev(BatchState::Open, rec.value.row.version, BatchEventKind::Abandon { reason: "stopped".into() });
+    let p = r.s.plan_abandon("b-1", &ev, AT + 20, &r.req()).unwrap();
+    r.s.run_planned(p, &r.req(), "abandon").unwrap();
+    assert_eq!(round_red_of(&r, "sp-a").0.as_deref(), Some(T1));
+
+    let none = abandoned_at_the_pass(Some(false), false);
+    assert_eq!(round_red_of(&none, "sp-a"), (None, None), "an incomplete pass is no red");
 }

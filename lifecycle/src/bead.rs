@@ -202,6 +202,9 @@ pub struct LifecycleRow {
     /// bars stacking on it, not resubmission.
     #[serde(default)]
     pub round_red_tip: Option<String>,
+    /// Which round's pass was red at `round_red_tip`, and on which checks; the cut names it.
+    #[serde(default)]
+    pub round_red_cause: Option<String>,
     /// The tip the pre-round screen last passed; the batcher cuts only a bead whose current tip is this.
     #[serde(default)]
     pub sifted_tip: Option<String>,
@@ -290,6 +293,7 @@ impl LifecycleRow {
             disposition_note: None,
             ejected_red_tip: None,
             round_red_tip: None,
+            round_red_cause: None,
             sifted_tip: None,
             claimed_from: None,
             worked_s: 0,
@@ -372,7 +376,13 @@ pub enum BeadEventKind {
     Deliver,
     Delivered { merge_sha: String, proof: String },
     Returned { reason: ReturnedReason },
-    Requeued { tip: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] red: bool },
+    Requeued {
+        tip: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        red: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
+    },
     ContentOnBase { proof: String },
     Supersede { by: String },
     Drop { reason: DropReason },
@@ -891,16 +901,20 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             if row.state.is_terminal() {
                 return terminal(row);
             }
-            if row.ejected_red_tip.as_deref() != Some(tip.as_str()) {
+            let red_here = |red: &Option<String>| red.as_deref() == Some(tip.as_str());
+            if !red_here(&row.ejected_red_tip) && !red_here(&row.round_red_tip) {
                 return illegal(row, &ev.kind);
             }
             if let Some(missing) = break_glass.gap(&ev.actor, tip) {
                 return Outcome::refuse(row.clone(), Refusal::BreakGlassIncomplete { missing });
             }
             let mut new = row.clone();
-            new.ejected_red_tip = None;
+            if new.ejected_red_tip.as_deref() == Some(tip.as_str()) {
+                new.ejected_red_tip = None;
+            }
             if new.round_red_tip.as_deref() == Some(tip.as_str()) {
                 new.round_red_tip = None;
+                new.round_red_cause = None;
             }
             if row.state == BeadState::Rework && row.tip.as_deref() == Some(tip.as_str()) {
                 new.state = BeadState::Submitted;
@@ -998,6 +1012,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                 }
                 if row.round_red_tip.as_deref() == Some(tip.as_str()) {
                     out.row.round_red_tip = None;
+                    out.row.round_red_cause = None;
                 }
             }
             out
@@ -1329,7 +1344,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            Requeued { tip, red } => {
+            Requeued { tip, red, cause } => {
                 // The tip invariant: a requeue whose tip no longer matches the row's
                 // does not resurrect CERTIFIED — it voids the certification the same
                 // way a live tip change would, and returns to SUBMITTED instead.
@@ -1337,6 +1352,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 let certified_before = row.gate_key.is_some() && !taken_from_submitted(row.reason.as_deref());
                 if *red {
                     new.round_red_tip = Some(tip.clone());
+                    new.round_red_cause = cause.clone();
                 }
                 if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
                     new.state = BeadState::Rework;
@@ -1590,8 +1606,8 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Deliver,
         BeadEventKind::Delivered { merge_sha: "s".into(), proof: "p".into() },
         BeadEventKind::Returned { reason: ReturnedReason::PushRejected },
-        BeadEventKind::Requeued { tip: TIP.into(), red: false },
-        BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false },
+        BeadEventKind::Requeued { tip: TIP.into(), red: false, cause: None },
+        BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false, cause: None },
         BeadEventKind::ContentOnBase { proof: "p".into() },
         BeadEventKind::Supersede { by: "sp-2".into() },
         BeadEventKind::Drop { reason: DropReason::Unwanted },
@@ -1719,7 +1735,7 @@ mod tests {
             BeadEventKind::Deliver,
             BeadEventKind::Delivered { merge_sha: "s".into(), proof: "p".into() },
             BeadEventKind::Returned { reason: ReturnedReason::PushRejected },
-            BeadEventKind::Requeued { tip: "1111111111111111111111111111111111111111".into(), red: false },
+            BeadEventKind::Requeued { tip: "1111111111111111111111111111111111111111".into(), red: false, cause: None },
             BeadEventKind::ContentOnBase { proof: "p".into() },
             BeadEventKind::Supersede { by: "sp-2".into() },
             BeadEventKind::Drop { reason: DropReason::Unwanted },
@@ -1922,7 +1938,7 @@ mod tests {
         let mut r = row(BeadState::InDelivery);
         r.tip = Some("t".into());
         r.gate_key = Some("k".into());
-        let mut e = ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "t".into(), red: false });
+        let mut e = ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "t".into(), red: false, cause: None });
         e.at = Some(77);
         let out = apply(&r, &e);
         assert_eq!((out.row.state, out.row.since), (BeadState::Certified, Some(77)));
@@ -1934,7 +1950,7 @@ mod tests {
 
         let mut r = row(BeadState::InDelivery);
         r.tip = Some("t".into());
-        let mut e = ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "other".into(), red: false });
+        let mut e = ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "other".into(), red: false, cause: None });
         e.at = Some(99);
         let out = apply(&r, &e);
         assert_eq!((out.row.state, out.row.since), (BeadState::Submitted, Some(99)));
@@ -2506,9 +2522,23 @@ mod tests {
         let mut r = row(BeadState::InDelivery);
         r.tip = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         r.gate_key = Some("k1".into());
-        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false }));
+        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false, cause: None }));
         assert!(out.applied);
         assert_eq!(out.row.state, BeadState::Certified);
+    }
+
+    #[test_id(tqam8mt)]
+    #[test]
+    fn absolving_a_rounds_red_leaves_an_ejected_red_at_another_tip_standing() {
+        let (t, other) = ("1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222");
+        let mut r = row(BeadState::Certified);
+        r.tip = Some(t.into());
+        r.round_red_tip = Some(t.into());
+        r.ejected_red_tip = Some(other.into());
+        let bg = BreakGlass { reason: "infra".into(), evidence: "e".into(), evidence_tip: t.into() };
+        let out = apply(&r, &ev(r.state, r.version, BeadEventKind::Absolve { tip: t.into(), break_glass: bg }));
+        assert!(out.applied);
+        assert_eq!((out.row.round_red_tip.as_deref(), out.row.ejected_red_tip.as_deref()), (None, Some(other)));
     }
 
     #[test_id(tuau8hw)]
@@ -2523,7 +2553,7 @@ mod tests {
             let delivered = apply(&r, &ev(from, r.version, BeadEventKind::Deliver));
             assert!(delivered.applied);
             let d = delivered.row;
-            let out = apply(&d, &ev(BeadState::InDelivery, d.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false }));
+            let out = apply(&d, &ev(BeadState::InDelivery, d.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false, cause: None }));
             assert!(out.applied);
             assert_eq!(out.row.state, back);
             assert_eq!(out.row.reason, None);
@@ -2536,7 +2566,7 @@ mod tests {
         let mut r = row(BeadState::InDelivery);
         r.tip = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         r.reason = Some("base_withdrawn: p t".into());
-        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false }));
+        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false, cause: None }));
         assert!(out.applied);
         assert_eq!(out.row.state, BeadState::Submitted);
     }
@@ -2547,7 +2577,7 @@ mod tests {
         let mut r = row(BeadState::InDelivery);
         r.tip = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         r.gate_key = Some("k1".into());
-        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "other".into(), red: false }));
+        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "other".into(), red: false, cause: None }));
         assert!(out.applied);
         assert_eq!(out.row.state, BeadState::Submitted);
         // The row's own tip is authoritative; a mismatched requeue does not overwrite it.
@@ -2678,7 +2708,7 @@ mod tests {
         assert!(provisional(delivered.state, delivered.reason.as_deref()));
 
         for red in [false, true] {
-            let back = go(&delivered, BeadEventKind::Requeued { tip: TIP.into(), red });
+            let back = go(&delivered, BeadEventKind::Requeued { tip: TIP.into(), red, cause: None });
             assert!(back.applied, "{:?}", back.refusal);
             assert_eq!(back.row.state, BeadState::Submitted);
             assert!(certifies_nothing(back.row.state, back.row.reason.as_deref()), "red={red}: {:?}", back.row.reason);
@@ -2687,15 +2717,15 @@ mod tests {
 
         let mut stale_key = delivered.clone();
         stale_key.gate_key = Some("k".into());
-        let back = go(&stale_key, BeadEventKind::Requeued { tip: TIP.into(), red: false });
+        let back = go(&stale_key, BeadEventKind::Requeued { tip: TIP.into(), red: false, cause: None });
         assert_eq!((back.row.state, back.row.reason.as_deref()), (BeadState::Submitted, Some(CERTIFIES_NOTHING_MARK)), "an earlier certification's key must not certify it");
 
-        let moved = go(&delivered, BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false });
+        let moved = go(&delivered, BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false, cause: None });
         assert_eq!((moved.row.state, moved.row.reason.as_deref()), (BeadState::Submitted, None));
 
         let mut ejected = delivered.clone();
         ejected.ejected_red_tip = Some(TIP.into());
-        let barred = go(&ejected, BeadEventKind::Requeued { tip: TIP.into(), red: false });
+        let barred = go(&ejected, BeadEventKind::Requeued { tip: TIP.into(), red: false, cause: None });
         assert_eq!((barred.row.state, barred.row.reason.as_deref()), (BeadState::Rework, None));
     }
 
@@ -2813,7 +2843,7 @@ mod tests {
         let delivery_exits = [
             BeadEventKind::Delivered { merge_sha: "s".into(), proof: "p".into() },
             BeadEventKind::Returned { reason: ReturnedReason::PushRejected },
-            BeadEventKind::Requeued { tip: "1111111111111111111111111111111111111111".into(), red: false },
+            BeadEventKind::Requeued { tip: "1111111111111111111111111111111111111111".into(), red: false, cause: None },
         ];
         let other_legal_exits = [
             BeadEventKind::ContentOnBase { proof: "p".into() },
@@ -3009,10 +3039,10 @@ mod tests {
         let mut q = row(BeadState::InDelivery);
         q.tip = Some(t.into());
         q.ejected_red_tip = Some(t.into());
-        let out = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: false }));
+        let out = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: false, cause: None }));
         assert_eq!(out.row.state, BeadState::Rework);
         q.ejected_red_tip = None;
-        let out = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: false }));
+        let out = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: false, cause: None }));
         assert_eq!(out.row.state, BeadState::Submitted);
     }
 
@@ -3861,7 +3891,7 @@ mod tests {
         let mut q = row(BeadState::InDelivery);
         q.tip = Some(t.into());
         q.gate_key = Some("k".into());
-        let requeue = |red: bool| apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red }));
+        let requeue = |red: bool| apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red, cause: None }));
         assert!(!known_red(&requeue(false).row));
         let red = requeue(true).row;
         assert_eq!((red.state, red.round_red_tip.as_deref(), red.ejected_red_tip.as_deref()), (BeadState::Certified, Some(t), None));
@@ -3872,6 +3902,25 @@ mod tests {
         let mut submitted = red.clone();
         submitted.state = BeadState::Submitted;
         assert!(apply(&submitted, &ev(BeadState::Submitted, submitted.version, BeadEventKind::Deliver)).applied, "a round may retry the same tip");
+    }
+
+    #[test_id(tvnfcoz)]
+    #[test]
+    fn absolve_at_a_tip_carrying_only_a_rounds_red_clears_it_and_readmits_the_row() {
+        let t = "1111111111111111111111111111111111111111";
+        let mut q = row(BeadState::InDelivery);
+        q.tip = Some(t.into());
+        q.gate_key = Some("k".into());
+        let cause = "round b-1 pass 2: tkfuiq1";
+        let red = apply(&q, &ev(BeadState::InDelivery, q.version, BeadEventKind::Requeued { tip: t.into(), red: true, cause: Some(cause.into()) })).row;
+        assert_eq!(red.round_red_cause.as_deref(), Some(cause));
+        let absolve = |tip: &str| apply(&red, &ev(red.state, red.version, BeadEventKind::Absolve { tip: tip.into(), break_glass: BreakGlass { reason: "infra".into(), evidence: "e".into(), evidence_tip: tip.into() } }));
+        assert!(!absolve("2222222222222222222222222222222222222222").applied, "only the red tip is withdrawn");
+        let out = absolve(t);
+        assert!(out.applied, "{:?}", out.refusal);
+        assert_eq!((&out.row.round_red_tip, &out.row.round_red_cause), (&None, &None));
+        assert!(!known_red(&out.row));
+        assert_eq!(out.row.state, BeadState::Certified);
     }
 
     #[test_id(t7fw1bi)]

@@ -409,6 +409,7 @@ type PoolRow = (String, String, u64, bool, Vec<String>, bool);
 pub enum Cause {
     Held(Vec<String>),
     EjectedRed,
+    RoundRed { cause: String },
     TipMoved { branch_tip: String },
     Blocked { dep: String },
     StackedOn { prereq: String },
@@ -437,6 +438,7 @@ impl LeftOut {
         match &self.cause {
             Cause::Held(kinds) => format!("held-{}", kinds.join(",")),
             Cause::EjectedRed => "ejected-red".into(),
+            Cause::RoundRed { .. } => "round-red".into(),
             Cause::TipMoved { .. } => "tip-moved".into(),
             Cause::Blocked { .. } => "blocked".into(),
             Cause::StackedOn { .. } => "stacked-on-barred".into(),
@@ -464,6 +466,10 @@ impl LeftOut {
             Cause::EjectedRed => (
                 format!("its tip {tip} is a recorded ejected-red tip"),
                 format!("a new commit, or queue absolve {id} --evidence-tip {tip} (or an evidence resubmit at it) for a red that was not the tree's fault, readmits it"),
+            ),
+            Cause::RoundRed { cause } => (
+                format!("its tip {tip} carries a red from {cause}, which no member was ejected for"),
+                format!("a new commit, or queue absolve {id} --evidence-tip {tip} with evidence for a red that was not the tree's fault, readmits it"),
             ),
             Cause::TipMoved { branch_tip } => (
                 format!("its certified tip {tip} is no longer the tip of spira/{id}"),
@@ -630,6 +636,13 @@ fn hold_kinds(r: &serde_json::Value) -> Vec<String> {
     kinds
 }
 
+fn round_red_at_tip(r: &serde_json::Value) -> Option<String> {
+    let tip = r.get("round_red_tip").and_then(|t| t.as_str())?;
+    (r.get("tip").and_then(|t| t.as_str()) == Some(tip)).then(|| {
+        r.get("round_red_cause").and_then(|c| c.as_str()).unwrap_or("a round").to_string()
+    })
+}
+
 fn read_pool(env: &Env, repo: &Repo) -> Result<(Vec<PoolRow>, Vec<LeftOut>), String> {
     Ok(pool_rows(&lc_rows(env)?, &repo.name, repo.land))
 }
@@ -653,6 +666,10 @@ fn pool_rows(rows: &[serde_json::Value], repo: &str, land: Land) -> (Vec<PoolRow
             }
             if r.get("ejected_red_tip").and_then(|t| t.as_str()) == Some(tip.as_str()) {
                 left.push(LeftOut { id, tip, cause: Cause::EjectedRed });
+                return None;
+            }
+            if let Some(cause) = round_red_at_tip(r) {
+                left.push(LeftOut { id, tip, cause: Cause::RoundRed { cause } });
                 return None;
             }
             let epoch = [r.get("since"), r.get("updated_at")]
@@ -797,15 +814,19 @@ fn barred_ids(
         .cloned()
         .collect();
     rows.extend(lc_rows_of(env, &outside)?);
-    Ok(rows
-        .iter()
+    Ok(barred_of(&rows))
+}
+
+fn barred_of(rows: &[serde_json::Value]) -> std::collections::BTreeSet<String> {
+    rows.iter()
         .filter(|r| {
             !holds_empty(r)
                 || (r.get("ejected_red_tip").and_then(|t| t.as_str()).is_some()
                     && r.get("ejected_red_tip") == r.get("tip"))
+                || round_red_at_tip(r).is_some()
         })
         .filter_map(|r| r.get("bead_id")?.as_str().map(str::to_string))
-        .collect())
+        .collect()
 }
 
 /// The pool's own left-out rows whose commits a stacked member would carry into the cut unjudged.
@@ -5523,6 +5544,27 @@ mod pool_parity_tests {
         let (pool, left) = pool_rows(&[red], "spira", Land::Local);
         assert!(pool.is_empty());
         assert_eq!(left[0].cause, Cause::EjectedRed);
+    }
+
+    #[test_id(t3s08nv)]
+    #[test]
+    fn a_row_whose_tip_carries_a_rounds_red_is_left_out_naming_the_round_until_its_tip_moves() {
+        let row = |state: &str, tip: &str| serde_json::json!({"bead_id": "sp-r", "state": state, "tip": tip, "holds": [], "round_red_tip": "tr", "round_red_cause": "round b-9 pass 2: tkfuiq1"});
+        for state in ["SUBMITTED", "CERTIFIED"] {
+            let (pool, left) = pool_rows(&[row(state, "tr")], "spira", Land::Local);
+            assert!(pool.is_empty(), "{state}");
+            assert_eq!(left[0].cause, Cause::RoundRed { cause: "round b-9 pass 2: tkfuiq1".into() });
+            assert!(left[0].line("spira").contains("round b-9 pass 2"), "{}", left[0].line("spira"));
+            let (pool, left) = pool_rows(&[row(state, "tnew")], "spira", Land::Local);
+            assert_eq!((pool.len(), left.len()), (1, 0), "{state}: a new tip is cut");
+        }
+    }
+
+    #[test_id(tks4234)]
+    #[test]
+    fn a_prerequisite_carrying_a_rounds_red_at_its_tip_bars_what_stacks_on_it_and_one_at_a_new_tip_does_not() {
+        let row = |id: &str, tip: &str| serde_json::json!({"bead_id": id, "state": "CERTIFIED", "tip": tip, "holds": [], "round_red_tip": "tr"});
+        assert_eq!(barred_of(&[row("sp-r", "tr"), row("sp-m", "tm")]), ["sp-r".to_string()].into());
     }
 
     #[test_id(t6ohgxl)]

@@ -3533,7 +3533,7 @@ fn a_pass_the_forge_does_not_answer_keeps_the_unread_clock() {
     }
 }
 
-mod on_spira_lcs_rules {
+pub(in crate::tests) mod on_spira_lcs_rules {
     use super::*;
 
     const TIP_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -3584,7 +3584,7 @@ mod on_spira_lcs_rules {
         }
     }
 
-    fn rules_lc(t: &T) -> RealLc {
+    pub(in crate::tests) fn rules_lc(t: &T) -> RealLc {
         let dir = t.dir.join("lc");
         let run = dir.join("run");
         fs::create_dir_all(&run).unwrap();
@@ -3618,7 +3618,7 @@ mod on_spira_lcs_rules {
     }
 
     /// A bead SUBMITTED at `tip`, certified there when `certified`.
-    fn lc_bead(lc: &RealLc, id: &str, tip: &str, certified: bool) {
+    pub(in crate::tests) fn lc_bead(lc: &RealLc, id: &str, tip: &str, certified: bool) {
         let step = |state: &str, version: &str, kind: String| {
             lc.bead_event(id, state, version, "test", &kind)
                 .unwrap_or_else(|e| panic!("{id} {kind}: {e:?}"))

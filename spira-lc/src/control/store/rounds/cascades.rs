@@ -43,8 +43,9 @@ const FINISHED: [BatchState; 3] = [
     BatchState::Abandoned,
 ];
 
-/// Whether the round's last pass was red and no member was ejected for it.
-fn last_pass_red_unattributed(rec: &BatchRecord) -> bool {
+/// The red the round's last judged pass reported when no member was ejected for it, named by round,
+/// pass and failing checks: the cause each member's tip carries out of the round.
+fn last_pass_red_cause(rec: &BatchRecord) -> Option<String> {
     let events: Vec<serde_json::Value> = rec
         .batch_events
         .as_ref()
@@ -53,9 +54,13 @@ fn last_pass_red_unattributed(rec: &BatchRecord) -> bool {
         .cloned()
         .unwrap_or_default();
     let (passes, _) = crate::passes::fold(&events);
-    passes
-        .last()
-        .is_some_and(|p| p["verdict"] == "red" && p["ejects"] == 0)
+    let p = passes
+        .iter()
+        .rev()
+        .find(|p| matches!(p["verdict"].as_str(), Some("red" | "green")))
+        .filter(|p| p["verdict"] == "red" && p["ejects"] == 0)?;
+    let suites: Vec<&str> = p["red_suites"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect();
+    Some(format!("round {} pass {}: {}", rec.row.batch_id, p["n"], suites.join(",")))
 }
 
 fn pairs(members: &[Member]) -> Vec<(String, String)> {
@@ -97,13 +102,13 @@ impl<B: Backend> Store<B> {
         c: &mut Cascade,
         id: &str,
         kind: DeliveryEventKind,
-        red: bool,
+        red: Option<&str>,
         actor: &str,
         at: i64,
     ) -> Result<()> {
         let bead_kind = match &kind {
             DeliveryEventKind::Returned { reason } => BeadEventKind::Returned { reason: *reason },
-            DeliveryEventKind::Requeued { tip } => BeadEventKind::Requeued { tip: tip.clone(), red },
+            DeliveryEventKind::Requeued { tip } => BeadEventKind::Requeued { tip: tip.clone(), red: red.is_some(), cause: red.map(str::to_string) },
             other => {
                 return Err(state_store::Error::Backend(format!(
                     "{id}: {other:?} is not an exit a round's cascade takes"
@@ -174,7 +179,7 @@ impl<B: Backend> Store<B> {
             let kind = DeliveryEventKind::Returned {
                 reason: ReturnedReason::BaseWithdrawn,
             };
-            self.exit(c, id, kind, false, actor, at)?;
+            self.exit(c, id, kind, None, actor, at)?;
             c.name_prerequisite(id, prereq);
         }
         Ok(())
@@ -202,6 +207,19 @@ impl<B: Backend> Store<B> {
         Ok(if c.steps() == 0 { Planned::Ran(Ran::Done { rev, applied: vec![] }) } else { Planned::Cascade(c) })
     }
 
+    /// The red the round `id` was delivered in reported at `tip`, if its last pass was red and
+    /// unattributed and the round held `id` at that tip.
+    fn red_of_round_holding(&self, id: &str, tip: &str) -> Result<Option<String>> {
+        let Some(round) = self.delivery(id)?.and_then(|d| d.value.batch_id) else {
+            return Ok(None);
+        };
+        let Some((_, rec)) = self.batch(&round)? else {
+            return Ok(None);
+        };
+        let held = rec.value.members.iter().any(|m| m.bead_id == id && m.tip == tip);
+        Ok(held.then(|| last_pass_red_cause(&rec.value)).flatten())
+    }
+
     /// `abandon-batch`: `Abandon` on the round and every member released.
     pub fn plan_abandon(
         &self,
@@ -217,10 +235,10 @@ impl<B: Backend> Store<B> {
         if let Err(early) = self.round_step(&mut c, &key, &rec, ev, at, req)? {
             return Ok(early);
         }
-        let red = rec.row.state == BatchState::Attributing && last_pass_red_unattributed(&rec);
+        let red = last_pass_red_cause(&rec);
         for m in &rec.members {
             let kind = self.release_kind(&m.bead_id, m.tip.clone())?;
-            self.exit(&mut c, &m.bead_id, kind, red, &ev.actor, at)?;
+            self.exit(&mut c, &m.bead_id, kind, red.as_deref(), &ev.actor, at)?;
             if let BatchEventKind::Abandon { reason } = &ev.kind {
                 c.note_released(&m.bead_id, reason);
             }
@@ -264,7 +282,7 @@ impl<B: Backend> Store<B> {
             &mut c,
             bead,
             DeliveryEventKind::Requeued { tip },
-            false,
+            None,
             &ev.actor,
             at,
         )?;
@@ -484,9 +502,10 @@ impl<B: Backend> Store<B> {
                 continue;
             };
             let tip = rec.value.row.tip.unwrap_or_default();
+            let red = self.red_of_round_holding(&id, &tip)?;
             let kind = self.release_kind(&id, tip)?;
             let mut c = Cascade::new();
-            self.exit(&mut c, &id, kind, false, actor, now)?;
+            self.exit(&mut c, &id, kind, red.as_deref(), actor, now)?;
             let ran = self.run_planned(Planned::Cascade(c), req, &format!("release/{id}"))?;
             match ran {
                 Ran::Done { applied, .. } if !applied.is_empty() && applied.iter().all(|a| *a) => {
