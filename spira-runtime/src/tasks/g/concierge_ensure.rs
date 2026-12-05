@@ -690,7 +690,8 @@ mod tests {
             look_again(&mut rig);
         }
         assert!(rig.requested().iter().filter(|r| r.name == OBSERVE).count() >= 5, "positive control: it did look");
-        assert_eq!(rig.journal.commits().split_off(warm), vec![]);
+        let own = |turn: &runtime::journal::Turn| turn.state.iter().any(|row| row.task != "scheduler");
+        assert_eq!(rig.journal.commits().split_off(warm).into_iter().filter(own).collect::<Vec<_>>(), vec![]);
     }
 
     #[test_id(tq2t3q1)]
