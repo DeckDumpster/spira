@@ -71,7 +71,7 @@ fn run(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, 
 #[test_id(tnwtkhc)]
 #[test]
 fn a_green_check_delivery_lands_the_batch_within_a_cadence_of_the_conclusion() {
-    let forge = run(queue_step::Check::Green, vec![(CONCLUDES_AT + 1_000, delivery("green", ForgeKind::Check))], NOW + DAY_MS);
+    let forge = run(queue_step::Check::Green, vec![(CONCLUDES_AT + 1_000, delivery("green", ForgeKind::Check))], CONCLUDES_AT + queue_step::CADENCE_MS);
     let landed = forge.times(queue_step::LAND);
     let at = *landed.first().unwrap_or_else(|| panic!("the batch was not landed: {:?}", forge.asked.lock().unwrap()));
     assert!(at - CONCLUDES_AT < queue_step::CADENCE_MS, "landed {} ms after the conclusion", at - CONCLUDES_AT);
@@ -80,7 +80,7 @@ fn a_green_check_delivery_lands_the_batch_within_a_cadence_of_the_conclusion() {
 #[test_id(tvuy2x3)]
 #[test]
 fn a_red_check_delivery_produces_the_verdict_within_a_cadence_of_the_conclusion() {
-    let forge = run(queue_step::Check::Red, vec![(CONCLUDES_AT + 1_000, delivery("red", ForgeKind::Check))], NOW + DAY_MS);
+    let forge = run(queue_step::Check::Red, vec![(CONCLUDES_AT + 1_000, delivery("red", ForgeKind::Check))], CONCLUDES_AT + queue_step::CADENCE_MS);
     let at = *forge.times(queue_step::JUDGEMENT).first().unwrap_or_else(|| panic!("no verdict leg: {:?}", forge.asked.lock().unwrap()));
     assert!(at - CONCLUDES_AT < queue_step::CADENCE_MS, "judged {} ms after the conclusion", at - CONCLUDES_AT);
 }
@@ -96,7 +96,7 @@ fn a_pending_batch_check_with_no_delivery_is_not_looked_at_over_a_day() {
 #[test_id(t15oea7)]
 #[test]
 fn a_red_leg_is_not_followed_by_a_spacing_look_before_its_judgement_cap() {
-    let forge = run(queue_step::Check::Red, vec![(CONCLUDES_AT + 1_000, delivery("red", ForgeKind::Check))], NOW + DAY_MS);
+    let forge = run(queue_step::Check::Red, vec![(CONCLUDES_AT + 1_000, delivery("red", ForgeKind::Check))], CONCLUDES_AT + queue_step::CADENCE_MS + queue_step::JUDGEMENT_CAP_MS);
     let leg = forge.times(queue_step::JUDGEMENT)[0];
     let between: Vec<u64> = forge.times(queue_step::OBSERVE).into_iter().filter(|at| *at > leg && *at < leg + queue_step::JUDGEMENT_CAP_MS).collect();
     assert!(between.is_empty(), "looked at {:?} after the leg at {leg}", between);
