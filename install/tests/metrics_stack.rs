@@ -7,7 +7,7 @@ extern crate spira_test_id;
 use std::fs;
 use std::process::Command;
 
-const STUB_PODMAN: &str = "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG.all\"; echo >> \"$PODMAN_LOG.all\"\nwhile [ \"${1:0:2}\" = -- ]; do shift 2; done\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" > \"$PODMAN_LOG\"\n";
+const STUB_PODMAN: &str = "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG.all\"; echo >> \"$PODMAN_LOG.all\"\nwhile [ \"${1:0:2}\" = -- ]; do shift 2; done\nif [ \"$1\" = inspect ]; then case \"$*\" in *Running*) echo true ;; *) echo 4242 ;; esac; exit 0; fi\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" > \"$PODMAN_LOG\"\n";
 
 fn root() -> std::path::PathBuf {
     spira_config::resolve::checkout_root_for_process().unwrap()
@@ -41,7 +41,15 @@ fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> 
     podman_run_in(args, flush, &t.path().display().to_string(), Some(&xdg)).0
 }
 
+const STUB_CURL: &str = "#!/bin/bash\nn=$(cat \"$CURL_COUNT\" 2>/dev/null || echo 0)\necho $((n+1)) > \"$CURL_COUNT\"\nif [ \"$n\" -lt \"${CURL_FAILS:-0}\" ]; then echo \"health-silent $*\" >> \"$EVENTS\"; exit 22; fi\necho \"health-answers $*\" >> \"$EVENTS\"\n";
+const STUB_NOTIFY: &str = "#!/bin/bash\necho \"ready-to-systemd $*\" >> \"$EVENTS\"\n";
+
 fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
+    let (run, all, _) = podman_run_events(args, flush, data, xdg, 0);
+    (run, all)
+}
+
+fn podman_run_events(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>, health_silent_for: u32) -> (Option<Vec<String>>, Vec<String>, Vec<String>) {
     let t = testkit::TempDir::new("metrics-stack");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -50,6 +58,9 @@ fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&
     fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
     fs::write(d.join("metrics/stack.env"), fs::read_to_string(root().join("spira/metrics/stack.env")).unwrap()).unwrap();
     testkit::write_exe(d.join("bin/podman"), STUB_PODMAN);
+    testkit::write_exe(d.join("bin/curl"), STUB_CURL);
+    testkit::write_exe(d.join("bin/systemd-notify"), STUB_NOTIFY);
+    testkit::write_exe(d.join("bin/sleep"), "#!/bin/bash\n");
     let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap());
     let log = d.join("podman.log");
     let mut cmd = Command::new("bash");
@@ -64,6 +75,9 @@ fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&
         .env("PATH", path)
         .env("HOME", d.join("home"))
         .env("PODMAN_LOG", &log)
+        .env("EVENTS", d.join("events.log"))
+        .env("CURL_COUNT", d.join("curl.count"))
+        .env("CURL_FAILS", health_silent_for.to_string())
         .env("SPIRA_METRICS_DATA", data)
         .env("SPIRA_OTEL_KEEP_DAYS", "9")
         .env("SPIRA_RUN", d.join("run"))
@@ -76,10 +90,11 @@ fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&
         let named = if xdg.is_some_and(|x| x.starts_with('/')) { "SPIRA_METRICS_FLUSH_MINUTES" } else { "XDG_RUNTIME_DIR" };
         assert!(err.contains(named), "{args:?}: {err}");
         assert!(!log.exists(), "podman ran: {args:?}");
-        return (None, all);
+        return (None, all, Vec::new());
     }
-    assert!(out.status.success(), "{args:?}");
-    (Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect()), all)
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let events = fs::read_to_string(d.join("events.log")).unwrap_or_default().lines().map(String::from).collect();
+    (Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect()), all, events)
 }
 
 fn has(run: &[String], flag: &str) -> bool {
@@ -240,7 +255,7 @@ fn each_part_detaches_podman_and_hands_conmon_the_readiness_and_the_unit_output(
     for (part, container) in PARTS {
         let run = podman_run_with(&[part.to_string()], Some("5")).expect("podman run");
         let image = run.iter().position(|a| a.contains("docker.io/")).unwrap_or_else(|| panic!("{part}: no image: {run:?}"));
-        for flag in ["--sdnotify=conmon", "-d", "--log-driver=passthrough", "--rm", "--replace", "--cgroups=split"] {
+        for flag in ["--sdnotify=ignore", "-d", "--log-driver=passthrough", "--rm", "--replace", "--cgroups=split"] {
             assert!(run[..image].iter().any(|a| a == flag), "{part}: {flag} missing before the image: {run:?}");
         }
         assert!(run.windows(2).any(|w| w[0] == "--name" && w[1] == container), "{part}: {run:?}");
@@ -417,4 +432,24 @@ fn a_stop_verb_with_no_metrics_store_configured_exits_0_and_runs_no_podman() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(!log.exists());
+}
+
+#[test_id(t553nja)]
+#[test]
+fn a_part_reports_ready_to_systemd_only_once_its_own_health_url_answers() {
+    for (part, url) in [
+        ("vm", "http://127.0.0.1:8428/health"),
+        ("logs", "http://127.0.0.1:9428/health"),
+        ("collector", "http://127.0.0.1:13133/"),
+        ("grafana", "http://127.0.0.1:3000/api/health"),
+    ] {
+        let (_t, data, xdg) = dirs();
+        let (run, _, events) = podman_run_events(&[part.to_string()], Some("5"), &data, Some(&xdg), 3);
+        let run = run.expect("podman run");
+        assert!(!run.iter().any(|a| a.starts_with("--sdnotify=conmon")), "{part}: {run:?}");
+        let kinds: Vec<&str> = events.iter().map(|e| e.split_whitespace().next().unwrap()).collect();
+        assert_eq!(kinds, ["health-silent", "health-silent", "health-silent", "health-answers", "ready-to-systemd"], "{part}: {events:?}");
+        assert!(events[3].ends_with(url), "{part}: {events:?}");
+        assert!(events[4].contains("MAINPID=4242"), "{part}: {events:?}");
+    }
 }
