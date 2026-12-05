@@ -54,6 +54,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("batcher.local.promote", Git),
     ("batcher.local.rebase_stale", Unit),
     ("batcher.local.keep_certify_output", Host),
+    ("batcher.local.stop_scopes", Unit),
     ("batcher.local.redrive", Unit),
     ("batcher.local.round_open", Store),
     ("batcher.local.stage_test", Git),

@@ -184,7 +184,10 @@ pub const PAUSE_ASK: &str = "batcher.local.pause_ask";
 pub const PAUSE_ALARM: &str = "batcher.local.pause_alarm";
 pub const PAUSE_CLEAR: &str = "batcher.local.pause_clear";
 pub const KEEP_CERTIFY_OUTPUT: &str = "batcher.local.keep_certify_output";
+pub const STOP_SCOPES: &str = "batcher.local.stop_scopes";
 
+/// How long a stopped leg's scopes have to end before the stop names the ones still alive.
+pub const STOP_SCOPES_DEADLINE_MS: u64 = 60_000;
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 /// The unit legs (`corpus`, `stage`, `stage_test`, `certify`) are started under this deadline;
@@ -213,6 +216,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (REBASE_STALE, UNIT_START_DEADLINE_MS),
     (CERTIFY, UNIT_START_DEADLINE_MS),
     (runtime::units::UNIT_STOP, UNIT_START_DEADLINE_MS),
+    (STOP_SCOPES, STOP_SCOPES_DEADLINE_MS),
     (LC_CERTIFY, 10_000),
     (LAND, 900_000),
     (ABANDON, 30_000),
@@ -230,7 +234,7 @@ pub const ACTS: &[(&str, u64)] = &[
 pub const EMITS: &[EventKindTag] = &[super::queue_step::PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN, IMAGE_REWORK];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, STOP_SCOPES, IMAGE_BUILD, IMAGE_CLEAN, IMAGE_REWORK];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -1968,7 +1972,7 @@ impl Machine<'_> {
         if recertify {
             self.rc.state = State::Certifying;
             self.rc.run += 1;
-            self.certify();
+            self.hold_certify();
             return false;
         }
         if open.phase != "green" {
@@ -2021,6 +2025,7 @@ impl Machine<'_> {
     fn stop_carried_leg(&mut self) {
         let Some(key) = self.rc.leg.clone() else { return };
         self.stop_unit(&key);
+        self.acts.push(Leg { key: format!("{NAME}:stop-scopes:{key}"), ..self.leg() }.act(STOP_SCOPES));
     }
 
     fn stop_unit(&mut self, key: &str) {
@@ -3149,6 +3154,12 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
             if *rc == RepoCarry::default() {
                 next.repos.remove(&leg.repo);
             }
+        }
+        return (next, vec![]);
+    }
+    if effect == STOP_SCOPES {
+        if !ok {
+            eprintln!("{NAME} {}: the stopped leg's scopes did not all end: {body}", leg.repo);
         }
         return (next, vec![]);
     }
@@ -4338,6 +4349,17 @@ pub mod edge {
             0 => Ok("{}".into()),
             n => Err(format!("{n} left-out note(s) failed; they are tried again")),
         }
+    }
+
+    /// Ends every live `round-vm` scope of the leg's round, which the stopped leg's own unit does not hold.
+    pub fn stop_scopes(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let leg = leg(spec)?;
+        if leg.batch.is_empty() {
+            return Err("the stopped leg names no round, so no scope of it can be told from another's".into());
+        }
+        let units = e.units.as_deref().ok_or("no unit manager configured")?;
+        runtime::units::stop_pass_scopes(units, &leg.repo, &leg.batch)?;
+        Ok("{}".into())
     }
 
     /// Keeps a certify leg's full output where `leg.key` (relative to the run dir's parent) names it.
