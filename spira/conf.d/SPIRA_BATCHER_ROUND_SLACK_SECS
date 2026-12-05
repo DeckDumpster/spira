@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=batch
+DOC=SPIRA_BATCHER_ROUND_SLACK_SECS — Seconds past its cap a round's progress phase may stand before the rounds loop abandons the round as stalled.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_BATCHER_ROUND_SLACK_SECS:=600}"
+SPIRA_CONF_DEFAULT_EOF
