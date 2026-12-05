@@ -676,10 +676,10 @@ fn gitdir_of(dir: &Path) -> PathBuf {
 fn dirty_worktree(rig: &Rig) -> PathBuf {
     let wt = armed_worktree(rig, &repo(rig, "r"), "sp-test");
     std::fs::create_dir_all(wt.join("wiki/notes")).unwrap();
-    std::fs::write(wt.join("wiki/notes/archivist.md"), "draft\n").unwrap();
+    std::fs::write(wt.join("wiki/notes/draft.md"), "draft\n").unwrap();
     std::fs::write(
         gitdir_of(&wt).join("spira-dirty-before"),
-        "wiki/notes/archivist.md\n",
+        "wiki/notes/draft.md\n",
     )
     .unwrap();
     wt
@@ -694,7 +694,7 @@ fn a_commit_staging_a_path_dirty_before_the_session_is_refused_naming_it_and_an_
     std::fs::write(wt.join("own.txt"), "own\n").unwrap();
     let o = commit_all(&rig, &wt, "op", "sp-test: add -A");
     assert!(
-        !o.status.success() && text(&o).contains("wiki/notes/archivist.md"),
+        !o.status.success() && text(&o).contains("wiki/notes/draft.md"),
         "git add -A is refused, naming the offender: {}",
         text(&o)
     );
@@ -714,7 +714,7 @@ fn a_commit_staging_a_path_dirty_before_the_session_is_refused_naming_it_and_an_
 fn a_dirty_path_staged_alone_is_refused_until_the_override_is_set() {
     let rig = Rig::new(&[]);
     let wt = dirty_worktree(&rig);
-    must(rig.git(&wt, "op", &["add", "--", "wiki/notes/archivist.md"]));
+    must(rig.git(&wt, "op", &["add", "--", "wiki/notes/draft.md"]));
     let o = rig
         .git(&wt, "op", &["commit", "-q", "-m", "sp-test: dirty alone"])
         .output()

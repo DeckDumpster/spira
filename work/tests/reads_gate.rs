@@ -33,12 +33,12 @@ fn fixture() -> testkit::TempDir {
     std::fs::write(dst.join("plan-matrix.sh"), "#!/bin/sh\n").unwrap();
     git(d.path(), &["init", "-q", "-b", "main"]);
     commit(d.path(), "R");
-    std::fs::remove_file(dst.join("conf.d/SPIRA_ARCHIVIST_EVERY")).unwrap();
+    std::fs::remove_file(dst.join("conf.d/SPIRA_CTX_WARN")).unwrap();
     commit(d.path(), "L");
     git(d.path(), &["checkout", "-q", "-b", "work"]);
     let f = dst.join("testlib/complete.toml");
     let text = std::fs::read_to_string(&f).unwrap();
-    let kept: String = text.lines().filter(|l| !l.starts_with("archivist_every ")).map(|l| format!("{l}\n")).collect();
+    let kept: String = text.lines().filter(|l| !l.starts_with("ctx_warn ")).map(|l| format!("{l}\n")).collect();
     assert_ne!(text.len(), kept.len(), "the planted offender must exist");
     std::fs::write(&f, kept).unwrap();
     commit(d.path(), "T");
@@ -50,7 +50,7 @@ fn fixture() -> testkit::TempDir {
 fn dropping_a_fixture_key_the_active_release_still_requires_is_refused_naming_it_and_the_release() {
     let d = fixture();
     let e = work::reads::gate(d.path(), "L", "R").unwrap_err();
-    assert!(e.contains("SPIRA_ARCHIVIST_EVERY") && e.contains("the active release R"), "{e}");
+    assert!(e.contains("SPIRA_CTX_WARN") && e.contains("the active release R"), "{e}");
 }
 
 #[test_id(t6l0dpo)]
@@ -93,10 +93,10 @@ fn deleting_only_an_undeclared_file_passes() {
 #[test]
 fn a_branch_forked_before_the_release_gained_a_key_and_dropping_none_passes() {
     let d = fixture();
-    let (key, file) = (d.path().join("spira/conf.d/SPIRA_ARCHIVIST_EVERY"), d.path().join("spira/testlib/complete.toml"));
+    let (key, file) = (d.path().join("spira/conf.d/SPIRA_CTX_WARN"), d.path().join("spira/testlib/complete.toml"));
     git(d.path(), &["checkout", "-q", "-b", "stale", "R"]);
     let (registered, complete) = (std::fs::read_to_string(&key).unwrap(), std::fs::read_to_string(&file).unwrap());
-    let before: String = complete.lines().filter(|l| !l.starts_with("archivist_every ")).map(|l| format!("{l}\n")).collect();
+    let before: String = complete.lines().filter(|l| !l.starts_with("ctx_warn ")).map(|l| format!("{l}\n")).collect();
     std::fs::remove_file(&key).unwrap();
     std::fs::write(&file, &before).unwrap();
     commit(d.path(), "before-the-key");
@@ -116,7 +116,7 @@ fn a_branch_deleting_an_input_and_dropping_a_required_key_is_told_of_both() {
     git(d.path(), &["rm", "-q", "flake.lock"]);
     commit(d.path(), "T2");
     let e = work::reads::gate(d.path(), "L", "R").unwrap_err();
-    assert!(e.contains("flake.lock") && e.contains("SPIRA_ARCHIVIST_EVERY"), "{e}");
+    assert!(e.contains("flake.lock") && e.contains("SPIRA_CTX_WARN"), "{e}");
 }
 
 #[test_id(tgkud0g)]

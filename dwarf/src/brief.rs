@@ -270,7 +270,7 @@ pub fn dirty_brief(dirty: &[String]) -> String {
     format!(
         "## Pre-existing dirty files — do not stage these
 
-**These files were already modified or untracked in your worktree when this session started.** They belong to another process (an archivist, an operator, a prior session's scratch work) and must not appear in your commit.
+**These files were already modified or untracked in your worktree when this session started.** They belong to another process (another agent, an operator, a prior session's scratch work) and must not appear in your commit.
 
 ```
 {list}

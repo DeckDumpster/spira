@@ -198,11 +198,6 @@ tier = "T1"
 statement = "`hold_alive`/`holder_alive`/`spira_holder_witnesses` report held while the holder lives and unheld after release or death."
 
 [[use_case]]
-id = "UC-ops-detection-remediation-35"
-tier = "T1"
-statement = "The archivist sweep archives sessions with drift at or above `EVERY`, most-drifted-first, at most `PER_PASS` per pass, deferring the rest; a capacity pause skips the sweep and reports `skipped`, not idle; an account refusal records `capacity`, stops the pass and raises a pause; exit 124 is `timeout` and retried until the budget is spent; a crash is `failed` and excluded; a bad cursor is coerced to 0 and logged."
-
-[[use_case]]
 id = "UC-ops-detection-remediation-36"
 tier = "T0"
 statement = "Detector and trigger conf keys are allowlisted with documented defaults; priority bands put incidents below user-reported bugs; the `SENT` wire token agrees between `hel.sh`, `sentinel.sh` and `cockpit-metrics.py`."

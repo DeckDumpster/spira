@@ -7,7 +7,7 @@
 # snapshot means the worktree was clean at start and the hook is a no-op.
 #
 # THE DEFECT THIS PREVENTS. `git add -A` in a shared checkout commits whatever happens to
-# be dirty — archivist drafts, operator edits, any uncommitted change from any other
+# be dirty — operator edits, another agent's drafts, any uncommitted change from any other
 # process. That manufactures false landing evidence: a commit names the bead but carries
 # nothing the dwarf wrote. The hook is the mechanism; it turns "git add -A is a bad idea"
 # from an advisory into something git enforces.

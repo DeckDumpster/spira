@@ -4,13 +4,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-/// `key=value` lines of the file at `path`; later lines win. `trim` strips each line's whole
-/// surround (the archivist's state), otherwise only its newline (the pointer, the cursor).
-pub fn read_kv(path: &Path, trim: bool) -> std::io::Result<HashMap<String, String>> {
+/// `key=value` lines of the file at `path`; later lines win.
+pub fn read_kv(path: &Path) -> std::io::Result<HashMap<String, String>> {
     let text = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
     let mut out = HashMap::new();
     for line in text.lines() {
-        let line = if trim { line.trim() } else { line };
         if let Some((k, v)) = line.split_once('=') {
             out.insert(k.to_string(), v.to_string());
         }

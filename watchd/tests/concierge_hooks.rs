@@ -33,7 +33,6 @@ fn session_start_beside_with(env: &[(&str, &str)], payload: &str, sub: Option<&s
     std::fs::write(d.join("payload.json"), payload).unwrap();
     // No watcher at all: the header is the whole table.
     testkit::write_exe(d.join("bin/watchd"), "#!/bin/sh\n[ \"$1\" = status ] && echo NAME\nexit 0\n");
-    testkit::write_exe(d.join("bin/archivist"), "#!/bin/sh\nexit 0\n");
     if let Some(body) = sub {
         testkit::write_exe(d.join("bin/spira-sub"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", d.join("sub.argv").display()));
     }

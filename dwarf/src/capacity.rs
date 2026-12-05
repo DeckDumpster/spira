@@ -2,14 +2,14 @@
 //! wave 4.26. lib.sh's `capacity_*` functions ported whole, dwarf the owning crate.
 //!
 //! ONE PROBE OWNER. Before this bead, `capacity_paused` (lib.sh) was reached identically
-//! by dwarf, sentinel and archivist — each shelled into the same bash function, and each
-//! could therefore run `capacity_probe_maybe`/delete the pause file on its own. Three
-//! processes probing is three times the cost for the same answer
+//! by dwarf and sentinel — each shelled into the same bash function, and each
+//! could therefore run `capacity_probe_maybe`/delete the pause file on its own. Several
+//! processes probing is several times the cost for the same answer
 //! (wave4-decomposition.md (c)3: "if both callers' ports each probe, the cost doubles").
 //! [`check_and_probe`] is now the only function that ever calls [`probe`] or clears a
 //! stale pause file, and only dwarf's own call sites (`run.rs`, `sweep.rs`, `escape.rs`)
 //! pass it a real [`ProbeCfg`]. Every other reader — sentinel's call gate, cockpit-
-//! collect's probe, archivist's sweep, `capacity.sh` — calls [`pause_state`] directly, which
+//! collect's probe, `capacity.sh` — calls [`pause_state`] directly, which
 //! decides expiry against `now`: a
 //! plain read that never mutates the file and never spends a probe.
 //!
@@ -216,7 +216,7 @@ pub fn pause_why_in(pause_file: &Path, dir: Option<&Path>) -> Option<String> {
 
 /// `capacity_pause_set <epoch> <reason>`. An existing pause is only ever EXTENDED, so a
 /// second session dying into the same outage cannot pull the reopening forward to its own
-/// — older — reading of `resetsAt`. Available to every caller (dwarf, archivist, and
+/// — older — reading of `resetsAt`. Available to every caller (dwarf, sentinel, and
 /// `capacity.sh pause`), unlike [`check_and_probe`]: recording evidence is not probing.
 ///
 /// Returns the `CAPACITY: ...` line the caller should log, or `None` when the guard above
@@ -543,9 +543,9 @@ mod tests {
     fn a_parseable_file_is_paused_with_its_reason() {
         let d = dir();
         let p = d.join("capacity-pause");
-        std::fs::write(&p, "1750000000 2025-06-15T16:40:00Z archivist/sess-1 with spaces\n").unwrap();
-        assert_eq!(pause_state(&p, 1_749_999_999), PauseState::Paused { until: 1_750_000_000, why: "archivist/sess-1 with spaces".into() });
-        assert_eq!(pause_why(&p), Some("archivist/sess-1 with spaces".into()));
+        std::fs::write(&p, "1750000000 2025-06-15T16:40:00Z sentinel/sess-1 with spaces\n").unwrap();
+        assert_eq!(pause_state(&p, 1_749_999_999), PauseState::Paused { until: 1_750_000_000, why: "sentinel/sess-1 with spaces".into() });
+        assert_eq!(pause_why(&p), Some("sentinel/sess-1 with spaces".into()));
     }
 
     #[test_id(tqqbfyl)]

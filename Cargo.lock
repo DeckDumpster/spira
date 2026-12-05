@@ -30,23 +30,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "archivist"
-version = "1.0.0"
-dependencies = [
- "ctx-meter",
- "dwarf",
- "libc",
- "mail",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-test-id",
- "system-paths",
- "testkit",
-]
-
-[[package]]
 name = "assert_matches"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2470,7 +2453,6 @@ dependencies = [
 name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
- "archivist",
  "base64",
  "batcher",
  "batcher-cut",

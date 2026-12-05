@@ -70,18 +70,6 @@ impl Week {
     }
 }
 
-/// What the archivist's state file says about the Concierge's session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConciergeArchive {
-    pub session: String,
-    pub state: String,
-    pub items_filed: String,
-    /// 0 when no retry is scheduled.
-    pub retry_at: i64,
-    pub state_mtime: Option<i64>,
-    pub sweep_skipped: bool,
-}
-
 /// One lifecycle row, as `spira-lc list` prints it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Row {
@@ -675,9 +663,6 @@ pub struct Snapshot {
     pub inflight: Inflight,
     #[serde(default)]
     pub week: Week,
-    /// `None` when the Concierge's session record could not be read.
-    #[serde(default)]
-    pub concierge: Option<ConciergeArchive>,
 }
 
 /// A source that failed this pass keeps its last good read instead of drawing an empty
@@ -1200,7 +1185,6 @@ pub struct View {
     pub epics: Vec<EpicRow>,
     pub inflight: Inflight,
     pub week: Week,
-    pub concierge: Option<ConciergeArchive>,
 }
 
 const CHAIN: [&str; 7] = ["OPEN", "READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"];
@@ -1725,7 +1709,6 @@ pub fn view(s: &Snapshot) -> View {
         epics: s.epics.clone(),
         inflight: s.inflight.clone(),
         week: s.week.clone(),
-        concierge: s.concierge.clone(),
         ..Default::default()
     };
     v.flow = vec![

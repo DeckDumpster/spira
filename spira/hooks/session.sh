@@ -108,18 +108,9 @@ fi
 WATCHD=watchd
 MAIL=mail
 
-# FIRE THE ARCHIVIST ON CLEAR. A clear starts a new session while the previous transcript is
-# still on disk. The turns between the last drift sweep and now are uncovered; this catches
-# them. `archivist now` without an argument picks the most recently written non-empty
-# transcript, which at the instant of a clear is the one being discarded — the new session has
-# not yet written anything. Fire and forget: the state file is where the result is read, and
-# the new session must not wait on the old one's archive.
 source="$(printf '%s' "$payload" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("source",""))
 except Exception: print("")' 2>/dev/null)"
-if [ "$source" = "clear" ]; then
-    archivist now </dev/null >/dev/null 2>&1 &
-fi
 
 # RECORD THE CONCIERGE'S OWN SESSION ID. The launcher sets SPIRA_CONCIERGE=1 so that no other
 # brain session's context reset overwrites the file. Every clear, compact or fork mints a new
@@ -165,7 +156,7 @@ fi
 # carries a `source` of `startup`, `resume`, `clear`, `compact` or `fork`, and every one of
 # them is a context window that has just opened with no Monitor attached — which is the only
 # condition the output below is about. Branching on it could only ever print less on some of
-# them. The archivist fire above is a separate concern from what this hook prints.
+# them.
 # A FAILED READ IS RETRIED, THEN SAID OUT LOUD. A manifest fault is deterministic and watchd
 # names it as such, so it stays silent; any other failure (a box under load) is transient and
 # must not drop the watchers block without a trace.

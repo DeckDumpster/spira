@@ -112,7 +112,6 @@ mod task_f_intake_filings;
 mod task_f_intake_gh_closeout;
 mod task_f_intake_gh;
 mod task_f_intake_kit_bump;
-mod task_f_persona_archivist;
 mod task_f_persona_ops;
 mod task_f_trigger_groom;
 mod task_f_trigger_mimir;

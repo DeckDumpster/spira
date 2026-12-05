@@ -43,7 +43,6 @@ mail.tidy=act
 mail.wake=act
 margin-comments=act
 overrides=act
-persona.archivist=act
 persona.ops=act
 pr-notify=act
 publish-backlog=act

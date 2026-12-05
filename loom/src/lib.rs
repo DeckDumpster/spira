@@ -1629,9 +1629,9 @@ pub(crate) mod in_process_tests {
     }
 
     // covers: UC-cockpit-observability-52
-    #[test_id(tncj9us)]
+    #[test_id(to8j2ns)]
     #[tokio::test]
-    async fn the_served_page_header_carries_the_week_and_the_concierge_from_the_document() {
+    async fn the_served_page_header_carries_the_week_alone_though_the_document_still_names_a_concierge() {
         let d = testkit::TempDir::new("loom-lifecycle-week");
         let loom = Arc::new(Loom::with_limits(Config { run: d.path().to_str().unwrap().into(), runtime_dir: d.path().to_str().unwrap().into(), ..test_config() }, Arc::new(|_| Ok(Default::default()))));
         let now = now_s();
@@ -1642,9 +1642,10 @@ pub(crate) mod in_process_tests {
         let r = next_route(State(loom.clone()), "/?fragment=1".parse().unwrap()).await;
         let page: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
         let head = page["head"].as_str().unwrap();
-        for want in ["<div class=week>week <span class=grn>13%</span>", "full in ~1d4h", "resets 6d5h", "concierge not archived"] {
+        for want in ["<div class=week>week <span class=grn>13%</span>", "full in ~1d4h", "resets 6d5h"] {
             assert!(head.contains(want), "{want}: {head}");
         }
+        assert!(!head.contains("concierge"), "{head}");
     }
 
     #[test_id(t3u7kbk)]

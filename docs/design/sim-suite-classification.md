@@ -130,8 +130,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | dwarf-world-stop | no | - | 29 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | archive-growing | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
 | archive-no-sessions | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
-| archivist-conf | no | - | 18 | single-tool or static contract: no hand-off between loop actors |
-| archivist | no | - | 23 | single-tool or static contract: no hand-off between loop actors |
 | asks | no | - | ? | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | attempts-sql | partly | new:red-gate-holds | 44 | attempt counting SQL over a real events trail |
 | attempts | partly | new:red-gate-holds | 42 | what counts as an attempt; counts need a reopened-by-red bead |

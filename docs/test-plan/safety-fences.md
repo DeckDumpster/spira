@@ -61,7 +61,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | UC | Existing tests (file::case) | Now / cost | Verdict |
 |---|---|---|---|
 | 01 | `dwarf/tests/fences.rs` (dwarf-fence payload tables) | T1 | DONE (sp-dede1o) |
-| 01 (static half) | test-dwarf-fence::D0–D3 (grep archivist.md for prohibitions) | source grep | SOURCE-GREP → move to the UC-33 runes lint (T0) or delete; the prose is not the fence |
+| 01 (static half) | test-dwarf-fence::D0–D3 (grep the rune briefs for prohibitions) | source grep | SOURCE-GREP → move to the UC-33 runes lint (T0) or delete; the prose is not the fence |
 | 02 | `dwarf/tests/fences.rs` (prod, queue, config and pattern-kill tables) | T1 | DONE (sp-dede1o) |
 | 03 | `dwarf/tests/fences.rs` (bd refused in three tables, allowed prose and overrides in one) | T1 | DONE (sp-dede1o) |
 | 04 | test-bd-close-unacked-guard::guard blocks…, names id, names override, exits 2, ACK note, env/inline override, pre-claim, self-comment, fails-open baseline | T3-ish (real Dolt, 6× `sleep 2`), 39 s | DEMOTE-TO-T1 (stub bd with canned timestamps; removes 12 s of sleeps and the double `run_guard`) |

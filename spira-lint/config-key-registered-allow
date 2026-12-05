@@ -13,9 +13,6 @@ SPIRA_ALLOW_FOREIGN_HARNESS skew/src/lib.rs
 SPIRA_ALLOW_FOREIGN_HARNESS skew/src/real.rs
 SPIRA_ALLOW_PROD_DIRTY dwarf/src/seam.rs
 SPIRA_ALLOW_PROD_DIRTY dwarf/src/verdict.rs
-SPIRA_ARCHIVIST_LOG spira-runtime/src/tasks/f/persona_archivist.rs
-SPIRA_ARCHIVIST_SECS spira-runtime/src/tasks/f/persona_archivist.rs
-SPIRA_ARCHIVIST_TASK spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_ARTIFACTS testenv/src/build.rs
 SPIRA_ARTIFACTS testenv/src/runtime.rs
 SPIRA_ARTIFACTS_ROOT testenv/src/runtime.rs
@@ -65,12 +62,9 @@ SPIRA_BUILD_CACHE spira-config/src/build.rs
 SPIRA_CALL dwarf/src/main.rs
 SPIRA_CALL dwarf/src/seam.rs
 SPIRA_CALL strand/src/config.rs
-SPIRA_CAPACITY_BACKOFF archivist/src/seam.rs
 SPIRA_CAPACITY_BACKOFF dwarf/src/conf.rs
 SPIRA_CAPACITY_BACKOFF spira/lib.sh
 SPIRA_CAPACITY_LEFT spira/capacity.sh
-SPIRA_CAPACITY_PAUSE archivist/src/seam.rs
-SPIRA_CAPACITY_PAUSE archivist/src/config.rs
 SPIRA_CAPACITY_PAUSE cockpit-collect/src/probes/mod.rs
 SPIRA_CAPACITY_PAUSE dwarf/src/conf.rs
 SPIRA_CAPACITY_PAUSE spira-runtime/src/tasks/f/persona_ops.rs
@@ -199,7 +193,6 @@ SPIRA_GATE_SWEEP_AGE spira/gate-sweep.sh
 SPIRA_GATE_TARGET_MAX_AGE_MIN testenv/src/target_reap.rs
 SPIRA_GUARD_BIN gate/src/compose.rs
 SPIRA_HISTORY_READ_TTL cockpit-collect/src/io.rs
-SPIRA_HOME archivist/src/main.rs
 SPIRA_HOME batcher-cut/src/io.rs
 SPIRA_HOME batcher-cut/src/main.rs
 SPIRA_HOME batcher-cut/src/vm.rs
@@ -327,10 +320,8 @@ SPIRA_LOGINCTL spira/owned.sh
 SPIRA_LOGINCTL spira/uninstall.sh
 SPIRA_LOOM_PROBE spira/ready.sh
 SPIRA_MAIL_ALLOW_BLOCKING mail/src/env.rs
-SPIRA_MAIL_FROM archivist/src/seam.rs
 SPIRA_MAIL_FROM dwarf/src/run.rs
 SPIRA_MAIL_FROM mail/src/env.rs
-SPIRA_MAIL_FROM spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_MAIL_LINT_CONSIDERED bead/src/claimdesc.rs
 SPIRA_MAIL_LINT_CONSIDERED mail/src/env.rs
 SPIRA_MAIL_LOCK_TIMEOUT_MS mail/src/env.rs
@@ -452,7 +443,6 @@ SPIRA_ROUND_VM_STREAM_SECS round-vm/src/config.rs
 SPIRA_ROWLESS_CAP sentinel/src/tower.rs
 SPIRA_ROWLESS_FULL_SWEEP_SECS sentinel/src/tower.rs
 SPIRA_ROWLESS_SUSTAIN_SECS sentinel/src/tower.rs
-SPIRA_RUNE archivist/src/seam.rs
 SPIRA_RUNE bead/src/guard.rs
 SPIRA_RUNE broker/src/login.rs
 SPIRA_RUNE dwarf/src/ops_sweep.rs
@@ -600,8 +590,6 @@ SPIRA_WORK dwarf/src/restrict.rs
 SPIRA_WORK dwarf/src/run.rs
 SPIRA_WORK spira/branch-guard.sh
 SPIRA_WORKFLOW_RUN_CONSIDERED dwarf/src/seam.rs
-SPIRA_WORK_ACTOR archivist/src/seam.rs
-SPIRA_WORK_ACTOR spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_WORK_ACTOR work/src/main.rs
 SPIRA_WORK_BEAD_ID broker/src/login.rs
 SPIRA_WORK_BEAD_ID dwarf/src/restrict.rs

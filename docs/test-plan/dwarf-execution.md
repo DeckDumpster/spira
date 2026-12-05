@@ -70,7 +70,7 @@ Where it runs: **cert** = certification/every commit, **batch** = batch CI, **ma
 | UC-dwarf-execution-24 | `attempts.sh deadlocked` lists poisoned-but-cleanly-mergeable beads (WOULD) and keeps branchless ones (KEEP with a reason). A dry run changes nothing. `--apply` lifts poison, keeps the attempt record and notes why. | C, R | T2 | batch |
 | UC-dwarf-execution-25 | A repeated lane-cap timeout files an ask saying "timed out" (lane too small), not "change the approach". | O | T1 (stub mail) | cert |
 | UC-dwarf-execution-26 | `slay.sh` writes the `slain` disposition first. The default reopens, unassigns and removes the worktree and keeps a branch carrying unlanded commits with its `branch:` label. `--close` drops the lifecycle row. `--keep-work` keeps. Uncommitted work is saved as a patch plus a wip commit, and `--close` parks unique work at `refs/slain/<id>`. Bad ids, positional args and a duplicate `--bead` exit 2 and change nothing. | C, R, FC | T1 (`spira_world::slay` tests, ports for git, bead store, lifecycle, dwarf) | batch / cert |
-| UC-dwarf-execution-27 | The installed agent CLI accepts `--system-prompt-snapshot on` (the external contract `dwarf.sh`/`archivist` rely on). | K | doctor preflight (not CI) | doctor |
+| UC-dwarf-execution-27 | The installed agent CLI accepts `--system-prompt-snapshot on` (the external contract `dwarf.sh` relies on). | K | doctor preflight (not CI) | doctor |
 
 
 Machine-readable declarations live in `docs/test-plan/dwarf-execution.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
@@ -164,7 +164,7 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 | G1 | **Lease-lapse teardown**: `bump_lapsed`, the `$SPIRA_RUN/lapsed/<id>-<ts>` record, the note, claim release, ledger `lapsed` and the attempt being charged | dwarf.sh 754-770. No test greps `bump_lapsed` or `ledger_done … lapsed`. test-dwarf-lease.sh tests a copy of the tick, not cleanup. |
 | G2 | Thrash teardown **behaviour**: requeue event `thrash`, no attempt charged, note, ledger `requeue-thrash` | dwarf.sh 736-747; only line-order and awk greps in test-thrash.sh |
 | G3 | Timeout disposition: rc 124 with nothing committed → no charge, note, ledger `timeout`; and rc 124 **with** a commit falls through | dwarf.sh 826-836; the retired timeout suite checks only line order |
-| G4 | Capacity lost mid-session in a bead dwarf → `capacity_pause_set`, release, ledger `capacity`, no charge | dwarf.sh 715-726; `capacity_reset_at` is referenced only by the archivist's capacity-refusal unit test |
+| G4 | Capacity lost mid-session in a bead dwarf → `capacity_pause_set`, release, ledger `capacity`, no charge | dwarf.sh 715-726 |
 | G5 | Dwarf-side handling of a slain bead (release, ledger `slain`, no charge) | dwarf.sh 727-734; test-slay.sh tests slay.sh, not the dwarf's cleanup |
 | G7 | Read-after-claim poison race → release, ledger `poison-raced` | dwarf.sh 430-446; grep in the retired timeout suite only |
 | G8 | **Precedence** between teardown branches (e.g. `.thrash` marker plus an open decision blocker; slain during capacity loss) | ordering exists only as `if` order in `cleanup()`; nothing asserts it |

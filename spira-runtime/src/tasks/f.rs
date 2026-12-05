@@ -16,7 +16,6 @@ pub mod intake_filings;
 pub mod intake_gh;
 pub mod intake_gh_closeout;
 pub mod intake_kit_bump;
-pub mod persona_archivist;
 pub mod persona_ops;
 pub mod trigger_groom;
 pub mod trigger_mimir;
@@ -212,29 +211,6 @@ pub static TASKS: &[Task] = &[
         ],
         keys: &[intake_kit_bump::KEYS],
         build: |s| refuse(intake_kit_bump::NAME, intake_kit_bump::IntakeKitBump::from_settings(s)).registration(),
-    },
-    Task {
-        name: persona_archivist::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: persona_archivist::PersonaArchivist::boot,
-        cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
-        files: persona_archivist::files, units: |_| vec![],
-        forge: &[],
-        period: None,
-        effects: persona_archivist::EFFECTS,
-        runners: &[
-            (persona_archivist::OBSERVE, persona_archivist::run_observe),
-            (persona_archivist::BRIEF, persona_archivist::run_brief),
-            (persona_archivist::COMMIT, persona_archivist::run_commit),
-            (persona_archivist::SETTLE, persona_archivist::run_settle),
-            (persona_archivist::DIGEST_SEND, persona_archivist::run_digest_send),
-            (persona_archivist::MARK, persona_archivist::run_mark),
-            (persona_archivist::FORGET, persona_archivist::run_forget),
-        ],
-        keys: &[persona_archivist::KEYS],
-        build: |s| refuse(persona_archivist::NAME, persona_archivist::PersonaArchivist::from_settings(s)).registration(),
     },
 ];
 

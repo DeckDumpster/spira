@@ -1,5 +1,5 @@
 TYPE=u64
-GROUP=archivist
+GROUP=wiki
 DOC=SECONDS A WIKI PATH MAY STAY UNCOMMITTED BEFORE THE BRAIN-DIRTY WATCHER ALARMS
 SCHEMA=Seconds a path under the wiki checkout may stay uncommitted before brain-dirty alarms.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'

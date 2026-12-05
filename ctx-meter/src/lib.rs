@@ -1,5 +1,4 @@
-//! The context meter: how much context a session carries, how fast it grows, how far the
-//! archivist has got, and how full the account's two rate-limit windows are. One refresh is one
+//! The context meter: how much context a session carries, how fast it grows, and how full the account's two rate-limit windows are. One refresh is one
 //! process that starts no other (DESIGN.md). The core takes `now`, paths and thresholds.
 
 #[cfg(test)]
@@ -19,7 +18,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use files::read_kv;
 use limits::{Sample, Win};
 
 const INFLIGHT_BAD: &str = " \x1b[31m\u{2699} ?inflight\x1b[0m";
@@ -37,7 +35,6 @@ pub struct Config {
     pub status: PathBuf,
     /// Seconds before a session record counts as gone.
     pub idle: i64,
-    pub hhmm: fn(i64) -> String,
 }
 
 impl Config {
@@ -52,61 +49,13 @@ impl Config {
             run: get("SPIRA_RUN")?.into(),
             scheduler_socket: get("SPIRA_RUNTIME_SOCKET")?.into(),
             status: PathBuf::new(),
-            idle: num("SPIRA_ARCHIVIST_IDLE")?,
-            hhmm: fmt::local_hhmm,
+            idle: num("SPIRA_CTX_IDLE")?,
         })
     }
 
     pub fn resolve() -> Result<Config, String> {
         Config::from_lookup(&|k| spira_config::process::cfg(k))
     }
-}
-
-pub struct Archivist {
-    pub name: String,
-    pub behind: i64,
-    pub filed: String,
-    pub retry_at: i64,
-    pub sweep_skipped: bool,
-}
-
-fn int_of(v: Option<&String>) -> Result<i64, ()> {
-    match v.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        None => Ok(0),
-        Some(s) => s.parse().map_err(|_| ()),
-    }
-}
-
-/// The archivist's state for one session. No file is a real state (`none`), an unreadable one is `?`.
-pub fn archivist(run: &Path, key: &str, turns: i64) -> Archivist {
-    let mut a = Archivist { name: String::new(), behind: 0, filed: "0".into(), retry_at: 0, sweep_skipped: false };
-    match read_kv(&run.join("archivist").join(format!("{key}.state")), true) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => a.name = "none".into(),
-        Err(_) => a.name = "?".into(),
-        Ok(st) => {
-            a.name = st.get("state").cloned().unwrap_or_default();
-            a.filed = st.get("items_filed").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "0".into());
-            let parsed = int_of(st.get("retry_at")).and_then(|r| int_of(st.get("at_turn")).map(|t| (r, t)));
-            match parsed {
-                Ok((r, t)) => {
-                    a.retry_at = r;
-                    a.behind = (turns - t).max(0);
-                }
-                Err(()) => a.name = "?".into(),
-            }
-        }
-    }
-    if a.name == "none" {
-        if let Ok(sw) = read_kv(&run.join("archivist/sweep.state"), true) {
-            a.sweep_skipped = sw.get("sweep_state").is_some_and(|s| s == "skipped") && sw.get("reason").is_some_and(|s| s == "capacity");
-        }
-    }
-    a
-}
-
-pub(crate) fn stem(tp: &str) -> String {
-    let base = Path::new(tp).file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
-    base.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(base)
 }
 
 fn number(v: Option<&Value>) -> Option<f64> {
@@ -163,12 +112,10 @@ pub fn env(cfg: &Config, now: i64, transcript: Option<&Path>) -> Vec<String> {
             out.push(format!("SP_CTX_{k}=-"));
         }
         out.push(format!("SP_CTX_AGE={}", if ptr_age >= 0 { ptr_age.to_string() } else { "-".into() }));
-        out.extend(["SP_CTX_ARCHIVIST=-", "SP_CTX_ARCHIVIST_BEHIND=-", "SP_CTX_ARCHIVIST_FILED=-"].map(String::from));
         out.push(format!("SP_CTX_SCAN_BYTES={}", if tp.is_empty() { 0 } else { s.scanned }));
         out.extend(limit_lines);
         return out;
     };
-    let arc = archivist(run, &stem(&tp), s.turns);
     let (next, head) = next_band(ctx, cfg);
     let g = growth(&s.tail);
     let age = if ptr_age >= 0 {
@@ -183,10 +130,6 @@ pub fn env(cfg: &Config, now: i64, transcript: Option<&Path>) -> Vec<String> {
     out.push(format!("SP_CTX_HEADROOM={head}"));
     out.push(format!("SP_CTX_TURNS_LEFT={}", if g > 0 { (head / g).to_string() } else { "-".into() }));
     out.push(format!("SP_CTX_AGE={age}"));
-    let name = if arc.sweep_skipped { "skipped" } else if arc.name.is_empty() { "-" } else { arc.name.as_str() };
-    out.push(format!("SP_CTX_ARCHIVIST={name}"));
-    out.push(format!("SP_CTX_ARCHIVIST_BEHIND={}", arc.behind));
-    out.push(format!("SP_CTX_ARCHIVIST_FILED={}", arc.filed));
     out.push(format!("SP_CTX_SCAN_BYTES={}", s.scanned));
     out.extend(limit_lines);
     out
@@ -195,26 +138,6 @@ pub fn env(cfg: &Config, now: i64, transcript: Option<&Path>) -> Vec<String> {
 fn transcript_mtime_secs(tp: &str) -> Option<i64> {
     let d = std::fs::metadata(tp).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(d.as_secs() as i64)
-}
-
-pub(crate) fn archivist_segment(a: &Archivist, ctx: i64, key: &str, cfg: &Config) -> String {
-    match a.name.as_str() {
-        "sweeping" => " \x1b[36m⟳ sweeping\x1b[0m".into(),
-        "archiving" => " \x1b[36m⇣ archiving\x1b[0m".into(),
-        "safe" if a.behind <= 2 => format!(" \x1b[32m✓ safe to clear\x1b[0m \x1b[2m({} filed)\x1b[0m", a.filed),
-        "safe" => format!(" \x1b[33m✓ safe as of {}t ago\x1b[0m", a.behind),
-        n @ ("failed" | "retry") if a.retry_at != 0 => {
-            format!(" \x1b[33m⏸ archive {}, will retry at {}\x1b[0m", if n == "failed" { "failed" } else { "deferred" }, (cfg.hhmm)(a.retry_at))
-        }
-        "failed" => format!(" \x1b[31m! archive failed for good (run: archivist now {key})\x1b[0m"),
-        "timeout" => " \x1b[33m⏸ archive timed out, retrying\x1b[0m".into(),
-        "capacity" => " \x1b[33m⏸ archive deferred (capacity)\x1b[0m".into(),
-        "none" if a.sweep_skipped => " \x1b[33m⏸ skipped (capacity)\x1b[0m".into(),
-        "none" if ctx >= cfg.warn => " \x1b[2m· not archived\x1b[0m".into(),
-        "none" => String::new(),
-        "?" => " \x1b[31m· archivist ?\x1b[0m".into(),
-        n => format!(" \x1b[2m{n}\x1b[0m"),
-    }
 }
 
 /// The live session whose transcript is newest, with how long ago its record was touched.
@@ -281,6 +204,5 @@ pub fn line(run: &Path, now: i64, stdin: &str, cwd: &Path) -> String {
     let k = format!("{:.0}k", ctx as f64 / 1000.0);
     let grown = if st.growth > 0 { format!(" +{:.1}k/turn", st.growth as f64 / 1000.0) } else { String::new() };
     let turned = if st.turns > 0 { format!("/{}t", st.turns) } else { String::new() };
-    let arc = if ctx >= st.warn { &st.archivist_warn } else { &st.archivist };
-    format!("{hue}{} ctx {k}\x1b[0m \x1b[2m{turned}{grown}\x1b[0m{arc}{lim_seg}{}", BLK[lvl], inflight_segment(&st.inflight))
+    format!("{hue}{} ctx {k}\x1b[0m \x1b[2m{turned}{grown}\x1b[0m{lim_seg}{}", BLK[lvl], inflight_segment(&st.inflight))
 }

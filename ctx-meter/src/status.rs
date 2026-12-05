@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use crate::files::write_by_rename;
-use crate::{archivist, archivist_segment, growth, transcript, Config};
+use crate::{growth, transcript, Config};
 
 /// Seconds the cockpit writer's earliest owed wake may be overdue before its in-flight segment is unknown.
 pub const STALE_SECS: i64 = 60;
@@ -53,8 +53,6 @@ pub struct Status {
     pub growth: i64,
     pub ctx: Option<i64>,
     pub broken: bool,
-    pub archivist: String,
-    pub archivist_warn: String,
     pub inflight: String,
 }
 
@@ -119,12 +117,10 @@ pub fn inflight_now(cfg: &Config, now: i64) -> String {
     String::new()
 }
 
-/// What the status line says about the session `rec` names, measured from its transcript and
-/// the archivist's state; `inflight` is carried in, not measured here.
+/// What the status line says about the session `rec` names, measured from its transcript; `inflight` is carried in, not measured here.
 pub fn compute(cfg: &Config, rec: &Record, inflight: String) -> Status {
     let tp = transcript::resolve_line(&cfg.projects, &rec.session, &rec.transcript, &rec.cwd);
     let s = if tp.is_empty() { transcript::Scan::default() } else { transcript::scan(&cfg.run, &tp) };
-    let arc = archivist(&cfg.run, &rec.session, s.turns);
     Status {
         warn: cfg.warn,
         high: cfg.high,
@@ -133,8 +129,6 @@ pub fn compute(cfg: &Config, rec: &Record, inflight: String) -> Status {
         growth: growth(&s.tail),
         ctx: s.tail.last().copied(),
         broken: s.broken,
-        archivist: archivist_segment(&arc, 0, &rec.session, cfg),
-        archivist_warn: archivist_segment(&arc, i64::MAX, &rec.session, cfg),
         inflight,
     }
 }

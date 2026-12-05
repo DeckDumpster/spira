@@ -803,9 +803,33 @@ mod retire_tests {
     #[test]
     fn the_shipped_delta_removes_the_retired_tasks() {
         let (_, delta) = shipped();
-        for task in ["cert.full", "cert.sample", "watch.warm_full", "sweep.nix_gc"] {
+        for task in ["cert.full", "cert.sample", "watch.warm_full", "sweep.nix_gc", "persona.archivist"] {
             assert!(delta.removed_tasks.iter().any(|t| t == task), "{task} in {:?}", delta.removed_tasks);
         }
+    }
+
+    #[test_id(tqv8ll1)]
+    #[test]
+    fn activation_sheds_the_archivist_config_from_a_host_shaped_like_the_last_release() {
+        let root = spira_config::resolve::checkout_root_for_process().unwrap();
+        let (default, delta) = shipped();
+        let default = default.split_whitespace().collect::<Vec<_>>().join(" ");
+        let live: Table = format!(
+            "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\n\
+             archivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n\
+             task_modes = \"{default} persona.archivist=act\"\n[persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
+        )
+        .parse()
+        .unwrap();
+        let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta)).unwrap().unwrap();
+        let (_, post, _) = apply(&[live], &completed, &[], false).unwrap();
+        let after = &post[0];
+        for gone in ["persona.archivist", "spira.archivist_every", "spira.archivist_idle", "spira.archivist_model", "spira.archivist_per_pass", "spira.archivist_timeout", "spira.archivist_timeout_retries", "spira.archivist_fail_retries", "spira.archivist_fail_backoff", "spira.runtime_persona_archivist_secs"] {
+            assert!(get(after, gone).is_none(), "{gone} survives activation");
+        }
+        assert_eq!(get(after, "spira.ctx_idle"), Some(&Value::Integer(1800)));
+        let names = |v: &str| v.split_whitespace().map(|e| entry_name(e).to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names(get(after, "spira.task_modes").and_then(Value::as_str).unwrap()), names(&default));
     }
 
     #[test_id(txf8u3x)]

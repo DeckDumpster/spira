@@ -2414,7 +2414,7 @@ mod tests {
         let changed = BTreeMap::from([
             (
                 "sp-a".to_string(),
-                vec!["spira-runtime/src/tasks/f/persona_archivist.rs".to_string()],
+                vec!["spira-runtime/src/tasks/f/persona_ops.rs".to_string()],
             ),
             ("sp-b".to_string(), vec!["docs/x.md".to_string()]),
         ]);

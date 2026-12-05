@@ -261,4 +261,13 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_intake_gh_secs", bead: "sp-pbl1dx" },
     RetiredKey { key: "runtime_hel_sweep_calendar", bead: "sp-1a8c0k" },
     RetiredKey { key: "runtime_hel_sweep_jitter_secs", bead: "sp-1a8c0k" },
+    RetiredKey { key: "archivist_every", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_model", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_per_pass", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_timeout", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_timeout_retries", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_fail_retries", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_fail_backoff", bead: "sp-w926tj" },
+    RetiredKey { key: "archivist_idle", bead: "sp-w926tj" },
+    RetiredKey { key: "runtime_persona_archivist_secs", bead: "sp-w926tj" },
 ];

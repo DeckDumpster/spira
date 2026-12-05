@@ -112,12 +112,6 @@ pub fn lint_check(input: &LintInput, kinds_dir: &Path, id_prefix: &str) -> Resul
         );
     }
 
-    if input.kind == "note" && input.from.contains("archivist@spira") && !input.digest {
-        msgs.push(
-            "mail: lint: archivist note refused — findings go to a bead or the wiki first; only the daily digest (--digest) may mail a note (law-fail-closed-at-the-source)".to_string(),
-        );
-    }
-
     if ask_below_re().is_match(input.body) && !question_or_decision_heading_re().is_match(input.body) {
         msgs.push(
             "mail: lint: body promises an ask below but has no ## Question or ## Decision section — rule: carry the ask in this message or remove the promise".to_string(),
@@ -309,12 +303,12 @@ mod tests {
     fn bare_display_name_is_refused_with_no_address() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Archivist", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput { from: "Builder", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
             d.path(),
         )
         .unwrap_err();
         assert!(e.contains("no address"), "{e}");
-        assert!(e.contains("Archivist"), "{e}");
+        assert!(e.contains("Builder"), "{e}");
     }
 
     // covers: UC-operator-channel-02
@@ -324,7 +318,7 @@ mod tests {
     fn group_syntax_is_refused_with_rfc_6854() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Archivist:;", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput { from: "Builder:;", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
             d.path(),
         )
         .unwrap_err();
@@ -432,59 +426,6 @@ mod tests {
                 body: "## Note\n\nContent.\n\n## Why it is urgent\n\nThe system is on fire.\n",
                 digest: false
             },
-            d.path()
-        )
-        .is_ok());
-    }
-
-    #[test_id(t70xmov)]
-    #[test]
-    fn archivist_per_finding_note_is_refused_law_named() {
-        let d = kinds_tmp();
-        let e = check(
-            LintInput { from: "Archivist <archivist@spira>", subject: "What I found", kind: "note", default: "", urgent: false, body: "## Note\n\nFound something.\n", digest: false },
-            d.path(),
-        )
-        .unwrap_err();
-        assert!(e.contains("law-fail-closed-at-the-source"), "{e}");
-    }
-
-    #[test_id(tm3r1qs)]
-    #[test]
-    fn archivist_question_is_unaffected_by_the_note_rule() {
-        let d = kinds_tmp();
-        assert!(check(
-            LintInput {
-                from: "Archivist <archivist@spira>",
-                subject: "Not a note",
-                kind: "question",
-                default: "default",
-                urgent: false,
-                body: "## Question\n\nOK?\n\n## Default\n\nYes.\n",
-                digest: false
-            },
-            d.path()
-        )
-        .is_ok());
-    }
-
-    #[test_id(tyzij2t)]
-    #[test]
-    fn non_archivist_sender_is_unaffected_by_the_note_rule() {
-        let d = kinds_tmp();
-        assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "What I found", kind: "note", default: "", urgent: false, body: "## Note\n\nFound something.\n", digest: false },
-            d.path()
-        )
-        .is_ok());
-    }
-
-    #[test_id(tz4vzp9)]
-    #[test]
-    fn archivist_note_with_digest_is_accepted() {
-        let d = kinds_tmp();
-        assert!(check(
-            LintInput { from: "Archivist <archivist@spira>", subject: "Today's digest", kind: "note", default: "", urgent: false, body: "## Note\n\nFound something.\n", digest: true },
             d.path()
         )
         .is_ok());

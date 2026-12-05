@@ -7,7 +7,7 @@ so that everything around the model session (which bead, which branch, which env
 whether the attempt counts against the bead) is decided by a program and never by the session itself. The
 scheduler's call task starts it as a transient systemd unit; it calls `spira-claim` for ranking, `spira-lc`
 for the lifecycle row and the bead's content, git for the worktree, and the agent program named by
-`SPIRA_AGENT` for the session. The crate is also a library that `sentinel`, `archivist`, `census`,
+`SPIRA_AGENT` for the session. The crate is also a library that `sentinel`, `census`,
 `cockpit-collect` and `spira-runtime` link for the capacity pause, the trace readers and the ops sweep.
 
 ## Interface
