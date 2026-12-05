@@ -14,6 +14,8 @@ pub struct TestRealClock;
 const NAME: &str = "test-real-clock";
 const MARKER: &str = "clock-safe:";
 const SLEEP: &str = "test sleeps on the real clock: wait on a signal from the thing under test (channel, condvar, counter, marker file); else inject the clock (runtime::ports::VirtualClock or a test FakeClock); for scheduling, retries, timeouts or rounds across actors write the test in sim/. Where the clock only caps a wait for a named signal, mark `// clock-safe: <why>`";
+const MARKED_SLEEP: &str = "a `clock-safe:` marker admits a sleep only inside a poll loop that waits for a named signal; this sleep sits outside one, so its span is what the test rests on: wait on a signal from the thing under test (channel, condvar, counter, marker file) or advance an injected clock (runtime::ports::VirtualClock); for scheduling, retries, timeouts or rounds across actors write the test in sim/";
+const MARKED_COMPARE: &str = "a `clock-safe:` marker admits a real clock that caps a wait for a named signal, never one whose value reaches an assertion: assert on the signal, and let the cap only report; else inject the clock (runtime::ports::VirtualClock); for scheduling, retries, timeouts or rounds across actors write the test in sim/";
 const COMPARE: &str = "test asserts on a real-clock read: wait on a signal from the thing under test (channel, condvar, counter, marker file); else inject the clock (runtime::ports::VirtualClock or a test FakeClock); for scheduling, retries, timeouts or rounds across actors write the test in sim/. Where the clock only caps a wait for a named signal, mark `// clock-safe: <why>`";
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -70,7 +72,13 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     static PAUSED: OnceLock<Regex> = OnceLock::new();
     static PAUSE_CALL: OnceLock<Regex> = OnceLock::new();
     let sleep = re(&SLEEP_RE, r"\bsleep\s*\(");
+    static NOW: OnceLock<Regex> = OnceLock::new();
+    static SINCE: OnceLock<Regex> = OnceLock::new();
+    static LOOP: OnceLock<Regex> = OnceLock::new();
     let clock = re(&CLOCK, r"Instant::now\(\)|SystemTime::now\(\)|\.elapsed\(\)");
+    let now = re(&NOW, r"Instant::now\(\)|SystemTime::now\(\)");
+    let since = re(&SINCE, r"\b(?:saturating_|checked_)?duration_since\s*\(");
+    let looped = re(&LOOP, r"\b(?:while|loop|for)\b[^{;]*\{");
     let cmp = re(&CMP, r"[^-=<>]\s*(?:<=?|>=?)\s*[^=<>]");
     let bind = re(&BIND, r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]*)?=([^;]*);");
     let assert = re(&ASSERT, r"\bassert\w*!\s*\(");
@@ -94,34 +102,62 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
         enclosing_fn(&code, at)
             .is_some_and(|(attrs, open, close)| paused.is_match(&code[attrs..open]) || pause_call.is_match(&code[open..close]))
     };
+    let in_poll_loop = |at: usize| {
+        let Some((_, open, close)) = enclosing_fn(&code, at) else { return false };
+        looped.find_iter(&code[open..close]).any(|l| {
+            let brace = open + l.end() - 1;
+            brace < at && matching(&code, brace).is_some_and(|end| end > at)
+        })
+    };
+    let line_asserts = |at: usize| {
+        let (ls, le) = line_bounds(at);
+        assert.is_match(&code[ls..le])
+    };
     let mut out = Vec::new();
     for m in sleep.find_iter(&code) {
         let at = m.start();
-        if in_test(at) && !marked(at) && !code[..at].ends_with(b"fn ") && !paused_fn(at) {
+        if !in_test(at) || code[..at].ends_with(b"fn ") || paused_fn(at) {
+            continue;
+        }
+        if !marked(at) {
             out.push((cl.line_of(at), SLEEP));
+        } else if !in_poll_loop(at) {
+            out.push((cl.line_of(at), MARKED_SLEEP));
         }
     }
     for m in clock.find_iter(&code) {
         let at = m.start();
         let (ls, le) = line_bounds(at);
-        if in_test(at) && !marked(at) && cmp.is_match(&code[ls..le]) {
+        if !in_test(at) || !cmp.is_match(&code[ls..le]) {
+            continue;
+        }
+        if !marked(at) {
             out.push((cl.line_of(at), COMPARE));
+        } else if line_asserts(at) {
+            out.push((cl.line_of(at), MARKED_COMPARE));
         }
     }
     for caps in bind.captures_iter(&code) {
         let whole_m = caps.get(0).expect("match");
-        if !in_test(whole_m.start()) || !clock.is_match(&caps[2]) {
+        if !in_test(whole_m.start()) {
+            continue;
+        }
+        let fn_span = enclosing_fn(&code, whole_m.start());
+        let end = fn_span.map_or(code.len(), |(_, _, close)| close);
+        let rhs = &caps[2];
+        let reads_clock = clock.is_match(rhs)
+            || (since.is_match(rhs) && fn_span.is_some_and(|(_, open, close)| now.is_match(&code[open..close])));
+        if !reads_clock {
             continue;
         }
         let ident = String::from_utf8_lossy(&caps[1]).into_owned();
         let word = Regex::new(&format!(r"\b{}\b", regex::escape(&ident))).expect("ident regex");
-        let end = enclosing_fn(&code, whole_m.start()).map_or(code.len(), |(_, _, close)| close);
         for a in assert.find_iter(&code[whole_m.end()..end]) {
             let open = whole_m.end() + a.end() - 1;
             let Some(close) = matching(&code, open) else { continue };
             let args = &code[open..close];
-            if word.is_match(args) && cmp.is_match(args) && !marked(open) {
-                out.push((cl.line_of(open), COMPARE));
+            if word.is_match(args) && cmp.is_match(args) {
+                out.push((cl.line_of(open), if marked(open) { MARKED_COMPARE } else { COMPARE }));
             }
         }
     }
@@ -202,7 +238,7 @@ mod tests {
         let t = TempDir::new("trc-pass");
         t.write(
             "a/src/lib.rs",
-            "pub fn f() { std::thread::sleep(D); }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        // clock-safe: polls a marker file under a cap\n        std::thread::sleep(D);\n        let t0 = Instant::now();\n        use_it(t0);\n    }\n}\n",
+            "pub fn f() { std::thread::sleep(D); }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        while !marker() {\n            // clock-safe: polls a marker file under a cap\n            std::thread::sleep(D);\n        }\n        let t0 = Instant::now();\n        use_it(t0);\n    }\n}\n",
         );
         t.write("a/perf-checks/p.rs", "fn t() { sleep(D); }\n");
         assert_eq!(run(&t, &["a/src/lib.rs", "a/perf-checks/p.rs"]).unwrap(), Vec::<String>::new());
@@ -259,15 +295,15 @@ mod tests {
 
     #[test_id(tyn6n7t)]
     #[test]
-    fn a_clock_safe_marker_exempts_a_sleep_and_a_bound_assert() {
-        let got = one("#[test]\nfn t() {\n    // clock-safe: polls the marker file the child writes\n    std::thread::sleep(D);\n    let t0 = Instant::now();\n    // clock-safe: cap on the wait for the marker\n    assert!(t0.elapsed() < CAP);\n}");
+    fn a_clock_safe_marker_exempts_a_poll_sleep_and_a_cap_no_assertion_reads() {
+        let got = one("#[test]\nfn t() {\n    let t0 = Instant::now();\n    while !marker.exists() {\n        // clock-safe: polls the marker file the child writes\n        std::thread::sleep(D);\n        if t0.elapsed() > CAP { panic!(\"no marker\"); } // clock-safe: cap on the wait for the marker\n    }\n}");
         assert_eq!(got, Vec::<String>::new());
     }
 
     #[test_id(tb27d61)]
     #[test]
     fn the_message_names_the_sim_crate_and_the_virtual_clock() {
-        for m in [SLEEP, COMPARE, TestRealClock.hint()] {
+        for m in [SLEEP, COMPARE, MARKED_SLEEP, MARKED_COMPARE, TestRealClock.hint()] {
             assert!(m.contains("sim/") && m.contains("VirtualClock"), "{m}");
         }
     }
@@ -283,8 +319,36 @@ mod tests {
 
     #[test_id(tgrdijh)]
     #[test]
-    fn a_marked_bound_assert_passes_and_an_assert_in_another_fn_is_not_judged() {
-        let got = one("#[test]\nfn t() {\n    let took = Instant::now().elapsed();\n    // clock-safe: cap on the wait for the marker\n    assert!(took < CAP);\n}\n#[test]\nfn u() {\n    let took = 3;\n    assert!(took < 5);\n}");
+    fn an_assert_in_another_fn_is_not_judged_against_a_clock_bound_elsewhere() {
+        let got = one("#[test]\nfn t() {\n    let took = Instant::now().elapsed();\n    use_it(took);\n}\n#[test]\nfn u() {\n    let took = 3;\n    assert!(took < 5);\n}");
+        assert_eq!(got, Vec::<String>::new());
+    }
+
+    #[test_id(tz3qk8m)]
+    #[test]
+    fn a_clock_safe_sleep_whose_span_reaches_an_assertion_is_flagged() {
+        let got = one("#[test]\nfn t() {\n    let waited = run();\n    std::thread::sleep(D); // clock-safe: held for a span the wait must cover\n    assert!(waited >= 50);\n}");
+        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+    }
+
+    #[test_id(t5w1nr2)]
+    #[test]
+    fn a_clock_safe_marker_does_not_admit_an_assert_on_a_bound_clock_read() {
+        let got = one("#[test]\nfn t() {\n    let took = Instant::now().elapsed();\n    // clock-safe: cap on the wait for the marker\n    assert!(took < CAP);\n}");
+        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:7: {MARKED_COMPARE}")]);
+    }
+
+    #[test_id(tq8d4hy)]
+    #[test]
+    fn an_instant_compared_through_saturating_duration_since_in_a_closure_is_flagged() {
+        let got = one("#[test]\nfn t() {\n    let seen = Arc::new(Mutex::new(None));\n    let note = seen.clone();\n    let out = run(move || { *note.lock().unwrap() = Some(Instant::now()); });\n    let at_least = |s: Instant| out.saturating_duration_since(s).as_secs_f64();\n    assert!(gauge() >= at_least(seen.lock().unwrap().unwrap()));\n}");
+        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:9: {COMPARE}")]);
+    }
+
+    #[test_id(t2m7c9v)]
+    #[test]
+    fn a_clock_safe_cap_on_a_channel_wait_whose_value_reaches_no_assertion_passes() {
+        let got = one("#[test]\nfn t() {\n    let (tx, rx) = channel();\n    spawn(move || tx.send(()));\n    let give_up = Instant::now() + CAP; // clock-safe: caps the wait for the signal\n    rx.recv_timeout(give_up.saturating_duration_since(Instant::now())).unwrap(); // clock-safe: the cap only reports\n    assert_eq!(count(), 1);\n}");
         assert_eq!(got, Vec::<String>::new());
     }
 
