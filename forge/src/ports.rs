@@ -44,3 +44,69 @@ pub trait Proc {
     /// Run `program` with `args`; stdin is `input` when given. Returns (rc, stdout bytes).
     fn run(&self, program: &str, args: &[&str], input: Option<&[u8]>) -> (i32, Vec<u8>);
 }
+
+const ESCAPE_REFUSAL: &str = "terminal escape sequences";
+
+pub fn is_escape_refusal(stderr: &str) -> bool {
+    stderr.contains(ESCAPE_REFUSAL)
+}
+
+/// `text` without ANSI/OSC escape sequences (and any stray ESC).
+pub fn strip_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match it.peek().copied() {
+            Some('[') => {
+                it.next();
+                for n in it.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                it.next();
+                while let Some(n) = it.next() {
+                    if n == '\u{7}' {
+                        break;
+                    }
+                    if n == '\x1b' {
+                        if it.peek() == Some(&'\\') {
+                            it.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some(n) if n != '\x1b' => {
+                it.next();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One job's log through `call`, which runs gh with the given args. A body gh refuses for its
+/// escape sequences is read again with them allowed; any text returned has them stripped. Every
+/// other failure is returned as gh gave it.
+pub fn job_log_via(call: &dyn Fn(&[&str]) -> GhOut, job_id: impl std::fmt::Display) -> GhOut {
+    let endpoint = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs");
+    let mut out = call(&["api", &endpoint]);
+    if !out.ok() && is_escape_refusal(&String::from_utf8_lossy(&out.stderr)) {
+        out = call(&["api", &endpoint, "--allow-escape-sequences"]);
+    }
+    if out.ok() {
+        out.stdout = strip_escapes(&out.text()).into_bytes();
+    }
+    out
+}
+
+pub fn job_log(gh: &dyn Gh, repo: &Path, job_id: impl std::fmt::Display) -> GhOut {
+    job_log_via(&|args| gh.call(Some(repo), args), job_id)
+}

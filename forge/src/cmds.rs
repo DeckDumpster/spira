@@ -360,13 +360,7 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
             })
             .filter(|id| !id.is_empty());
         if let Some(id) = job_id {
-            let log = gh.call(
-                Some(repo),
-                &[
-                    "api",
-                    &format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs"),
-                ],
-            );
+            let log = crate::ports::job_log(gh, repo, id);
             for l in log
                 .text()
                 .lines()
@@ -628,39 +622,21 @@ pub fn check_status(
             if prov_failed {
                 status = "provision_fault".to_string();
                 if let Some(id) = jv.as_ref().and_then(|v| bad_job_id(v, "provision")) {
-                    let logs = gh.call(
-                        Some(repo),
-                        &[
-                            "api",
-                            &format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs"),
-                        ],
-                    );
+                    let logs = crate::ports::job_log(gh, repo, id);
                     capacity_line = capacity_marker(&logs.text()).map(|m| format!("capacity: {m}"));
                 }
             }
         }
         if status == "red" {
             if let Some(build_job_id) = jv.as_ref().and_then(|v| bad_job_id(v, "build")) {
-                let logs = gh.call(
-                    Some(repo),
-                    &[
-                        "api",
-                        &format!("repos/{{owner}}/{{repo}}/actions/jobs/{build_job_id}/logs"),
-                    ],
-                );
+                let logs = crate::ports::job_log(gh, repo, build_job_id);
                 build_err_lines = extract_build_errors(&logs.text());
             }
         }
         if status == "red" {
             if let Some(v) = &jv {
                 for (job_id, job, step) in failed_steps(v) {
-                    let logs = gh.call(
-                        Some(repo),
-                        &[
-                            "api",
-                            &format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"),
-                        ],
-                    );
+                    let logs = crate::ports::job_log(gh, repo, job_id);
                     step_lines.push(format!("failed-step: {job} / {step}"));
                     let tail = step_log_tail(&logs.text(), STEP_LOG_TAIL);
                     // A failed call's output is no log: judging it would judge an unread red.
@@ -1052,13 +1028,7 @@ fn never_tested(gh: &dyn Gh, repo: &Path, jobs: &Value) -> bool {
         || runner_lost(jobs).is_some()
         || job_bad(jobs, "provision")
         || failed_steps(jobs).into_iter().any(|(job_id, _, _)| {
-            gh.call(
-                Some(repo),
-                &[
-                    "api",
-                    &format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"),
-                ],
-            )
+            crate::ports::job_log(gh, repo, job_id)
             .text()
             .contains(GATE_FAULT_MARKER)
         })
@@ -1706,14 +1676,10 @@ pub fn run_metadata(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
             for j in jobs {
                 if jstr(j, "completed_at").is_none() && jstr(j, "started_at").is_some() {
                     if let Some(id) = j.get("id").and_then(Value::as_u64) {
-                        let log = gh.call(
-                            Some(repo),
-                            &[
-                                "api",
-                                &format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs"),
-                            ],
-                        );
-                        latest = latest.max(last_log_stamp(&String::from_utf8_lossy(&log.stdout)));
+                        let log = crate::ports::job_log(gh, repo, id);
+                        if log.ok() {
+                            latest = latest.max(last_log_stamp(&log.text()));
+                        }
                     }
                 }
                 for f in ["started_at", "completed_at"] {

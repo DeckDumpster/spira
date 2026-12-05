@@ -58,7 +58,8 @@ fn gh_api(repo_path: &str, endpoint: &str) -> Result<String, String> {
 
 /// The first error lines of a job log, GitHub's per-line timestamp stripped.
 pub(crate) fn error_lines(log: &str) -> Vec<String> {
-    log.lines()
+    forge::ports::strip_escapes(log)
+        .lines()
         .map(|l| l.split_once(' ').filter(|(t, _)| t.ends_with('Z') && t.contains('T')).map_or(l, |(_, r)| r))
         .map(str::trim)
         .filter(|l| l.to_ascii_lowercase().contains("error") && !l.starts_with("0 errors"))
@@ -97,6 +98,15 @@ pub(crate) fn jobs_summary(run: &serde_json::Value, jobs: &serde_json::Value, lo
     })
 }
 
+fn job_log(repo_path: &str, id: &str) -> String {
+    let run = |args: &[&str]| match gh_counted("api", args, repo_path) {
+        Ok(o) => forge::ports::GhOut { code: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: o.stderr },
+        Err(e) => forge::ports::GhOut { code: -1, stdout: Vec::new(), stderr: e.into_bytes() },
+    };
+    let out = forge::ports::job_log_via(&run, id);
+    if out.ok() { out.text().into_owned() } else { String::new() }
+}
+
 fn gh_run_jobs(repo_path: &str, run_id: &str) -> Result<String, String> {
     if !run_id.chars().all(|c| c.is_ascii_digit()) {
         return Err(format!("broker read run-jobs: run id must be numeric, got '{run_id}'"));
@@ -104,7 +114,7 @@ fn gh_run_jobs(repo_path: &str, run_id: &str) -> Result<String, String> {
     let parse = |t: String| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| format!("gh api returned non-JSON: {e}"));
     let run = parse(gh_api(repo_path, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run_id}"))?)?;
     let jobs = parse(gh_api(repo_path, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs"))?)?;
-    let log_of = |id: &str| gh_api(repo_path, &format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs")).unwrap_or_default();
+    let log_of = |id: &str| job_log(repo_path, id);
     Ok(jobs_summary(&run, &jobs, &log_of).to_string())
 }
 
@@ -155,5 +165,32 @@ mod tests {
         assert_eq!(v["jobs"][1]["error_lines"][0], "Error: Property 'x' does not exist");
         assert_eq!(v["jobs"][1]["error_lines"][1], "Process completed with exit code 1.");
         assert_eq!(v["run"]["url"], "https://github.com/o/r/actions/runs/7");
+    }
+
+    #[test_id(tb5e0cw)]
+    #[test]
+    fn jobs_summary_reads_error_lines_through_escape_sequences() {
+        let run = serde_json::json!({"id": 7});
+        let jobs = serde_json::json!({"jobs": [{"id": 2, "name": "gate", "conclusion": "failure", "steps": []}]});
+        let log_of = |_: &str| "2026-10-15T01:02:04Z \x1b[31mError: boom\x1b[0m\n".to_string();
+        let v = jobs_summary(&run, &jobs, &log_of);
+        assert_eq!(v["jobs"][0]["error_lines"][0], "Error: boom");
+    }
+
+    #[test_id(tb7r3nm)]
+    #[test]
+    fn job_log_retries_a_refused_read_with_escape_sequences_allowed() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let run = |args: &[&str]| {
+            seen.borrow_mut().push(args.len());
+            if args.contains(&"--allow-escape-sequences") {
+                forge::ports::GhOut { code: 0, stdout: b"\x1b[31mError: boom\x1b[0m\n".to_vec(), stderr: Vec::new() }
+            } else {
+                forge::ports::GhOut { code: 1, stdout: Vec::new(), stderr: b"the response contains terminal escape sequences; pass --allow-escape-sequences".to_vec() }
+            }
+        };
+        let out = forge::ports::job_log_via(&run, "2");
+        assert_eq!(error_lines(&out.text()), vec!["Error: boom"]);
+        assert_eq!(*seen.borrow(), vec![2, 3]);
     }
 }
