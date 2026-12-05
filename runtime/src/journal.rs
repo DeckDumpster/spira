@@ -159,6 +159,11 @@ impl MemJournal {
         self.lock().commits.clone()
     }
 
+    /// The turns committed from the `start`th on.
+    pub fn commits_from(&self, start: usize) -> Vec<Turn> {
+        self.lock().commits.get(start..).unwrap_or_default().to_vec()
+    }
+
     /// One state row as stored.
     pub fn state_row(&self, key: &(String, String)) -> Option<StateRow> {
         self.lock().state.get(key).cloned()

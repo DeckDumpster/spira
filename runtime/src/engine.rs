@@ -333,15 +333,17 @@ struct WakeRow {
 }
 
 impl WakeRow {
-    /// Whether `other` arms the same things; a changed body, or a timer re-armed no more than `slack_ms` later, is the same, since a restart's first sweep is that close anyway.
+    /// Whether `other` arms the same things; a changed body, a timer that fired, or one re-armed no more than `slack_ms` later is the same: a fire rides the next commit, and a restart before it re-fires the timer once.
     fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
         let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
         let (mine, theirs) = (later(self), later(other));
         (&self.stream, &self.tag, self.due_at) == (&other.stream, &other.tag, other.due_at)
-            && mine.len() == theirs.len()
-            && mine.iter().all(|(id, at)| theirs.get(id).is_some_and(|new| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
+            && theirs.iter().all(|(id, new)| mine.get(id).is_some_and(|at| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
     }
 }
+
+/// A timer re-armed under its id up to this much later keeps its saved time: a restart fires it once early, as it would after any long gap.
+const REARM_SLACK_MS: u64 = 60_000;
 
 const WAKE_KEY_PREFIX: &str = "wake/";
 
@@ -2098,7 +2100,7 @@ impl Engine {
             let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
             let saved = self.kept.get(&key).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
             match saved {
-                Some(saved) if (saved.rev == row.rev || !self.rev_now.contains(&name)) && saved.same_arming(&row, self.sweep.as_ref().map_or(0, |w| w.every_ms)) => moved_only.push((key, row)),
+                Some(saved) if (saved.rev == row.rev || !self.rev_now.contains(&name)) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
                 _ => rows.push((key, row)),
             }
         }
