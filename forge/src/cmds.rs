@@ -662,10 +662,15 @@ pub fn check_status(
                         tail.iter()
                             .map(|l| format!("step-log: {}", redact_line(l))),
                     );
-                    let mut excerpt = failure_excerpt(&logs.text());
+                    let section = failed_step_section(&logs.text());
+                    let mut excerpt = failure_excerpt(&section);
                     if excerpt.is_empty() {
                         excerpt.push("no FAIL/assert/panic lines found; log tail:".into());
-                        excerpt.extend(tail.iter().map(|l| redact_line(l)));
+                        excerpt.extend(
+                            step_log_tail(&section, STEP_LOG_TAIL)
+                                .iter()
+                                .map(|l| redact_line(l)),
+                        );
                     }
                     step_lines.extend(excerpt.into_iter().map(|l| format!("fail-evidence: {l}")));
                 }
@@ -812,6 +817,40 @@ fn failed_steps(v: &Value) -> Vec<(String, String, String)> {
         }
     }
     out
+}
+
+fn without_timestamp(l: &str) -> &str {
+    l.split_once(' ')
+        .filter(|(t, _)| t.ends_with('Z') && t.contains('T'))
+        .map_or(l, |(_, r)| r)
+}
+
+fn is_step_header(l: &str) -> bool {
+    l.strip_prefix("##[group]").is_some_and(|g| {
+        g.starts_with("Run ")
+            || g.starts_with("Post ")
+            || g == "Set up job"
+            || g == "Complete job"
+    })
+}
+
+/// The failed step's own output: from the step header before the job's last `##[error]` line
+/// to that line. A log with no step headers or no `##[error]` is returned whole.
+fn failed_step_section(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let Some(err) = lines
+        .iter()
+        .rposition(|l| without_timestamp(l).starts_with("##[error]"))
+    else {
+        return log.to_string();
+    };
+    let Some(start) = lines[..err]
+        .iter()
+        .rposition(|l| is_step_header(without_timestamp(l)))
+    else {
+        return log.to_string();
+    };
+    lines[start + 1..=err].join("\n")
 }
 
 /// The last `n` lines of a job log up to its final `##[error]` line (post-step cleanup after
