@@ -77,20 +77,19 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     if fail {
         push(out, "SP_UNSENT", "?");
         push(out, "SP_UNSENT_OLDEST_H", "?");
+        push(out, "SP_UNSENT_OLDEST_AT", "?");
         push_oldest_name(out, None);
     } else {
         push(out, "SP_UNSENT", t.n.to_string());
-        if t.n > 0 {
-            if let Some(o) = t.oldest {
-                push(out, "SP_UNSENT_OLDEST_H", o.to_string());
-                push(out, "SP_UNSENT_OLDEST_AT", o.to_string());
-                push_oldest_name(out, t.oldest_branch.as_ref());
-                return;
-            }
-        }
-        push(out, "SP_UNSENT_OLDEST_H", "0");
-        push_oldest_name(out, None);
+        push_oldest(out, &t);
     }
+}
+
+fn push_oldest(out: &mut Kv, t: &Tally) {
+    let oldest = t.oldest.filter(|_| t.n > 0);
+    push(out, "SP_UNSENT_OLDEST_H", oldest.unwrap_or(0).to_string());
+    push(out, "SP_UNSENT_OLDEST_AT", oldest.unwrap_or(0).to_string());
+    push_oldest_name(out, oldest.and(t.oldest_branch.as_ref()));
 }
 
 fn push_oldest_name(out: &mut Kv, named: Option<&(String, String)>) {
@@ -798,14 +797,13 @@ mod tests {
             let ctx = Ctx { now: 200_000, repo, batch_wait: 1, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: &rounds, forge_batch: None };
             t.tally(line, &ctx, &|_| BeadStatus::Open, &|_| false);
         }
-        push(&mut out, "SP_UNSENT_OLDEST_H", t.oldest.unwrap().to_string());
-        push_oldest_name(&mut out, t.oldest_branch.as_ref());
+        push_oldest(&mut out, &t);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("SP_UNSENT_OLDEST_H"), Some("92000"));
+        assert_eq!((get("SP_UNSENT_OLDEST_H"), get("SP_UNSENT_OLDEST_AT")), (Some("92000"), Some("92000")));
         assert_eq!((get("SP_UNSENT_OLDEST_BRANCH"), get("SP_UNSENT_OLDEST_REPO")), (Some("spira/sp-old"), Some("beta")));
         let mut none = Kv::new();
-        push_oldest_name(&mut none, None);
-        assert_eq!(none, [("SP_UNSENT_OLDEST_BRANCH".to_string(), "?".to_string()), ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())]);
+        push_oldest(&mut none, &Tally::default());
+        assert_eq!(&none[2..], [("SP_UNSENT_OLDEST_BRANCH".to_string(), "?".to_string()), ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())]);
     }
 
     // covers: UC-cockpit-observability-12

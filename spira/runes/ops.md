@@ -190,7 +190,8 @@ the diagnosis.
 
 `SP_UNSENT_OLDEST_H` holds the epoch second its age counts from (`0`: none); the age in hours
 is `($(date +%s) - value) / 3600`. `SP_UNSENT_OLDEST_BRANCH` and `SP_UNSENT_OLDEST_REPO` name
-the branch that time belongs to and its repository (`?`: the probe could not name it).
+the branch that time belongs to and its repository (`?`: the probe could not name it);
+`SP_UNSENT_OLDEST_AT` repeats the epoch, which readers leave unconverted so an alarm can print it exactly.
 
 Quote the current reading in the close reason. If the condition still holds:
 

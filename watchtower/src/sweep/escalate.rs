@@ -589,6 +589,7 @@ mod tests {
         }
         let unnamed = raised("wt-esc-hel-unnamed", hel_oldest_unsent, &|d, _| d.env.set("SP_UNSENT_OLDEST_H", "30"));
         assert!(unnamed[0].body.contains("Oldest unsent branch: ? in ?, 30h old"), "{}", unnamed[0].body);
+        assert!(unnamed[0].body.contains(crate::log::fmt_iso(1_700_000_000 - 30 * 3600).as_str()), "derived from the age when the exact time is absent: {}", unnamed[0].body);
     }
 
     // covers: UC-ops-detection-remediation-27
