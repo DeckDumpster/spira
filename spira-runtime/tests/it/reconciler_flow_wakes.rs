@@ -22,6 +22,7 @@ const FIXTURE_SECS: u64 = 5;
 struct World {
     clock: VirtualClock,
     backlog: u64,
+    slides_at: Option<u64>,
     asked: Mutex<Vec<(u64, String)>>,
 }
 
@@ -51,7 +52,7 @@ impl EffectRunner for World {
             stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((slots, slots)),
             sentinel: Ok(10),
-            slides_at: None,
+            slides_at: self.slides_at.filter(|at| *at > now / 1000),
         };
         Ok(serde_json::to_string(&snap).unwrap())
     }
@@ -61,9 +62,9 @@ fn store_write(id: &str, key: &str) -> Submit {
     Submit::new(id, STORE_STREAM, StoreChanged { rev: 1, keys: vec![key.into()], reload: false, ..Default::default() }.kind())
 }
 
-fn drive(backlog: u64, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
+fn drive(backlog: u64, slides_at: Option<u64>, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
     let clock = VirtualClock::new(NOW);
-    let world = Arc::new(World { clock: clock.clone(), backlog, asked: Mutex::new(vec![]) });
+    let world = Arc::new(World { clock: clock.clone(), backlog, slides_at, asked: Mutex::new(vec![]) });
     let changes = Arc::new(ScriptedChanges::default());
     changes.set(1);
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes);
@@ -80,7 +81,7 @@ fn drive(backlog: u64, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
 #[test_id(tf9k2mx)]
 #[test]
 fn a_day_with_no_store_change_and_no_gap_looks_once() {
-    let world = drive(10, vec![], NOW + DAY_MS);
+    let world = drive(10, None, vec![], NOW + DAY_MS);
     let looks = world.times(flow::OBSERVE);
     assert_eq!(looks.len(), 1, "only the boot look: {looks:?}");
 }
@@ -89,7 +90,7 @@ fn a_day_with_no_store_change_and_no_gap_looks_once() {
 #[test]
 fn a_lifecycle_write_is_looked_at_within_the_minimum_gap() {
     let at = NOW + DAY_MS / 2;
-    let world = drive(10, vec![(at, store_write("w1", "lifecycle/sp-x"))], NOW + DAY_MS);
+    let world = drive(10, None, vec![(at, store_write("w1", "lifecycle/sp-x"))], NOW + DAY_MS);
     let looks = world.times(flow::OBSERVE);
     let after = looks.iter().find(|l| **l >= at).copied().unwrap_or_else(|| panic!("no look after the write: {looks:?}"));
     assert!(after - at <= FIXTURE_SECS * 1000, "looked {} ms after the write", after - at);
@@ -99,9 +100,20 @@ fn a_lifecycle_write_is_looked_at_within_the_minimum_gap() {
 #[test_id(tz6p1dh)]
 #[test]
 fn a_gap_inside_its_grace_is_mailed_at_first_seen_plus_grace_with_nothing_else_waking_the_task() {
-    let world = drive(500, vec![], NOW + DAY_MS);
+    let world = drive(500, None, vec![], NOW + DAY_MS);
     let looks = world.times(flow::OBSERVE);
     let (first, mails) = (looks[0], world.times(flow::MAIL));
+    assert_eq!(mails.len(), 1);
     assert_eq!(mails, vec![(first / 1000 + FIXTURE_SECS) * 1000], "looks {looks:?}");
-    assert_eq!(looks.len(), 2, "the boot look and the deadline's: {looks:?}");
+    assert_eq!(looks, vec![first, mails[0]], "the second look is the deadline's, and it sends the mail");
+}
+
+#[test_id(tj7n4cs)]
+#[test]
+fn a_sample_leaving_its_window_is_looked_at_when_it_leaves_with_nothing_else_waking_the_task() {
+    let leaves = NOW / 1000 + 7200;
+    let world = drive(10, Some(leaves), vec![], NOW + DAY_MS);
+    let looks = world.times(flow::OBSERVE);
+    assert_eq!(looks.len(), 2, "the boot look and the slide's: {looks:?}");
+    assert_eq!(looks[1], leaves * 1000);
 }
