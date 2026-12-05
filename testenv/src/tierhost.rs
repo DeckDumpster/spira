@@ -85,7 +85,7 @@ mod tests {
             name: "n".into(),
             image: "i".into(),
             mount: dir.join("tree"),
-            workdir: "/work".into(),
+            workdir: "work".into(),
             env: vec![("K".into(), "it's".into())],
             mounts: vec![],
             overlays: vec![],
