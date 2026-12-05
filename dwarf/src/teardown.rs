@@ -499,6 +499,8 @@ impl Run<'_> {
                     self.log(&format!("{f}: {id} slain by a world stop — checkpointed, no attempt charged"));
                     return self.finish(rc, &status);
                 }
+                let why = if disposition_note.trim().is_empty() { "no reason was recorded with the stop request" } else { disposition_note.as_str() };
+                self.note(&format!("Session stopped: {} ({}) at {}. Reason: {why}. Released, no attempt charged.", self.s.dwarf, self.s.holder, crate::util::iso_utc(self.now())));
                 self.log(&format!("{f}: {id} slain — released, no attempt charged"));
                 return self.finish(rc, &status);
             }
