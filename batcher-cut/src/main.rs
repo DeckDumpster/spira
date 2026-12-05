@@ -342,6 +342,7 @@ impl LiveOps<'_> {
         batch: &str,
         d: &batcher::attrib::Decision,
         members: &[Member],
+        serve: &mut dyn FnMut(),
     ) -> Result<Option<drive::Mended>, String> {
         use batcher::mender::{self, Outcome};
         let pass = batch_pass(self.env, batch)?;
@@ -351,6 +352,7 @@ impl LiveOps<'_> {
             env: self.env,
             batch,
             pass,
+            serve: Some(serve),
         };
         if endpass::Menders::rows(&mut lc)?.is_empty() {
             return Ok(None);
@@ -389,7 +391,7 @@ impl LiveOps<'_> {
 impl LiveOps<'_> {
     /// The first pass's hold: waits on the pass-0 merge rows and decides who runs, mended tips in.
     fn hold_on_merges(&mut self, batch: &str, members: &[Member]) -> Result<drive::Mended, String> {
-        let mut lc = endpass::LcMenders { env: self.env, batch, pass: 0 };
+        let mut lc = endpass::LcMenders { env: self.env, batch, pass: 0, serve: None };
         let failures = match endpass::settle_merges(&mut lc, mend_deadline()?)? {
             Some(failures) => failures,
             None => endpass::unopened_merge_failures(&self.pending),
@@ -889,9 +891,14 @@ impl drive::RoundOps for LiveOps<'_> {
         &mut self,
         d: &batcher::attrib::Decision,
         members: &[Member],
+        serve: &mut dyn FnMut(),
     ) -> Option<Result<drive::Mended, String>> {
         let batch = self.batch?;
-        self.mending(batch, d, members).transpose()
+        self.mending(batch, d, members, serve).transpose()
+    }
+
+    fn probe_dir(&self) -> Option<PathBuf> {
+        self.batch.map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
 
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {

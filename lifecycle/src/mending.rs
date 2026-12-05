@@ -70,6 +70,76 @@ pub struct MendingRow {
     pub version: Version,
 }
 
+/// A rerun a mender asked of the round, left as a file the round's runner picks up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProbeRequest {
+    pub batch: String,
+    pub pass: u32,
+    pub suite: String,
+    /// The failing tests as `<STATUS> <binary> <test>` lines.
+    pub tests: Vec<String>,
+    /// The members the run leaves out, stacked dependents included, sorted.
+    pub without: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ProbeAnswer {
+    Green { kept: String },
+    Red { failed: Vec<String>, kept: String },
+    NoVerdict { why: String, kept: String },
+}
+
+impl ProbeAnswer {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            ProbeAnswer::Green { .. } => "green".into(),
+            ProbeAnswer::Red { .. } => "red".into(),
+            ProbeAnswer::NoVerdict { why, .. } => format!("no verdict: {why}"),
+        }
+    }
+
+    pub fn kept(&self) -> &str {
+        match self {
+            ProbeAnswer::Green { kept } | ProbeAnswer::Red { kept, .. } | ProbeAnswer::NoVerdict { kept, .. } => kept,
+        }
+    }
+
+    pub fn failed(&self) -> &[String] {
+        match self {
+            ProbeAnswer::Red { failed, .. } => failed,
+            _ => &[],
+        }
+    }
+}
+
+impl ProbeRequest {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    /// Stable across processes: the file a request waits in is named by what it asks.
+    pub fn id(&self) -> String {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for byte in format!("{}\n{}\n{}\n{}", self.pass, self.suite, self.tests.join("\n"), self.without.join(",")).bytes() {
+            h = (h ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        let suite: String = self.suite.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        format!("{}-{}-{h:016x}", self.pass, suite)
+    }
+}
+
 /// One call a mender made to learn who a failure belongs to, and what it was answered.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {

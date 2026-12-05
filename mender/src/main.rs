@@ -50,7 +50,7 @@ impl World for Real {
     }
 
     fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String> {
-        let text = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        let text = req.to_json();
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
         let (tmp, to) = (format!("{dir}/{id}.req.tmp"), format!("{dir}/{id}.req"));
         std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{to}: {e}"))
@@ -59,7 +59,7 @@ impl World for Real {
     fn probe_answer(&self, dir: &str, id: &str) -> Result<Option<ProbeAnswer>, String> {
         let path = format!("{dir}/{id}.ans");
         match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| format!("{path}: {e}")),
+            Ok(text) => ProbeAnswer::from_json(&text).map(Some).map_err(|e| format!("{path}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{path}: {e}")),
         }

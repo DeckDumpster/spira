@@ -180,7 +180,7 @@ pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
         out.push_str(&format!("\n{bead}:"));
         for (path, marks) in found {
             let marks: Vec<&str> = marks.iter().map(|m| m.label()).collect();
-            let marked = if marks.is_empty() { String::new() } else { format!("  [only {}]", marks.join("; ")) };
+            let marked = if marks.is_empty() { String::new() } else { format!("  [{}]", marks.join("; ")) };
             out.push_str(&format!("\n  {path}{marked}"));
         }
     }
@@ -555,13 +555,24 @@ mod tests {
     fn paths_marks_the_failing_tests_own_file_and_lists_a_member_with_no_match() {
         let w = round(TKFUIQ1);
         let out = paths(&w, "spec").unwrap();
-        assert!(out.contains("sp-etgz99:\n  spira-runtime/tests/task_reads_observed.rs  [only the failing test's own file; panic location]"), "{out}");
+        assert!(out.contains("sp-etgz99:\n  spira-runtime/tests/task_reads_observed.rs  [the failing test's own file; panic location]"), "{out}");
         assert!(out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs\n"), "{out}");
         assert!(out.contains("sp-other: no match"), "{out}");
         assert_eq!(rerun_records(&w).len(), 1, "the call is recorded on the failure");
     }
 
     #[test_id(tjq2hps)]
+    #[test]
+    fn a_path_named_only_as_the_panic_location_or_by_the_failing_binary_is_marked_as_that() {
+        let panic_in_source = "FAIL reconciler-flow::flow t\nthread 't' panicked at reconciler-flow/src/engine.rs:7:1:\nboom\n";
+        let out = paths(&round(panic_in_source), "spec").unwrap();
+        assert!(out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs  [panic location]\n"), "{out}");
+        let by_binary = "FAIL spira-runtime::task_reads_observed t\nassertion failed at spira-runtime/tests/task_reads_observed.rs\n";
+        let out = paths(&round(by_binary), "spec").unwrap();
+        assert!(out.contains("task_reads_observed.rs  [the failing test's own file]\n"), "{out}");
+    }
+
+    #[test_id(tu4vaj2)]
     #[test]
     fn a_rerun_green_without_a_member_names_the_removal_the_kept_output_and_is_recorded() {
         let w = round(TKFUIQ1);

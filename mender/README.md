@@ -49,6 +49,10 @@ hunks, the member's diff against the merge base, the other side's diff and both 
 `flaky` are refused, a bare `return` names the member, and `mended` is returned unless the branch head is a
 merge of the other side that drops no line either side added.
 
+`rerun` leaves a request file in the failure's probe directory (`probes` in the spec) and waits for the round's batcher to
+write the answer beside it; the batcher answers while it waits on its menders, through the same runner its own probes use.
+The call and its answer are an event on the mending row, and an identical rerun later in the pass is answered from it.
+
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
 `triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky` and `unsure` are terminal events
 carrying the diagnosis. `return` names the members at fault and requires the diagnosis to cite at least
