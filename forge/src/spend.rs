@@ -23,7 +23,7 @@ thread_local! {
 pub const FORGE_TASKS: [&str; 6] = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish"];
 
 /// Set in the environment of a program a forge task forks, so its calls are the task's.
-pub const TASK_ENV: &str = "SPIRA_GH_TASK";
+pub const TASK_ENV: &str = "GH_CALLS_FOR_TASK";
 
 /// The forge task a call is made for: the task this thread runs an effect for, else the one
 /// whose program this is.
