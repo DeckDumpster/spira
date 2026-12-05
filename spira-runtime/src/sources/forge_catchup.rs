@@ -7,9 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use ring::rand::SystemRandom;
-use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use runtime::ports::Clock;
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -249,29 +246,9 @@ pub struct GithubLog {
     pub clock: Arc<dyn Clock>,
 }
 
-fn pem_der(pem: &str) -> Result<(Vec<u8>, bool), String> {
-    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-    let der = base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|_| "the App key file is not a PEM".to_string())?;
-    Ok((der, pem.contains("BEGIN RSA PRIVATE KEY")))
-}
-
-fn b64url(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
 impl GithubLog {
     fn jwt(&self) -> Result<String, String> {
-        if self.app_id.is_empty() || self.key_file.as_os_str().is_empty() {
-            return Err("no App credentials: SPIRA_GH_APP_ID and SPIRA_GH_APP_KEY are not set".into());
-        }
-        let pem = std::fs::read_to_string(&self.key_file).map_err(|e| format!("the App key file cannot be read: {e}"))?;
-        let (der, pkcs1) = pem_der(&pem)?;
-        let key = if pkcs1 { RsaKeyPair::from_der(&der) } else { RsaKeyPair::from_pkcs8(&der) }.map_err(|_| "the App key file holds no usable RSA key".to_string())?;
-        let now = self.clock.now_ms() / 1000;
-        let input = format!("{}.{}", b64url(br#"{"alg":"RS256","typ":"JWT"}"#), b64url(format!(r#"{{"iat":{},"exp":{},"iss":"{}"}}"#, now.saturating_sub(60), now + 540, self.app_id).as_bytes()));
-        let mut sig = vec![0u8; key.public().modulus_len()];
-        key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), input.as_bytes(), &mut sig).map_err(|_| "the App key could not sign".to_string())?;
-        Ok(format!("{input}.{}", b64url(&sig)))
+        forge::app_jwt::sign(&self.app_id, &self.key_file, self.clock.now_ms() / 1000)
     }
 
     fn get(&self, path: &str) -> Result<(Value, Option<String>), String> {

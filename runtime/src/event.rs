@@ -207,9 +207,32 @@ pub const MARGIN_STREAM: &str = "margin.changed";
 pub const MARGIN_CHANGED: EventKindTag = "margin.changed";
 pub const MARGIN_UNREACHABLE: EventKindTag = "margin.unreachable";
 
+/// Whether Tailscale Funnel forwards the webhook path to the `forge.changed` listener, as `tailscaled`'s own notifications last said.
+/// Memory-only: the source says the state again at every start.
+pub const FUNNEL_STREAM: &str = "funnel.state";
+pub const FUNNEL_STATE: EventKindTag = "funnel.state";
+
+/// The body of a [`FUNNEL_STATE`] event, as JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunnelState {
+    pub forwarding: bool,
+    /// Why Funnel is not forwarding; empty while it is.
+    pub why: String,
+}
+
+impl FunnelState {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(FUNNEL_STATE, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+}
+
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE].contains(&tag)
+    [STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
