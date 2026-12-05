@@ -62,9 +62,7 @@
 //! body's inode, length and extension. A cursor that is missing, unparseable or mismatching, a
 //! shorter source, or the other compressor makes the pass a full copy; so does a body the hook
 //! rewrote or a torn append. The row's `sha256` covers the whole stored transcript.
-//! A pass over a transcript its cursor already covers rewrites no body and no cursor. Every byte a store or
-//! the index pass writes to the archive is counted by what it was (`body`, `part`, `cursor`, `pending`, `index`)
-//! and pushed as `spira_archive_bytes_written`.
+//! A pass over a transcript its cursor already covers rewrites no body and no cursor. Written bytes are pushed as `spira_archive_bytes_written` by kind.
 //! The index is append-only between compactions: the last row per `source` wins on read, the
 //! bridge id is inherited by session id, and `archive.sh` reads it the same way.
 //! Nothing ever deletes a body (`:35-37`).
@@ -1237,6 +1235,7 @@ crate::tasks::b::hosted!(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
@@ -1377,7 +1376,6 @@ mod tests {
     }
 
     fn inode(p: &Paths, rel: &str) -> u64 {
-        use std::os::unix::fs::MetadataExt;
         std::fs::metadata(p.archive.join("bodies").join(format!("{rel}.zst"))).unwrap().ino()
     }
 
@@ -1411,8 +1409,34 @@ mod tests {
         put(&p, REL, &lines(0, 100, 900));
         wake(&p, &proc, &cfg);
         let (ino, body1, first) = (inode(&p, REL), body(&p, REL, ".zst"), proc.input());
+        let cursor = std::fs::metadata(p.archive.join("cursors").join(format!("{REL}.json"))).unwrap().ino();
+        sa::archive::take_written();
         wake(&p, &proc, &cfg);
         assert_eq!((inode(&p, REL), body(&p, REL, ".zst"), proc.input()), (ino, body1, first));
+        let w = sa::archive::take_written();
+        assert_eq!((w.get("body"), w.get("part"), w.get("cursor")), (None, None, None));
+        assert_eq!(std::fs::metadata(p.archive.join("cursors").join(format!("{REL}.json"))).unwrap().ino(), cursor, "the cursor file is the one already there");
+    }
+
+    #[test_id(tp3hn8d)]
+    #[test]
+    fn the_store_and_index_runners_push_the_running_total_per_kind() {
+        let (_d, p) = world();
+        let proc = Fake::new(false);
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let mut data = lines(0, 100, 900);
+        put(&p, REL, &data);
+        let job = serde_json::to_string(&Store { rel: REL.into(), size: 0, mtime: 0 }).unwrap();
+        sa::store(&p, &proc, &job, Some(&cap.addr)).unwrap();
+        sa::index(&p, Some(&cap.addr)).unwrap();
+        let more = lines(100, 2, 900);
+        data.extend(&more);
+        put(&p, REL, &data);
+        sa::store(&p, &proc, &job, Some(&cap.addr)).unwrap();
+        let seen = cap.settled();
+        let last = |kind: &str| seen.iter().filter(|s| s.name == sa::WRITTEN && s.label("kind") == Some(kind)).map(|s| s.value as u64).max();
+        assert_eq!((last("part"), last("body")), (Some(lines(0, 100, 900).len() as u64), Some(more.len() as u64)));
+        assert!(last("cursor").is_some() && last("pending").is_some() && last("index").is_some(), "{seen:?}");
     }
 
     #[test_id(tw5bk2n)]
@@ -1430,7 +1454,7 @@ mod tests {
         let more = lines(100, 3, 900);
         data.extend(&more);
         put(&p, REL, &data);
-        let (index1, pending_before) = (std::fs::metadata(p.index()).unwrap().len(), p.pending().exists());
+        let index1 = std::fs::metadata(p.index()).unwrap().len();
         wake(&p, &proc, &cfg);
         let w = sa::archive::take_written();
         let index2 = std::fs::metadata(p.index()).unwrap().len();
@@ -1439,7 +1463,7 @@ mod tests {
         assert_eq!(w.get("part"), None);
         assert_eq!(w.get("cursor").copied(), Some(cursor));
         assert_eq!(w.get("index").copied(), Some(index2 - index1));
-        assert!(w.get("pending").is_some_and(|n| *n > 0) && pending_before);
+        assert_eq!(w.get("pending").map(|n| n + 1), w.get("index").copied(), "the pending row, and its newline, is the line the index appended");
     }
 
     #[test_id(trbqwkq)]
