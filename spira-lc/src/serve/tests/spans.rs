@@ -342,6 +342,7 @@ fn a_cut_spans_after_answer_steps_add_up_to_the_whole() {
 #[test_id(t9y16yv)]
 #[test]
 fn a_step_held_after_the_answer_is_timed_on_its_own_attribute_alone() {
+    let _env = testkit::env_read();
     let from = std::time::Instant::now();
     let held = Duration::from_millis(200);
     let ends = [("rss_log", from), ("read_ended", from), ("reply_write", from), ("count_answer", from + held), ("settle", from + held)];
