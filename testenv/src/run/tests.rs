@@ -452,6 +452,45 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert_eq!(left.get(), Some((false, true)), "the copy is removed once read, from a tree still there: {lines:?}");
     }
 
+    #[test_id(txxzj9f)]
+    #[test]
+    fn a_batch_container_started_in_a_builder_session_is_recorded_for_it_and_forgotten_once_gone() {
+        use spira_config::session_containers::{owned, Who};
+        let seen = Arc::new(std::sync::Mutex::new(None::<Vec<String>>));
+        let root_seen = std::sync::Mutex::new(PathBuf::new());
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            *root_seen.lock().unwrap() = root.to_path_buf();
+            let (seen, run) = (seen.clone(), root.join("run"));
+            *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args| {
+                if args.first().map(String::as_str) == Some("up") {
+                    *seen.lock().unwrap() = Some(owned(&run, Who::Bead("sp-bt")));
+                }
+            }));
+            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        };
+        let after = || {};
+        let more = [("SPIRA_WORK_BEAD_ID", "sp-bt")];
+        let (_, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &more, &setup, &after);
+        let started = seen.lock().unwrap().clone().unwrap_or_else(|| panic!("the container came up: {lines:?}"));
+        assert_eq!(started.len(), 1, "{started:?}");
+        assert!(started[0].starts_with("spira-batch-"), "{started:?}");
+        assert!(owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(), "{lines:?}");
+    }
+
+    #[test_id(tsxtdrb)]
+    #[test]
+    fn a_unit_that_ends_on_its_own_finds_the_containers_recorded_under_the_name_its_cgroup_gives() {
+        use spira_config::session_containers::{owned, register, Who};
+        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-builder-17.service\n";
+        let owner = crate::run::session_owner_in("sp-bt".into(), cgroup).unwrap();
+        assert_eq!(owner.unit, "spira-dwarf-builder-17.service", "spelled as the ExecStopPost's %n");
+        let run = testkit::TempDir::new("session-owner-unit");
+        register(run.path(), &owner, "spira-batch-aa").unwrap();
+        assert_eq!(owned(run.path(), Who::Unit("spira-dwarf-builder-17.service")), ["spira-batch-aa"]);
+        let outside = crate::run::session_owner_in("sp-bt".into(), "0::/user.slice/session-3.scope\n").unwrap();
+        assert_eq!(outside.unit, "", "a bead bound outside a dwarf unit names no unit");
+    }
+
     /// Runs two suites, `test-a.sh` and `test-b.sh`, with `b_rc` the second's exit code; the
     /// run's last line and the `results.jsonl` it left, if any.
     fn two_suite_run(b_rc: i32, deny: Option<&str>) -> (String, Option<String>) {

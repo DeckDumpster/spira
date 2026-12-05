@@ -33,6 +33,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod scope;
 pub mod selection;
+pub mod session_reap;
 pub mod settings;
 pub mod shots;
 pub mod suite;

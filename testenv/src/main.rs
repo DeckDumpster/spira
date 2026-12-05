@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     testenv::util::drop_activation_env();
     let first = std::env::args().nth(1).unwrap_or_default();
     let op = match first.as_str() {
-        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait" | "container" | "warm" | "test-bins") => o,
+        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait" | "container" | "warm" | "test-bins" | "session-reap") => o,
         _ => "run",
     };
     let meter = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "testenv", op);
@@ -121,6 +121,22 @@ fn real_main() -> ExitCode {
         let home = Harness::locate(&env).map(|h| h.root).unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
         let rc = testenv::lint::main(&args[1..], &run, &|n| registry.root(n).map(std::path::PathBuf::from));
+        return ExitCode::from(rc.clamp(0, 255) as u8);
+    }
+    // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
+    // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
+    if args.first().map(String::as_str) == Some("session-reap") {
+        let env = |k: &str| std::env::var(k).ok();
+        let run = match spira_config::resolve::declared_run_dir_for_process() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("session-reap: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let scratch_root = testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).unwrap_or_default();
+        let rt = Podman { exe: Default::default(), harness: Default::default(), scratch_root };
+        let rc = testenv::session_reap::main(&args[1..], &run, &rt);
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
     // `testenv owed <tip> <repo>` — the declared tiers a tip's diff obliges it to have passed.

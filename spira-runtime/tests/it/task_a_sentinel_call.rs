@@ -966,6 +966,7 @@ mod observe_store_calls {
         in_own_process(module_path!(), |dir| {
             let dwarf = release().join("bin/dwarf");
             testkit::write_exe(&dwarf, "");
+            testkit::write_exe(release().join("bin/testenv"), "");
             let (e, units) = unit_start_rig(dir);
             start_builder(&e).expect("the release's dwarf starts");
             assert_eq!(started_argv0(&units), dwarf.to_string_lossy());

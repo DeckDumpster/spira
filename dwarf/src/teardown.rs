@@ -226,6 +226,25 @@ impl Run<'_> {
         }
     }
 
+    /// Removes the containers `testenv` started for this session, before anything of the session's
+    /// worktree goes. What could not be removed is said; the unit's own end tries again.
+    pub(crate) fn remove_session_containers(&self) {
+        let bead = &self.s.bead;
+        let program = match spira_config::release_env::tool("testenv") {
+            Ok(p) => p,
+            Err(e) => return self.log(&format!("{}: {bead}: session containers not removed: {e}", self.f())),
+        };
+        let out = self.d.exec.exec(&program, &s(&["session-reap", "--bead", bead]), None, None);
+        match spira_config::session_containers::read_output(&out.stdout, out.success(), &out.stderr) {
+            Ok(reaped) => {
+                for line in spira_config::session_containers::say(&reaped).0 {
+                    self.log(&format!("{}: {bead}: {line}", self.f()));
+                }
+            }
+            Err(e) => self.log(&format!("{}: {bead}: session containers not removed: {e}", self.f())),
+        }
+    }
+
     /// Only a fixture this process built is dropped (a borrower must never drop a lender's).
     fn fixture_drop(&self) {
         let (Some(lib), Some(_)) = (self.s.fixture_lib.as_ref(), self.s.fixture.as_ref()) else { return };
@@ -369,6 +388,7 @@ impl Run<'_> {
         if lc.as_ref().is_some_and(|r| r.working()) {
             self.phase("teardown");
         }
+        self.remove_session_containers();
         self.fixture_drop();
         self.remove_tmpdir();
         let _ = std::fs::remove_file(self.run_dir().join("dwarf").join(format!("{id}.lease")));

@@ -1217,6 +1217,8 @@ pub mod fake {
     use super::*;
     use std::sync::Mutex;
 
+    type RunOnceHook = Box<dyn Fn(&crate::runtime::RunRequest) + Send + Sync>;
+    type TestenvHook = Box<dyn Fn(&[String]) + Send + Sync>;
     type Answer = std::sync::Arc<dyn Fn(&ExecRequest) -> ExecOutcome + Send + Sync>;
     type Rule = (Box<dyn Fn(&ExecRequest) -> bool + Send + Sync>, Answer);
 
@@ -1224,6 +1226,8 @@ pub mod fake {
     pub struct FakeRuntime {
         pub execs: Mutex<Vec<ExecRequest>>,
         pub testenv_calls: Mutex<Vec<Vec<String>>>,
+        /// Called with the arguments of each `testenv container` call as it is made.
+        pub on_testenv: Mutex<Option<TestenvHook>>,
         pub purged: Mutex<Vec<String>>,
         rules: Mutex<Vec<Rule>>,
         pub running: Mutex<Vec<Option<String>>>,
@@ -1239,6 +1243,8 @@ pub mod fake {
         pub plan_answer: Mutex<Option<ExecOutcome>>,
         /// Foreign-repository tiers run (`run_once`), and the rc each tier name answers.
         pub once_calls: Mutex<Vec<crate::runtime::RunRequest>>,
+        /// Called with each `run_once` request as the container starts.
+        pub on_run_once: Mutex<Option<RunOnceHook>>,
         pub once_rc: Mutex<std::collections::HashMap<String, i32>>,
         /// Tiers that run until the run is cancelled, then answer the cancelled rc.
         pub once_hang: Mutex<std::collections::HashSet<String>>,
@@ -1385,6 +1391,9 @@ pub mod fake {
     impl ContainerRuntime for FakeRuntime {
         fn run_once(&self, req: &crate::runtime::RunRequest) -> ExecOutcome {
             self.once_calls.lock().unwrap().push(req.clone());
+            if let Some(hook) = &*self.on_run_once.lock().unwrap() {
+                hook(req);
+            }
             self.note_cut();
             let tier = req.name.rsplit('-').next().unwrap_or("").to_string();
             if self.once_hang.lock().unwrap().contains(&tier) {
@@ -1471,6 +1480,9 @@ pub mod fake {
         }
         fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
             self.testenv_calls.lock().unwrap().push(args.to_vec());
+            if let Some(hook) = &*self.on_testenv.lock().unwrap() {
+                hook(args);
+            }
             let sub0 = args.first().cloned().unwrap_or_default();
             if let Some(d) = self.testenv_delay.lock().unwrap().get(&sub0).copied() {
                 // a slow call: past the deadline it is "killed" like the real one
