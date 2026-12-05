@@ -298,8 +298,7 @@ pub async fn gather(client: LcClient, views: Option<&Projection>, budget: Durati
                 serde_json::from_str(&r.out).map_err(|e| e.to_string())
             };
             wt::observe(
-                &run,
-                &releases,
+                &wt::RunFacts::read(&run, &releases),
                 &cfg_repo,
                 &ask,
                 &wt::repo_ancestor(&repo_map, &cfg_repo),

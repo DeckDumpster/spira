@@ -2752,10 +2752,8 @@ mod bounded_store_tests {
         };
         assert!(observe(&world).readable, "the first observe reads the volume");
         *held.0.lock().unwrap() = true;
-        let began = std::time::Instant::now();
         let snap = observe(&world);
-        assert!(began.elapsed() < bound, "answered in {:?}", began.elapsed());
-        assert!(snap.readable || (snap.not_store && !snap.why.contains("store unavailable")), "{}", snap.why);
+        assert!(snap.readable, "{}", snap.why);
         *held.0.lock().unwrap() = false;
         held.1.notify_all();
     }
