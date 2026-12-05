@@ -40,8 +40,10 @@ impl Transport for Store {
                 ok(serde_json::to_string(&rows).unwrap())
             }
             "watch" => {
-                // clock-safe: the double's long-poll, ending after a pause
-                std::thread::sleep(Duration::from_millis(5));
+                let held = argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] != "0");
+                while held {
+                    std::thread::park();
+                }
                 ok(json!({ "progress_rev": 5 }).to_string())
             }
             "content" => ok("[]".into()),

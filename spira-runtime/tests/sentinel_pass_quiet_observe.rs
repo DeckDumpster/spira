@@ -11,7 +11,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use runtime::units::ScriptedUnits;
@@ -29,6 +29,16 @@ struct Store {
     watches: AtomicU64,
     claimable: AtomicBool,
     asked: Mutex<Vec<String>>,
+    idle: Mutex<()>,
+    wake: Condvar,
+}
+
+impl Store {
+    fn write(&self, flag: &AtomicBool) {
+        flag.store(true, Ordering::SeqCst);
+        drop(self.idle.lock().unwrap());
+        self.wake.notify_all();
+    }
 }
 
 impl Transport for Store {
@@ -39,19 +49,28 @@ impl Transport for Store {
         self.asked.lock().unwrap().push(argv.join(" "));
         match argv[0].as_str() {
             "rc" => ok(json!({ "ok": { "items": [], "list_rev": 5 } }).to_string()),
-            "watch" if self.written.swap(false, Ordering::SeqCst) => {
-                self.claimable.store(true, Ordering::SeqCst);
-                ok(json!({ "events": [{ "key": "planning/sp-new" }], "through": 9 }).to_string())
-            }
-            "watch" if self.runtime_written.swap(false, Ordering::SeqCst) => {
-                self.watches.fetch_add(1, Ordering::SeqCst);
-                ok(json!({ "events": [{ "key": "runtime/state/sentinel-pass/k" }], "through": 10 }).to_string())
-            }
             "watch" => {
-                self.watches.fetch_add(1, Ordering::SeqCst);
-                // clock-safe: the double's long-poll, ending after a pause
-                std::thread::sleep(Duration::from_millis(5));
-                ok(json!({ "progress_rev": 5 }).to_string())
+                let unheld = argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] == "0");
+                let mut counted = false;
+                let mut parked = self.idle.lock().unwrap();
+                loop {
+                    if self.written.swap(false, Ordering::SeqCst) {
+                        self.claimable.store(true, Ordering::SeqCst);
+                        return ok(json!({ "events": [{ "key": "planning/sp-new" }], "through": 9 }).to_string());
+                    }
+                    if self.runtime_written.swap(false, Ordering::SeqCst) {
+                        self.watches.fetch_add(1, Ordering::SeqCst);
+                        return ok(json!({ "events": [{ "key": "runtime/state/sentinel-pass/k" }], "through": 10 }).to_string());
+                    }
+                    if !counted {
+                        counted = true;
+                        self.watches.fetch_add(1, Ordering::SeqCst);
+                        if unheld {
+                            return ok(json!({ "progress_rev": 5 }).to_string());
+                        }
+                    }
+                    parked = self.wake.wait(parked).unwrap();
+                }
             }
             "list" if has("--ids") => ok(Value::Array(CHILDREN.iter().map(|c| row(c, "DONE")).collect()).to_string()),
             "list" if has("--live") => ok(json!([row("sp-cert", "CERTIFIED"), row("sp-w", "WORKING")]).to_string()),
@@ -244,7 +263,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
 
     // A store write that moves the claim revision.
     let (rev, ready) = (installed.claim_rev(), observe()["plan_ready"].clone());
-    store.written.store(true, Ordering::SeqCst);
+    store.write(&store.written);
     // clock-safe: a cap on the wait for the watch thread to apply the write
     for _ in 0..6000 {
         if installed.claim_rev() != rev {
@@ -269,7 +288,8 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
 
     // The scheduler's own commit, which names only `runtime/` keys: no detector and no strand read runs for it.
     let runtime_write = || {
-        store.runtime_written.store(true, Ordering::SeqCst);
+        let taken = store.watches.load(Ordering::SeqCst);
+        store.write(&store.runtime_written);
         // clock-safe: a cap on the wait for the watch thread to take the write
         for _ in 0..6000 {
             if !store.runtime_written.load(Ordering::SeqCst) {
@@ -278,10 +298,9 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
             // clock-safe: a poll interval under that cap
             std::thread::sleep(Duration::from_millis(5));
         }
-        let taken = store.watches.load(Ordering::SeqCst);
-        // clock-safe: a cap on the wait for the next watch, which is asked once the write is applied
+        // clock-safe: a cap on the wait for the watch asked once the write is applied
         for _ in 0..6000 {
-            if store.watches.load(Ordering::SeqCst) > taken {
+            if store.watches.load(Ordering::SeqCst) > taken + 1 {
                 break;
             }
             // clock-safe: a poll interval under that cap
