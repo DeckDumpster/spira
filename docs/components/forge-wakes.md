@@ -151,7 +151,7 @@ armed by a failed call.
 | L11 | `landing` | `CADENCE_MS` (90 s) after a failed effect, `kit::Retrying` | retry | stays |
 | L12 | `hel.sweep` | none: no calendar or jitter; it declares the `pull_request` kind of `forge.changed`, the store prefixes and the files it reads, and arms a due at the end of a pass's budget and when a pass stops at it | | `pull_request` closed (merged) for H1; the rest of the sweep reads git and the store and runs when they change |
 | L13 | `hel.sweep` | no retry timer: a failed send, archive or free is recorded against the branch and asked again by the next wake that finds its tip, row state or base moved | retry, carried by the next wake | |
-| L14 | `publish` | `look_in_s`: a deferral behind a round on the hypervisor is counted at most once per `CADENCE_MS / 2000` (900 s), until `SPIRA_PUBLISH_SETTLE_DEFER_MAX` is spent | deadline: armed when the first deferral started | stays |
+| L14 | `publish` | `look_in_s`: a deferral behind a round on the hypervisor was counted at most once per `CADENCE_MS / 2000` (900 s), until `SPIRA_PUBLISH_SETTLE_DEFER_MAX` was spent | re-look, removed: the deferral is one deadline armed at the first deferral for `SPIRA_PUBLISH_SETTLE_DEFER_MAX` x 900 s, the give-up moment as before | the round's release is a change under `batches/`, which wakes the task; the deadline is the only clock |
 | L15 | `publish` | `look_in_s`: `SPIRA_PUBLISH_NO_RUN_SECS` past the PR's open or CI start, while the PR's CI is `no_run` | deadline: a staleness moment; no event exists for a workflow that never started (P2) | stays; it is the only cause for that case |
 | L16 | `publish` | `CADENCE_MS` (30 min) after a failed effect, `kit::Retrying` | retry | stays |
 

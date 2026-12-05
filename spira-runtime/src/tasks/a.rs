@@ -213,9 +213,9 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: publish::Publish::boot,
-        cadence_ms: |_| publish::CADENCE_MS,
+        cadence_ms: |_| publish::MIN_GAP_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[],
+        forge: &[runtime::ForgeKind::PullRequest],
         period: None,
         effects: publish::EFFECTS,
         runners: {
