@@ -394,53 +394,71 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
             return FAIL;
         }
     }
-    // Built before the cut is held: the clean and build can fail slowly, and must stall no cut.
+    let wait_bound = c.s.round_wall_secs;
+    let mut hold = None;
+    let mut voided = "-".to_string();
+    let mut rounds = rounds;
+    let shown = names(&rounds);
+    if policy == Policy::Subvert {
+        hold = Some(match hold_cut(w, &c, format!("hand-land {} by {}", a.bead, a.by), &reason, label) {
+            Ok(g) => g,
+            Err(rc) => return rc,
+        });
+        rounds = match open_rounds(w, &c, &path) {
+            Ok(r) => r,
+            Err(e) => {
+                w.err(format!("queue {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
+                return FAIL;
+            }
+        };
+        if names(&rounds) != shown {
+            w.out(format!("queue {label}: the open rounds changed: {}", consequence(&rounds, a.round)));
+        }
+        voided = match subvert(w, &c, a.by, a.bead, &reason, &rounds) {
+            Ok(v) => v,
+            Err(rc) => return rc,
+        };
+    }
+    // Under wait the build runs before the cut is held: the clean and build can fail slowly, and must stall no cut.
     let built = if needs_build {
         w.out(format!("queue {label}: building the release from {} for {}", a.tip, a.bead));
         match build_tip(w, &c, &path, a.bead, a.tip) {
             Ok(b) => Some(b),
             Err(e) => {
                 w.err(format!("queue {label}: the release build failed: {e}"));
-                return did_not_land(w, &c, a, policy, "-", &base, FAIL);
+                if voided != "-" {
+                    nothing_landed(w, a, &voided, &base);
+                }
+                return did_not_land(w, &c, a, policy, &voided, &base, FAIL);
             }
         }
     } else {
         None
     };
-    let wait_bound = c.s.round_wall_secs;
-    let _hold = match hold_cut(w, &c, format!("hand-land {} by {}", a.bead, a.by), &reason, label) {
-        Ok(g) => g,
-        Err(rc) => return rc,
-    };
-    let shown = names(&rounds);
-    let rounds = match open_rounds(w, &c, &path) {
-        Ok(r) => r,
-        Err(e) => {
-            w.err(format!("queue {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
-            return FAIL;
-        }
-    };
-
-    // The build may have outlasted a landing, and a round must not be voided for a tip that can no longer land.
-    if let Err(rc) = still_contains_base(w, &c, &path, &base, a, policy, "-") {
-        return rc;
-    }
-    if names(&rounds) != shown {
-        w.out(format!("queue {label}: the open rounds changed: {}", consequence(&rounds, a.round)));
-    }
-
-    let voided = match policy {
-        Policy::Subvert => match subvert(w, &c, a.by, a.bead, &reason, &rounds) {
-            Ok(v) => v,
+    if policy == Policy::Wait {
+        hold = Some(match hold_cut(w, &c, format!("hand-land {} by {}", a.bead, a.by), &reason, label) {
+            Ok(g) => g,
             Err(rc) => return rc,
-        },
-        Policy::Wait => {
-            if let Err(rc) = wait_out(w, &c, &path, &rounds, wait_bound) {
-                return rc;
+        });
+        rounds = match open_rounds(w, &c, &path) {
+            Ok(r) => r,
+            Err(e) => {
+                w.err(format!("queue {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
+                return FAIL;
             }
-            "-".to_string()
+        };
+        // The build may have outlasted a landing, and a round must not be waited on for a tip that can no longer land.
+        if let Err(rc) = still_contains_base(w, &c, &path, &base, a, policy, "-") {
+            return rc;
         }
-    };
+        if names(&rounds) != shown {
+            w.out(format!("queue {label}: the open rounds changed: {}", consequence(&rounds, a.round)));
+        }
+        if let Err(rc) = wait_out(w, &c, &path, &rounds, wait_bound) {
+            return rc;
+        }
+    }
+    let _hold = hold;
     if let Err(rc) = still_contains_base(w, &c, &path, &base, a, policy, &voided) {
         return rc;
     }
@@ -579,8 +597,7 @@ fn land_and_verify(
             p.discard(w);
         }
         if voided != "-" {
-            let now = w.lc.bead_row(a.bead).map(|b| b.state).unwrap_or_default();
-            w.err(format!("queue {label}: round {voided} was voided and nothing landed; {} is {now}, {base} is unchanged", a.bead));
+            nothing_landed(w, a, voided, base);
         }
         return did_not_land(w, c, a, policy, voided, base, rc);
     }
@@ -620,6 +637,11 @@ pub(super) fn record_full_suite(w: &World, c: &Ctx, path: &Path, tip: &str, full
             true
         }
     }
+}
+
+fn nothing_landed(w: &World, a: &Args, voided: &str, base: &str) {
+    let now = w.lc.bead_row(a.bead).map(|b| b.state).unwrap_or_default();
+    w.err(format!("queue hand-land: round {voided} was voided and nothing landed; {} is {now}, {base} is unchanged", a.bead));
 }
 
 fn did_not_land(w: &World, c: &Ctx, a: &Args, policy: Policy, voided: &str, base: &str, rc: i32) -> i32 {

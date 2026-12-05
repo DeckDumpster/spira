@@ -560,18 +560,53 @@ fn a_refused_hand_landing_records_no_pass() {
 
 #[test_id(ty45jvg)]
 #[test]
-fn a_failed_release_build_never_holds_the_cut_and_voids_no_round() {
+fn a_failed_release_build_under_subvert_leaves_the_round_voided_and_lands_nothing() {
     let mut t = world();
     t.lib.s.home_repo = "spira".into();
     release_in_force(&t);
     *t.scripts.watched.borrow_mut() = Some(t.qfile("cut-hold"));
     *t.scripts.build_refused.borrow_mut() = Some("selective clean of /build/9 failed (exit status: 124)".into());
     assert_ne!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.out());
+    assert_eq!(*t.scripts.watched_at_build.borrow(), [true], "the cut hold is held across the build");
+    assert!(!t.qfile("cut-hold").exists(), "the hold is lifted");
+    let e = t.err();
+    assert!(e.contains("selective clean") && e.contains("round hand-1 was voided and nothing landed") && e.contains("sp-z did not land"), "{e}");
+    assert!(!t.qfile("round").exists() && t.lc.has("abandon-batch"), "the round was voided");
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+}
+
+#[test_id(tw8e2ka)]
+#[test]
+fn a_failed_release_build_under_wait_never_holds_the_cut_and_voids_no_round() {
+    let mut t = world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    *t.scripts.watched.borrow_mut() = Some(t.qfile("cut-hold"));
+    *t.scripts.build_refused.borrow_mut() = Some("selective clean of /build/9 failed (exit status: 124)".into());
+    assert_ne!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.out());
     assert_eq!(*t.scripts.watched_at_build.borrow(), [false], "the cut hold is not held across the build");
     assert!(!t.qfile("cut-hold").exists());
     assert!(t.err().contains("selective clean") && t.err().contains("sp-z did not land"), "{}", t.err());
     assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "nothing was voided for a build that failed");
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+}
+
+#[test_id(tn4c7pd)]
+#[test]
+fn subvert_has_voided_the_round_and_holds_the_cut_when_the_build_starts() {
+    let mut t = world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    t.git.set("HEAD", TIP);
+    let at_build = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, lc, hold, round) = (at_build.clone(), &t.lc as *const FLc, t.qfile("cut-hold"), t.qfile("round"));
+    // SAFETY: the world outlives the verb that builds.
+    *t.scripts.on_build.borrow_mut() =
+        Some(Box::new(move || seen.borrow_mut().push((unsafe { &*lc }.has("abandon-batch"), hold.exists(), round.exists()))));
+    assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    assert_eq!(*at_build.borrow(), [(true, true, false)], "voided, held, round gone at build start");
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+    assert!(!t.qfile("cut-hold").exists());
 }
 
 #[test_id(ttun9f9)]
@@ -605,7 +640,7 @@ fn a_base_that_moved_during_the_build_refuses_before_any_round_is_voided() {
     let git: *const FGit = &t.git;
     // SAFETY: the world outlives the verb that builds.
     *t.scripts.on_build.borrow_mut() = Some(Box::new(move || unsafe { &*git }.set("refs/heads/local/main", "b9")));
-    assert_eq!(hand_land(&t, &["--round", "subvert"]), 1, "{}", t.out());
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 1, "{}", t.out());
     assert!(t.err().contains("moved to b9") && t.err().contains("rebase the tip"), "{}", t.err());
     assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "the round was left alone");
     assert!(!t.qfile("cut-hold").exists());
