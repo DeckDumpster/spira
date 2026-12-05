@@ -401,6 +401,11 @@ pub fn sentinel_pass_wall_seconds(endpoint: Option<&str>, now: u64, window_secs:
     sentinel_wall(&rows).ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())
 }
 
+/// When each `sentinel-phase` row inside the window was stamped.
+pub fn sentinel_stamps(endpoint: Option<&str>, now: u64, window_secs: u64) -> Vec<u64> {
+    held_rows().from(endpoint, "sentinel-phase", now.saturating_sub(window_secs)).map(|rows| rows.iter().filter_map(tsd::query::ts_of).collect()).unwrap_or_default()
+}
+
 pub fn sentinel_wall(rows: &[Value]) -> Option<u64> {
     let latest = rows.iter().filter_map(|r| Some((tsd::query::ts_of(r)?, tsd::query::text(r, "pass")?))).max_by_key(|(t, _)| *t)?.1;
     let total: f64 = rows.iter().filter(|r| tsd::query::text(r, "pass") == Some(latest)).filter_map(|r| tsd::query::num(r, "secs")).sum();

@@ -65,6 +65,7 @@ mod task_a_batcher_local_eject_refused;
 mod task_a_gate_worker;
 mod task_a_landing;
 mod forge_check_wakes;
+mod reconciler_flow_wakes;
 mod publish_forge_wakes;
 mod publish_green_wake;
 mod task_a_publish;
