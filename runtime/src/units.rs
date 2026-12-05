@@ -3543,6 +3543,26 @@ mod tests {
             assert!(u.ran().unwrap().is_empty());
         }
 
+        #[test_id(tcwapq0)]
+        #[test]
+        fn a_run_followed_again_after_a_restart_ends_once_and_a_run_never_followed_ends_not_at_all() {
+            let f = Fake::default();
+            let held = unit_run::dbus::unit_object_path("held.service");
+            let stranger = unit_run::dbus::unit_object_path("stranger.service");
+            f.answer("LoadUnit /org/freedesktop/systemd1 held.service", vec![Val::S(held.clone())]);
+            f.answer(&format!("GetAll {held} {UNIT}"), vec![dict(&[("ActiveState", Val::S("active".into())), ("InvocationID", Val::Arr(vec![Val::U(9); 16])), ("InactiveExitTimestamp", Val::U(1_000_000))])]);
+            let u = f.units();
+            u.follow(&["held.service".to_string()]).unwrap();
+            assert_eq!(u.following().unwrap(), ["held.service"]);
+            assert!(u.ended().unwrap().is_empty());
+            f.signal(changed(&stranger, d(&[("ActiveState", Val::S("inactive".into())), ("InactiveEnterTimestamp", Val::U(3_000_000))])));
+            f.signal(changed(&held, d(&[("ActiveState", Val::S("inactive".into())), ("InactiveEnterTimestamp", Val::U(2_000_000))])));
+            let ended: Vec<UnitRan> = u.ended().unwrap().into_iter().map(|(r, _)| r).collect();
+            assert_eq!(ended, [UnitRan { handle: UnitHandle::named("held.service"), exit: Exit::Code(0), duration_ms: 1_000 }]);
+            assert!(u.ended().unwrap().is_empty());
+            assert!(u.following().unwrap().is_empty());
+        }
+
         fn job_removed(unit: &str, result: &str) -> Msg {
             let body = vec![Val::U(5), Val::S("/org/freedesktop/systemd1/job/5".into()), Val::S(unit.into()), Val::S(result.into())];
             Msg { kind: unit_run::dbus::SIGNAL, serial: 2, reply_serial: None, path: Some("/org/freedesktop/systemd1".into()), interface: Some("org.freedesktop.systemd1.Manager".into()), member: Some("JobRemoved".into()), error: None, body }

@@ -247,15 +247,17 @@ impl UnitRanSource {
         };
         if let Some(c) = self.catch_up.clone() {
             let done = self.completions.clone();
-            if let Ok(found) = on_pool("unit.ran", Arc::new(move || c.at_start(&*done))).await {
-                let (subs, notes) = self.caught_up_of(found, self.clock.now_ms());
-                for line in notes {
-                    let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
-                }
-                for s in subs {
-                    if tx.send(s).await.is_err() {
-                        return;
-                    }
+            let found = match on_pool("unit.ran", Arc::new(move || c.at_start(&*done))).await {
+                Ok(found) => found,
+                Err(e) => Found { ran: Vec::new(), notes: vec![format!("catch-up did not run, units changed while stopped are not delivered: {e}")] },
+            };
+            let (subs, notes) = self.caught_up_of(found, self.clock.now_ms());
+            for line in notes {
+                let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+            }
+            for s in subs {
+                if tx.send(s).await.is_err() {
+                    return;
                 }
             }
         }
