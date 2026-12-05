@@ -1212,8 +1212,55 @@ pub fn part_of(phase: &str, repo: &str) -> (String, bool) {
     }
 }
 
-/// Where a timed-out observe stood, from the worker's marker: the part open, or that it had not begun, or that it had answered.
-pub fn open_at_timeout(run: &Path, requested_at_ms: u64) -> (String, bool) {
+/// Where the seconds of an open `dwell` went: the run-volume files read before the store call, the call
+/// itself, and the rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DwellParts {
+    pub run_volume: f64,
+    pub answer: f64,
+    pub other: f64,
+    pub held: Held,
+}
+
+/// Which part of an open `dwell` is the one running.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Held {
+    RunVolume,
+    Answer,
+    After,
+}
+
+impl DwellParts {
+    /// From seconds into the phase: when it has been open, and when the call began and ended.
+    pub fn of(open: f64, call_from: Option<f64>, call_to: Option<f64>) -> Self {
+        let Some(from) = call_from.map(|f| f.min(open)) else {
+            return DwellParts { run_volume: open, answer: 0.0, other: 0.0, held: Held::RunVolume };
+        };
+        let to = call_to.map_or(open, |t| t.clamp(from, open));
+        DwellParts { run_volume: from, answer: to - from, other: open - to, held: if call_to.is_none() { Held::Answer } else { Held::After } }
+    }
+
+    pub fn describe(&self) -> String {
+        format!("run-volume reads {:.2} s, waiting on the answer {:.2} s, other {:.2} s", self.run_volume, self.answer, self.other)
+    }
+}
+
+/// The part a phase is, with an open `dwell` told apart by which of its parts held: only the store's
+/// answer is a store read.
+pub fn open_part(phase: &str, repo: &str, parts: Option<&DwellParts>) -> (String, bool) {
+    match (phase, parts) {
+        ("dwell", Some(p)) => match p.held {
+            Held::Answer => ("store read: dwell".into(), true),
+            Held::After => ("the dwell phase after the call answered".into(), false),
+            Held::RunVolume => ("the run-volume reads of the dwell phase".into(), false),
+        },
+        _ => part_of(phase, repo),
+    }
+}
+
+/// Where a timed-out observe stood, from the worker's marker, read at `now_ms`: the part open and for how
+/// long, the wait before the worker started, or that it had not begun, or that it had answered.
+pub fn open_at_timeout(run: &Path, requested_at_ms: u64, now_ms: u64) -> (String, bool) {
     let text = std::fs::read_to_string(run.join(PHASE_MARKER)).unwrap_or_default();
     let mut words = text.split_whitespace();
     let began = words.next().and_then(|w| w.parse::<u64>().ok());
@@ -1221,8 +1268,29 @@ pub fn open_at_timeout(run: &Path, requested_at_ms: u64) -> (String, bool) {
         (Some(began), Some(phase)) if began >= requested_at_ms => match phase {
             "done" => ("the observe answered but its answer was not delivered".into(), false),
             _ => {
-                let (part, store) = part_of(phase, words.next().unwrap_or(""));
-                (format!("{part} was open"), store)
+                let (mut repo, mut at) = ("", std::collections::BTreeMap::new());
+                for w in words {
+                    match w.split_once('=') {
+                        Some((k, v)) => drop(v.parse::<u64>().map(|v| at.insert(k, v))),
+                        None => repo = w,
+                    }
+                }
+                let into = |ms: Option<&u64>, since: u64| ms.map(|m| m.saturating_sub(since) as f64 / 1000.0);
+                let since = at.get("since").copied();
+                let open = since.map(|s| now_ms.saturating_sub(s) as f64 / 1000.0);
+                let parts = since.filter(|_| phase == "dwell").zip(open).map(|(s, open)| DwellParts::of(open, into(at.get("call_from"), s), into(at.get("call_to"), s)));
+                let (part, store) = open_part(phase, repo, parts.as_ref());
+                let waited = began.saturating_sub(requested_at_ms) as f64 / 1000.0;
+                let mut said = format!("{part} was open");
+                if let Some(open) = open {
+                    said.push_str(&format!(" for {open:.2} s"));
+                }
+                said.push_str(&format!(" (the request waited {waited:.2} s before the observe started"));
+                if let Some(p) = parts {
+                    said.push_str(&format!("; dwell: {}", p.describe()));
+                }
+                said.push(')');
+                (said, store)
             }
         },
         (Some(_), Some(_)) => ("the observe had not yet started".into(), false),
@@ -1435,7 +1503,7 @@ impl Handler for WatchTransitions {
             EFFECT_SUCCEEDED => serde_json::from_str::<Snapshot>(&ev.kind.body).unwrap_or_else(|e| blind_with(&format!("the observe answer did not parse: {e}"))),
             EFFECT_FAILED => blind_with(&format!("the observe failed: {}", ev.kind.body.chars().take(200).collect::<String>())),
             EFFECT_TIMED_OUT => {
-                let (open, store) = open_at_timeout(&cfg.run, requested_at);
+                let (open, store) = open_at_timeout(&cfg.run, requested_at, ev.at);
                 let why = format!("the observe timed out: {open}");
                 if store { blind_with(&why) } else { blind_not_store(&why) }
             }

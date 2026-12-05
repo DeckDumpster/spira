@@ -1117,6 +1117,42 @@
           "expr": "spira_observe_phase_seconds_outside_bound{operation=\"watch.transitions\"}",
           "legendFormat": "outside_bound",
           "refId": "H"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_open{operation=\"watch.transitions\"}",
+          "legendFormat": "open",
+          "refId": "I"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_dwell_run_volume{operation=\"watch.transitions\"}",
+          "legendFormat": "dwell_run_volume",
+          "refId": "J"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_dwell_answer{operation=\"watch.transitions\"}",
+          "legendFormat": "dwell_answer",
+          "refId": "K"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_dwell_other{operation=\"watch.transitions\"}",
+          "legendFormat": "dwell_other",
+          "refId": "L"
         }
       ]
     }
