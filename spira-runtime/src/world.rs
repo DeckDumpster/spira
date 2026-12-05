@@ -3021,10 +3021,8 @@ mod bounded_store_tests {
     }
 
     fn gauge(raw: &[u8], name: &str) -> f64 {
-        let at = raw.windows(name.len()).position(|w| w == name.as_bytes()).unwrap_or_else(|| panic!("{name} is pushed"));
-        let rest = &raw[at..];
-        let value = rest.iter().position(|b| *b == 0x21).map(|i| &rest[i + 1..i + 9]).unwrap();
-        f64::from_le_bytes(value.try_into().unwrap())
+        let body = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw, |i| &raw[i + 4..]);
+        spira_otel::fixture::points_in(body).into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is pushed")).value
     }
 
     fn slow_phase_is_blind(held: &'static str, phase: &str) {
