@@ -1,6 +1,6 @@
 //! Warm unit builds: a finished gate hands its tmpfs `debug` build directory to a small pool
 //! and the next gate adopts one. Cargo fingerprints are workspace-relative, so mtimes are the
-//! only obstacle; [`normalize_mtimes`] ages unchanged tracked files. Anything uncertain
+//! only obstacle; [`normalize`] ages unchanged tracked files. Anything uncertain
 //! discards the directory: a cold build is slow, a wrongly warm one is a wrong verdict.
 
 use spira_config::bounded::Counted as _;
@@ -184,7 +184,11 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
 /// Age every tracked file of `tree` that is unchanged from `built_from` to HEAD, and every
 /// directory none of whose changes (or a descendant's) is in that diff: a build script's
 /// `rerun-if-changed` on a directory reads the directory's own mtime too.
-pub fn normalize_mtimes(tree: &Path, built_from: &str) -> Result<usize, String> {
+///
+/// Every present file that differs from `built_from` is made newer than the adopted build: a
+/// changed file written before the donor compiled would read as fresh. A changed path that is
+/// neither a file nor gone cannot be proven newer, so it is an error. Returns `(aged, made newer)`.
+pub fn normalize(tree: &Path, built_from: &str) -> Result<(usize, usize), String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let o = Command::new("git").arg("-C").arg(tree).args(args).counted().output() // batch-job: git over the gate tree, under the gate's own cap
             .map_err(|e| format!("git: {e}"))?;
@@ -202,11 +206,27 @@ pub fn normalize_mtimes(tree: &Path, built_from: &str) -> Result<usize, String> 
     let changed_dirs: std::collections::HashSet<PathBuf> =
         changed.iter().filter(|r| !r.is_empty()).flat_map(|r| ancestors(r)).collect();
     let mut dirs = std::collections::BTreeSet::new();
+    let now = SystemTime::now();
+    let mut newer = 0;
+    for rel in changed.iter().filter(|r| !r.is_empty()) {
+        use std::os::unix::ffi::OsStrExt;
+        let p = tree.join(std::ffi::OsStr::from_bytes(rel));
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(m) if m.is_file() => {}
+            _ => return Err(format!("{}: changed since {built_from} and not a regular file", p.display())),
+        }
+        let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        f.set_modified(now).map_err(|e| format!("{}: {e}", p.display()))?;
+        newer += 1;
+    }
     for rel in tracked.split(|b| *b == 0).filter(|r| !r.is_empty() && !changed.contains(r)) {
         use std::os::unix::ffi::OsStrExt;
         let p = tree.join(std::ffi::OsStr::from_bytes(rel));
-        if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-            continue;
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(m) if m.is_file() => {}
+            _ => return Err(format!("{}: changed since {built_from} and not a regular file", p.display())),
         }
         let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         f.set_modified(old).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -218,7 +238,7 @@ pub fn normalize_mtimes(tree: &Path, built_from: &str) -> Result<usize, String> 
         let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         f.set_modified(old).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    Ok(aged)
+    Ok((aged, newer))
 }
 
 pub const WARM_FROM: &str = "gate: build directory warm from ";
@@ -236,10 +256,10 @@ pub enum Adopted {
 /// `None` when nothing was there to adopt; otherwise what happened, with the line for the trial's log.
 pub fn warm_start(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(Adopted, String)> {
     let (commit, built_in) = adopt(root, repo, dest, tree)?;
-    match normalize_mtimes(tree, &commit) {
-        Ok(n) => {
+    match normalize(tree, &commit) {
+        Ok((n, newer)) => {
             let bound = if built_in == tree { 0 } else { purge_path_bound_units(dest, &built_in) };
-            let line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path)");
+            let line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path, {newer} changed files made newer)");
             Some((Adopted::From(commit), line))
         }
         Err(e) => {
@@ -496,10 +516,74 @@ mod tests {
         let base = git(tree, &["rev-parse", "HEAD"]);
         fs::write(tree.join("crate/src/lib.rs"), "2").unwrap();
         git(tree, &["commit", "-qam", "change"]);
-        let n = normalize_mtimes(tree, &base).unwrap();
+        let n = normalize(tree, &base).unwrap().0;
         assert_eq!(n, 1);
         assert!(mtime(&tree.join("crate/src/other.rs")) == UNIX_EPOCH + AGED);
         assert!(mtime(&tree.join("crate/src/lib.rs")) != UNIX_EPOCH + AGED);
+    }
+
+    fn two_commits(t: &Path, edit: impl Fn(&Path)) -> (PathBuf, String) {
+        let tree = t.join("tree");
+        fs::create_dir_all(tree.join("crate/src")).unwrap();
+        git(&tree, &["init", "-q"]);
+        fs::write(tree.join("crate/src/rule.rs"), "1").unwrap();
+        fs::write(tree.join("crate/src/same.rs"), "1").unwrap();
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "a"]);
+        let a = git(&tree, &["rev-parse", "HEAD"]);
+        edit(&tree);
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "b"]);
+        (tree, a)
+    }
+
+    fn newest_in(dir: &Path) -> SystemTime {
+        fs::read_dir(dir).unwrap().flatten().map(|e| if e.path().is_dir() { newest_in(&e.path()) } else { mtime(&e.path()) }).max().unwrap_or(UNIX_EPOCH)
+    }
+
+    fn adopt_donor_built_at(t: &Path, tree: &Path, a: &str) -> PathBuf {
+        let root = t.join("root");
+        let donor = root.join("donor/debug");
+        built(&donor);
+        let donor_built = SystemTime::now() - Duration::from_secs(60);
+        fs::File::open(donor.join("deps/libx.rlib")).unwrap().set_modified(donor_built).unwrap();
+        assert!(donate(&root, "r", &donor, a, tree));
+        let dest = root.join("dest/debug");
+        fs::create_dir_all(&dest).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &dest, tree).unwrap();
+        assert_eq!(adopted, Adopted::From(a.to_string()), "{line}");
+        assert!(line.contains("changed files made newer"), "{line}");
+        dest
+    }
+
+    #[test_id(tn1w3r8)]
+    #[test]
+    fn a_changed_file_older_than_the_donors_build_is_made_newer_than_every_adopted_output() {
+        let t = testkit::TempDir::new("gate-warm-changed-old");
+        let (tree, a) = two_commits(t.path(), |tree| fs::write(tree.join("crate/src/rule.rs"), "2").unwrap());
+        fs::File::open(tree.join("crate/src/rule.rs")).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(5000)).unwrap();
+        let dest = adopt_donor_built_at(t.path(), &tree, &a);
+        assert!(mtime(&tree.join("crate/src/rule.rs")) > newest_in(&dest));
+        assert!(mtime(&tree.join("crate/src/same.rs")) == UNIX_EPOCH + AGED);
+    }
+
+    #[test_id(tq7d2xk)]
+    #[test]
+    fn a_file_added_since_the_donors_commit_is_made_newer_than_every_adopted_output() {
+        let t = testkit::TempDir::new("gate-warm-added-old");
+        let (tree, a) = two_commits(t.path(), |tree| fs::write(tree.join("crate/src/new.rs"), "1").unwrap());
+        fs::File::open(tree.join("crate/src/new.rs")).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(5000)).unwrap();
+        let dest = adopt_donor_built_at(t.path(), &tree, &a);
+        assert!(mtime(&tree.join("crate/src/new.rs")) > newest_in(&dest));
+    }
+
+    #[test_id(tm4k8vc)]
+    #[test]
+    fn a_changed_symlink_cannot_be_proven_newer_so_the_adopted_directory_is_discarded() {
+        let t = testkit::TempDir::new("gate-warm-changed-link");
+        let (tree, a) = two_commits(t.path(), |tree| std::os::unix::fs::symlink("same.rs", tree.join("crate/src/link.rs")).unwrap());
+        let err = normalize(&tree, &a).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
     }
 
     #[test_id(t40f067)]
@@ -543,7 +627,7 @@ mod tests {
         fs::write(tree.join("crate/src/b.rs"), "1").unwrap();
         git(tree, &["add", "."]);
         git(tree, &["commit", "-qm", "add"]);
-        normalize_mtimes(tree, &base).unwrap();
+        normalize(tree, &base).unwrap();
         assert!(mtime(&tree.join("crate/rules")) == UNIX_EPOCH + AGED, "a rerun-if-changed directory must look as old as its files");
         assert!(mtime(&tree.join("crate/src")) != UNIX_EPOCH + AGED, "a directory that gained a file changed");
     }
