@@ -578,6 +578,10 @@ start)
     systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
         tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
         ';' set-option -t "$SESSION" remain-on-exit on
+    dead_pane_output() {
+        printf 'concierge: output from the dead pane:\n' >&2
+        $TM capture-pane -t "$SESSION" -p -S - | grep -v '^[[:space:]]*$' >&2 || true
+    }
     sleep 3
     _dead="$($TM list-panes -t "$SESSION" -F '#{pane_dead}' 2>/dev/null | head -1)"
     if $TM has-session -t "$SESSION" 2>/dev/null && [ "$_dead" != 1 ]; then
@@ -592,14 +596,17 @@ start)
         # Regenerate rather than filter: the launcher is one line, so grep -v would delete it.
         write_launcher
         systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
-            tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER"
+            tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
+            ';' set-option -t "$SESSION" remain-on-exit on
         sleep 3
-        if $TM has-session -t "$SESSION" 2>/dev/null; then
+        _dead="$($TM list-panes -t "$SESSION" -F '#{pane_dead}' 2>/dev/null | head -1)"
+        if $TM has-session -t "$SESSION" 2>/dev/null && [ "$_dead" != 1 ]; then
             printf 'concierge: started FRESH (the recorded session could not be resumed)\n'
             printf '  attach locally:  tmux -L %s attach -t %s\n' "$SOCKET" "$SESSION"
             exit 0
         fi
         echo "concierge: failed to stay up even without --resume — run it in the foreground:" >&2
+        [ "$_dead" = 1 ] && dead_pane_output
         echo "  cd $BRAIN && claude --remote-control $SESSION" >&2
         exit 1
     elif [ -n "$RESUME_ID" ]; then
@@ -609,8 +616,7 @@ start)
         # command rather than a silent switch to an empty session nobody notices for hours.
         printf 'concierge: --resume %s exited without starting, but its transcript is intact — refusing to discard it\n' "$RESUME_ID" >&2
         if [ "$_dead" = 1 ]; then
-            printf 'concierge: last output from the dead pane:\n' >&2
-            $TM capture-pane -t "$SESSION" -p -S -50 2>/dev/null | tail -n 20 >&2
+            dead_pane_output
         fi
         _tp="$(concierge_transcript_path "$RESUME_ID")"
         _holders="$(concierge_fd_holders "$_tp")"
@@ -626,6 +632,7 @@ start)
         exit 5
     else
         echo "concierge: failed to stay up — run it in the foreground to see why:" >&2
+        [ "$_dead" = 1 ] && dead_pane_output
         echo "  cd $BRAIN && claude --remote-control $SESSION" >&2
         exit 1
     fi

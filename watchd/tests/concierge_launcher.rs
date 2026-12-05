@@ -533,3 +533,34 @@ fn start_refuses_a_model_flag_without_a_model_id() {
         assert!(o.err.contains("concierge: --model needs a model id"), "{args:?}: {}", o.err);
     }
 }
+
+// covers: UC-operator-channel-40
+#[test_id(tbxuuy0)]
+#[test]
+fn every_failed_start_reports_the_first_line_the_dead_pane_printed() {
+    let cause = "Unit spira-concierge-session.scope was already loaded";
+    let cases: [(Option<(&str, &str)>, i32); 3] = [(Some(("sess-1", "")), 5), (Some(("gone", "")), 1), (None, 1)];
+    for (resume, code) in cases {
+        let fx = Fx::new();
+        let d = fx.path();
+        let pane = d.join("pane");
+        std::fs::write(&pane, format!("{cause}\n{}", "\n".repeat(30))).unwrap();
+        testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(
+            d.join("bin/tmux"),
+            "#!/bin/sh\nfor a; do case $a in has-session) exit 0;; list-panes) echo 1; exit 0;; capture-pane) cat \"$PANE\"; exit 0;; esac; done\nexit 0\n",
+        );
+        if let Some((id, _)) = resume {
+            std::fs::write(d.join("run/concierge-session"), format!("{id}\n{}\n", fx.brain())).unwrap();
+            if id != "gone" {
+                std::fs::write(d.join(format!("projects/proj/{id}.jsonl")), "").unwrap();
+            }
+        }
+        std::fs::create_dir_all(d.join("home/cockpit")).unwrap();
+        std::fs::write(d.join("home/cockpit/tmux-env.sh"), "").unwrap();
+        let o = fx.concierge(&["start"], &[("HOME", d.to_str().unwrap()), ("PANE", pane.to_str().unwrap()), ("SPIRA_TOML", "fixture.toml")]);
+        assert_eq!(o.code, Some(code), "{resume:?}: {}", o.err);
+        assert!(o.err.contains(cause), "{resume:?}: {}", o.err);
+    }
+}
