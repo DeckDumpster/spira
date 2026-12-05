@@ -99,15 +99,12 @@ pub(crate) fn jobs_summary(run: &serde_json::Value, jobs: &serde_json::Value, lo
 }
 
 fn job_log(repo_path: &str, id: &str) -> String {
-    let endpoint = format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs");
-    let log = match gh_api(repo_path, &endpoint) {
-        Err(e) if forge::ports::is_escape_refusal(&e) => gh_counted("api", &["api", &endpoint, "--allow-escape-sequences"], repo_path)
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
-        other => other.ok(),
+    let run = |args: &[&str]| match gh_counted("api", args, repo_path) {
+        Ok(o) => forge::ports::GhOut { code: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: o.stderr },
+        Err(e) => forge::ports::GhOut { code: -1, stdout: Vec::new(), stderr: e.into_bytes() },
     };
-    log.unwrap_or_default()
+    let out = forge::ports::job_log_via(&run, id);
+    if out.ok() { out.text().into_owned() } else { String::new() }
 }
 
 fn gh_run_jobs(repo_path: &str, run_id: &str) -> Result<String, String> {
@@ -178,5 +175,22 @@ mod tests {
         let log_of = |_: &str| "2026-10-15T01:02:04Z \x1b[31mError: boom\x1b[0m\n".to_string();
         let v = jobs_summary(&run, &jobs, &log_of);
         assert_eq!(v["jobs"][0]["error_lines"][0], "Error: boom");
+    }
+
+    #[test_id(tb7r3nm)]
+    #[test]
+    fn job_log_retries_a_refused_read_with_escape_sequences_allowed() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let run = |args: &[&str]| {
+            seen.borrow_mut().push(args.len());
+            if args.contains(&"--allow-escape-sequences") {
+                forge::ports::GhOut { code: 0, stdout: b"\x1b[31mError: boom\x1b[0m\n".to_vec(), stderr: Vec::new() }
+            } else {
+                forge::ports::GhOut { code: 1, stdout: Vec::new(), stderr: b"the response contains terminal escape sequences; pass --allow-escape-sequences".to_vec() }
+            }
+        };
+        let out = forge::ports::job_log_via(&run, "2");
+        assert_eq!(error_lines(&out.text()), vec!["Error: boom"]);
+        assert_eq!(*seen.borrow(), vec![2, 3]);
     }
 }

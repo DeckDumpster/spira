@@ -1677,7 +1677,9 @@ pub fn run_metadata(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
                 if jstr(j, "completed_at").is_none() && jstr(j, "started_at").is_some() {
                     if let Some(id) = j.get("id").and_then(Value::as_u64) {
                         let log = crate::ports::job_log(gh, repo, id);
-                        latest = latest.max(last_log_stamp(&String::from_utf8_lossy(&log.stdout)));
+                        if log.ok() {
+                            latest = latest.max(last_log_stamp(&log.text()));
+                        }
                     }
                 }
                 for f in ["started_at", "completed_at"] {

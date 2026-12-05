@@ -2594,3 +2594,26 @@ fn job_log_refusal_for_any_other_reason_is_returned_as_gh_gave_it() {
     assert_eq!((out.code, out.err_line().as_deref()), (1, Some("HTTP 404: Not Found")));
     assert_eq!(gh.calls.borrow().len(), 1);
 }
+
+#[test_id(tr6m2vz)]
+#[test]
+fn run_metadata_and_build_errors_read_logs_that_carry_escape_sequences() {
+    let gh = FakeGh::default();
+    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/9"], 0, r#"{"run_started_at":"2026-09-29T00:00:00Z","updated_at":"2026-09-29T00:05:00Z","path":".github/workflows/gate.yml@refs/heads/b","head_sha":"abc"}"#);
+    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/9/jobs"], 0, r#"{"jobs":[{"id":5,"status":"in_progress","started_at":"2026-09-29T00:01:00Z","steps":[]}]}"#);
+    answer_log_like_gh(&gh, 5, "2026-09-29T00:40:00.7654321Z \x1b[0mb\x1b[0m\n");
+    let out = run_metadata(&gh, repo(), "9").lines;
+    assert_eq!(out.last().unwrap(), &format!("last-activity: {}", epoch("2026-09-29T00:40:00Z")), "{out:?}");
+
+    for (name, id, log, want) in [
+        ("build", 99, "2026-09-29T00:00:03.000Z \x1b[31merror: could not compile `x`\x1b[0m\n", "build-error: error: could not compile `x`"),
+        ("provision", 41, "2026-10-14T01:00:00.000Z \x1b[31mError: VcpuLimitExceeded: limit\x1b[0m\n", "capacity: VcpuLimitExceeded"),
+    ] {
+        let gh = FakeGh::default();
+        gh.on(&["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"], 0, r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#);
+        gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7/jobs"], 0, &format!(r#"{{"jobs":[{{"name":"{name}","id":{id},"conclusion":"failure"}}]}}"#));
+        answer_log_like_gh(&gh, id, log);
+        let lines = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines;
+        assert!(lines.contains(&want.to_string()), "{name}: {lines:?}");
+    }
+}

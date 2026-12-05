@@ -92,16 +92,21 @@ pub fn strip_escapes(text: &str) -> String {
     out
 }
 
-/// One job's log through gh. A body gh refuses for its escape sequences is read again with them
-/// allowed; any text returned has them stripped. Every other failure is returned as gh gave it.
-pub fn job_log(gh: &dyn Gh, repo: &Path, job_id: impl std::fmt::Display) -> GhOut {
+/// One job's log through `call`, which runs gh with the given args. A body gh refuses for its
+/// escape sequences is read again with them allowed; any text returned has them stripped. Every
+/// other failure is returned as gh gave it.
+pub fn job_log_via(call: &dyn Fn(&[&str]) -> GhOut, job_id: impl std::fmt::Display) -> GhOut {
     let endpoint = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs");
-    let mut out = gh.call(Some(repo), &["api", &endpoint]);
+    let mut out = call(&["api", &endpoint]);
     if !out.ok() && is_escape_refusal(&String::from_utf8_lossy(&out.stderr)) {
-        out = gh.call(Some(repo), &["api", &endpoint, "--allow-escape-sequences"]);
+        out = call(&["api", &endpoint, "--allow-escape-sequences"]);
     }
     if out.ok() {
         out.stdout = strip_escapes(&out.text()).into_bytes();
     }
     out
+}
+
+pub fn job_log(gh: &dyn Gh, repo: &Path, job_id: impl std::fmt::Display) -> GhOut {
+    job_log_via(&|args| gh.call(Some(repo), args), job_id)
 }
