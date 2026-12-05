@@ -1017,6 +1017,11 @@ pub enum Refused {
 /// most `wait` for a live holder that is `owner`, naming it on stderr; any other holder is refused at once.
 /// The lease is a warm one unless the folder's record could not be trusted.
 pub fn lease_dir(bases: &[PathBuf], dir: &Path, who: &str, kind: HolderKind, owner: &str, wait: std::time::Duration) -> std::io::Result<Result<Lease, Refused>> {
+    lease_dir_noting(bases, dir, who, kind, owner, wait, || {})
+}
+
+/// [`lease_dir`], calling `on_wait` once, when the folder is held and the wait begins.
+pub fn lease_dir_noting(bases: &[PathBuf], dir: &Path, who: &str, kind: HolderKind, owner: &str, wait: std::time::Duration, mut on_wait: impl FnMut()) -> std::io::Result<Result<Lease, Refused>> {
     let repository = || {
         slot_number(dir.file_name()?.to_str()?)?;
         let repo_dir = dir.parent()?;
@@ -1052,6 +1057,7 @@ pub fn lease_dir(bases: &[PathBuf], dir: &Path, who: &str, kind: HolderKind, own
         if !named {
             named = true;
             eprintln!("waiting up to {}s for {} to release {}", wait.as_secs(), holder_of(dir), dir.display());
+            on_wait();
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
     };

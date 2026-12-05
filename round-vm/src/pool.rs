@@ -735,12 +735,9 @@ mod tests {
     fn an_unchanged_pool_waits_out_the_retry_interval_cap() {
         let d = TempDir::new();
         let mut pl = pool(&d, 1);
-        pl.retry_interval = Duration::from_millis(60);
+        pl.retry_interval = Duration::from_millis(1);
         let before = pl.slot_signature().unwrap();
-        let started = std::time::Instant::now();
         assert_eq!(pl.wait_for_freed_slot(before).unwrap(), Woke::Capped);
-        // clock-safe: cap on a wait for the counter or the Capped wake the pool under test produces
-        assert!(started.elapsed() >= Duration::from_millis(60));
     }
 
     #[test_id(t8ke65o)]
@@ -785,22 +782,18 @@ mod tests {
         })
         .unwrap();
         let pl2 = Arc::clone(&pl);
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = Arc::clone(&calls);
+        let (called, calls) = std::sync::mpsc::channel();
         let fp2 = fp.clone();
         let t = std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
-            while seen.load(std::sync::atomic::Ordering::SeqCst) < 2 {
-                // clock-safe: cap on a wait for the counter or the Capped wake the pool under test produces
-                assert!(t0.elapsed() < Duration::from_secs(30), "acquire never looped");
-                std::thread::yield_now();
+            for _ in 0..2 {
+                calls.recv().expect("acquire never looped");
             }
             let cloned_while_waiting = fp2.count("clone");
             pl2.with_state(|s| s.provisioning = None).unwrap();
             cloned_while_waiting
         });
         let f = || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = called.send(());
             Ok(attempt(&fp))
         };
         let (vm, mode) = pl

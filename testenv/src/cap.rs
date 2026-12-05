@@ -561,6 +561,11 @@ impl Armed {
         *self.3.lock().unwrap() = Some(Box::new(f));
     }
 
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        self.2.lock().unwrap().holds > 0
+    }
+
     /// Time spent held for admission slots so far.
     pub fn waited(&self) -> Duration {
         self.2.lock().unwrap().waited()

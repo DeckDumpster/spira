@@ -824,6 +824,7 @@ mod tests {
         let rt = FakeRuntime::new();
         let live = Arc::new(AtomicUsize::new(0));
         let excl_saw = Arc::new(AtomicUsize::new(99));
+        let together = Arc::new(std::sync::Barrier::new(2));
         let (l2, e2) = (live.clone(), excl_saw.clone());
         rt.on(
             |r| {
@@ -835,9 +836,9 @@ mod tests {
                 let now = l2.fetch_add(1, Ordering::SeqCst) + 1;
                 if r.argv[1].ends_with("test-x.sh") {
                     e2.store(now, Ordering::SeqCst);
+                } else if r.argv[1].ends_with("test-a.sh") || r.argv[1].ends_with("test-b.sh") {
+                    together.wait();
                 }
-                // clock-safe: the fake runner simulates a call of fixed length; the RC_DEADLINE it returns past r.deadline is what the test asserts
-                std::thread::sleep(Duration::from_millis(20));
                 l2.fetch_sub(1, Ordering::SeqCst);
                 ExecOutcome {
                     rc: 0,
@@ -1195,8 +1196,6 @@ mod tests {
         rt.on(
             |r| r.argv.iter().any(|a| a.ends_with(crate::unit::SCRIPT)),
             move |_| {
-                // clock-safe: the stub compile's length, longer than the whole deadline
-                std::thread::sleep(Duration::from_millis(2500));
                 std::fs::write(&marker, "built\n").unwrap();
                 Default::default()
             },
@@ -1212,12 +1211,12 @@ mod tests {
         let dir = tmpdir("dl-compile");
         let s = session(&rt);
         let mut c = cfg(Mode::Serial, &dir, 1);
-        c.deadline = Some(Duration::from_secs(2));
+        c.deadline = Some(Duration::ZERO);
         c.unit_build = Some(crate::unit::BuildGuard {
             tree: tree.path().to_path_buf(),
             hang: Duration::from_secs(600),
             cap: crate::cap::handle(),
-            compile: Default::default(),
+            compile: crate::unit::CompileTime::spent(Duration::from_secs(600)),
         });
         let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&[crate::unit::SCRIPT, "test-a.sh"])));
         assert!(!out.deadline_hit, "{:?}", out.records);

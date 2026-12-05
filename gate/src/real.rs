@@ -315,8 +315,12 @@ impl Real {
     }
 
     fn build_in_bases(&self, tree: &Path, b: &crate::ports::Builder, bases: &[PathBuf]) -> Result<String, (BuilderMiss, String)> {
+        self.build_in_bases_noting(tree, b, bases, || {})
+    }
+
+    fn build_in_bases_noting(&self, tree: &Path, b: &crate::ports::Builder, bases: &[PathBuf], on_wait: impl FnMut()) -> Result<String, (BuilderMiss, String)> {
         use spira_config::build_dir as bd;
-        let mut lease = match bd::lease_dir(bases, &b.dir, &format!("gate {}", b.bead), bd::HolderKind::Gate, &b.bead, b.wait).map_err(|e| (BuilderMiss::Unusable, format!("cannot lease it: {e}")))? {
+        let mut lease = match bd::lease_dir_noting(bases, &b.dir, &format!("gate {}", b.bead), bd::HolderKind::Gate, &b.bead, b.wait, on_wait).map_err(|e| (BuilderMiss::Unusable, format!("cannot lease it: {e}")))? {
             Ok(l) => l,
             Err(bd::Refused::Held { holder }) => {
                 let miss = if holder == b.bead { BuilderMiss::Held } else { BuilderMiss::Taken };
@@ -1613,20 +1617,16 @@ mod tests {
         assert_eq!(gone.real.build_in_bases(&gone.tree, &b, &gone.bases).unwrap_err().0, BuilderMiss::Gone);
     }
 
-    // Exception to the no-binary, no-sleep unit rules: `pool()` runs git, and the owner is read only while a held lease is waited on.
+    // Exception to the no-binary unit rule: `pool()` runs git.
     #[test_id(tb7bl86)]
     #[test]
     fn a_gate_waits_for_the_beads_own_session_to_release_its_builder_directory() {
         let p = pool("exit 0\n");
-        let held = spira_config::build_dir::lease_dir(&p.bases, &p.slot, "sp-a", spira_config::build_dir::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap();
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200)); // clock-safe: a late gate finds the slot free and a late release is inside its 10s wait
-            drop(held);
-        });
+        let held = std::cell::RefCell::new(Some(spira_config::build_dir::lease_dir(&p.bases, &p.slot, "sp-a", spira_config::build_dir::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap()));
         let b = crate::ports::Builder { wait: std::time::Duration::from_secs(10), ..builder(&p) };
-        let line = p.real.build_in_bases(&p.tree, &b, &p.bases).unwrap();
+        let line = p.real.build_in_bases_noting(&p.tree, &b, &p.bases, || drop(held.borrow_mut().take())).unwrap();
         assert!(line.contains(&p.slot.display().to_string()), "{line}");
-        holder.join().unwrap();
+        assert!(held.borrow().is_none(), "the lease was released only once the gate began to wait");
     }
 
     #[test_id(tpf4epi)]
