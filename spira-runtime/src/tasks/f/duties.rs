@@ -627,7 +627,7 @@ pub fn mark_overdue(lc: &LcClient, input: &str) -> Result<String, String> {
 pub fn mail(input: &str, send: &dyn Fn(&str, &str) -> Result<String, String>) -> Result<String, String> {
     let d: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
     let item = d.item.as_deref().map(|i| format!(" on {i}")).unwrap_or_default();
-    send(&format!("Duty overdue: {}{item}", d.duty_id), &format!("{} owes: {}\nDeadline passed (epoch {}); state {}.\n", d.owner, d.text, d.deadline, d.state))
+    send(&format!("Duty overdue: {}{item}", d.duty_id), &format!("{} owes: {}\nDeadline passed at {}; state {}.\n", d.owner, d.text, duty::instant::utc(d.deadline), d.state))
 }
 
 fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {

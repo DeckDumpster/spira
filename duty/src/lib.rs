@@ -5,7 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
-mod instant;
+pub mod instant;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;

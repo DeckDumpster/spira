@@ -2481,6 +2481,7 @@ dependencies = [
  "cr",
  "ctx-meter",
  "design-review",
+ "duty",
  "dwarf",
  "filings-collect",
  "forge",
