@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=forge-hook
+DOC=The loopback TCP port the forge.changed source takes GitHub App webhook deliveries on, at /github; empty keeps the source dormant
+SCHEMA=The loopback TCP port (1025-65535) on which the scheduler listens for GitHub App webhook deliveries at /github. No default: empty means the forge.changed source is dormant.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # NO DEFAULT. Resolves to an empty string unless the environment or spira.toml sets
+    # it; empty means the forge.changed source stays dormant (law-a-config-value-has-no-fallback).
+SPIRA_CONF_DEFAULT_EOF

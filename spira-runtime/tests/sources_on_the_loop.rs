@@ -52,6 +52,7 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
         Ok(match k {
             "SPIRA_MAIL_READERS" => "concierge=".into(),
             "SPIRA_MAIL" => mail.display().to_string(),
+            "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" => "1".into(),
             "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
             _ => String::new(),
         })
@@ -59,8 +60,8 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
     let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), Duration::from_secs(1), Arc::new(std::time::Instant::now)));
     let store = Some((views, Arc::new(spira_runtime::store::ChangeTable::default()), "no-such-socket".into()));
     let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
-    let sources = real(&cfg, units, Arc::new(WallClock), store, Default::default(), vec![]).unwrap();
-    assert_eq!(sources.names().len(), 7, "all seven sources: {:?}", sources.names());
+    let sources = real(&cfg, units, Arc::new(WallClock), store, Default::default(), vec![], Default::default()).unwrap();
+    assert_eq!(sources.names().len(), 8, "all eight sources: {:?}", sources.names());
     let (tx, _rx) = mpsc::channel::<Submit>(8);
     let _running = sources.start(tx);
     let warm = runtime::sources::on_pool("warm", Arc::new(|| 1)).await.unwrap();

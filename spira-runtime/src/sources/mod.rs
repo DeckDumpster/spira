@@ -12,6 +12,7 @@
 //! | `store.changed` | the store's `watch` feed, a socket on the scheduler's loop that keeps the in-process store views current | [`store_changed`] |
 //! | `ctx.status` | inotify on the status line's session records and the archivist's state files; dormant unless this instance writes the cockpit | [`ctx_status`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
+//! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty | [`forge_hook`] |
 //! | `margin.changed` | a long-poll held open on the Margin reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | [`margin_changed`] |
 
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ use crate::tasks::g::submission::Submission;
 
 pub mod ctx_status;
 pub mod files;
+pub mod forge_hook;
 pub mod mail;
 pub mod margin_changed;
 pub mod smtp;
@@ -46,6 +48,11 @@ pub const KEYS: &[&str] = &[
     "SPIRA_SUBMISSION_FROM",
     "SPIRA_SUBMISSION_RCPT_DOMAIN",
     "SPIRA_RUN",
+    "SPIRA_FORGE_HOOK_PORT",
+    "SPIRA_FORGE_HOOK_MAX_BYTES",
+    "SPIRA_FORGE_HOOK_IO_SECS",
+    "SPIRA_FORGE_HOOK_MAX_CONNS",
+    "SPIRA_FORGE_HOOK_SECRET_FILE",
     "SPIRA_MARGIN_URL",
     "SPIRA_MARGIN_TOKEN_FILE",
     "SPIRA_CTX_WARN",
@@ -62,7 +69,7 @@ pub const KEYS: &[&str] = &[
 /// `SPIRA_SUBMISSION_ADDR` or its certificate settings are empty), and, when the store views
 /// were installed at boot, the watch that keeps them current (`store.changed`), and the status line's
 /// status files (`ctx.status`, in `ctx_status_dir`), and the watch over `declared_files` (`file.changed`).
-pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, store: Option<crate::StoreViews>, ctx_status_dir: PathBuf, declared_files: Vec<PathBuf>) -> Result<Sources, String> {
+pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, store: Option<crate::StoreViews>, ctx_status_dir: PathBuf, declared_files: Vec<PathBuf>, forge: forge_hook::Admit) -> Result<Sources, String> {
     let mut s = Sources::default();
     let mailboxes = mail::mailboxes(&cfg("SPIRA_MAIL_READERS")?, &PathBuf::from(cfg("SPIRA_MAIL")?));
     s.register(Box::new(MailArrived { mailboxes })).map_err(|e| e.to_string())?;
@@ -78,6 +85,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     s.register(Box::new(ctx_status::CtxStatus::configured(cfg, ctx_status_dir)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![reconciler_engine::paths::stranded_seen(&PathBuf::from(cfg("SPIRA_RUN")?))] })).map_err(|e| e.to_string())?;
+    s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge.repos, forge.kinds)?)).map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -95,25 +103,26 @@ mod tests {
             Ok(match k {
                 "SPIRA_MAIL_READERS" => "concierge=".into(),
                 "SPIRA_MAIL" => "m".into(),
+                "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" => "1".into(),
                 "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
                 _ => String::new(),
             })
         };
         let units = || Arc::new(ScriptedUnits::new(clock.clone()));
-        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), vec![]).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed"]);
+        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), vec![], Default::default()).unwrap();
+        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed", "forge.changed"]);
         let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), std::time::Duration::from_secs(1), Arc::new(std::time::Instant::now)));
-        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), vec![]).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed"]);
+        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), vec![], Default::default()).unwrap();
+        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed"]);
         let err = s.into_scripted().err().expect("real sources are refused under virtual time");
-        assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed"].iter().all(|n| err.0.contains(n)), "{err}");
+        assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed"].iter().all(|n| err.0.contains(n)), "{err}");
     }
 
     #[test_id(t9p33pf)]
     #[test]
     fn an_unresolvable_key_refuses_the_set_naming_it() {
         let cfg = |k: &str| -> Result<String, String> { Err(format!("{k} is not set")) };
-        let err = real(&cfg, Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0)))), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), vec![]).err().unwrap();
+        let err = real(&cfg, Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0)))), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), vec![], Default::default()).err().unwrap();
         assert!(err.contains("SPIRA_MAIL_READERS"), "{err}");
     }
 }

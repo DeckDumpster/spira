@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=forge-hook
+DOC=The most webhook connections the forge.changed source holds at once; one more is answered 503
+SCHEMA=The cap on concurrent webhook connections; a connection over it is answered 503 and counted.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FORGE_HOOK_MAX_CONNS:=16}"
+SPIRA_CONF_DEFAULT_EOF

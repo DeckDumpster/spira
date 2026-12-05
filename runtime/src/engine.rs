@@ -430,6 +430,8 @@ pub struct Engine {
     file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
     routine_units: Vec<String>,
+    /// The repositories a `forge.changed` may wake rows for; every repository when `None`.
+    forge_repos: Option<BTreeSet<String>>,
     /// The sweep-woken run each event belongs to, and the runs already counted as having found work.
     sweep_run: BTreeMap<EventId, EventId>,
     /// The highest `StoreChanged.rev` dispatched: what the source is known to have said.
@@ -623,6 +625,7 @@ impl Engine {
             file_index,
             sweep: None,
             routine_units: Vec::new(),
+            forge_repos: None,
             sweep_run: BTreeMap::new(),
             heard_rev: None,
             lost_rev: None,
@@ -746,6 +749,11 @@ impl Engine {
     }
 
     /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
+    pub fn with_forge_repos(mut self, repos: BTreeSet<String>) -> Self {
+        self.forge_repos = Some(repos);
+        self
+    }
+
     pub fn with_routine_units(mut self, patterns: Vec<String>) -> Self {
         self.routine_units = patterns;
         self
@@ -1499,6 +1507,23 @@ impl Engine {
         }
     }
 
+    /// A `forge.changed` arms the tick of each task that declared its kind, for a repository the engine was told of.
+    fn wake_on_forge(&mut self, ev: &Event) {
+        if self.sweep.is_none() {
+            return;
+        }
+        let Some(change) = ForgeChanged::parse(&ev.kind.body) else { return };
+        if self.forge_repos.as_ref().is_some_and(|r| !r.contains(&change.repository)) {
+            return;
+        }
+        let now = self.clock.now_ms();
+        for t in self.ticking.values_mut().filter(|t| t.wake.forge.contains(&change.kind)) {
+            if let Some(delay) = t.wake.delivery.delay_ms() {
+                t.arm(now, delay, RunCause::new(CauseKind::Forge, &change.repository));
+            }
+        }
+    }
+
     /// Queues the tick of `name` as a run begun by `wake`, at `at`.
     fn wake_tick(&mut self, name: &str, wake: Wake, at: u64, cause: RunCause) {
         let Some(t) = self.ticking.get_mut(name) else { return };
@@ -1616,6 +1641,9 @@ impl Engine {
         }
         if ev.kind.tag == crate::units::UNIT_RAN {
             self.wake_on_unit(ev);
+        }
+        if ev.kind.tag == FORGE_CHANGED {
+            self.wake_on_forge(ev);
         }
         let offered = if self.poison_seen.contains(&ev.stream) {
             self.park(ev);
@@ -2924,6 +2952,32 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    fn forge_watching(name: &'static str, kinds: &[ForgeKind]) -> Registration {
+        let (reg, _) = watching(name, &[], None, 0, Delivery::AtOnce);
+        let wake = crate::event::Wake { forge: kinds.to_vec(), ..reg.wake.clone().unwrap() };
+        reg.with_wake(wake)
+    }
+
+    fn forge_changed(e: &mut Engine, id: &str, repository: &str, kind: ForgeKind, number: Option<u64>) {
+        e.submit(&ForgeChanged::submit_id(id), FORGE_STREAM, ForgeChanged { repository: repository.into(), kind, number }.kind()).unwrap();
+    }
+
+    #[test_id(t0y2a9e)]
+    #[test]
+    fn a_forge_change_wakes_once_exactly_the_rows_declaring_its_kind_for_a_repository_the_engine_was_told_of() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![forge_watching("pr", &[ForgeKind::PullRequest]), forge_watching("issue", &[ForgeKind::Issue]), forge_watching("none", &[])], &clock, &changes).with_forge_repos(["acme/widgets".to_string()].into());
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::PullRequest, Some(3));
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "pr", "signal"), wake_runs(&e, "issue", "signal"), wake_runs(&e, "none", "signal")), (1, 0, 0), "only the row declaring the pull-request kind is woken");
+        forge_changed(&mut e, "d2", "acme/elsewhere", ForgeKind::PullRequest, Some(4));
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "pr"), 2, "its first run was the boot tick, its second the wake; an unregistered repository wakes nothing more");
+        forge_changed(&mut e, "d3", "acme/widgets", ForgeKind::Check, None);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "pr"), 2, "a kind no row declares wakes nothing");
     }
 
     #[test_id(tlbszmc)]

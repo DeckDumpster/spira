@@ -105,10 +105,12 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let mut starting = runtime::offload::offload("startup", None, boot).map_err(|e| e.to_string())?;
     let started = tokio::time::timeout(deadline, &mut starting).await.map_err(|_| Stamped(startup.unfinished()))?.map_err(|e| e.to_string())?;
     let (engine, store) = started.map_err(Stamped)?;
+    let repos = runtime::offload::offload("forge repos", None, || spira_runtime::sources::forge_hook::repositories(&|k: &str| spira_config::process::cfg(k))).map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())??;
+    let engine = engine.with_forge_repos(repos.clone());
     let (tx, rx) = mpsc::channel(SUBMIT_QUEUE);
     // One unit manager: the `unit.*` effects and the `unit.ran` source share it, so one reader drains its signals.
     let backend = runtime::units::from_value(clock.clone(), Some(&settings.units)).map_err(|e| format!("unit manager: {e}"))?;
-    let _sources = spira_runtime::sources::real(&|k: &str| spira_config::process::cfg(k), backend.completions(), clock.clone(), store, settings.world.ctx_status_dir.clone(), spira_runtime::tasks::watched_files(&settings))?.start(tx.clone());
+    let _sources = spira_runtime::sources::real(&|k: &str| spira_config::process::cfg(k), backend.completions(), clock.clone(), store, settings.world.ctx_status_dir.clone(), spira_runtime::tasks::watched_files(&settings), spira_runtime::sources::forge_hook::Admit { repos, kinds: spira_runtime::tasks::forge_kinds() })?.start(tx.clone());
     let repin = Arc::new(spira_runtime::repin::Repin::new(settings.clone(), Arc::new(|keys: &[String]| spira_config::process::fresh(keys)), Arc::new(|k: &str| spira_config::process::cfg(k))));
     let control = spira_runtime::status::Control::new(board.clone(), spira_runtime::control_submit(tx), clock.clone()).with_repin(repin.clone());
     spira_runtime::spawn_control(&settings.control_socket, control)?;

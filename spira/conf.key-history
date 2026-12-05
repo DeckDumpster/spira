@@ -864,3 +864,8 @@ build_cpu_weight
 batcher_mend_deadline_secs
 restart_downtime_bound_s
 restart_downtime_unit_bounds_s
+forge_hook_port
+forge_hook_secret_file
+forge_hook_max_bytes
+forge_hook_io_secs
+forge_hook_max_conns
