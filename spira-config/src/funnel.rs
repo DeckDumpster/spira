@@ -1,0 +1,103 @@
+//! Whether Tailscale Funnel forwards the webhook path to the `forge.changed` listener, judged from
+//! `tailscaled`'s status and serve configuration. The scheduler judges it on `tailscaled`'s own
+//! notifications; doctor judges it once, on request.
+
+use serde_json::Value;
+
+pub const PATH: &str = "/github";
+
+/// Why Funnel is not forwarding the webhook path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gap {
+    /// `tailscaled` is absent, stopped or not connected, or Funnel is not granted to this node.
+    Down(String),
+    /// The mapping is not set.
+    Absent(String),
+    /// The path is mapped, but not to the listener's port.
+    Elsewhere(String),
+}
+
+impl std::fmt::Display for Gap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Gap::Down(s) | Gap::Absent(s) | Gap::Elsewhere(s)) = self;
+        f.write_str(s)
+    }
+}
+
+/// This node's name on the tailnet, without the trailing dot.
+pub fn dns_name(status: &Value) -> Option<String> {
+    Some(status["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string()).filter(|n| !n.is_empty())
+}
+
+/// The address GitHub posts deliveries to.
+pub fn url(status: &Value, funnel_port: u16) -> Option<String> {
+    let host = dns_name(status)?;
+    Some(if funnel_port == 443 { format!("https://{host}{PATH}") } else { format!("https://{host}:{funnel_port}{PATH}") })
+}
+
+fn same_target(proxy: &str, hook_port: u16) -> bool {
+    let bare = proxy.trim_start_matches("http://").trim_end_matches('/');
+    let bare = bare.strip_prefix("localhost").map_or_else(|| bare.to_string(), |rest| format!("127.0.0.1{rest}"));
+    bare == format!("127.0.0.1:{hook_port}")
+}
+
+/// `Ok` when Funnel forwards `/github` on `funnel_port` to the listener on `hook_port`.
+pub fn judge(status: &Value, serve: &Value, funnel_port: u16, hook_port: u16) -> Result<(), Gap> {
+    let state = status["BackendState"].as_str().unwrap_or("unknown");
+    if state != "Running" {
+        return Err(Gap::Down(format!("tailscaled is {state}, not Running")));
+    }
+    let Some(host) = dns_name(status) else { return Err(Gap::Down("tailscaled reports no name for this node".into())) };
+    if status["Self"]["CapMap"].get("funnel").is_none() && !status["Self"]["Capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c == "funnel")) {
+        return Err(Gap::Down("the tailnet policy does not grant the funnel attribute to this node".into()));
+    }
+    let (port, key) = (funnel_port.to_string(), format!("{host}:{funnel_port}"));
+    let mapping = format!("Funnel on https port {funnel_port}, {PATH} to 127.0.0.1:{hook_port}");
+    if serve["AllowFunnel"][&key] != true || serve["TCP"][&port]["HTTPS"] != true {
+        return Err(Gap::Absent(format!("{mapping}: Funnel is not enabled on that port")));
+    }
+    match serve["Web"][&key]["Handlers"][PATH]["Proxy"].as_str() {
+        None => Err(Gap::Absent(format!("{mapping}: no {PATH} handler on that port"))),
+        Some(p) if !same_target(p, hook_port) => Err(Gap::Elsewhere(format!("{mapping}: {PATH} forwards to {p}"))),
+        Some(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn status(state: &str) -> Value {
+        json!({"BackendState": state, "Self": {"DNSName": "box.tail.ts.net.", "CapMap": {"funnel": null, "https": null}}})
+    }
+
+    fn serve(proxy: &str) -> Value {
+        json!({"TCP": {"8443": {"HTTPS": true}}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": proxy}}}}, "AllowFunnel": {"box.tail.ts.net:8443": true}})
+    }
+
+    #[test_id(tei9xz3)]
+    #[test]
+    fn funnel_forwards_only_when_running_granted_enabled_and_mapped_to_the_listener() {
+        assert_eq!(judge(&status("Running"), &serve("http://127.0.0.1:9123"), 8443, 9123), Ok(()));
+        assert_eq!(judge(&status("Running"), &serve("http://localhost:9123/"), 8443, 9123), Ok(()));
+        assert!(matches!(judge(&status("Stopped"), &serve("http://127.0.0.1:9123"), 8443, 9123), Err(Gap::Down(_))));
+        assert!(matches!(judge(&status("Running"), &json!({}), 8443, 9123), Err(Gap::Absent(_))));
+        let mut no_funnel = serve("http://127.0.0.1:9123");
+        no_funnel["AllowFunnel"] = json!({});
+        assert!(matches!(judge(&status("Running"), &no_funnel, 8443, 9123), Err(Gap::Absent(_))));
+        let elsewhere = judge(&status("Running"), &serve("http://127.0.0.1:1"), 8443, 9123).unwrap_err();
+        assert!(matches!(elsewhere, Gap::Elsewhere(_)) && elsewhere.to_string().contains("http://127.0.0.1:1"), "{elsewhere}");
+        let mut ungranted = status("Running");
+        ungranted["Self"]["CapMap"] = json!({});
+        assert!(matches!(judge(&ungranted, &serve("http://127.0.0.1:9123"), 8443, 9123), Err(Gap::Down(_))));
+    }
+
+    #[test_id(tl7vyl6)]
+    #[test]
+    fn the_webhook_address_names_the_funnel_port_unless_it_is_443() {
+        assert_eq!(url(&status("Running"), 8443).as_deref(), Some("https://box.tail.ts.net:8443/github"));
+        assert_eq!(url(&status("Running"), 443).as_deref(), Some("https://box.tail.ts.net/github"));
+        assert_eq!(url(&json!({}), 443), None);
+    }
+}

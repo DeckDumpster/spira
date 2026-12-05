@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=forge-hook
+DOC=The path of tailscaled's LocalAPI socket, read for the Funnel state notifications
+SCHEMA=The path of tailscaled's LocalAPI unix socket, on which the scheduler follows state notifications to know whether Funnel forwards the webhook path.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TAILSCALE_SOCKET:=/var/run/tailscale/tailscaled.sock}"
+SPIRA_CONF_DEFAULT_EOF

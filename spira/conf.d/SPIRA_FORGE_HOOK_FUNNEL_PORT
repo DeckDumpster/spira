@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=forge-hook
+DOC=The public port Tailscale Funnel serves the webhook path on; the Funnel entry on it holds only /github
+SCHEMA=The Tailscale Funnel port (443, 8443 or 10000) whose only handler is /github, forwarding to the forge.changed listener. Funnel is enabled per port, so a port that already serves other handlers is not used.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FORGE_HOOK_FUNNEL_PORT:=8443}"
+SPIRA_CONF_DEFAULT_EOF
