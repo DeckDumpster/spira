@@ -368,7 +368,7 @@ pub fn note(bd: &dyn Bd, id: &str, text: &str) -> Result<(), String> {
 /// question/decision) notes every upstream work bead with the verdict. A close failure is
 /// fatal to the caller; a note failure is only printed (mail.sh: `printf ... >&2`, loop
 /// continues) — reported here as a side channel so callers can surface it the same way.
-pub fn sendmail_close_bead(bd: &dyn Bd, db_configured: bool, bead: &str, kind: &str, first_para: &str) -> Result<Vec<String>, LcError> {
+pub fn sendmail_close_bead(bd: &dyn Bd, db_configured: bool, bead: &str, kind: &str, first_para: &str, body: &str) -> Result<Vec<String>, LcError> {
     if !db_configured {
         return Ok(Vec::new());
     }
@@ -382,7 +382,7 @@ pub fn sendmail_close_bead(bd: &dyn Bd, db_configured: bool, bead: &str, kind: &
     let mut warnings = Vec::new();
     if kind == "question" || kind == "decision" {
         for wid in dep_list_up_ids(bd, db_configured, bead) {
-            if let Err(e) = note(bd, &wid, &format!("Operator verdict on decision bead {bead}: {reason}")) {
+            if let Err(e) = note(bd, &wid, &format!("Operator verdict on decision bead {bead}: {}", body)) {
                 warnings.push(format!("mail.sh: note failed for {wid}: {e}"));
             }
         }
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn sendmail_close_bead_is_a_noop_without_a_store() {
         let bd = FakeBd::new(vec![]);
-        assert_eq!(sendmail_close_bead(&bd, false, "sp-a", "question", "para").unwrap(), Vec::<String>::new());
+        assert_eq!(sendmail_close_bead(&bd, false, "sp-a", "question", "para", "para").unwrap(), Vec::<String>::new());
     }
 
     // covers: UC-operator-channel-15
@@ -672,7 +672,7 @@ mod tests {
             BdOut::ok(""),                                   // note work1
             BdOut::ok(""),                                   // note work2
         ]);
-        let warnings = sendmail_close_bead(&bd, true, "sp-dec1", "decision", "Approve it.").unwrap();
+        let warnings = sendmail_close_bead(&bd, true, "sp-dec1", "decision", "Approve it.", "Approve it.").unwrap();
         assert!(warnings.is_empty());
         let calls = bd.calls();
         assert_eq!(calls[0].0[0], "close");
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn sendmail_close_bead_propagates_a_close_failure() {
         let bd = FakeBd::new(vec![BdOut::fail(1, "no such bead")]);
-        let err = sendmail_close_bead(&bd, true, "sp-a", "note", "para").unwrap_err();
+        let err = sendmail_close_bead(&bd, true, "sp-a", "note", "para", "para").unwrap_err();
         assert!(err.to_string().contains("sp-a"), "{err}");
     }
 
@@ -692,9 +692,9 @@ mod tests {
     #[test]
     fn sendmail_close_bead_keeps_a_refusal_distinct_from_a_fault() {
         let refused = FakeBd::new(vec![BdOut::fail(3, "a work bead in READY is not closed by a mail reply")]);
-        assert!(matches!(sendmail_close_bead(&refused, true, "sp-a", "note", "p"), Err(LcError::Refused(_))));
+        assert!(matches!(sendmail_close_bead(&refused, true, "sp-a", "note", "p", "p"), Err(LcError::Refused(_))));
         let faulted = FakeBd::new(vec![BdOut::fail(2, "exited 3 in a bead title")]);
-        assert!(matches!(sendmail_close_bead(&faulted, true, "sp-a", "note", "p"), Err(LcError::Fault(_))));
+        assert!(matches!(sendmail_close_bead(&faulted, true, "sp-a", "note", "p", "p"), Err(LcError::Fault(_))));
     }
 
     #[test_id(t5eqyry)]

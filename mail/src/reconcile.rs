@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::lc;
 use crate::maildir;
 use crate::message;
-use crate::sendmail::first_paragraph;
+use crate::sendmail::{first_paragraph, whole_body};
 
 pub const WINDOW_S: u64 = 3 * 86_400;
 
@@ -94,6 +94,8 @@ pub struct Pending {
     pub in_reply_to: String,
     pub actor: String,
     pub para: String,
+    /// The whole reply body; `para` when the body is empty.
+    pub body: String,
     pub orig: Option<Orig>,
     /// The ledger's lines other than `fail:*`.
     pub done: std::collections::BTreeSet<String>,
@@ -170,15 +172,17 @@ fn pending_with(mail_root: &Path, state_dir: &Path, now_s: u64, read: &mut dyn F
         let in_reply_to = strip_angle_brackets(&message::header_ci_before_blank(&text, "in-reply-to"));
         let orig = if in_reply_to.is_empty() { None } else { index.get_or_insert_with(|| original_index(&files, now_s, &mut cache, read)).get(&in_reply_to).cloned() };
         let mut para = first_paragraph(&text);
+        let mut body = whole_body(&text);
         if para.is_empty() {
             para = format!("answered by mail <{in_reply_to}> \"{}\" (reply body empty)", orig.as_ref().map(|o| o.subject.as_str()).unwrap_or_default());
+            body = para.clone();
         }
         let mut fails = std::collections::BTreeMap::new();
         for l in &done.failures {
             *fails.entry(l.trim_start_matches("fail:").to_string()).or_insert(0u32) += 1;
         }
         let lines = done.lines.iter().filter(|l| !l.starts_with("fail:")).cloned().collect();
-        out.push(Pending { key, in_reply_to, actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"), para, orig, done: lines, fails });
+        out.push(Pending { key, in_reply_to, actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"), para, body, orig, done: lines, fails });
     }
     out
 }
@@ -274,7 +278,7 @@ mod tests {
         fx.reply(&q, "accept-1", &message::header_ci_before_blank(&orig, "x-spira-default"));
         let got = fx.pending().remove(0);
         let bd = FakeBd::new(vec![BdOut::ok(""), BdOut::ok("[]")]);
-        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para).unwrap();
+        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body).unwrap();
         let reason = bd.calls().into_iter().find(|c| c.0[0] == "close").and_then(|c| c.1).expect("a close with a reason");
         assert_eq!(reason, "take the accept-test default");
     }
@@ -289,6 +293,20 @@ mod tests {
         let names: Vec<String> = maildir::sorted_entries(&fx.root().join("operator").join("cur")).iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
         assert!(names.iter().any(|n| n.starts_with(&q) && n.ends_with(":2,RS")), "{names:?}");
         assert_eq!(maildir::sorted_entries(&fx.root().join("concierge").join("new")).len(), 1, "the reply reached the concierge");
+    }
+
+    #[test_id(t3pfxpa)]
+    #[test]
+    fn a_decisions_verdict_note_carries_the_whole_reply_and_its_close_reason_the_first_paragraph() {
+        let fx = Fx::new();
+        let q = fx.question("operator", "X-Spira-Bead: sp-dec1\n");
+        fx.reply(&q, "ans-1", "Approve it.\n\nSecond paragraph.\n\nThird paragraph.");
+        let got = fx.pending().remove(0);
+        let bd = FakeBd::new(vec![BdOut::ok(""), BdOut::ok(r#"[{"id":"sp-work1"}]"#), BdOut::ok("")]);
+        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body).unwrap();
+        let calls = bd.calls();
+        assert_eq!(calls[0].1.as_deref(), Some("Approve it."));
+        assert_eq!(calls[2].0, vec!["note", "sp-work1", "Operator verdict on decision bead sp-dec1: Approve it.\n\nSecond paragraph.\n\nThird paragraph."]);
     }
 
     #[test_id(t0m3e8n)]
