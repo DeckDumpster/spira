@@ -6446,7 +6446,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[test_id(twv7n33)]
+    #[test_id(t40w42e)]
     #[test]
     fn a_member_ejected_beside_the_pass_with_another_stacked_on_it_takes_both_out_of_the_next_pass() {
         let mut f = Fake::new(|_, _| false);
@@ -6458,7 +6458,7 @@ pub(crate) mod tests {
         assert!(matches!(end, Ok(RoundEnd::Land { members, .. }) if members.len() == 1 && members[0].id == "m1"));
     }
 
-    #[test_id(t22j5b9)]
+    #[test_id(twv7n33)]
     #[test]
     fn every_member_ejected_beside_the_running_pass_empties_the_round() {
         let mut f = Fake::new(|_, _| false);
