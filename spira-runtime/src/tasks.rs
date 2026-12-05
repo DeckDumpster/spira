@@ -1277,7 +1277,7 @@ mod tests {
     fn a_lifecycle_readiness_planning_or_delivery_change_wakes_the_sentinel_pass_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
         assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"]);
-        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "telemetry/reconciler/"]);
+        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
@@ -1289,6 +1289,7 @@ mod tests {
         let reaches = |key: &str| wake.reads.iter().any(|p| key.starts_with(*p));
         assert!(reaches("intents/Round/a/1"));
         assert!(!reaches("events/00000000000000000001"));
+        assert!(!reaches("facts/sp-x/r1/0000"));
     }
 
     #[test_id(tn4audp)]
