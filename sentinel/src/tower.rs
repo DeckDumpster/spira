@@ -190,8 +190,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
         }
         "session-leftover-check" => {
             let units = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user");
-            // Podman and the holders move with no row or file, so no answer is held over them.
-            Watch { units: true, ..w }.files(dir_entries(&units)).due(1)
+            Watch { units: true, ..w }.files(dir_entries(&units)).due(HOLD_SECS)
         }
         other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
     })
@@ -199,7 +198,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
 
 fn session_leftover(n: i64, run: &Path) -> Result<String, String> {
     let host = session_leftover::RealHost {
-        podman: "podman".into(),
+        podman: getenv("SPIRA_PODMAN").unwrap_or_else(|| "podman".into()),
         systemctl: getenv("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".into()),
         unit_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user"),
     };
@@ -407,9 +406,9 @@ mod tests {
 
     #[test_id(t1w3nzs)]
     #[test]
-    fn the_session_leftover_answer_is_never_held_over_a_pass() {
+    fn the_session_leftover_answer_is_held_no_longer_than_every_other_check() {
         let t = testkit::TempDir::new("tower-leftover-watch");
-        assert_eq!(watch("session-leftover-check", t.path()).unwrap().due_secs, 1);
+        assert_eq!(watch("session-leftover-check", t.path()).unwrap().due_secs, HOLD_SECS);
     }
 
     #[test_id(t6qc5v9)]

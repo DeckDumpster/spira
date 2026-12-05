@@ -252,8 +252,12 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
     std::fs::write(psi.join("io"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n").unwrap();
     let unit_home = dir.join("home");
     std::fs::create_dir_all(unit_home.join(".config/systemd/user")).unwrap();
+    let quiet_host = bin.join("quiet-host");
+    testkit::write_exe(&quiet_host, "#!/bin/sh\ncase \"$1\" in volume) echo '[]';; esac\n");
     let env = edit_env(&[
         ("HOME", unit_home.to_str()),
+        ("SPIRA_PODMAN", quiet_host.to_str()),
+        ("SPIRA_SYSTEMCTL", quiet_host.to_str()),
         ("PATH", Some(&path)),
         ("SPIRA_LC_BIN", None),
         ("SPIRA_PSI_DIR", psi.to_str()),

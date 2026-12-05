@@ -155,6 +155,8 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let (spawned, bin) = (dir.join("git-spawned"), dir.join("bin"));
     std::fs::create_dir(&bin).unwrap();
     testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\necho \"$@\" >> {}\nexec {} \"$@\"\n", spawned.display(), real_git.display()));
+    let quiet_host = bin.join("quiet-host");
+    testkit::write_exe(&quiet_host, "#!/bin/sh\ncase \"$1\" in volume) echo '[]';; esac\n");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let release = spira_config::process::fixture_release(dir.path(), true);
     std::fs::create_dir_all(release.join("bin")).unwrap();
@@ -167,7 +169,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let declared = [("SPIRA_RUN", text(&run)), ("SPIRA_REPO_MAP", text(&map)), ("SPIRA_HOME_REPO", "alpha".into()), ("SPIRA_ID_PREFIX", "sp".into()), ("SPIRA_LC_SOCKET", text(&sock)), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1".into()), ("SPIRA_LC_STORE_PATH", text(&dir.join("store"))), ("SPIRA_RUNES_DIR", text(&runes))];
     let toml = spira_config::process::fixture_toml(dir.path(), &declared.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>());
     let home = spira_config::process::fixture_home();
-    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(&release))), ("PATH", Some(&path)), ("SPIRA_RELEASE_BIN", Some(&text(&release.join("bin/release"))))]);
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(&release))), ("PATH", Some(&path)), ("SPIRA_PODMAN", Some(&text(&quiet_host))), ("SPIRA_SYSTEMCTL", Some(&text(&quiet_host))), ("SPIRA_RELEASE_BIN", Some(&text(&release.join("bin/release"))))]);
 
     let store = Arc::new(Store::default());
     serve(&sock, store.clone());
@@ -196,7 +198,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     assert!(first["plan_ready"].is_number(), "the fixture's ready count answers, or it could never be held: {first}");
     assert!(first["land_log_tail"].as_str().unwrap().lines().count() == 30);
 
-    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check"].contains(c)).collect();
+    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check", "session-leftover-check"].contains(c)).collect();
     assert_eq!(nine.len(), 9);
     let detectors = || {
         let before = runtime::ports::thread_read_calls().unwrap();

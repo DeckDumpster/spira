@@ -282,8 +282,12 @@ impl Host for RealHost {
                 by_name.insert(o.name.clone(), o);
             }
         }
-        let files = std::fs::read_dir(&self.unit_dir).map_err(|e| format!("{}: {e}", self.unit_dir.display()))?;
-        for f in files.flatten().filter(|f| f.path().is_file()) {
+        let files = match std::fs::read_dir(&self.unit_dir) {
+            Ok(files) => files.flatten().collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(format!("{}: {e}", self.unit_dir.display())),
+        };
+        for f in files.into_iter().filter(|f| f.path().is_file()) {
             let name = f.file_name().to_string_lossy().into_owned();
             let content = unit_file_text(&std::fs::read_to_string(f.path()).unwrap_or_default());
             by_name.entry(name.clone()).or_insert(Object { kind: Kind::Unit, name, text: String::new() }).text.push_str(&format!("\n{content}"));
