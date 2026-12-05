@@ -120,3 +120,10 @@ fn a_certify_refused_because_another_certify_runs_is_held_not_judged_or_paused()
     assert_eq!((rc.state, rc.certify_held), (State::Certifying, true));
     assert_eq!(rc.pace.infra, 0);
 }
+
+#[test_id(tvw47t7)]
+#[test]
+fn the_host_slot_exit_and_holder_file_are_one_contract_across_round_vm_and_queue() {
+    assert_eq!(round_vm::run::HOST_SLOT_HELD_EXIT, queue::ops::round::HOST_SLOT_HELD);
+    assert!(queue::ops::round::HOST_SLOT_HOLDER_FILE == round_vm::vm_fault::HOST_SLOT_HOLDER_FILE);
+}

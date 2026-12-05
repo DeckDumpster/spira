@@ -7707,6 +7707,7 @@ mod tests {
         let plan = host_plan(FakeRemote::green(), CALM);
         let code = go_with_host(&fx, &vm_remote, &plan, &pinned(&fx));
         assert_eq!(code, HOST_SLOT_HELD_EXIT);
+        assert!(fx.cfg.run_dir.join("results").join(crate::vm_fault::HOST_SLOT_HOLDER_FILE).exists(), "a pinned refusal keeps the holder too");
         assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
         assert!(vm_remote.jobs.lock().unwrap().is_empty());
         let v: Value = serde_json::from_str(&fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();

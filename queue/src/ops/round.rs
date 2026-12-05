@@ -3425,7 +3425,7 @@ fn host_slot_held_pass(w: &World, label: &str, batch: &str, holder: &str, err: &
 const HOST_SLOT_HELD_KEY: &str = "host-slot-held";
 /// The stdout line that carries the slot's holder to the driver.
 pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
-const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
+pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
 
 const NO_OUTPUT_KEY: &str = "vm-no-output";
 
@@ -4151,14 +4151,14 @@ fn certify_pass(
             host_only,
             rerun.as_ref().map(|(step, _)| step.as_str()),
         );
-        if let Some((step, _)) = &rerun {
-            round_rerun::replace_step_results(&results, &only_dir, step);
-            let _ = fs::remove_dir_all(&only_dir);
-        }
         let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
             let dir = if rerun.is_some() { &only_dir } else { &results };
             fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE)).ok().map(|t| one_line(t.trim())).filter(|t| !t.is_empty()).unwrap_or_else(|| "a holder that recorded nothing".into())
         });
+        if let Some((step, _)) = &rerun {
+            round_rerun::replace_step_results(&results, &only_dir, step);
+            let _ = fs::remove_dir_all(&only_dir);
+        }
         let template_vm = fs::read_to_string(handle_of(c, batch))
             .map(|h| h.trim().to_string())
             .unwrap_or_default();

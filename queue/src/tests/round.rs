@@ -4058,7 +4058,7 @@ fn a_second_certify_of_a_batch_already_being_certified_is_refused_naming_the_hol
         _ => panic!("lock"),
     };
     let before = t.scripts.calls.borrow().len();
-    assert_ne!(t.run(&["round", "certify", &batch]), 0);
+    assert_eq!(t.run(&["round", "certify", &batch]), crate::ops::round::CERTIFY_BUSY);
     assert!(
         t.err().contains("already being certified") && t.err().contains("pid="),
         "{}",
