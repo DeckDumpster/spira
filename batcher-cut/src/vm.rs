@@ -1916,6 +1916,10 @@ impl RoundRunner for VmRunner<'_> {
             .as_deref()
             .is_some_and(|b| spira_config::round_ended::is_ended(&self.env.run, b))
     }
+
+    fn pass_ejected(&mut self) -> Vec<String> {
+        self.batch.as_deref().map(|b| spira_config::round_ended::take_pass_ejected(&self.env.run, b)).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

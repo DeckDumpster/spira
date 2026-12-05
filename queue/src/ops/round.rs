@@ -4787,11 +4787,17 @@ fn eject(
     if require_lc(w, label).is_err() {
         return FAIL;
     }
-    if let Err(rc) = lease.guard(w, label, &c, batch) {
-        return rc;
+    let beside_pass = red
+        && matches!(by, "concierge" | "operator")
+        && w.lc.batch_state(batch).is_some_and(|(state, _)| state == "CI_RUNNING");
+    let rebuild = rebuild && !beside_pass;
+    if !beside_pass {
+        if let Err(rc) = lease.guard(w, label, &c, batch) {
+            return rc;
+        }
     }
     match w.lc.batch_state(batch) {
-        Some((state, _)) if state == "CI_RUNNING" => {
+        Some((state, _)) if state == "CI_RUNNING" && !beside_pass => {
             let (n, phase) = w.lc.batch_pass(batch).unwrap_or((0, String::new()));
             w.err(format!(
                 "queue {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
@@ -5005,6 +5011,18 @@ fn eject(
         super::integrate::file(w, label, &c, &path, &base_sha, &involved, &source, &reason);
     }
 
+    let mut unstopped = None;
+    if beside_pass {
+        let gone: Vec<String> = std::iter::once(id).chain(stacked.iter().map(|m| m.id.as_str())).map(str::to_string).collect();
+        if let Err(e) = spira_config::round_ended::mark_pass_ejected(&c.s.run, batch, &gone) {
+            w.err(format!("queue {label}: cannot tell the batcher {id} left beside its pass: {e}; it reads the stopped pass as a fault"));
+        }
+        match w.scripts.stop_round_legs(&c.r.name, batch) {
+            Ok(units) if !units.is_empty() => w.out(format!("queue {label}: stopped {} of round {batch}", units.join(" "))),
+            Ok(_) => {}
+            Err(e) => unstopped = Some(e),
+        }
+    }
     retire_menders(w, &c, batch, &format!("{id} ejected"));
     if survivors.is_empty() {
         let emptied = bounded_text(&format!("round emptied: {id} ejected — {reason}"));
@@ -5036,6 +5054,10 @@ fn eject(
             "queue {label}: ejected {id}; the round {batch} has no member left and is closed"
         ));
         let voided = void_stacked(w, by, label, &c, &path, batch);
+        if let Some(e) = &unstopped {
+            w.err(format!("queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"));
+            return FAIL;
+        }
         if !unreturned.is_empty() {
             w.err(format!("queue {label}: {} left round {batch} but did not return to REWORK: {} — see above", id, unreturned.join(" ")));
             return FAIL;
@@ -5089,6 +5111,10 @@ fn eject(
     ));
     w.out(format!("head={new_head}"));
     w.out(format!("members={}", render_members(&survivors)));
+    if let Some(e) = &unstopped {
+        w.err(format!("queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"));
+        return FAIL;
+    }
     if !unreturned.is_empty() {
         w.err(format!(
             "queue {label}: {} left round {batch} but did not return to REWORK: {} — see above",
