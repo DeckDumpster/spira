@@ -32,9 +32,13 @@ struct ScriptedLog {
 
 impl ScriptedLog {
     fn log(&self, guid: &str, at: u64) {
+        self.log_event(guid, at, "pull_request");
+    }
+
+    fn log_event(&self, guid: &str, at: u64, event: &str) {
         let mut all = self.entries.lock().unwrap();
         let id = all.len() as u64 + 1;
-        all.push((Entry { id, guid: guid.into(), at, event: "pull_request".into() }, pr_body(REPO)));
+        all.push((Entry { id, guid: guid.into(), at, event: event.into() }, pr_body(REPO)));
     }
 }
 
@@ -373,6 +377,10 @@ impl Restartable {
     fn reads(&self) -> usize {
         self.log.reads.load(Ordering::SeqCst)
     }
+
+    fn delivered(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("run").join("forge-hook").join("delivered")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
 }
 
 const T: u64 = CLOCK_START_MS / 1000;
@@ -444,6 +452,102 @@ async fn a_funnel_returned_cause_makes_one_read_and_a_day_of_virtual_time_makes_
     r.passes(3).await;
     assert_eq!(r.reads(), 2, "the cause made one read");
     r.woke().await;
+}
+
+#[test_id(ti8zk8k)]
+#[tokio::test]
+async fn a_delivery_that_failed_while_the_listener_ran_before_a_later_journaled_one_is_journaled_once_by_the_next_start() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.log.log("d-1", T - 10);
+    r.direct(&first, "d-2").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-2", T);
+
+    let _second = r.start().await;
+    r.woke().await;
+    r.passes(2).await;
+    assert!(r.woke.try_recv().is_err(), "d-1 woke the row once and d-2 not again");
+    assert_eq!(r.forwarded.load(Ordering::SeqCst), 2);
+    let mut delivered = r.delivered();
+    delivered.sort();
+    assert_eq!(delivered, ["d-1", "d-2"]);
+}
+
+#[test_id(te45ldv)]
+#[tokio::test]
+async fn a_delivery_that_failed_while_the_listener_ran_is_journaled_once_by_the_funnel_returned_cause_alone() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.log.log("d-1", T - 10);
+    r.direct(&first, "d-2").await;
+    r.woke().await;
+    r.log.log("d-2", T);
+
+    r.handles.funnel_returned();
+    r.woke().await;
+    r.passes(2).await;
+    assert!(r.woke.try_recv().is_err(), "d-1 woke the row once");
+    assert_eq!((r.reads(), r.forwarded.load(Ordering::SeqCst)), (1, 2));
+    let mut delivered = r.delivered();
+    delivered.sort();
+    assert_eq!(delivered, ["d-1", "d-2"]);
+}
+
+#[test_id(ts6j2b0)]
+#[tokio::test]
+async fn a_failed_delivery_logged_over_300_seconds_before_the_position_within_what_the_last_catch_up_covered_is_journaled_once() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-0").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-0", T);
+    let second = r.start().await;
+    r.passes(2).await;
+    second.stopped().await;
+
+    r.clock.advance(50_000);
+    let third = r.start().await;
+    r.passes(3).await;
+    r.log.log("d-1", T + 100);
+    r.clock.advance(950_000);
+    r.direct(&third, "d-2").await;
+    r.woke().await;
+    r.log.log("d-2", T + 1_000);
+    third.stopped().await;
+
+    let _fourth = r.start().await;
+    r.woke().await;
+    r.passes(4).await;
+    assert!(r.woke.try_recv().is_err());
+    let mut delivered = r.delivered();
+    delivered.sort();
+    assert_eq!(delivered, ["d-0", "d-1", "d-2"]);
+}
+
+#[test_id(tlgsapq)]
+#[tokio::test]
+async fn a_failed_delivery_of_a_kind_no_row_declares_logged_before_the_position_wakes_nothing_is_not_recorded_and_is_counted_once() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.log.log_event("d-push", T - 10, "push");
+    r.direct(&first, "d-2").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-2", T);
+
+    let counts = Arc::new(Counts::default());
+    let _second = r.start_counting(counts.clone()).await;
+    r.passes(2).await;
+    assert_eq!((counts.of(Reason::Kind), r.forwarded.load(Ordering::SeqCst)), (1, 1));
+    assert!(r.woke.try_recv().is_err());
+    assert_eq!(r.delivered(), ["d-2"]);
 }
 
 #[test_id(tpsnput)]

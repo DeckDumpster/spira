@@ -236,6 +236,10 @@ impl Dedupe {
         }
     }
 
+    pub fn journaled(&self, id: &str) -> bool {
+        self.seen.contains(id)
+    }
+
     pub fn release(&mut self, id: &str) {
         self.open.remove(id);
     }
@@ -545,13 +549,14 @@ async fn catch_up(ctx: Arc<Ctx>) {
 
 async fn read_log(ctx: &Ctx) -> Option<Problem> {
     let cu = ctx.catchup.clone();
-    let pos = match on_pool("forge catch-up position", Arc::new({ let cu = cu.clone(); move || cu.position() })).await {
-        Ok(Ok(Some(p))) => p,
-        Ok(Ok(None)) => return Some(Problem::PositionMissing),
+    let began = cu.now_secs();
+    let (pos, covered) = match on_pool("forge catch-up position", Arc::new({ let cu = cu.clone(); move || cu.position().map(|p| (p, cu.covered())) })).await {
+        Ok(Ok((Some(p), covered))) => (p, covered),
+        Ok(Ok((None, _))) => return Some(Problem::PositionMissing),
         Ok(Err(why)) => return Some(Problem::PositionUnreadable(why)),
         Err(e) => return Some(Problem::PositionUnreadable(e.to_string())),
     };
-    let mut scan = Scan::new(pos);
+    let mut scan = Scan::new(pos, covered);
     let mut cursor: Option<String> = None;
     let (entries, reaches) = loop {
         let page = timeout(ctx.io, on_pool("forge catch-up log", Arc::new({ let (cu, cursor) = (cu.clone(), cursor.clone()); move || cu.page(cursor.as_deref()) }))).await;
@@ -568,7 +573,7 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
         }
     };
     let mut met = HashSet::new();
-    for e in entries.into_iter().filter(|e| CatchUp::wanted(e) && met.insert(e.guid.clone())) {
+    for e in entries.into_iter().filter(|e| CatchUp::wanted(e) && !ctx.ids().journaled(&e.guid) && met.insert(e.guid.clone())) {
         let id = e.id;
         let fetched = timeout(ctx.io, on_pool("forge catch-up payload", Arc::new({ let cu = cu.clone(); move || cu.log.payload(id) }))).await;
         let body = match fetched {
@@ -586,6 +591,10 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
                 }
             }
         }
+    }
+    let kept = on_pool("forge catch-up covered", Arc::new({ let cu = cu.clone(); move || cu.cover(began) })).await;
+    if let Some(why) = kept.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())).err() {
+        return Some(Problem::LogUnreadable(format!("the covered point was not kept: {why}")));
     }
     (!reaches).then_some(Problem::GapOlderThanLog)
 }
