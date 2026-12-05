@@ -158,7 +158,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let validated = validated_at_quiet_b - validated_at_quiet_a;
     assert_eq!(validated, QUIET_STRETCH_CONFIG_VALIDATIONS, "3 quiet virtual minutes validated the unchanged config {validated} times, over the ceiling of {QUIET_STRETCH_CONFIG_VALIDATIONS}");
     assert!(!f.worktrees.parent().unwrap().join("conditions/drift-unreadable-units.count").exists(), "the units half was blind in the fixture");
-    assert!((1..=2).contains(&idle_passes), "the sentinel pass has no period: it observed {idle_passes} times by the end of the idle hour, its boot and what the test moved");
+    assert!((1..=3).contains(&idle_passes), "the sentinel pass has no period: it observed {idle_passes} times by the end of the idle hour, its boot and the declared refs and registry the test moved");
     assert_eq!(programs_at_idle.len(), programs_at_warm, "an idle hour started programs:\n{}", programs_at_idle[programs_at_warm..].join("\n"));
     let ran = |name: &str| f.seen.lock().unwrap().iter().filter(|(n, _)| n == name).count();
     assert!(ran("inbox.notify.observe") >= 12, "the task ran over the hour: {}", ran("inbox.notify.observe"));
