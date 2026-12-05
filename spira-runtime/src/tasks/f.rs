@@ -31,6 +31,7 @@ pub static TASKS: &[Task] = &[
         boot: duties::Duties::boot,
         cadence_ms: |_| 1_000,
         files: |_| vec![], units: |_| vec![],
+        forge: &[],
         period: None,
         effects: duties::EFFECTS,
         runners: &[

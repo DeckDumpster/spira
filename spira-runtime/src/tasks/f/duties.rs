@@ -288,7 +288,7 @@ fn duties_of(v: &Value) -> Vec<Duty> {
 }
 
 fn lifecycle_state(lc: &LcClient, item: &str) -> Result<Option<String>, String> {
-    let shown = answer(lc, &["show", item])?;
+    let shown = answer(lc, &["show", item])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
     Ok(shown["bead"]["state"].as_str().map(str::to_string))
 }
 
