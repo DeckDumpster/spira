@@ -3,25 +3,21 @@
 //! Contract page: `wiki/projects/spira/designs/tasks/duties.md`; its acceptance is `tests/it/task_duties.rs`.
 //!
 //! Tells a duty's owner once when the fact the duty names becomes true, and publishes it retained
-//! on `duty/<owner>/<id>`. Each fact is read from the component that decides it:
+//! on `duty/<owner>/<id>`. Each fact is read from its decider, never from a topic:
 //!
-//! | Condition | Decided by | Input the row wakes on |
+//! | Condition | Decided by | Wakes on |
 //! |---|---|---|
-//! | `item-state=<S>` | the bead machine, `lifecycle/<item>` | `lifecycle/` |
-//! | `round-finished=<repo>` | the batch machine, `batches/<repo>/…`: no batch OPEN, CI_RUNNING, GREEN, ATTRIBUTING or REBUILDING | `batches/` |
-//! | `fleet-idle` | the bead machine (no WORKING row, whatever its persona) and the batch machine (no open round anywhere) | `lifecycle/`, `batches/` |
-//! | `release-active=<release>` | `release`'s `current` link: the release's name or its commit | the link |
-//! | `item-live` | the same link: a commit naming the item among the active release's last [`ITEM_WINDOW`] | the link |
+//! | `item-state=<S>` | bead machine | `lifecycle/` |
+//! | `round-finished=<repo>` | batch machine: no batch OPEN, CI_RUNNING, GREEN, ATTRIBUTING or REBUILDING | `batches/` |
+//! | `fleet-idle` | bead machine (no WORKING row, any persona) and batch machine (no open round) | `lifecycle/`, `batches/` |
+//! | `release-active=<release>` | `release`'s `current` link: its name or commit | the link |
+//! | `item-live` | the link: the active release's last [`ITEM_WINDOW`] commits name the item | the link |
 //!
-//! A change to `lifecycle/` or `batches/` looks up the WAITING duties on the facts it can move
-//! (one lookup each); a duty added or changed is evaluated alone; a restart reads every WAITING
-//! duty once. At its deadline a duty still open is marked overdue, its topic says OVERDUE, and the
-//! operator is mailed once. A DONE or WITHDRAWN duty's topic is cleared.
-//!
-//! Causes: a change under `lifecycle/`, `batches/` or `duties/`, or to the `current` link, whose run
-//! is delivered what moved (`Wake::keys`); the one [`DEADLINE`] timer, armed for the nearest
-//! deadline. A run delivered nothing (the first tick of a process, or a change the watch missed)
-//! reads every WAITING duty once. No period.
+//! A moved input looks up the WAITING duties on the facts it can move, one lookup per fact; a duty
+//! added or changed is judged alone; a run delivered nothing reads every WAITING duty once. At its
+//! deadline a duty still open is marked overdue, its topic says OVERDUE, and the operator is
+//! mailed once. A DONE or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed
+//! for the nearest deadline; there is no period.
 //!
 //! | Effect | Class | Does |
 //! |---|---|---|
@@ -222,6 +218,8 @@ pub trait Releases {
     fn active(&self) -> Option<Active>;
     /// The item ids the commits of `commit` name, the last [`ITEM_WINDOW`] of them.
     fn items(&self, commit: &str) -> Result<BTreeSet<String>, String>;
+    /// Whether any commit of `commit`'s whole history names `item`.
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String>;
 }
 
 pub struct Disk {
@@ -240,6 +238,11 @@ impl Releases for Disk {
     fn items(&self, commit: &str) -> Result<BTreeSet<String>, String> {
         let out = crate::wiki_git::git_ok(&self.repo, &["log", &format!("-n{ITEM_WINDOW}"), "--format=%s", commit])?;
         Ok(String::from_utf8_lossy(&out).split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|t| t.contains('-') && !t.starts_with('-')).map(str::to_string).collect())
+    }
+
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
+        let out = crate::wiki_git::git_ok(&self.repo, &["log", "-1", "--fixed-strings", &format!("--grep={item}"), "--format=%H", commit])?;
+        Ok(!out.is_empty())
     }
 }
 
@@ -428,7 +431,7 @@ struct Facts<'a> {
 impl Facts<'_> {
     fn open_rounds(&mut self) -> Result<&BTreeMap<String, usize>, String> {
         if self.rounds.is_none() {
-            let listed = answer(self.lc, &["list", "--batches"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            let listed = answer(self.lc, &["list", "--batches", "--window", "1"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
             let mut by = BTreeMap::new();
             for b in listed.as_array().into_iter().flatten() {
                 let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else {
@@ -445,7 +448,8 @@ impl Facts<'_> {
 
     fn working(&mut self) -> Result<bool, String> {
         if self.working.is_none() {
-            self.working = Some(!answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?.as_array().is_none_or(Vec::is_empty)); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            self.working = Some(!answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?.as_array().is_none_or(Vec::is_empty));
+            // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         }
         Ok(self.working.unwrap_or_default())
     }
@@ -454,20 +458,28 @@ impl Facts<'_> {
         self.active.get_or_insert_with(|| self.rel.active()).clone()
     }
 
-    fn item_live(&mut self, item: &str) -> Result<bool, String> {
+    /// `deep`: a duty judged alone, whose item may have landed before the window.
+    fn item_live(&mut self, item: &str, deep: bool) -> Result<bool, String> {
         let Some(active) = self.active() else {
             return Ok(false);
         };
         let items = self.items.get_or_insert_with(|| self.rel.items(&active.commit));
-        items.as_ref().map(|i| i.contains(item)).map_err(Clone::clone)
+        if items.as_ref().map_err(Clone::clone)?.contains(item) {
+            return Ok(true);
+        }
+        if deep {
+            self.rel.names(&active.commit, item)
+        } else {
+            Ok(false)
+        }
     }
 
-    fn holds(&mut self, fact: Fact) -> Result<bool, String> {
+    fn holds(&mut self, fact: Fact, deep: bool) -> Result<bool, String> {
         Ok(match fact {
             Fact::RoundFinished(repo) => !self.open_rounds()?.contains_key(repo),
             Fact::FleetIdle => self.open_rounds()?.is_empty() && !self.working()?,
             Fact::ReleaseActive(release) => self.active().is_some_and(|a| a.name == release || a.commit == release),
-            Fact::ItemLive(item) => self.item_live(item)?,
+            Fact::ItemLive(item) => self.item_live(item, deep)?,
         })
     }
 }
@@ -503,6 +515,7 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
     let mut items: BTreeSet<String> = ask.items.iter().cloned().collect();
     let mut facts = Facts { lc, rel, rounds: None, working: None, active: None, items: None };
     let mut judge: BTreeMap<String, Duty> = BTreeMap::new();
+    let mut alone: BTreeSet<String> = BTreeSet::new();
     if ask.catch_up {
         for d in waiting(lc, &[])? {
             if d.item_state().is_some() {
@@ -537,6 +550,7 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
             continue;
         };
         if duty.fact().is_some() {
+            alone.insert(duty.duty_id.clone());
             judge.insert(duty.duty_id.clone(), duty);
             continue;
         }
@@ -548,7 +562,7 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
     }
     for duty in judge.into_values() {
         let Some(fact) = duty.fact() else { continue };
-        let holds = facts.holds(fact)?;
+        let holds = facts.holds(fact, alone.contains(&duty.duty_id))?;
         out.judged.push(Judged { duty, holds });
     }
     if let Some(now) = ask.now {

@@ -53,6 +53,8 @@ struct Data {
     carried: BTreeMap<String, BTreeSet<String>>,
     /// Each release commit whose commits were read.
     commit_reads: Vec<String>,
+    /// The items named only by commits older than the window of each release commit.
+    deep: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -78,7 +80,15 @@ impl Transport for Model {
         let verb = argv[0].as_str();
         match verb {
             "list" if argv.iter().any(|a| a == "--batches") => {
-                let rows: Vec<Value> = m.batches.iter().map(|(id, (repo, state))| json!({ "batch_id": id, "repo": repo, "state": state })).collect();
+                let ended = |s: &str| matches!(s, "LANDED" | "SETTLED" | "ABANDONED" | "DISCARDED");
+                let windowed = flag(argv, "--window").is_some();
+                let newest: Vec<(&String, &(String, String))> = m.batches.iter().rev().take(8).collect();
+                let rows: Vec<Value> = m
+                    .batches
+                    .iter()
+                    .filter(|(id, (_, state))| if windowed { !ended(state) } else { newest.iter().any(|(n, _)| n == id) })
+                    .map(|(id, (repo, state))| json!({ "batch_id": id, "repo": repo, "state": state }))
+                    .collect();
                 Model::reply(0, Value::Array(rows))
             }
             "list" => {
@@ -159,6 +169,11 @@ impl Releases for Scripted {
         let mut m = self.0.data();
         m.commit_reads.push(commit.to_string());
         Ok(m.carried.get(commit).cloned().unwrap_or_default())
+    }
+
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
+        let m = self.0.data();
+        Ok(m.deep.get(commit).is_some_and(|d| d.contains(item)))
     }
 }
 
@@ -637,4 +652,68 @@ fn a_wake_with_no_duty_waiting_on_the_moved_fact_is_one_empty_lookup_per_fact_an
     assert_eq!(w.model.data().cond_reads, ["release-active", "item-live"]);
     assert_eq!(w.model.data().commit_reads, Vec::<String>::new(), "no duty waits on a release's items");
     assert_eq!(w.evaluated().last(), Some(&(0, 0)));
+}
+
+#[test_id(tk2xmqs)]
+#[test]
+fn a_round_open_beyond_the_newest_eight_still_holds_round_finished_waiting() {
+    let mut w = World::fresh();
+    w.model.data().batches.insert("b-00".into(), ("spira".into(), "CI_RUNNING".into()));
+    for i in 1..=12 {
+        w.model.data().batches.insert(format!("b-{i:02}"), ("harness".into(), "LANDED".into()));
+    }
+    let id = w.add("concierge", None, Some("round-finished=spira"), 86_400, "old round");
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "the oldest round is still open");
+    w.set_batch("spira", "b-00", "LANDED");
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())]);
+}
+
+#[test_id(tpf327u)]
+#[test]
+fn an_item_live_duty_added_for_an_item_older_than_the_window_is_due_at_once_but_a_waiting_one_is_not_searched_for_on_each_activation() {
+    let mut w = World::fresh();
+    w.model.data().deep.insert("c1".into(), BTreeSet::from(["sp-old".to_string()]));
+    w.activate("rel-1", "c1", &[]);
+    let id = w.add("concierge", Some("sp-old"), Some("item-live"), 86_400, "landed long ago");
+    assert_eq!(w.state_of(&topic(&id)).as_deref(), Some("DUE"));
+    let waiting = w.insert("concierge", Some("sp-other"), Some("item-live"), 86_400, "never landed");
+    w.activate("rel-2", "c2", &[]);
+    assert_eq!(w.said(&topic(&waiting)), Vec::<Option<String>>::new());
+}
+
+#[test_id(txavkpe)]
+#[test]
+fn the_disk_reads_the_current_link_and_the_items_the_commits_of_its_release_name() {
+    let tree = testkit::TempDir::new("duties-disk");
+    let (repo, releases) = (tree.path().join("repo"), tree.path().join("releases"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "spira: land sp-aaaaaa — first"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "spira: land sp-bbbbbb — second"]);
+    let (old, tip) = (git(&["rev-parse", "HEAD~1"]), git(&["rev-parse", "HEAD"]));
+    std::fs::create_dir_all(releases.join("rel-9")).unwrap();
+    std::fs::write(releases.join("rel-9/MANIFEST"), format!("commit {tip}\n")).unwrap();
+    let disk = duties::Disk { releases: releases.clone(), repo: repo.clone() };
+    assert_eq!(disk.active(), None, "no link is no active release");
+    std::os::unix::fs::symlink("rel-9", releases.join("current")).unwrap();
+    assert_eq!(disk.active(), Some(Active { name: "rel-9".into(), commit: tip.clone() }));
+    let items = disk.items(&tip).unwrap();
+    assert!(items.contains("sp-aaaaaa") && items.contains("sp-bbbbbb"), "{items:?}");
+    assert!(!disk.items(&old).unwrap().contains("sp-bbbbbb"), "a commit past the active one is not carried");
+    assert_eq!((disk.names(&tip, "sp-aaaaaa"), disk.names(&old, "sp-bbbbbb")), (Ok(true), Ok(false)));
+}
+
+#[test_id(t533haz)]
+#[test]
+fn the_row_wakes_on_the_current_link_of_the_releases_root_and_declares_the_key_it_reads() {
+    let s = fixture();
+    let row = spira_runtime::tasks::all().find(|t| t.name == duties::NAME).unwrap();
+    assert_eq!((row.files)(&s), [std::path::Path::new(&s.task_config["SPIRA_RELEASES"]).join("current")]);
+    assert!(row.keys.iter().any(|k| k.contains(&"SPIRA_RELEASES")));
+    assert!(row.reads.prefixes().contains(&"batches/"));
 }
