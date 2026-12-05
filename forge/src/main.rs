@@ -65,7 +65,6 @@ fn webhook() -> ExitCode {
         }
     };
     let (code, said) = forge::webhook::run(&hook, &settings);
-    said.err.iter().for_each(|l| eprintln!("{l}"));
-    said.out.iter().for_each(|l| println!("{l}"));
+    forge::webhook::emit(&said, &mut std::io::stdout(), &mut std::io::stderr());
     ExitCode::from(code.clamp(0, 255) as u8)
 }

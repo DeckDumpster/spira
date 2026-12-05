@@ -218,6 +218,8 @@ pub struct LocalApi {
     hook_port: u16,
     io: Duration,
     watch: Option<Box<dyn Watch>>,
+    /// Why the socket's directory cannot be watched, until it is said.
+    unwatched: Option<String>,
     bus: Option<Bus>,
     /// A connection failed, so the next try waits for something to happen in the socket's directory.
     parked: bool,
@@ -225,12 +227,14 @@ pub struct LocalApi {
 
 impl LocalApi {
     pub fn new(socket: PathBuf, funnel_port: u16, hook_port: u16, io: Duration, mut watch: Option<Box<dyn Watch>>) -> Self {
+        let mut unwatched = watch.is_none().then(|| "this host has no directory watch".to_string());
         if let (Some(w), Some(dir)) = (watch.as_mut(), socket.parent()) {
-            if w.add_all(dir).is_err() {
+            if let Err(e) = w.add_all(dir) {
+                unwatched = Some(e);
                 watch = None;
             }
         }
-        LocalApi { socket, funnel_port, hook_port, io, watch, bus: None, parked: false }
+        LocalApi { socket, funnel_port, hook_port, io, watch, unwatched, bus: None, parked: false }
     }
 
     fn judged(&self) -> impl Future<Output = FunnelState> + Send + 'static {
@@ -238,12 +242,17 @@ impl LocalApi {
         async move { judged(&socket, io, funnel_port, hook_port).await }
     }
 
-    async fn away(&mut self) {
+    /// Resolves when something happens in the socket's directory. Without a watch it says why once, and then never.
+    async fn away(&mut self) -> Option<FunnelState> {
         match self.watch.as_mut() {
             Some(w) => {
                 let _ = w.changed().await;
+                None
             }
-            None => std::future::pending().await,
+            None => match self.unwatched.take() {
+                Some(why) => Some(FunnelState { forwarding: false, why: format!("tailscaled's return cannot be heard: {why}") }),
+                None => std::future::pending().await,
+            },
         }
     }
 }
@@ -262,7 +271,9 @@ impl Tailnet for LocalApi {
                 }
             }
             if self.parked {
-                self.away().await;
+                if let Some(deaf) = self.away().await {
+                    return deaf;
+                }
             }
             let opened = tokio::time::timeout(self.io, request(&self.socket, &format!("/localapi/v0/watch-ipn-bus?mask={BUS_MASK}"), self.io)).await; // not a path: a LocalAPI route
             match opened {
@@ -417,5 +428,17 @@ mod tests {
             assert!(!ended.forwarding, "{ended:?}");
             ended = next(&mut api).await;
         }
+    }
+
+    #[test_id(tx0rqe3)]
+    #[tokio::test]
+    async fn a_host_that_cannot_watch_the_socket_directory_says_so_once_and_the_condition_stays_raised() {
+        let dir = testkit::TempDir::new("funnel-unwatched");
+        let mut api = LocalApi::new(dir.path().join("tailscaled.sock"), 8443, 9123, Duration::from_secs(10), None);
+        let absent = next(&mut api).await;
+        assert!(absent.why.contains("tailscaled is not running"), "{absent:?}");
+        let deaf = next(&mut api).await;
+        assert!(!deaf.forwarding && deaf.why.contains("cannot be heard"), "{deaf:?}");
+        assert!(timeout(Duration::from_millis(200), api.heard()).await.is_err(), "nothing more is said");
     }
 }

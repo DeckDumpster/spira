@@ -34,6 +34,12 @@ pub struct Said {
     pub err: Vec<String>,
 }
 
+/// Writes what a run said to the streams `forge webhook` has: errors first, as every verb does.
+pub fn emit(said: &Said, out: &mut dyn Write, err: &mut dyn Write) {
+    said.err.iter().for_each(|l| drop(writeln!(err, "{l}")));
+    said.out.iter().for_each(|l| drop(writeln!(out, "{l}")));
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -226,6 +232,23 @@ mod tests {
     }
 
     #[test_id(tsed2xa)]
+    #[test]
+    fn what_the_command_prints_to_stdout_and_stderr_holds_neither_the_secret_nor_its_fingerprint() {
+        let dir = testkit::TempDir::new("forge-webhook-streams");
+        let (app, s) = (FakeApp::new(""), settings(dir.path()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        for _ in 0..2 {
+            let (code, said) = run(&app, &s);
+            assert_eq!(code, 0);
+            emit(&said, &mut out, &mut err);
+        }
+        let secret = std::fs::read_to_string(&s.secret_file).unwrap();
+        let printed = format!("{}{}", String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(printed.contains("webhook: set to") && printed.contains("webhook: unchanged"), "{printed}");
+        assert!(!printed.contains(&secret) && !printed.contains(&fingerprint(&secret)), "{printed}");
+    }
+
+    #[test_id(tppcydp)]
     #[test]
     fn a_second_run_with_matching_settings_sends_no_change_and_keeps_the_secret() {
         let dir = testkit::TempDir::new("forge-webhook-again");

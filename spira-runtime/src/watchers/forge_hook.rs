@@ -164,4 +164,17 @@ mod tests {
         let keys: Vec<String> = rig.requested().iter().filter(|q| q.name == FUNNEL_RETURNED).map(|q| q.key.clone()).collect();
         assert_eq!(keys, ["forge-hook:returned:1", "forge-hook:returned:2"]);
     }
+
+    #[test_id(tfpi33z)]
+    #[tokio::test]
+    async fn the_funnel_returned_effect_runs_through_the_effects_into_the_listeners_handles() {
+        use runtime::host::EffectRunner;
+        let handles = crate::sources::forge_catchup::Handles::default();
+        let effects = crate::Effects { forge_catchup: Some(handles.clone()), ..Default::default() };
+        let spec = EffectSpec::keyed(FUNNEL_RETURNED, "forge-hook:returned:1", "", 1_000);
+        effects.run(&spec.key, &spec).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(30), handles.returned()).await.expect("the listener was given its cause");
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), handles.returned()).await.is_err(), "once");
+        assert!(crate::Effects::default().run(&spec.key, &spec).is_err(), "a scheduler with no listener says so");
+    }
 }
