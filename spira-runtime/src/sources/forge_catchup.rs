@@ -275,8 +275,8 @@ fn next_cursor(link: &str) -> Option<String> {
 impl DeliveryLog for GithubLog {
     fn page(&self, cursor: Option<&str>) -> Result<Page, String> {
         let path = match cursor {
-            Some(c) => format!("/app/hook/deliveries?per_page={PER_PAGE}&cursor={c}"),
-            None => format!("/app/hook/deliveries?per_page={PER_PAGE}"),
+            Some(c) => format!("/app/hook/deliveries?per_page={PER_PAGE}&cursor={c}"), // not a path: a GitHub API route
+            None => format!("/app/hook/deliveries?per_page={PER_PAGE}"), // not a path: a GitHub API route
         };
         let (v, next) = self.get(&path)?;
         let rows = v.as_array().ok_or_else(|| format!("{path}: not a list"))?;
@@ -292,7 +292,7 @@ impl DeliveryLog for GithubLog {
     }
 
     fn payload(&self, id: u64) -> Result<Vec<u8>, String> {
-        let (v, _) = self.get(&format!("/app/hook/deliveries/{id}"))?;
+        let (v, _) = self.get(&format!("/app/hook/deliveries/{id}"))?; // not a path: a GitHub API route
         serde_json::to_vec(&v["request"]["payload"]).map_err(|e| e.to_string())
     }
 }

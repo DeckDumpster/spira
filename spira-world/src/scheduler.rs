@@ -147,7 +147,7 @@ pub fn parse_status(doc: &str) -> Result<Status, String> {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
     let repin = v.pointer("/repin/pending").and_then(serde_json::Value::as_object).map(|p| p.iter().map(|(k, r)| (k.clone(), text(&r["held"]), text(&r["wanted"]))).collect()).unwrap_or_default();
     let repin_waits = text(v.pointer("/repin/waits").unwrap_or(&serde_json::Value::Null));
-    let problem = |k: &str| v.pointer(&format!("/forge_catchup/problem/{k}")).and_then(serde_json::Value::as_str).map(str::to_string);
+    let problem = |k: &str| v.pointer(&format!("/forge_catchup/problem/{k}")).and_then(serde_json::Value::as_str).map(str::to_string); // not a path: a JSON pointer
     let forge_catchup = problem("kind").map(|kind| format!("{kind}: {}", problem("detail").unwrap_or_default()));
     Ok(Status { at, halted, held, tasks, repin, repin_waits, forge_catchup })
 }
