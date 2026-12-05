@@ -4,7 +4,7 @@
 //! remedies, mail and telemetry leave as effects. What the pass remembers is journaled only when
 //! it changes, so a tick that finds everything satisfied writes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reconciler::{checks_of, decide, judge_holds, prune, Act, Book, EventRow, Mail, Observation, Rules};
 use reconciler_engine::io::StatusRecord;
@@ -16,13 +16,16 @@ use serde::{Deserialize, Serialize};
 pub const STREAM: &str = "watch.reconciler";
 pub const TICK: EventKindTag = "reconciler.tick";
 pub const STATE: EventKindTag = "reconciler.state";
+/// A job's queued delivery, journaled on the task's own stream so the deadline it arms is carried; its body is a [`JobDeadline`].
+pub const JOB_QUEUED: EventKindTag = "reconciler.job_queued";
+pub const JOB_LEFT_QUEUE: EventKindTag = "reconciler.job_left_queue";
 pub const OBSERVE: &str = "reconciler.observe";
 pub const RECORD: &str = "reconciler.record";
 pub const REMEDY: &str = "reconciler.remedy";
 pub const MAIL: &str = "reconciler.mail";
 pub const NAME: &str = "reconciler";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "pending", drop: &[] }, Part::Map { name: "alerted", drop: &[] }, Part::Field("reminded")];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "pending", drop: &[] }, Part::Map { name: "alerted", drop: &[] }, Part::Map { name: "stranded", drop: &[] }, Part::Field("reminded")];
 
 /// A pass runs the fences of a whole checkout of the landing ref; the old unit allowed it five minutes.
 pub const OBSERVE_DEADLINE_MS: u64 = 280_000;
@@ -38,6 +41,15 @@ pub struct Reconciler {
     pub values: BTreeMap<String, String>,
     /// Where the harness is installed: a fact about the process, not a key.
     pub home: String,
+    /// How long after a job's queued delivery its runner is judged gone.
+    pub stranded_min_age_ms: u64,
+}
+
+/// A queued job and the epoch millisecond its runner is judged gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobDeadline {
+    pub key: String,
+    pub due: u64,
 }
 
 /// What the observe effect is asked.
@@ -51,6 +63,9 @@ pub struct ObserveIn {
     /// The sentinel's call carry's starts with no `unit.ran` yet, as `{unit → rune}`; the ones already live are counted as dwarves, not as starts.
     #[serde(default)]
     pub starting: BTreeMap<String, String>,
+    /// The repositories (lowercase `owner/name`) whose queued-job deadline has fallen due: the only ones the pass reads the forge about.
+    #[serde(default)]
+    pub stranded: BTreeSet<String>,
 }
 
 /// Telemetry for the metrics store: a status row per check every pass, and the remedy events.
@@ -77,6 +92,10 @@ pub struct MailJob {
     pub unalert: Option<String>,
     pub remind: Option<String>,
     pub what: String,
+}
+
+fn slug_of(key: &str) -> &str {
+    key.rsplit_once('#').map_or(key, |(repo, _)| repo)
 }
 
 fn spec<T: Serialize>(name: &str, key: String, input: &T, deadline_ms: u64) -> EffectSpec {
@@ -106,6 +125,9 @@ impl Reconciler {
         }
         let carried = Self::book(view, &ev.stream);
         let mut book = carried.clone();
+        if let Some(asked) = super::answered_spec(view, ev).and_then(|s| serde_json::from_str::<ObserveIn>(&s.input).ok()) {
+            book.stranded.retain(|key, due| !(asked.stranded.contains(slug_of(key)) && *due <= asked.at));
+        }
         let rules = Rules { now_secs: obs.now_secs, ..self.rules.clone() };
         prune(&mut book.state, &obs.groups);
         let checks = checks_of(obs.groups);
@@ -155,6 +177,36 @@ impl Reconciler {
         cmds
     }
 
+    /// A job's delivery is passed to the task's own stream, where the deadline it arms or disarms is carried.
+    fn job_delivery(&self, ev: &Event) -> Vec<Command> {
+        let Some(ForgeChanged { repository, kind, number: Some(job) }) = ForgeChanged::parse(&ev.kind.body) else { return vec![] };
+        let tag = match kind {
+            ForgeKind::JobQueued => JOB_QUEUED,
+            ForgeKind::JobLeftQueue => JOB_LEFT_QUEUE,
+            _ => return vec![],
+        };
+        let deadline = JobDeadline { key: format!("{repository}#{job}"), due: ev.at + self.stranded_min_age_ms };
+        vec![Command::EmitTo { stream: StreamKey(STREAM.into()), kind: EventKind::new(tag, &serde_json::to_string(&deadline).unwrap_or_default()) }]
+    }
+
+    /// A queued delivery arms its deadline; a started or completed one disarms it. A delivery is a wake: the read at the deadline decides.
+    fn arm(&self, view: &Projection, ev: &Event) -> Vec<Command> {
+        let Ok(JobDeadline { key, due }) = serde_json::from_str(&ev.kind.body) else { return vec![] };
+        let carried = Self::book(view, &ev.stream);
+        let mut book = carried.clone();
+        if ev.kind.tag == JOB_QUEUED {
+            book.stranded.entry(key).or_insert(due);
+        } else {
+            book.stranded.remove(&key);
+        }
+        if book == carried {
+            return vec![];
+        }
+        let mut cmds = vec![Self::state(&book)];
+        cmds.extend(book.stranded.values().min().map(|at| Command::Due { at: *at }));
+        cmds
+    }
+
     /// A mail that did not go: forget that it was sent, so the next pass sends it again.
     fn unsent(&self, view: &Projection, ev: &Event) -> Vec<Command> {
         let Some(job) = super::answered_spec(view, ev).and_then(|s| serde_json::from_str::<MailJob>(&s.input).ok()) else { return vec![] };
@@ -172,20 +224,30 @@ impl Reconciler {
 
 impl Handler for Reconciler {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, FORGE_CHANGED, JOB_QUEUED, JOB_LEFT_QUEUE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.kind.tag == FORGE_CHANGED {
+            return self.job_delivery(ev);
+        }
         if ev.stream.0 != STREAM {
             return vec![];
         }
+        if ev.kind.tag == JOB_QUEUED || ev.kind.tag == JOB_LEFT_QUEUE {
+            return self.arm(view, ev);
+        }
         if ev.kind.tag == TICK {
             let starting = kit::carry::<sentinel_call::Carry>(&sentinel_call::SHAPE, view).in_flight;
-            let input = ObserveIn { at: ev.at, reminded: Self::book(view, &ev.stream).reminded, values: self.values.clone(), starting };
-            return vec![
+            let book = Self::book(view, &ev.stream);
+            let stranded = book.stranded.iter().filter(|(_, due)| **due <= ev.at).map(|(key, _)| slug_of(key).to_string()).collect();
+            let input = ObserveIn { at: ev.at, reminded: book.reminded.clone(), values: self.values.clone(), starting, stranded };
+            let mut cmds = vec![
                 Command::Probe(spec(OBSERVE, OBSERVE.into(), &input, OBSERVE_DEADLINE_MS)),
                 Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
             ];
+            cmds.extend(book.stranded.values().filter(|due| **due > ev.at).min().map(|at| Command::Due { at: *at }));
+            return cmds;
         }
         match (super::answered_effect(view, ev).as_deref(), ev.kind.tag.as_str()) {
             (Some(OBSERVE), EFFECT_SUCCEEDED) => match serde_json::from_str::<Observation>(&ev.kind.body) {

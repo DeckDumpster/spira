@@ -109,15 +109,12 @@ struct World {
 
 const HOST_KEY: &str = "telemetry/sections/Host/host";
 const HOST_EVERY_MS: u64 = 120_000;
-const STRANDED_EVERY_MS: u64 = 10_000;
 const SHIP_EVERY_MS: u64 = 30_000;
 
-/// What the box writes at idle that no task has anything to do for: the Host section rewritten with its decision fields as they were, the reconciler's stranded-seen file rewritten with its content, and the ship queue's revlog files arriving and being shipped.
+/// What the box writes at idle that no task has anything to do for: the Host section rewritten with its decision fields as they were, and the ship queue's revlog files arriving and being shipped.
 struct Outside {
-    stranded_seen: String,
     revlog_queue: std::path::PathBuf,
     next_host_at: u64,
-    next_stranded_at: u64,
     next_ship_at: u64,
     revlog_files: u64,
     arrived_at: Vec<u64>,
@@ -126,9 +123,8 @@ struct Outside {
 impl Outside {
     fn new() -> Outside {
         let s = fixture();
-        let stranded_seen = reconciler_engine::paths::stranded_seen(&s.world.run_dir).to_string_lossy().into_owned();
         let revlog_queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&s)).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
-        Outside { stranded_seen, revlog_queue, next_host_at: 0, next_stranded_at: 0, next_ship_at: 0, revlog_files: 0, arrived_at: Vec::new() }
+        Outside { revlog_queue, next_host_at: 0, next_ship_at: 0, revlog_files: 0, arrived_at: Vec::new() }
     }
 }
 
@@ -145,7 +141,7 @@ impl Churn {
 
     fn new() -> Churn {
         let run = fixture().world.run_dir;
-        let files = [(reconciler_engine::paths::pass_stamp(&run), 75_000), (run.join(watchdog::RESTARTS_FILE), 150_000), (reconciler_engine::paths::stranded_seen(&run), 200_000)];
+        let files = [(reconciler_engine::paths::pass_stamp(&run), 75_000), (run.join(watchdog::RESTARTS_FILE), 150_000)];
         Churn { files: files.into_iter().map(|(p, every)| (p, every, 0)).collect(), writes: 0 }
     }
 }
@@ -242,11 +238,6 @@ impl World {
         if now >= o.next_host_at {
             o.next_host_at = now + HOST_EVERY_MS;
             self.submit_store(&[HOST_KEY], &[HOST_KEY]);
-        }
-        if now >= o.next_stranded_at {
-            o.next_stranded_at = now + STRANDED_EVERY_MS;
-            let path = o.stranded_seen.clone();
-            self.submit_files(1_000_000 + now, FileChanged { paths: vec![path.clone()], unchanged: vec![path], ..Default::default() });
         }
         if now >= o.next_ship_at {
             o.next_ship_at = now + SHIP_EVERY_MS;
@@ -471,7 +462,7 @@ fn an_idle_hour_with_the_box_writing() -> World {
 
 #[test_id(tkw2h3n)]
 #[test]
-fn an_idle_hour_of_host_rewrites_stranded_seen_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once_per_file() {
+fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once_per_file() {
     let w = an_idle_hour_with_the_box_writing();
     let causes = w.causes(HOUR_MS);
     let by = |task: &str, cause: &str| causes.get(&(task.to_string(), match cause { "store" => "store", "file" => "file", "sweep" => "sweep", _ => unreachable!() })).copied().unwrap_or(0);
@@ -511,7 +502,7 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     let file_runs = |w: &World, task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
     let woken: Vec<String> = rows.iter().filter(|t| file_runs(&w, t) > 0).map(|t| format!("{t} file x{}", file_runs(&w, t))).collect();
     assert_eq!(woken, Vec::<String>::new(), "a rewrite of a file no row decides from started a run");
-    assert!(w.churn.as_ref().unwrap().writes >= 85, "the hour is seen to rewrite the files");
+    assert!(w.churn.as_ref().unwrap().writes >= 65, "the hour is seen to rewrite the files");
 
     w.churn = None;
     let halted = fixture().world.run_dir.join("world.halted").to_string_lossy().into_owned();

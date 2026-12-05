@@ -19,7 +19,7 @@ fn run_files(s: &Settings) -> Vec<PathBuf> {
 /// The run directory files the watchdog, the reconciler and the cockpit tiers rewrite on their own cadence, none of which a row declaring the run directory decides from.
 pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
-    vec![reconciler_engine::paths::pass_stamp(run), reconciler_engine::paths::stranded_seen(run), run.join(watchdog::RESTARTS_FILE), run.join(COCKPIT_ENV)]
+    vec![reconciler_engine::paths::pass_stamp(run), run.join(watchdog::RESTARTS_FILE), run.join(COCKPIT_ENV)]
 }
 
 /// The cockpit snapshot every tier publishes into.

@@ -226,10 +226,10 @@ pub struct Config {
     pub skip_units: Vec<String>,
     /// Answers to git questions, keyed by the shas that decide them, so a ref that did not move is not asked about twice.
     pub memo: Arc<std::sync::Mutex<Memo>>,
-    /// Seconds a job may sit queued before its runner is judged gone; also how long after CI was last in flight the one trailing sweep waits.
+    /// Seconds a job may sit queued before its runner is judged gone.
     pub stranded_min_age: u64,
-    /// Per repo, the epoch CI was last seen in flight while a trailing sweep is still owed.
-    pub stranded_seen_path: PathBuf,
+    /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
+    pub stranded_due: std::collections::BTreeSet<String>,
     /// Builder starts in flight per rune: begun by the sentinel, no dwarf live yet.
     pub starting: std::collections::BTreeMap<String, u64>,
 }
@@ -281,9 +281,9 @@ pub trait Host: Send + Sync {
     fn config(&self, argv: &[&str]) -> String;
     /// `Err` when a listing it reads did not answer: nothing can be said of stranded runs.
     fn stranded_runners(&self, repo: &Path) -> Result<String, String>;
-    /// Whether the harness has forge CI in flight for `repo_name`: an open forge batch or an open publish record.
-    fn forge_ci_in_flight(&self, _repo_name: &str) -> Result<bool, String> {
-        Err("this host cannot tell".into())
+    /// The lowercase `owner/name` the forge knows `repo` by; `None` when it has no forge remote.
+    fn forge_slug(&self, _repo: &Path) -> Option<String> {
+        None
     }
     fn send_mail(&self, mail: &Mail) -> Result<(), String>;
     /// What a ref names in `repo`, read without running git.
@@ -446,7 +446,7 @@ impl Config {
             skip_units: Vec::new(),
             memo: Arc::default(),
             stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
-            stranded_seen_path: paths::stranded_seen(&spira_run),
+            stranded_due: Default::default(),
             starting: Default::default(),
             seams,
             spira_run,
@@ -627,11 +627,8 @@ impl Config {
         }
     }
 
-    fn forge_ci_in_flight(&self, repo_name: &str) -> Result<bool, String> {
-        match &self.host {
-            Some(h) => h.forge_ci_in_flight(repo_name),
-            None => Err("no host".into()),
-        }
+    fn forge_slug(&self, repo: &Path) -> Option<String> {
+        self.host.as_ref()?.forge_slug(repo)
     }
 
     pub fn send_mail(&self, mail: &Mail) -> Result<(), String> {
@@ -1823,35 +1820,12 @@ fn stranded_runs(out: &str) -> Vec<StrandedRun> {
     runs
 }
 
-fn load_stranded_seen(path: &Path) -> std::collections::BTreeMap<String, u64> {
-    fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-
 fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
     let mut checks = Vec::new();
-    let mut seen = load_stranded_seen(&cfg.stranded_seen_path);
-    let before = seen.clone();
     for repo_name in repo_map_names(&cfg.repo_map) {
         let Some(repo_path) = repo_root(&repo_name, &cfg.repo_map) else { continue };
-        match cfg.forge_ci_in_flight(&repo_name) {
-            Err(reason) => {
-                checks.push(Check {
-                    key: format!("queue-stranded-runs:{repo_name}"),
-                    raw: RawStatus::Unobservable { reason: format!("cannot tell whether {repo_name} has forge CI in flight: {reason}") },
-                    remedy: Remedy::Escalate,
-                });
-                continue;
-            }
-            Ok(true) => {
-                seen.insert(repo_name.clone(), cfg.now_secs);
-            }
-            Ok(false) => match seen.get(&repo_name) {
-                None => continue,
-                Some(&last) if cfg.now_secs.saturating_sub(last) < cfg.stranded_min_age => continue,
-                Some(_) => {
-                    seen.remove(&repo_name);
-                }
-            },
+        if !cfg.forge_slug(&repo_path).is_some_and(|slug| cfg.stranded_due.contains(&slug)) {
+            continue;
         }
         let repo_str = repo_path.to_string_lossy().to_string();
         let out = match cfg.stranded_runners(&repo_path) {
@@ -1866,12 +1840,13 @@ fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
             }
         };
         for StrandedRun { run, job, label, queued, runner } in stranded_runs(&out) {
+            let waited = queued.trim_end_matches('s').parse::<u64>().unwrap_or(0);
             checks.push(Check {
                 key: format!("{STRANDED_RUN_PREFIX}{repo_name}:{run}"),
                 raw: RawStatus::Gap {
                     desired: "every queued job's runner label is carried by an online runner".into(),
                     observed: format!("run {run} queued on {label}, runner gone"),
-                    since_hint: None,
+                    since_hint: Some(cfg.now_secs.saturating_sub(waited.max(cfg.grace_secs))),
                 },
                 remedy: Remedy::Noted {
                     note: format!("repo={repo_name} run={run} job=\"{job}\" label={label} queued={queued} runner={runner}"),
@@ -1879,11 +1854,6 @@ fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
                     args: vec!["workflow-rerun".into(), repo_str.clone(), run, WAIT_CANCEL_FLAG.into(), WAIT_CANCEL_SECS.to_string()],
                 },
             });
-        }
-    }
-    if seen != before {
-        if let Err(e) = fs::write(&cfg.stranded_seen_path, serde_json::to_string(&seen).unwrap_or_else(|_| "{}".into())) {
-            log_print(cfg, &format!("reconciler: cannot record stranded-sweep state in {}: {e}", cfg.stranded_seen_path.display()));
         }
     }
     checks
@@ -2439,6 +2409,9 @@ pub struct Book {
     pub pending: PendingMap,
     pub alerted: AlertedSinceMap,
     pub reminded: std::collections::BTreeSet<String>,
+    /// Queued-job deadlines armed by a delivery, `<owner/name>#<job id>` to the epoch millisecond they fall due.
+    #[serde(default)]
+    pub stranded: std::collections::BTreeMap<String, u64>,
 }
 
 /// The invariant metric every remedy here should lower: 0 when satisfied, 1 while it is
@@ -3363,7 +3336,6 @@ mod tests {
     }
 
     struct Ci {
-        in_flight: std::collections::BTreeMap<&'static str, Result<bool, String>>,
         asked: std::sync::Mutex<Vec<String>>,
     }
 
@@ -3395,8 +3367,8 @@ mod tests {
             }
             Ok(line)
         }
-        fn forge_ci_in_flight(&self, repo: &str) -> Result<bool, String> {
-            self.in_flight.get(repo).cloned().unwrap_or(Ok(false))
+        fn forge_slug(&self, repo: &Path) -> Option<String> {
+            Some(format!("acme/{}", repo.file_name()?.to_string_lossy()))
         }
         fn send_mail(&self, _: &Mail) -> Result<(), String> {
             Ok(())
@@ -3405,7 +3377,7 @@ mod tests {
 
     const REPOS: [&str; 3] = ["alpha", "beta", "gamma"];
 
-    fn stranded_world(tag: &str, in_flight: &[(&'static str, Result<bool, String>)]) -> (Config, Arc<Ci>, testkit::TempDir) {
+    fn stranded_world(tag: &str, due: &[&str]) -> (Config, Arc<Ci>, testkit::TempDir) {
         let dir = scratch_dir(tag);
         let queue = dir.join("queue");
         let map: String = REPOS.iter().map(|r| format!("{r}|{}/{r}\n", dir.display())).collect();
@@ -3413,12 +3385,12 @@ mod tests {
             fs::create_dir_all(queue.join(r)).unwrap();
         }
         fs::write(dir.join("repos"), map).unwrap();
-        let host = Arc::new(Ci { in_flight: in_flight.iter().cloned().collect(), asked: Default::default() });
+        let host = Arc::new(Ci { asked: Default::default() });
         let mut cfg = test_config();
         cfg.queue_dir = queue;
         cfg.repo_map = Some(dir.join("repos"));
-        cfg.stranded_seen_path = dir.join("seen.json");
         cfg.stranded_min_age = 600;
+        cfg.stranded_due = due.iter().map(|r| format!("acme/{r}")).collect();
         cfg.host = Some(host.clone());
         (cfg, host, dir)
     }
@@ -3427,9 +3399,9 @@ mod tests {
         std::mem::take(&mut *host.asked.lock().unwrap())
     }
 
-    #[test_id(th9lcju)]
+    #[test_id(tvmq11e)]
     #[test]
-    fn with_no_forge_ci_in_flight_a_pass_asks_the_forge_about_no_runners() {
+    fn a_pass_with_no_deadline_due_asks_the_forge_about_no_runners() {
         let (cfg, host, _dir) = stranded_world("stranded-idle", &[]);
         assert!(observe_queue_stranded_runs(&cfg).is_empty());
         assert_eq!(asked(&host), Vec::<String>::new());
@@ -3437,8 +3409,8 @@ mod tests {
 
     #[test_id(tgyy7br)]
     #[test]
-    fn a_repo_with_ci_in_flight_is_asked_alone_and_a_stranded_run_is_still_a_gap() {
-        let (cfg, host, _dir) = stranded_world("stranded-flight", &[("beta", Ok(true))]);
+    fn a_repo_whose_deadline_is_due_is_asked_alone_and_a_stranded_run_is_still_a_gap() {
+        let (cfg, host, _dir) = stranded_world("stranded-flight", &["beta"]);
         let checks = observe_queue_stranded_runs(&cfg);
         assert_eq!(asked(&host), ["beta"]);
         assert_eq!(checks.len(), 1);
@@ -3449,7 +3421,7 @@ mod tests {
     #[test_id(t7hl8p7)]
     #[test]
     fn the_stranded_remedy_asks_the_rerun_to_wait_for_its_cancel() {
-        let (cfg, _host, _dir) = stranded_world("stranded-args", &[("beta", Ok(true))]);
+        let (cfg, _host, _dir) = stranded_world("stranded-args", &["beta"]);
         let checks = observe_queue_stranded_runs(&cfg);
         let Remedy::Noted { args, .. } = &checks[0].remedy else { panic!("not a noted remedy") };
         assert_eq!(&args[2..], ["77", "--wait-cancel", "120"]);
@@ -3464,51 +3436,10 @@ mod tests {
         assert_eq!(remedy_step_failed("false", &["a", "--wait-cancel", "1"], "exit 1"), "reconciler: remedy step false a --wait-cancel 1 failed: exit 1");
     }
 
-    #[test_id(tgi1l9l)]
-    #[test]
-    fn one_sweep_follows_the_ci_once_the_min_age_has_passed_then_none() {
-        let (mut cfg, host, _dir) = stranded_world("stranded-trailing", &[("beta", Ok(true))]);
-        cfg.now_secs = 1_000;
-        observe_queue_stranded_runs(&cfg);
-        assert_eq!(asked(&host), ["beta"]);
-
-        let idle = Arc::new(Ci { in_flight: std::collections::BTreeMap::new(), asked: Default::default() });
-        cfg.host = Some(idle.clone());
-        for (at, want) in [(1_000 + 599, 0), (1_000 + 600, 1), (1_000 + 601, 0)] {
-            cfg.now_secs = at;
-            observe_queue_stranded_runs(&cfg);
-            assert_eq!(asked(&idle).len(), want, "at +{}", at - 1_000);
-        }
-    }
-
-    #[test_id(tgtu37o)]
-    #[test]
-    fn a_trailing_sweep_owed_is_kept_on_disk_until_it_runs() {
-        let (mut cfg, _, _dir) = stranded_world("stranded-restart", &[("beta", Ok(true))]);
-        cfg.now_secs = 50;
-        observe_queue_stranded_runs(&cfg);
-        assert_eq!(load_stranded_seen(&cfg.stranded_seen_path), [("beta".to_string(), 50)].into());
-        cfg.host = Some(Arc::new(Ci { in_flight: std::collections::BTreeMap::new(), asked: Default::default() }));
-        cfg.now_secs = 50 + cfg.stranded_min_age;
-        observe_queue_stranded_runs(&cfg);
-        assert!(load_stranded_seen(&cfg.stranded_seen_path).is_empty(), "the swept entry is cleared");
-    }
-
-    #[test_id(td7e560)]
-    #[test]
-    fn a_host_that_cannot_tell_makes_no_call_and_is_unobservable_not_satisfied() {
-        let (cfg, host, _dir) = stranded_world("stranded-unknown", &[("alpha", Err("no store view".into()))]);
-        let checks = observe_queue_stranded_runs(&cfg);
-        assert_eq!(asked(&host), Vec::<String>::new());
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].key, "queue-stranded-runs:alpha");
-        assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("no store view")));
-    }
-
     #[test_id(tsr0b01)]
     #[test]
     fn a_host_that_cannot_list_the_runners_is_unobservable_and_asks_no_remedy() {
-        let (cfg, host, _dir) = stranded_world("stranded-err", &[("gamma", Ok(true))]);
+        let (cfg, host, _dir) = stranded_world("stranded-err", &["gamma"]);
         let checks = observe_queue_stranded_runs(&cfg);
         assert_eq!(asked(&host), ["gamma"]);
         assert_eq!(checks.len(), 1);
@@ -3520,7 +3451,7 @@ mod tests {
     #[test_id(tsr0b02)]
     #[test]
     fn a_stranded_run_is_rerun_with_a_note_naming_repo_run_job_and_label() {
-        let (cfg, _host, _dir) = stranded_world("stranded-note", &[("beta", Ok(true))]);
+        let (cfg, _host, _dir) = stranded_world("stranded-note", &["beta"]);
         let checks = observe_queue_stranded_runs(&cfg);
         assert_eq!(checks[0].remedy.note().as_deref(), Some(r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#));
     }
@@ -3528,7 +3459,7 @@ mod tests {
     #[test_id(tsr0b03)]
     #[test]
     fn a_decided_noted_remedy_carries_its_note_onto_the_act() {
-        let (mut cfg, _host, _dir) = stranded_world("stranded-act", &[("beta", Ok(true))]);
+        let (mut cfg, _host, _dir) = stranded_world("stranded-act", &["beta"]);
         cfg.grace_secs = 0;
         let check = observe_queue_stranded_runs(&cfg).remove(0);
         let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), check);
@@ -3537,6 +3468,17 @@ mod tests {
             _ => None,
         });
         assert_eq!(noted.flatten().as_deref(), Some(r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#));
+    }
+
+    #[test_id(t6o3qe7)]
+    #[test]
+    fn a_stranded_run_read_once_at_its_deadline_is_a_gap_the_pass_acts_on_even_with_a_grace_longer_than_the_wait() {
+        let (mut cfg, _host, _dir) = stranded_world("stranded-grace", &["beta"]);
+        cfg.grace_secs = 3_600;
+        cfg.now_secs = 10_000;
+        let check = observe_queue_stranded_runs(&cfg).remove(0);
+        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), check);
+        assert!(acts.iter().any(|a| matches!(a, Act::Remedy { .. })), "one observation is all the check gets, so it cannot wait out a grace: {acts:?}");
     }
 
     #[test_id(tsr0b04)]
@@ -3553,7 +3495,7 @@ mod tests {
     #[test_id(ttz1ba1)]
     #[test]
     fn stranded_repos_come_from_the_repo_map_not_the_queue_directory() {
-        let (mut cfg, host, _dir) = stranded_world("stranded-source", &[("sp-ghost", Ok(true))]);
+        let (mut cfg, host, _dir) = stranded_world("stranded-source", &["sp-ghost"]);
         fs::create_dir_all(cfg.queue_dir.join("sp-ghost")).unwrap();
         assert!(observe_queue_stranded_runs(&cfg).is_empty());
         assert_eq!(asked(&host), Vec::<String>::new());
@@ -4691,7 +4633,7 @@ mod tests {
             skip_units: Vec::new(),
             memo: Arc::default(),
             stranded_min_age: 600,
-            stranded_seen_path: PathBuf::from(system_paths::DEV_NULL),
+            stranded_due: Default::default(),
             starting: Default::default(),
         }
     }

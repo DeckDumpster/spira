@@ -275,15 +275,8 @@ impl Host for RuntimeHost {
         Ok(lines?.into_iter().map(|l| format!("{l}\n")).collect())
     }
 
-    fn forge_ci_in_flight(&self, repo_name: &str) -> Result<bool, String> {
-        let views = store_view::shared().ok_or("no store view is loaded")?;
-        let shown = views.batch_view(repo_name).map_err(|e| format!("batch view of {repo_name}: {e}"))?.value.shown();
-        let batch_pr = shown.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| k == "pr" && !v.trim().is_empty());
-        if batch_pr {
-            return Ok(true);
-        }
-        let record = queue::records::read_kv(&self.world.queue_dir.join(repo_name).join("publish"))?;
-        Ok(record.is_some_and(|kv| kv.get_first("pr").is_some_and(|v| !v.trim().is_empty())))
+    fn forge_slug(&self, repo: &Path) -> Option<String> {
+        slug(repo).map(|s| s.to_ascii_lowercase())
     }
 
     fn send_mail(&self, mail: &Mail) -> Result<(), String> {
@@ -343,6 +336,21 @@ mod tests {
         let in_flight: BTreeMap<String, String> = [(unit("builder", 0), "builder".to_string()), (unit("builder", 1), "builder".to_string()), (unit("ops", 0), "ops".to_string())].into();
         let active: BTreeMap<String, String> = [(unit("builder", 0), "active".to_string()), (unit("ops", 0), "inactive".to_string())].into();
         assert_eq!(not_yet_live(&in_flight, &active), BTreeMap::from([("builder".to_string(), 1), ("ops".to_string(), 1)]));
+    }
+
+    #[test_id(te1eqgz)]
+    #[test]
+    fn the_forge_slug_of_a_checkout_is_its_origin_owner_and_name_in_lowercase_and_a_checkout_with_no_remote_has_none() {
+        let d = testkit::TempDir::new("host-slug");
+        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let checkout = |name: &str, config: &str| {
+            let dir = d.join(name);
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            std::fs::write(dir.join(".git/config"), config).unwrap();
+            dir
+        };
+        assert_eq!(host.forge_slug(&checkout("with", "[remote \"origin\"]\n\turl = https://github.com/Acme/Widgets.git\n")).as_deref(), Some("acme/widgets"));
+        assert_eq!(host.forge_slug(&checkout("without", "[core]\n\tbare = false\n")), None);
     }
 
     #[test_id(t8g45l8)]

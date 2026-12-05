@@ -48,7 +48,6 @@ The scheduler's cadence keys are `SPIRA_RUNTIME_RECONCILER_SECS` for the structu
 | `<run>/reconciler-state.json`, `reconciler-effects.json`, `reconciler-alerted.json` | Hysteresis, pending remedy effects and alerted streaks (formats in `reconciler-engine`). |
 | `<run>/reconciler-holds.json` | The hold sweep's last run and last action per hold. |
 | `<run>/reconciler-reminders.json` | Suspension reminders already sent. |
-| `<run>/reconciler-stranded-seen.json` | Per repository, when CI was last seen in flight. |
 | `<run>/reconciler-pass.stamp` | Epoch seconds of the last pass, written even when the pass was skipped. |
 | `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output and cached verdicts. |
 

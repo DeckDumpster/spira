@@ -38,6 +38,7 @@ mod publish_notice;
 mod repin;
 mod restart_wakes;
 mod serve_units;
+mod stranded_deadline;
 mod state_rows;
 mod firings;
 mod forge_funnel;

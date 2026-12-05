@@ -411,6 +411,7 @@ impl Effects {
         cfg = cfg.with_memo(self.memo.clone());
         cfg.skip_units = own_skip_units(&instance);
         cfg.starting = starting;
+        cfg.stranded_due = input.stranded;
         let observation = reconciler::observe(&cfg, &input.reminded);
         serde_json::to_string(&observation).map_err(|e| e.to_string())
     }

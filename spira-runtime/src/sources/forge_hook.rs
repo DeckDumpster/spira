@@ -26,7 +26,7 @@ use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX
 pub const NAME: &str = "forge.changed";
 pub const ROUTE: &str = "github";
 /// The GitHub events [`reduce`] turns into a change.
-pub const EVENTS: &[&str] = &["issues", "pull_request", "check_suite", "push"];
+pub const EVENTS: &[&str] = &["issues", "pull_request", "check_suite", "push", "workflow_job"];
 pub const KEYS: &[&str] = &["SPIRA_FORGE_HOOK_PORT", "SPIRA_FORGE_HOOK_MAX_BYTES", "SPIRA_FORGE_HOOK_IO_SECS", "SPIRA_FORGE_HOOK_MAX_CONNS", "SPIRA_FORGE_HOOK_SECRET_FILE", "SPIRA_GH_API", "SPIRA_GH_APP_ID", "SPIRA_GH_APP_KEY"];
 
 const HEAD_CAP: usize = 16 << 10;
@@ -176,9 +176,14 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
         "pull_request" => (ForgeKind::PullRequest, v["pull_request"]["number"].as_u64().or_else(|| v["number"].as_u64())),
         "check_suite" if v["action"] == "completed" => (ForgeKind::Check, v["check_suite"]["pull_requests"].as_array().and_then(|p| p.first()).and_then(|p| p["number"].as_u64())),
         "push" => (ForgeKind::Push, None),
+        "workflow_job" => match v["action"].as_str() {
+            Some("queued") => (ForgeKind::JobQueued, v["workflow_job"]["id"].as_u64()),
+            Some("in_progress" | "completed") => (ForgeKind::JobLeftQueue, v["workflow_job"]["id"].as_u64()),
+            _ => return Ok(Reduced::Dropped(Reason::Kind)),
+        },
         _ => return Ok(Reduced::Dropped(Reason::Kind)),
     };
-    if number.is_none() && matches!(kind, ForgeKind::Issue | ForgeKind::PullRequest) {
+    if number.is_none() && matches!(kind, ForgeKind::Issue | ForgeKind::PullRequest | ForgeKind::JobQueued | ForgeKind::JobLeftQueue) {
         return Err(Reason::Malformed);
     }
     let repository = v["repository"]["full_name"].as_str().filter(|r| !r.is_empty()).ok_or(Reason::Malformed)?.to_ascii_lowercase();
@@ -692,6 +697,18 @@ mod tests {
         assert_eq!((push.kind, push.number), (ForgeKind::Push, None));
         let json = serde_json::to_string(&issue).unwrap();
         assert!(!json.contains("secret text"), "nothing of the payload but the three facts survives: {json}");
+    }
+
+    #[test_id(tjb0q1e)]
+    #[test]
+    fn a_workflow_job_delivery_reduces_to_its_repository_a_queued_or_left_queue_kind_and_the_job_id() {
+        let job = |action: &str| change("workflow_job", &format!(r#"{{"action":"{action}","workflow_job":{{"id":4242,"name":"build","labels":["ci-r-1"]}},"repository":{{"full_name":"Acme/Widgets"}}}}"#));
+        for (action, kind) in [("queued", ForgeKind::JobQueued), ("in_progress", ForgeKind::JobLeftQueue), ("completed", ForgeKind::JobLeftQueue)] {
+            assert_eq!(job(action), ForgeChanged { repository: "acme/widgets".into(), kind, number: Some(4242) }, "{action}");
+        }
+        let waiting = br#"{"action":"waiting","workflow_job":{"id":1},"repository":{"full_name":"a/b"}}"#;
+        assert_eq!(reduce("workflow_job", waiting), Ok(Reduced::Dropped(Reason::Kind)));
+        assert_eq!(reduce("workflow_job", br#"{"action":"queued","workflow_job":{},"repository":{"full_name":"a/b"}}"#), Err(Reason::Malformed), "a job delivery naming no job cannot arm or disarm one");
     }
 
     #[test_id(tx0ueqx)]
