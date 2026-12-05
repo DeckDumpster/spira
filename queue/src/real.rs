@@ -2925,6 +2925,20 @@ pub fn utc_stamp(t: u64) -> String {
 
 pub struct SysEnv;
 
+/// What a unit's manager sets for its own bookkeeping; not part of the environment its program was given.
+const MANAGER_KEYS: &[&str] = &["NOTIFY_SOCKET", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "MAINPID", "FDSTORE"];
+const MANAGER_PREFIXES: &[&str] = &["SYSTEMD_", "LISTEN_", "WATCHDOG_", "MEMORY_PRESSURE_"];
+
+/// The NUL-separated `environ` of a unit's process, less the manager's own bookkeeping variables.
+pub fn unit_environment(environ: &[u8]) -> Vec<(String, String)> {
+    environ
+        .split(|b| *b == 0)
+        .filter_map(|kv| std::str::from_utf8(kv).ok()?.split_once('='))
+        .filter(|(k, _)| !MANAGER_KEYS.contains(k) && !MANAGER_PREFIXES.iter().any(|p| k.starts_with(p)))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
 impl Env for SysEnv {
     fn release_manifest(&self) -> Result<ReleaseManifest, String> {
         let root = spira_config::release_env::release_root_for_process()?;
@@ -2937,6 +2951,25 @@ impl Env for SysEnv {
     }
     fn var(&self, k: &str) -> Option<String> {
         std::env::var(k).ok()
+    }
+    fn scheduler_env(&self) -> Result<Vec<(String, String)>, String> {
+        let home = spira_config::resolve::locate_home_for_process()?;
+        let ambient: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
+        let unit = format!("spira-runtime-{instance}.service");
+        let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
+        let facts = runtime::units::Units::facts(&units, &runtime::units::UnitHandle::named(&unit)).map_err(|e| format!("cannot read {unit}: {}", e.0))?;
+        let pid = facts.main_pid.ok_or_else(|| format!("{unit} has no running process"))?;
+        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC)).map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
+        Ok(unit_environment(&environ))
+    }
+    fn adopt_env(&self, env: &[(String, String)]) {
+        for (k, _) in std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v))) {
+            std::env::remove_var(k);
+        }
+        for (k, v) in env {
+            std::env::set_var(k, v);
+        }
     }
     fn pid(&self) -> u32 {
         std::process::id()
@@ -3032,6 +3065,24 @@ mod tests {
     fn with_env(env: &[(&'static str, Option<String>)]) -> testkit::EnvGuard {
         let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         testkit::env(&edits)
+    }
+
+    #[test_id(taqhppd)]
+    #[test]
+    fn a_units_environment_keeps_what_its_program_was_given_and_drops_the_managers_own_variables() {
+        let environ = b"AWS_ACCESS_KEY_ID=k\0NOTIFY_SOCKET=/run/n\0SPIRA_RUN=r\0INVOCATION_ID=i\0WATCHDOG_USEC=30\0LISTEN_FDS=0\0PATH=a=b\0";
+        let got = super::unit_environment(environ);
+        let pairs: Vec<(&str, &str)> = got.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, [("AWS_ACCESS_KEY_ID", "k"), ("SPIRA_RUN", "r"), ("PATH", "a=b")]);
+    }
+
+    #[test_id(tn1zgyy)]
+    #[test]
+    fn adopting_an_environment_leaves_exactly_that_environment() {
+        let _guard = testkit::env(&[("SPIRA_ADOPT_CALLER_ONLY", Some("caller"))]);
+        SysEnv.adopt_env(&[("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
+        let now: Vec<(String, String)> = std::env::vars().collect();
+        assert_eq!(now, [("SPIRA_ADOPT_GIVEN".to_string(), "given".to_string())]);
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.

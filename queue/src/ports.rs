@@ -860,6 +860,10 @@ pub trait Env {
     fn config(&self, k: &str) -> Result<String, String> {
         Ok(self.var(k).unwrap_or_default())
     }
+    /// The environment the scheduler unit runs under; `Err` names what could not be read.
+    fn scheduler_env(&self) -> Result<Vec<(String, String)>, String>;
+    /// Makes `env` this process's whole environment, so every child it starts inherits exactly it.
+    fn adopt_env(&self, env: &[(String, String)]);
 }
 
 pub trait Emit {

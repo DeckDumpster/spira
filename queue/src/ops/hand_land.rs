@@ -287,6 +287,7 @@ fn log(w: &World, c: &Ctx, a: &Args, policy: Policy, voided: &str, verify: &str)
 
 pub fn hand_land(w: &World, a: &Args) -> i32 {
     let label = "hand-land";
+    let started = w.clock.now();
     let (reason, evidence) = match (read_text(w, a.reason), read_text(w, a.evidence)) {
         (Ok(r), Ok(e)) => (r, e),
         (Err(e), _) | (_, Err(e)) => {
@@ -386,6 +387,13 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
             return FAIL;
         }
     }
+    match w.env.scheduler_env() {
+        Ok(env) => w.env.adopt_env(&env),
+        Err(e) => {
+            w.err(format!("queue {label}: cannot read the scheduler's environment: {e} — refused, nothing changed"));
+            return FAIL;
+        }
+    }
     // Built before the cut is held: the clean and build can fail slowly, and must stall no cut.
     let built = if needs_build {
         w.out(format!("queue {label}: building the release from {} for {}", a.tip, a.bead));
@@ -437,7 +445,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         return rc;
     }
     let bins = built.as_ref().map(|b| b.wt.as_path()).or(a.worktree);
-    land_and_verify(w, &c, &path, &base, a, bins, &evidence, &ungated, policy, &voided)
+    land_and_verify(w, &c, &path, &base, a, bins, &evidence, &ungated, policy, &voided, started)
 }
 
 fn still_contains_base(w: &World, c: &Ctx, path: &Path, base: &str, a: &Args, policy: Policy, voided: &str) -> Result<(), i32> {
@@ -521,6 +529,7 @@ fn land_and_verify(
     ungated: &UngatedOverride,
     policy: Policy,
     voided: &str,
+    started: u64,
 ) -> i32 {
     let label = "hand-land";
     let state = w.lc.bead_row(a.bead).map(|b| b.state).unwrap_or_default();
@@ -575,6 +584,7 @@ fn land_and_verify(
         }
         return did_not_land(w, c, a, policy, voided, base, rc);
     }
+    crate::telemetry::note_hand_land(&c.r.name, w.clock.now().saturating_sub(started));
     let rollback = pending.as_ref().map(|p| p.rollback_plan());
     let outcome = pending.map(|p| p.activate(w));
     let verify = verify_release(w, a.bead, &outcome, rollback.as_ref(), previous.as_deref());
