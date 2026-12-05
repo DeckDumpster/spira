@@ -781,6 +781,9 @@ fn a_changed_waiting_overdue_duty_says_overdue_with_its_new_text() {
     assert_eq!(w.held(&topic(&id)).0.as_deref(), Some("OVERDUE"));
     assert_eq!(w.held(&topic(&id)).1.as_deref(), Some("new text"));
     assert_eq!(w.model.data().mails.len(), 1);
+    let ahead = w.now_s() + 7_200;
+    w.change(&id, json!({ "deadline": ahead, "overdue": false }));
+    assert_eq!(w.state_of(&topic(&id)), None, "a deadline moved ahead returns a WAITING duty to no topic");
 }
 
 #[test_id(t169gb1)]

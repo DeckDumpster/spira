@@ -16,9 +16,9 @@
 //! A moved input looks up the WAITING duties on the facts it can move, one lookup per fact; a duty
 //! added or changed is judged alone; a run delivered nothing reads every WAITING duty once. At its
 //! deadline a duty still open is marked overdue, its topic says OVERDUE, and the operator is
-//! mailed once. A duty added or changed has its topic set from the row as read (DUE, OVERDUE, or none
-//! for WAITING not overdue), without mail; a DONE or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed
-//! for the nearest deadline; there is no period.
+//! mailed once. A duty added or changed has its topic set from the row as read, without mail; a DONE
+//! or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed for the nearest
+//! deadline; there is no period.
 //!
 //! | Effect | Class | Does |
 //! |---|---|---|
@@ -314,7 +314,7 @@ impl Plan {
 
 /// What a look calls for: the marks, the topics to clear, the timer, and how many duties and
 /// distinct (item, argument) pairs it evaluated.
-/// `held` answers what this task last published on a duty's topic: `Some(None)` a clear, `None` nothing known.
+/// `held`: what this task last published on the duty's topic; `Some(None)` is a clear.
 pub fn decide(looked: &Looked, at: u64, held: &dyn Fn(&Duty) -> Option<Option<Value>>) -> (Vec<Command>, usize, usize) {
     let mut plan = Plan::default();
     for i in &looked.items {
