@@ -46,12 +46,16 @@ pub fn undeclared(read: &BTreeMap<String, Vec<String>>, declared: impl Fn(&str) 
 const UNDECLARED_SUBJECT: &str = "reads";
 const UNDECLARED_LIST_BYTES: usize = watch_topics::CHANGE_BYTES / 2;
 
-fn undeclared_text(found: &[Undeclared]) -> String {
+fn undeclared_pairs(found: &[Undeclared]) -> Vec<String> {
     let mut pairs: Vec<String> = found.iter().map(Undeclared::said).collect();
     pairs.sort();
     pairs.dedup();
+    pairs
+}
+
+fn undeclared_text(pairs: &[String]) -> (String, Vec<String>) {
     let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare each in the row's reads in spira-runtime/src/tasks*.rs, as a wake when the row decides from it, or as a look when the row reads it only while carrying out an act:", pairs.len());
-    let (mut text, total) = (head, pairs.len());
+    let (mut text, total, mut named) = (head, pairs.len(), Vec::new());
     for (n, pair) in pairs.iter().enumerate() {
         if text.len() + pair.len() > UNDECLARED_LIST_BYTES {
             text.push_str(&format!(" … and {} more", total - n));
@@ -59,8 +63,9 @@ fn undeclared_text(found: &[Undeclared]) -> String {
         }
         text.push_str(if n == 0 { " " } else { ", " });
         text.push_str(pair);
+        named.push(pair.clone());
     }
-    text
+    (text, named)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +82,9 @@ pub struct Carry {
     pub named: Vec<String>,
     #[serde(default)]
     pub published: Published,
+    /// The (task prefix) pairs the published `reads` text lists.
+    #[serde(default)]
+    pub reads_named: Vec<String>,
 }
 
 fn counted(f: &SweepFound, with_reads: bool) -> String {
@@ -140,10 +148,17 @@ impl Handler for WakeAudit {
                 return vec![];
             }
             let Ok(found) = serde_json::from_str::<Vec<Undeclared>>(&ev.kind.body) else { return vec![] };
-            let conditions = (!found.is_empty()).then(|| (UNDECLARED_SUBJECT.to_string(), undeclared_text(&found))).into_iter().collect();
+            let pairs = undeclared_pairs(&found);
+            let standing = carry.published.contains_key(UNDECLARED_SUBJECT);
+            if standing && !pairs.is_empty() && pairs.iter().all(|p| carry.reads_named.contains(p)) {
+                return vec![];
+            }
+            let (text, named) = undeclared_text(&pairs);
+            let conditions = (!pairs.is_empty()).then(|| (UNDECLARED_SUBJECT.to_string(), text)).into_iter().collect();
             let (published, change) = watch_topics::settle(NAME, &carry.published, conditions, ev.at);
             let Some(change) = change else { return vec![] };
             carry.published = published;
+            carry.reads_named = named;
             return vec![Command::Effect(watch_topics::effect(&change, ev.at)), Self::note(&carry)];
         }
         if ev.kind.tag == WAKE_SWEEP_FOUND {
@@ -404,6 +419,33 @@ mod tests {
         assert!(serde_json::to_string(change).unwrap().len() < watch_topics::CHANGE_BYTES);
         let text = &change.set["reads"].text;
         assert!(text.starts_with("WAKE-MISSED reads: 1000") && text.contains(" … and ") && text.ends_with(" more"), "{text}");
+    }
+
+    fn pair_set(names: &[&str]) -> String {
+        serde_json::to_string(&names.iter().map(|n| Undeclared { task: n.to_string(), prefix: "lifecycle/".into() }).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test_id(tfjykpb)]
+    #[test]
+    fn a_standing_undeclared_condition_publishes_when_a_new_pair_enters_or_it_clears_and_not_when_pairs_leave() {
+        let answer = std::sync::Arc::new(std::sync::Mutex::new(pair_set(&["a"])));
+        let mut rig = rig_answering(&answer);
+        let (_, stream, boot) = WakeAudit::boot();
+        let answer_with = |rig: &mut TaskRig, body: String| {
+            *answer.lock().unwrap() = body;
+            rig.tick(stream, boot.clone()).unwrap();
+            rig.run_until_idle().unwrap();
+            changes(rig).len()
+        };
+        assert_eq!(answer_with(&mut rig, pair_set(&["a", "b", "c"])), 2);
+        assert_eq!(answer_with(&mut rig, pair_set(&["a", "b", "c", "d"])), 3);
+        assert_eq!(answer_with(&mut rig, pair_set(&["b", "d"])), 3, "pairs leaving move nothing");
+        assert_eq!(answer_with(&mut rig, "[]".into()), 4);
+        assert_eq!(answer_with(&mut rig, pair_set(&["x"])), 5);
+        assert_eq!(answer_with(&mut rig, pair_set(&["x", "y"])), 6);
+        let all = changes(&rig);
+        assert!(all[5].set["reads"].text.contains("y lifecycle/"), "{all:?}");
+        assert_eq!(answer_with(&mut rig, pair_set(&["x", "y"])), 6, "the identical answer says nothing");
     }
 
     #[test_id(tq5nv0x)]
