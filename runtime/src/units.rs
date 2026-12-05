@@ -515,6 +515,17 @@ pub trait UnitCompletions: Send + Sync {
 
     fn ran(&self) -> Result<Vec<UnitRan>>;
 
+    /// Takes up the runs a previous reader was following, so each one's end is reported once,
+    /// by this reader. A backend that outlives its reader, or has no runs of its own, has none to take.
+    fn follow(&self, _names: &[String]) -> Result<()> {
+        Ok(())
+    }
+
+    /// The runs this reader is waiting on.
+    fn following(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// `ran` with each run's captured output; a backend that captures nothing reports none.
     fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
         Ok(self.ran()?.into_iter().map(|r| (r, RanOutput::default())).collect())
@@ -1282,6 +1293,8 @@ struct Script {
     /// The argv each unit was last started with, by unit name.
     argvs: BTreeMap<String, Vec<String>>,
     ended: VecDeque<(UnitRan, RanOutput)>,
+    /// Live runs no reader is following: a restarted reader knows nothing of them until it follows them.
+    unwatched: BTreeSet<String>,
 }
 
 pub struct ScriptedUnits {
@@ -1310,6 +1323,14 @@ impl ScriptedUnits {
     /// An installed unit with every fact the manager would state.
     pub fn install_detail(&self, d: UnitDetail) {
         lock(&self.s).installed.insert(d.name.clone(), d);
+    }
+
+    /// The reader is replaced by a fresh one: the ends it had not yet reported are lost, and the
+    /// runs now live are unknown to it until [`UnitCompletions::follow`] takes them up.
+    pub fn restart_reader(&self) {
+        let mut s = lock(&self.s);
+        s.ended.clear();
+        s.unwatched = s.live.keys().cloned().collect();
     }
 
     /// The processes `name`'s cgroup holds until it is stopped.
@@ -1359,6 +1380,9 @@ impl ScriptedUnits {
         for n in done {
             if let Some(l) = s.live.remove(&n) {
                 s.last.insert(n.clone(), (l.exit, l.start, l.start + l.duration));
+                if s.unwatched.remove(&n) {
+                    continue;
+                }
                 s.ended.push_back((UnitRan { handle: UnitHandle::named(&n), exit: l.exit, duration_ms: l.duration }, l.out));
             }
         }
@@ -1375,6 +1399,7 @@ impl ScriptedUnits {
         let out = out(&s);
         s.calls.push(format!("{verb} {}", h.name));
         s.argvs.insert(h.name.clone(), spec.argv.clone());
+        s.unwatched.remove(&h.name);
         s.live.insert(h.name.clone(), Live { start: self.clock.now_ms(), duration, exit, out });
         Ok(h)
     }
@@ -1531,6 +1556,20 @@ impl Units for ScriptedUnits {
 }
 
 impl UnitCompletions for ScriptedUnits {
+    fn follow(&self, names: &[String]) -> Result<()> {
+        let mut s = lock(&self.s);
+        for n in names {
+            s.unwatched.remove(n);
+        }
+        Ok(())
+    }
+
+    fn following(&self) -> Result<Vec<String>> {
+        let mut s = lock(&self.s);
+        self.settle(&mut s);
+        Ok(s.live.keys().filter(|n| !s.unwatched.contains(*n)).cloned().collect())
+    }
+
     fn ran(&self) -> Result<Vec<UnitRan>> {
         Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
     }
@@ -2242,6 +2281,25 @@ mod systemd {
             let notify = pending.clone();
             bus.on_pending(Arc::new(move || notify.notify_one()));
             Ok(Some(Wake { fd, pending }))
+        }
+
+        fn follow(&self, names: &[String]) -> Result<()> {
+            let mut bus = lock(&self.bus);
+            let mut t = lock(&self.tracker);
+            for name in names {
+                let path = Self::unit_path(&mut bus, name)?;
+                let ty = type_iface(name);
+                let (unit, props) = (get_all(&mut *bus, &path, UNIT_IFACE), get_all(&mut *bus, &path, &ty));
+                t.apply(&path, UNIT_IFACE, &unit, false);
+                t.apply(&path, &ty, &props, false);
+                t.adopt(&path);
+                self.mark(&path, true);
+            }
+            Ok(())
+        }
+
+        fn following(&self) -> Result<Vec<String>> {
+            Ok(lock(&self.seen).0.iter().filter_map(|p| unit_run::watch::unit_name(p)).collect())
         }
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
