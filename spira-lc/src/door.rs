@@ -88,9 +88,12 @@ fn work(store: &Store<MemBackend>, reads: &crate::task_reads::TaskReads, req: cr
         }
         None if matches!(argv[0].as_str(), "bd-supersede" | "bd-note") => match crate::plan::stamp_control(store) {
             Ok(_) => {
-                let stamped = [state_store::phases::key_prefix(crate::control::keys::PLANNING_WATERMARK).to_string()];
                 if let Some(task) = task.as_deref().filter(|t| crate::task_reads::recorded(t, &argv[0])) {
-                    let _ = reads.note(store, task, &stamped);
+                    let watermark = state_store::phases::key_prefix(crate::control::keys::PLANNING_WATERMARK);
+                    let read: Vec<String> = state_store::phases::tracked_read_prefixes().into_iter().filter(|p| p == watermark).collect();
+                    if let Err(e) = reads.note(store, task, &read) {
+                        eprintln!("memory door: task reads of {task} not recorded: {e}");
+                    }
                 }
                 (0, String::new())
             }

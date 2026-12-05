@@ -197,6 +197,11 @@ pub fn track(recorder: Arc<Recorder>) {
     CURRENT.with(|c| *c.borrow_mut() = Some(recorder));
 }
 
+/// The prefixes the request tracked on this thread has read so far; empty when none is tracked.
+pub fn tracked_read_prefixes() -> Vec<String> {
+    CURRENT.with(|c| c.borrow().as_ref().map(|r| r.read_prefixes()).unwrap_or_default())
+}
+
 /// Removes the recorder when dropped, so a panicking request leaves none installed.
 pub struct Tracking;
 
