@@ -45,11 +45,11 @@ fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> 
 const STUB_NOTIFY: &str = "#!/bin/bash\necho \"ready-to-systemd $*\" >> \"$EVENTS\"\n";
 
 fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
-    let (run, all, _) = podman_run_events(args, flush, data, xdg, READY_LINES);
+    let (run, all, _, _) = podman_run_events(args, flush, data, xdg, READY_LINES);
     (run, all)
 }
 
-fn podman_run_events(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>, service_output: &str) -> (Option<Vec<String>>, Vec<String>, Vec<String>) {
+fn podman_run_events(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>, service_output: &str) -> (Option<Vec<String>>, Vec<String>, Vec<String>, Option<i32>) {
     let t = testkit::TempDir::new("metrics-stack");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -87,10 +87,10 @@ fn podman_run_events(args: &[String], flush: Option<&str>, data: &str, xdg: Opti
         let named = if xdg.is_some_and(|x| x.starts_with('/')) { "SPIRA_METRICS_FLUSH_MINUTES" } else { "XDG_RUNTIME_DIR" };
         assert!(err.contains(named), "{args:?}: {err}");
         assert!(!log.exists(), "podman ran: {args:?}");
-        return (None, all, Vec::new());
+        return (None, all, Vec::new(), out.status.code());
     }
     let events = fs::read_to_string(d.join("events.log")).unwrap_or_default().lines().map(String::from).collect();
-    (Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect()), all, events)
+    (Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect()), all, events, out.status.code())
 }
 
 fn has(run: &[String], flag: &str) -> bool {
@@ -440,8 +440,8 @@ fn a_part_reports_ready_to_systemd_only_after_its_own_ready_line_is_printed() {
         ("grafana", "logger=http.server msg=\"HTTP Server Listen\" address=[::]:3000"),
     ] {
         let (_t, data, xdg) = dirs();
-        let out = format!("starting up\nrunning provisioning\n{ready}\nserving");
-        let (run, _, events) = podman_run_events(&[part.to_string()], Some("5"), &data, Some(&xdg), &out);
+        let out = format!("starting up\nrunning provisioning\n{ready}\nserving\n{ready}");
+        let (run, _, events, _) = podman_run_events(&[part.to_string()], Some("5"), &data, Some(&xdg), &out);
         let run = run.expect("podman run");
         assert!(!run.iter().any(|a| a.starts_with("--sdnotify=conmon") || a == "-d"), "{part}: {run:?}");
         let notified: Vec<usize> = (0..events.len()).filter(|&i| events[i].starts_with("ready-to-systemd")).collect();
@@ -457,8 +457,9 @@ fn a_part_reports_ready_to_systemd_only_after_its_own_ready_line_is_printed() {
 fn a_part_whose_service_exits_before_its_ready_line_never_reports_ready_and_fails_the_start() {
     for part in ["vm", "logs", "collector", "grafana"] {
         let (_t, data, xdg) = dirs();
-        let (run, _, events) = podman_run_events(&[part.to_string()], Some("5"), &data, Some(&xdg), "provisioning\ncannot create rule: UID is longer than 40 symbols");
+        let (run, _, events, code) = podman_run_events(&[part.to_string()], Some("5"), &data, Some(&xdg), "provisioning\ncannot create rule: UID is longer than 40 symbols");
         assert!(run.is_some(), "{part}");
+        assert!(code.is_some_and(|c| c != 0), "{part}: {code:?}");
         assert!(!events.iter().any(|e| e.starts_with("ready-to-systemd")), "{part}: {events:?}");
     }
 }

@@ -53,12 +53,10 @@ esac
 mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
 timeout 5 podman "${pm[@]}" network exists "$NETWORK" || timeout 5 podman "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
 
-# The unit reads ready on the service's own ready line, read once from the pipe the container's
-# output arrives on; the unit's TimeoutStartSec is the deadline, and a container that exits first fails the start.
+# Ready is the service's own ready line on the pipe its output arrives on; TimeoutStartSec is the deadline.
 start_container() {
-    local name="$1" ready="$2" line notified=0 conmon status
+    local name="$1" ready="$2" line notified=0 conmon
     shift 2
-    # batch-job: podman stays attached for the container's life; the unit's stop ends it
     while IFS= read -r line; do
         printf '%s\n' "$line"
         [ "$notified" = 0 ] || continue
@@ -67,7 +65,7 @@ start_container() {
         case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
         systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
         notified=1
-    done < <(podman "${pm[@]}" "$@" 2>&1; echo "metrics-stack: podman run exited $?")
+    done < <(podman "${pm[@]}" "$@" 2>&1; echo "metrics-stack: podman run exited $?")  # batch-job: attached for the container's life
     printf 'metrics-stack: %s output ended\n' "$name" >&2
     exit 1
 }
