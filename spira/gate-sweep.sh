@@ -117,7 +117,7 @@ if command -v podman >/dev/null 2>&1; then
         _gl_pid="${_gl#spira-grafana-load-}"
         case "$_gl_pid" in ''|*[!0-9]*) continue ;; esac
         kill -0 "$_gl_pid" 2>/dev/null && continue
-        if _gl_out="$(timeout 30 podman rm -f -t 0 -v "$_gl" 2>&1)"; then
+        if _gl_out="$(timeout 5 podman rm -f -t 0 -v "$_gl" 2>&1)"; then
             printf 'gate-sweep: removed orphaned container %s\n' "$_gl" >&2
             removed=$((removed + 1))
         else
