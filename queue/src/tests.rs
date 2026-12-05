@@ -4370,6 +4370,21 @@ fn land_local_with_lifecycle_on_resumes_a_member_already_in_delivery() {
     );
 }
 
+
+#[test_id(thog24x)]
+#[test]
+fn land_local_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered() {
+    let t = T::new(LandMode::QueueLocal);
+    local_repo(&t);
+    t.git.ancestor("ta", "h1");
+    t.lc.bead_rows
+        .borrow_mut()
+        .insert("sp-a".into(), ("LANDED".into(), "7".into()));
+    assert_eq!(t.run(&["land-local", "--head", "h1", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    assert!(!t.err().contains("not LANDED on spira-lc"), "{}", t.err());
+    assert!(!t.lc.calls.borrow().iter().any(|c| c.starts_with("event bead sp-a")));
+}
+
 #[test_id(tm1j2ev)]
 #[test]
 fn land_local_with_lifecycle_on_does_not_deliver_a_tip_that_is_not_in_the_head() {
