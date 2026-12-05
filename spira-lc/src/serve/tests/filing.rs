@@ -257,6 +257,9 @@ fn a_check_that_outlasts_the_request_answers_cannot_tell_and_its_verdict_admits_
     assert!(ans.stderr.contains("the contract check for spira at c0ffee000000 is still running"), "{ans:?}");
     assert!(state(&w, "sp-new").is_none(), "nothing was filed");
     release.send(()).unwrap();
+    let at = bead::verdicts::ContractState { commit: "c0ffee0000000000".into(), registration: "r".into() };
+    let recorded = j.verdicts.ask("spira", Some(&at), std::time::Duration::from_secs(60), || unreachable!("the held check is still the one for this state"));
+    assert!(matches!(recorded, bead::verdicts::Asked::Settled(Ok(ref r)) if r.code == Some(0)), "the released check recorded its verdict");
     let ans = served_with(&w, &j, &CREATE, SPEC);
     assert_eq!((ans.code, ans.stdout.as_str()), (0, "sp-new\n"), "{ans:?}");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the check ran once for the state");
