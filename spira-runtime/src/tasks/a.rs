@@ -420,8 +420,9 @@ mod tests {
         for _ in 0..61 {
             rig.advance(60_000);
         }
-        let polled = TASKS.iter().filter(|t| t.period.is_some()).map(|t| t.effects[0]).collect::<Vec<_>>();
-        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n) && !polled.contains(o)).collect();
+        let s = crate::settings::fixture();
+        let polls_in_the_hour = |o: &str| TASKS.iter().find(|t| t.effects[0] == o).and_then(|t| t.period).map(|p| 61 * 60_000 / (p.every)(&s));
+        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| *n - booted.get(*o).copied().unwrap_or(0) > polls_in_the_hour(o).unwrap_or(0)).collect();
         assert!(ran.is_empty(), "an observe ran in an idle hour: {ran:?}");
     }
 
@@ -464,8 +465,7 @@ mod tests {
                 let before = rig.observes_of(observe);
                 cause(rig);
                 rig.advance(gap);
-                let polls = row.period.map_or(0, |p| gap / (p.every)(&s));
-                assert_eq!(rig.observes_of(observe) - before, 1 + polls, "{}: {what} wakes it once, besides its {polls} poll(s)", row.name);
+                assert_eq!(rig.observes_of(observe) - before, 1, "{}: {what} wakes it once", row.name);
                 causes += 1;
             };
             for (n, prefix) in row.reads.prefixes().iter().enumerate() {

@@ -1123,6 +1123,8 @@ mod tests {
         }
         std::fs::create_dir_all(s.world.wiki.join("wiki/projects/p")).unwrap();
         s.task_config.insert("SPIRA_IDENTITY_PROJECTS".into(), "wiki/projects".into());
+        s.task_config.insert("SPIRA_RUN".into(), run.display().to_string());
+        s.task_config.insert(c::sweep_reclaim::CACHE_DIR_KEY.into(), tree.path().join("cache").display().to_string());
         let roots = repo_roots();
         assert!(!roots.is_empty(), "no registered repository: the ref rows below would prove nothing");
         let mut table: Vec<(&str, std::path::PathBuf)> = vec![
@@ -1135,6 +1137,10 @@ mod tests {
             (c::hel_sweep::NAME, run.join("hold-x.pid")),
             (e::watch_transitions::NAME, run.join("gate-admission/lease")),
             (cr_cadence::NAME, run.join("cr/1/review.json")),
+            (c::hel_reap_terminal::NAME, run.join("worktree/wt1/.git")),
+            (c::sweep_reclaim::NAME, run.join(c::sweep_reclaim::RECONCILER_LOG)),
+            (a::batcher_forge::NAME, s.world.repo_map.clone()),
+            (a::sentinel_pass::NAME, s.world.repo_map.clone()),
             (a::sentinel_call::NAME, releases.join("current")),
             (a::sentinel_pass::NAME, releases.join("current")),
         ];
@@ -1146,7 +1152,7 @@ mod tests {
             }
             let reg = registry().unwrap();
             let land = spira_config::git_refs::ref_watch_paths(root, &spira_config::repos::landref(&reg, "planted").unwrap())[0].join("tip");
-            for name in [a::queue_step::NAME, a::batcher_local::NAME, c::hel_sweep::NAME, d::watch_tower::NAME] {
+            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME] {
                 table.push((name, land.clone()));
             }
             for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME] {
@@ -1155,6 +1161,7 @@ mod tests {
             table.push((d::watch_skew::NAME, common.join("refs/tags/spira-release-x")));
             table.push((d::watch_skew::NAME, gitdir.join("HEAD")));
             table.push((c::sweep_reclaim::NAME, common.join("objects/pack/x.pack")));
+            table.push((c::sweep_reclaim::NAME, common.join("objects/ab")));
         }
         let mut failures = vec![];
         for (name, path) in &table {
@@ -1165,6 +1172,25 @@ mod tests {
         }
         drop(tree);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test_id(tpl7zq2)]
+    #[test]
+    fn landing_asks_the_forge_again_each_poll_with_nothing_changed() {
+        const MINUTE_MS: u64 = 60_000;
+        let s = crate::settings::fixture();
+        let t = all().find(|t| t.name == a::landing::NAME).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, (t.build)(&s)).unwrap();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        rig = rig.double(a::landing::OBSERVE, |_| Ok(serde_json::to_string(&a::landing::Snapshot::default()).unwrap()));
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+        let asked = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == a::landing::OBSERVE).count();
+        let after_boot = asked(&rig);
+        rig.advance((t.period.unwrap().every)(&s) + MINUTE_MS).unwrap();
+        assert!(asked(&rig) > after_boot, "the period ran no observe");
     }
 
     #[test_id(tlk0wak)]

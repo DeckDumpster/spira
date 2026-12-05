@@ -105,7 +105,7 @@ pub const REMOVE_TMP: &str = "sweep.reclaim.remove_tmp";
 pub const CAP_LOG: &str = "sweep.reclaim.cap_log";
 pub const EFFECTS: &[&str] = &[OBSERVE, TRIM_CACHE, MAINTAIN, REMOVE_TMP, CAP_LOG];
 /// Appended to by the runtime and the reconciler themselves, so no unit file names it.
-const RECONCILER_LOG: &str = "reconciler.log";
+pub const RECONCILER_LOG: &str = "reconciler.log";
 /// The only git maintenance tasks ever run: both lossless, neither prunes reachable history.
 pub const MAINTAIN_ARGS: &[&str] = &["maintenance", "run", "--task=loose-objects", "--task=incremental-repack"];
 const MAINTAIN_DEADLINE_MS: u64 = 600_000;
