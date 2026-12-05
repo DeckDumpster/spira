@@ -477,6 +477,20 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert!(owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(), "{lines:?}");
     }
 
+    #[test_id(tsxtdrb)]
+    #[test]
+    fn a_unit_that_ends_on_its_own_finds_the_containers_recorded_under_the_name_its_cgroup_gives() {
+        use spira_config::session_containers::{owned, register, Who};
+        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-builder-17.service\n";
+        let owner = crate::run::session_owner_in("sp-bt".into(), cgroup).unwrap();
+        assert_eq!(owner.unit, "spira-dwarf-builder-17.service", "spelled as the ExecStopPost's %n");
+        let run = testkit::TempDir::new("session-owner-unit");
+        register(run.path(), &owner, "spira-batch-aa").unwrap();
+        assert_eq!(owned(run.path(), Who::Unit("spira-dwarf-builder-17.service")), ["spira-batch-aa"]);
+        let outside = crate::run::session_owner_in("sp-bt".into(), "0::/user.slice/session-3.scope\n").unwrap();
+        assert_eq!(outside.unit, "", "a bead bound outside a dwarf unit names no unit");
+    }
+
     /// Runs two suites, `test-a.sh` and `test-b.sh`, with `b_rc` the second's exit code; the
     /// run's last line and the `results.jsonl` it left, if any.
     fn two_suite_run(b_rc: i32, deny: Option<&str>) -> (String, Option<String>) {

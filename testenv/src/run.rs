@@ -1035,8 +1035,13 @@ fn bound_bead(deps: &Deps) -> Option<String> {
 /// The builder session this run works for: its bead and the dwarf unit it runs in.
 fn session_owner(deps: &Deps) -> Option<spira_config::session_containers::Owner> {
     let cgroup = fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
-    let unit = runtime::units::dwarf_units_in_cgroup(&cgroup).last().map(|u| u.to_string()).unwrap_or_default();
-    bound_bead(deps).map(|bead| spira_config::session_containers::Owner { bead, unit })
+    session_owner_in(bound_bead(deps)?, &cgroup)
+}
+
+/// `cgroup` is this process's `/proc/self/cgroup`; the unit is spelled as systemd's `%n` is.
+fn session_owner_in(bead: String, cgroup: &str) -> Option<spira_config::session_containers::Owner> {
+    let unit = runtime::units::dwarf_units_in_cgroup(cgroup).last().map(|u| u.to_string()).unwrap_or_default();
+    Some(spira_config::session_containers::Owner { bead, unit })
 }
 
 /// The label an admission lease of this run carries: the dwarf's bead, else the branch.

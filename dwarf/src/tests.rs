@@ -569,35 +569,51 @@ pub(crate) mod verdict_run {
         std::fs::read_to_string(&log).unwrap().lines().filter(|l| !logged.lines().any(|was| was == *l)).map(str::to_string).collect()
     }
 
-    struct Reaper(std::sync::Mutex<Vec<Vec<String>>>);
+    struct Reaper(std::sync::Mutex<Vec<Vec<String>>>, Out);
     impl Exec for Reaper {
         fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
             self.0.lock().unwrap().push(std::iter::once(prog.to_string()).chain(args.iter().cloned()).collect());
-            Out::ok("removed testenv-foreign-k-1-0-unit\nremoved spira-batch-aa\n")
+            Out { code: self.1.code, stdout: self.1.stdout.clone(), stderr: self.1.stderr.clone() }
         }
     }
 
-    #[test_id(tfhgx0z)]
-    #[test]
-    fn the_end_of_a_session_removes_its_containers_by_its_bead_and_says_which_went() {
+    /// What a teardown after a `dwarf stop` says, and the calls it made, when `testenv session-reap` answers `reaped`.
+    fn teardown_after_a_stop_request(reaped: Out) -> (String, Vec<Vec<String>>) {
         let release = testkit::TempDir::new("dwarf-reap-release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         testkit::write_exe(release.join("bin/testenv"), "#!/bin/sh\n");
         let _g = testkit::env(&[(spira_config::RELEASE_ENV, release.path().to_str())]);
-        let vars = crate::tests::complete_vars();
-        let exec = Reaper(Default::default());
+        let exec = Reaper(Default::default(), reaped);
         let sink = Mute::default();
-        with_run_sink(vars, &NoBd, Dirty(vec![]), &exec, &|| 0, &Seams(Default::default()), &sink, "", |r| {
+        with_run_sink(crate::tests::complete_vars(), &NoBd, Dirty(vec![]), &exec, &|| 0, &Seams(Default::default()), &sink, "", |r| {
             r.s.session_started = true;
             r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.stop.record(libc::SIGTERM);
             r.teardown(0);
         });
         let said = sink.0.lock().unwrap().join("\n");
+        let calls = exec.0.lock().unwrap().clone();
+        (said, calls)
+    }
+
+    #[test_id(tzho96l)]
+    #[test]
+    fn the_teardown_after_a_stop_request_removes_the_sessions_containers_by_its_bead_and_says_which_went() {
+        let (said, calls) = teardown_after_a_stop_request(Out::ok("removed testenv-foreign-k-1-0-unit\nremoved spira-batch-aa\n"));
         assert!(said.contains("containers: removed spira-batch-aa") && said.contains("containers: removed testenv-foreign-k-1-0-unit"), "{said}");
-        let calls = exec.0.lock().unwrap();
         let reap = calls.iter().find(|c| c.get(1).map(String::as_str) == Some("session-reap")).unwrap_or_else(|| panic!("no reap: {calls:?}"));
         assert_eq!(reap[2..], ["--bead", "sp-x"]);
         assert!(Path::new(&reap[0]).ends_with("bin/testenv"), "{reap:?}");
+    }
+
+    #[test_id(t25re3r)]
+    #[test]
+    fn a_container_the_teardown_cannot_remove_is_said_and_the_teardown_goes_on() {
+        let (said, _) = teardown_after_a_stop_request(Out { code: 1, stdout: "removed spira-batch-aa\nfailed testenv-foreign-k-1-0-unit\n".into(), stderr: String::new() });
+        assert!(said.contains("containers: could not remove testenv-foreign-k-1-0-unit") && said.contains("containers: removed spira-batch-aa"), "{said}");
+        assert!(said.contains("REOPENED") || said.contains("fast tier"), "the teardown went on past the failed reap: {said}");
+        let (said, _) = teardown_after_a_stop_request(Out { code: 2, stdout: String::new(), stderr: "no podman\n".into() });
+        assert!(said.contains("session containers not removed: no podman"), "{said}");
     }
 
     #[test_id(ttzu41x)]
