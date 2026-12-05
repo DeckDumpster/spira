@@ -2,7 +2,7 @@
 //!
 //! Reads the bead store unit's state over the scheduler's `Units` backend, starts no program, and
 //! alarms the operator once when the unit is not `active` or `activating`;
-//! one clear when it is back. First tick `BOOT_DELAY_MS` after boot, then every `CADENCE_MS`.
+//! one clear when it is back. It runs at boot and when the unit's state is delivered, never on an interval.
 //! With `SPIRA_DOLT_DATA` empty no store unit is installed and nothing is ever sent.
 //! Topic: a condition, retained on `watch/store-unit/all` while the unit is down.
 
@@ -25,14 +25,11 @@ pub const OBSERVE: &str = "watch.store_unit.observe";
 pub const MAIL: &str = "watch.store_unit.mail";
 pub const EFFECTS: &[&str] = &[OBSERVE, MAIL, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_DOLT_UNIT", "SPIRA_DOLT_DATA"];
-pub const BOOT_DELAY_MS: u64 = 120_000;
-pub const CADENCE_MS: u64 = 900_000;
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const SEND_DEADLINE_MS: u64 = 10_000;
 pub const MAILBOX: &str = "operator";
 pub const FROM: &str = "Store Watch <store-watch@spira>";
 pub const ROW: &str = "store-unit";
-const BOOT_BODY: &str = "boot";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -157,7 +154,7 @@ impl WatchStoreUnit {
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.store_unit/boot", STREAM, EventKind::new(TICK, BOOT_BODY))
+        ("watch.store_unit/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -174,12 +171,8 @@ impl Handler for WatchStoreUnit {
         if ev.stream.0 != STREAM {
             return vec![];
         }
-        if ev.kind.tag == TICK && ev.kind.body == BOOT_BODY {
-            let at = ev.at + BOOT_DELAY_MS;
-            return vec![Command::Timer { at, kind: EventKind::new(TICK, "") }, Command::Due { at }];
-        }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS))];
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Stored>(view, &ev.stream, STATE).watch.published) {
             return vec![Command::Effect(again)];
@@ -260,7 +253,6 @@ mod tests {
     fn a_down_unit_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&unit("inactive", false)).unwrap();
         let mut rig = watch_topics::fired(WatchStoreUnit.registration(), WatchStoreUnit::boot(), OBSERVE, world);
-        rig.advance(BOOT_DELAY_MS).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("dolt-beads.service is 'inactive': the bead store is down"), "{change:?}");
@@ -284,16 +276,54 @@ mod tests {
         assert!(acts[0].input.contains("the bead store is down"), "{}", acts[0].input);
     }
 
-    #[test_id(te7tr32)]
+    fn scripted_rig() -> (std::sync::Arc<runtime::units::ScriptedUnits>, runtime::taskrig::TaskRig, String) {
+        use crate::tasks::e::duerig::row;
+        crate::fixture::fixture_config_door();
+        let (t, s) = (row(NAME), crate::settings::fixture());
+        let name = Config::pinned().unwrap().unit;
+        let units = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+        units.install(&name, UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+        let (seen, config) = (units.clone(), Config { unit: name.clone(), installed: true });
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(t, &s, WatchStoreUnit.registration())).unwrap().with_sweep();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        rig = rig.double(OBSERVE, move |_| Ok(serde_json::to_string(&observe_with(&config, Some(&*seen))).unwrap()));
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+        (units, rig, name)
+    }
+
+    fn the_unit_ran(rig: &mut runtime::taskrig::TaskRig, name: &str) {
+        let ran = runtime::units::UnitRan { handle: UnitHandle::named(name), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+        rig.deliver(runtime::sources::UNITS_STREAM, ran.event_kind()).unwrap();
+        rig.advance(60_000).unwrap();
+    }
+
+    #[test_id(tzvaiie)]
     #[test]
-    fn the_boot_arms_the_first_look_a_boot_delay_on_and_the_unit_it_names_is_the_declared_one() {
-        use crate::tasks::e::duerig::*;
-        let (t, mut rig) = booted(NAME, WatchStoreUnit.registration(), 10_000, vec![serde_json::to_string(&unit("active", true)).unwrap()]);
-        assert_eq!(observes(t, &rig), 0, "the boot looks at nothing");
-        assert_runs_at(t, &mut rig, BOOT_DELAY_MS);
-        assert_quiet_for(t, &mut rig, 3_600_000);
+    fn the_unit_going_down_and_coming_back_runs_the_task_once_each_and_nothing_runs_between() {
+        use crate::tasks::e::duerig::asked;
+        let (units, mut rig, name) = scripted_rig();
+        let looks = |rig: &runtime::taskrig::TaskRig| asked(rig, OBSERVE);
+        assert_eq!((looks(&rig), asked(&rig, MAIL)), (1, 0), "the boot looks once and the unit is up");
+        units.install(&name, UnitFacts { state: UnitState::Inactive, ..UnitFacts::absent() });
+        the_unit_ran(&mut rig, &name);
+        assert_eq!((looks(&rig), asked(&rig, MAIL)), (2, 1), "going down runs it once and alarms once");
+        rig.advance(3_600_000).unwrap();
+        assert_eq!((looks(&rig), asked(&rig, MAIL)), (2, 1), "a down hour with no change runs it zero times");
+        units.install(&name, UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+        the_unit_ran(&mut rig, &name);
+        assert_eq!((looks(&rig), asked(&rig, MAIL)), (3, 2), "coming back runs it once and clears once");
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(looks(&rig), 3, "an up hour with no change runs it zero times");
+    }
+
+    #[test_id(t8l8qb7)]
+    #[test]
+    fn the_unit_the_row_names_is_the_declared_one() {
         crate::fixture::fixture_config_door();
         let s = crate::settings::fixture();
-        assert_eq!((t.units)(&s), vec![Config::pinned().unwrap().unit]);
+        assert_eq!((crate::tasks::e::duerig::row(NAME).units)(&s), vec![Config::pinned().unwrap().unit]);
     }
 }
