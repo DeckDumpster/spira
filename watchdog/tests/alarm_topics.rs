@@ -65,6 +65,7 @@ impl Rig {
             "SPIRA_BROKER_SOCKET" => Ok(self.broker.clone()),
             "SPIRA_RUN" => Ok(self.cfg.incident.parent().unwrap().display().to_string()),
             "SPIRA_SEED" => Ok("1".into()),
+            "SPIRA_PUB_CONNECT_DEADLINE_MS" => Ok("2000".into()),
             other => Err(format!("{other} is not declared")),
         })
         .expect("the configuration names a broker");
