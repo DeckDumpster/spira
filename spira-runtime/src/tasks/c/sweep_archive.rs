@@ -62,6 +62,9 @@
 //! body's inode, length and extension. A cursor that is missing, unparseable or mismatching, a
 //! shorter source, or the other compressor makes the pass a full copy; so does a body the hook
 //! rewrote or a torn append. The row's `sha256` covers the whole stored transcript.
+//! A pass over a transcript its cursor already covers rewrites no body and no cursor. Every byte a store or
+//! the index pass writes to the archive is counted by what it was (`body`, `part`, `cursor`, `pending`, `index`)
+//! and pushed as `spira_archive_bytes_written`.
 //! The index is append-only between compactions: the last row per `source` wins on read, the
 //! bridge id is inherited by session id, and `archive.sh` reads it the same way.
 //! Nothing ever deletes a body (`:35-37`).
@@ -361,6 +364,19 @@ pub mod archive {
     use sha2::digest::generic_array::GenericArray;
 
     use super::{Reclaim, Row, Snapshot, Source, Store, WorktreeDir};
+
+    thread_local! {
+        static WRITTEN: std::cell::RefCell<BTreeMap<&'static str, u64>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    }
+
+    fn wrote(kind: &'static str, bytes: usize) {
+        WRITTEN.with(|w| *w.borrow_mut().entry(kind).or_default() += bytes as u64);
+    }
+
+    /// The bytes this thread has written to the archive since it last asked, by what was written.
+    pub fn take_written() -> BTreeMap<&'static str, u64> {
+        WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()))
+    }
 
     /// The paths the sweep reads and writes, from `SPIRA_ARCHIVE` and `SPIRA_TOKEN_PROJECTS`.
     pub struct Paths {
@@ -856,6 +872,7 @@ pub mod archive {
         }
         let tmp = path.with_extension("jsonl.part");
         std::fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        wrote("index", body.len());
         std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(true)
     }
@@ -962,6 +979,7 @@ pub mod archive {
                 });
             }
             sink.as_mut().map(|(out, ..)| out.write_all(&frame)).transpose().map_err(io)?;
+            wrote(if from.is_some() { "body" } else { "part" }, frame.len());
             sha.update(&buf);
             let mut s = 0;
             while let Some(i) = buf[s..].iter().position(|b| *b == b'\n') {
@@ -1042,9 +1060,11 @@ pub mod archive {
         row.insert("path".into(), Value::String(format!("bodies/{}{}", job.rel, g.ext)));
         row.insert("archived_at".into(), Value::String(fmt_ts(now)));
         let pending = p.pending().join(format!("{}.json", job.rel));
-        write_atomic(&pending, py_dumps(&Value::Object(row)).as_bytes()).map_err(|e| fail(e.to_string()))?;
+        write_atomic("pending", &pending, py_dumps(&Value::Object(row)).as_bytes()).map_err(|e| fail(e.to_string()))?;
         let cursor = serde_json::to_vec(&g.cursor).map_err(|e| fail(e.to_string()))?;
-        write_atomic(&cursor_path(p, &job.rel), &cursor).map_err(|e| fail(e.to_string()))?;
+        if std::fs::read(cursor_path(p, &job.rel)).ok().as_deref() != Some(cursor.as_slice()) {
+            write_atomic("cursor", &cursor_path(p, &job.rel), &cursor).map_err(|e| fail(e.to_string()))?;
+        }
         Ok(job.rel.clone())
     }
 
@@ -1062,10 +1082,11 @@ pub mod archive {
         }
     }
 
-    fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fn write_atomic(kind: &'static str, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
         let tmp = PathBuf::from(format!("{}.tmp", path.display()));
         std::fs::write(&tmp, bytes)?;
+        wrote(kind, bytes.len());
         std::fs::rename(&tmp, path)
     }
 
@@ -1092,6 +1113,7 @@ pub mod archive {
             let mut out = std::fs::OpenOptions::new().create(true).append(true).open(p.index()).map_err(|e| format!("{}: {e}", p.index().display()))?;
             let lead = if file.torn { "\n" } else { "" };
             out.write_all(format!("{lead}{added}").as_bytes()).map_err(|e| format!("{}: {e}", p.index().display()))?;
+            wrote("index", lead.len() + added.len());
         }
         let n = file.by_source.len();
         let compact = file.lines > 2 * n;
@@ -1151,10 +1173,37 @@ pub fn reclaim(p: &archive::Paths, input: &str) -> Result<String, String> {
 }
 
 /// The runner of [`STORE`].
-pub fn store(p: &archive::Paths, proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, String> {
+pub fn store(p: &archive::Paths, proc: &dyn runtime::ports::Proc, input: &str, metrics: Option<&str>) -> Result<String, String> {
     let job: Store = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    archive::store(p, proc, &job, now)
+    let done = archive::store(p, proc, &job, now);
+    push_written(metrics);
+    done
+}
+
+/// The runner of [`INDEX`].
+pub fn index(p: &archive::Paths, metrics: Option<&str>) -> Result<String, String> {
+    let done = archive::index(p);
+    push_written(metrics);
+    done
+}
+
+/// Every byte this process has written to the archive, by what was written: a running total per label, because the store keeps one sample per series per interval.
+pub const WRITTEN: &str = "spira_archive_bytes_written";
+
+static WRITTEN_TOTALS: std::sync::Mutex<BTreeMap<&'static str, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn push_written(endpoint: Option<&str>) {
+    let sink = spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-runtime");
+    for (kind, bytes) in archive::take_written() {
+        let total = {
+            let mut totals = WRITTEN_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+            let t = totals.entry(kind).or_default();
+            *t += bytes;
+            *t
+        };
+        sink.push(&[spira_otel::metrics::Point::Count { name: WRITTEN, value: total }], &[("kind", kind)]);
+    }
 }
 
 /// The transcript directories and each one's subdirectories at build: a session closing writes its file there.
@@ -1303,6 +1352,94 @@ mod tests {
         assert!(((body2.len() - body1.len()) as u64) + (index2 - index1) < 8 * 1024, "{msg}");
         assert_eq!(&body2[..body1.len()], &body1[..], "earlier body bytes are unchanged");
         assert_eq!(load_index(&p.index()).len(), 1001);
+    }
+
+    /// One wake as the runtime runs it: observe, decide, each named store in turn, then the index.
+    fn wake(p: &Paths, proc: &Fake, cfg: &crate::tasks::b::kit::Cfg) -> Vec<String> {
+        use crate::tasks::b::kit::Input;
+        let (mut carry, mut acts) = sa::decide(cfg, &sa::Carry::default(), &Input::Observed(sa::archive::observe(p)), 0).unwrap();
+        let mut stored = vec![];
+        while let Some(act) = acts.pop() {
+            let job: Store = serde_json::from_str(&act.input).unwrap();
+            let rel = store(p, proc, &job, 1_800_000_000).unwrap();
+            stored.push(rel.clone());
+            let (c, a) = sa::decide(cfg, &carry, &Input::Outcome { effect: sa::STORE.into(), ok: true, body: rel }, 0).unwrap();
+            carry = c;
+            for act in a {
+                if act.name == sa::INDEX {
+                    index(p).unwrap();
+                } else {
+                    acts.push(act);
+                }
+            }
+        }
+        stored
+    }
+
+    fn inode(p: &Paths, rel: &str) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(p.archive.join("bodies").join(format!("{rel}.zst"))).unwrap().ino()
+    }
+
+    #[test_id(tcr9a4m)]
+    #[test]
+    fn a_wake_after_an_append_hands_the_compressor_only_the_append_and_keeps_the_body() {
+        let cfg = crate::tasks::b::kit::testing::handler::<sa::SweepArchive>(&[(sa::CADENCE_KEY, "1200")]).cfg;
+        let (_d, p) = world();
+        let proc = Fake::new(false);
+        let mut data = lines(0, 600, 900);
+        assert!(data.len() > 4 * sa::archive::FRAME);
+        put(&p, REL, &data);
+        assert_eq!(wake(&p, &proc, &cfg), vec![REL]);
+        let (ino, len, first) = (inode(&p, REL), body(&p, REL, ".zst").len(), proc.input());
+        let more = lines(600, 3, 900);
+        data.extend(&more);
+        put(&p, REL, &data);
+        assert_eq!(wake(&p, &proc, &cfg), vec![REL]);
+        let partial = data[..data.len() - more.len()].rsplit(|b| *b == b'\n').next().unwrap().len();
+        assert!(proc.input() - first <= (more.len() + partial) as u64, "compressor was handed {} bytes", proc.input() - first);
+        assert_eq!(inode(&p, REL), ino, "the body is the same file");
+        assert_eq!(body(&p, REL, ".zst").len(), len + more.len(), "grew by the frames it appended");
+    }
+
+    #[test_id(tc4n7xk)]
+    #[test]
+    fn a_wake_over_an_unchanged_transcript_writes_nothing_to_its_body() {
+        let cfg = crate::tasks::b::kit::testing::handler::<sa::SweepArchive>(&[(sa::CADENCE_KEY, "1200")]).cfg;
+        let (_d, p) = world();
+        let proc = Fake::new(false);
+        put(&p, REL, &lines(0, 100, 900));
+        wake(&p, &proc, &cfg);
+        let (ino, body1, first) = (inode(&p, REL), body(&p, REL, ".zst"), proc.input());
+        wake(&p, &proc, &cfg);
+        assert_eq!((inode(&p, REL), body(&p, REL, ".zst"), proc.input()), (ino, body1, first));
+    }
+
+    #[test_id(tw5bk2n)]
+    #[test]
+    fn a_pass_counts_the_bytes_it_writes_under_what_each_was() {
+        let cfg = crate::tasks::b::kit::testing::handler::<sa::SweepArchive>(&[(sa::CADENCE_KEY, "1200")]).cfg;
+        let (_d, p) = world();
+        let proc = Fake::new(false);
+        let mut data = lines(0, 100, 900);
+        put(&p, REL, &data);
+        wake(&p, &proc, &cfg);
+        let first = sa::archive::take_written();
+        assert_eq!(first.get("part").copied(), Some(data.len() as u64), "a full copy is written through its part file");
+        assert_eq!(first.get("body"), None);
+        let more = lines(100, 3, 900);
+        data.extend(&more);
+        put(&p, REL, &data);
+        let (index1, pending_before) = (std::fs::metadata(p.index()).unwrap().len(), p.pending().exists());
+        wake(&p, &proc, &cfg);
+        let w = sa::archive::take_written();
+        let index2 = std::fs::metadata(p.index()).unwrap().len();
+        let cursor = std::fs::metadata(p.archive.join("cursors").join(format!("{REL}.json"))).unwrap().len();
+        assert_eq!(w.get("body").copied(), Some(more.len() as u64));
+        assert_eq!(w.get("part"), None);
+        assert_eq!(w.get("cursor").copied(), Some(cursor));
+        assert_eq!(w.get("index").copied(), Some(index2 - index1));
+        assert!(w.get("pending").is_some_and(|n| *n > 0) && pending_before);
     }
 
     #[test_id(trbqwkq)]
