@@ -15,6 +15,7 @@ pub mod def;
 pub mod engine;
 pub mod fence;
 pub mod fixture;
+pub mod grafana_log;
 pub mod flip;
 pub mod forced;
 pub mod fencecache;
@@ -45,6 +46,7 @@ pub const USAGE: &str = "usage:
   gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> --base <rev>                       refuse an uncounted program start
+  gate grafana-log < log                                           read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate fence-run <name> --repo <root> --tip <sha> --base <ref>     run one fence
   gate status <bead>                                               print a gate run's record

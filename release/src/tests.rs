@@ -3586,25 +3586,6 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
     assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
 }
 
-#[test_id(tmsovkd)]
-#[test]
-fn every_provisioned_alert_rule_uid_fits_grafanas_forty_characters() {
-    let files = [
-        ("contact-points.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml")),
-        ("forge-wakes.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml")),
-        ("gate-recompile.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml")),
-        ("restart-downtime.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/restart-downtime.yaml")),
-    ];
-    let mut seen = 0;
-    for (file, text) in files {
-        for uid in text.lines().filter_map(|l| l.trim().strip_prefix("- uid: ").or_else(|| l.trim().strip_prefix("uid: "))) {
-            seen += 1;
-            assert!(uid.trim().len() <= 40, "{file}: uid {uid} is {} characters; Grafana refuses to start over 40", uid.trim().len());
-        }
-    }
-    assert!(seen >= 7, "the provisioned uids were found ({seen})");
-}
-
 #[test_id(teaednh)]
 #[test]
 fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire_over_ten_seconds() {
