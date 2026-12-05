@@ -550,7 +550,7 @@ async fn catch_up(ctx: Arc<Ctx>) {
 async fn read_log(ctx: &Ctx) -> Option<Problem> {
     let cu = ctx.catchup.clone();
     let began = cu.now_secs();
-    let (pos, covered) = match on_pool("forge catch-up position", Arc::new({ let cu = cu.clone(); move || cu.position().map(|p| (p, cu.covered())) })).await {
+    let (pos, covered) = match on_pool("forge catch-up position", Arc::new({ let cu = cu.clone(); move || Ok::<_, String>((cu.position()?, cu.covered()?)) })).await {
         Ok(Ok((Some(p), covered))) => (p, covered),
         Ok(Ok((None, _))) => return Some(Problem::PositionMissing),
         Ok(Err(why)) => return Some(Problem::PositionUnreadable(why)),
@@ -573,6 +573,7 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
         }
     };
     let mut met = HashSet::new();
+    let mut retry = false;
     for e in entries.into_iter().filter(|e| CatchUp::wanted(e) && !ctx.ids().journaled(&e.guid) && met.insert(e.guid.clone())) {
         let id = e.id;
         let fetched = timeout(ctx.io, on_pool("forge catch-up payload", Arc::new({ let cu = cu.clone(); move || cu.log.payload(id) }))).await;
@@ -589,8 +590,12 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
                 if r == Reason::Journal {
                     return Some(Problem::LogUnreadable("the journal refused a delivery".into()));
                 }
+                retry |= r == Reason::InFlight;
             }
         }
+    }
+    if retry {
+        return (!reaches).then_some(Problem::GapOlderThanLog);
     }
     let kept = on_pool("forge catch-up covered", Arc::new({ let cu = cu.clone(); move || cu.cover(began) })).await;
     if let Some(why) = kept.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())).err() {

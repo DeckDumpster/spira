@@ -234,8 +234,12 @@ impl CatchUp {
     }
 
     /// When the last catch-up that read the whole log began, in this host's seconds. Blocking.
-    pub fn covered(&self) -> Option<u64> {
-        std::fs::read_to_string(covered_file(&self.run_dir)).ok()?.trim().parse().ok()
+    pub fn covered(&self) -> Result<Option<u64>, String> {
+        match std::fs::read_to_string(covered_file(&self.run_dir)) {
+            Ok(t) => t.trim().parse().map(Some).map_err(|_| "the saved covered point does not parse".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Keeps `at` as the start of the last catch-up that read the whole log. Blocking.
