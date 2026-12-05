@@ -6598,6 +6598,8 @@ pub(crate) mod tests {
         assert!(page.contains("first") && page.contains("second"), "{page}");
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(ops.incidents.len(), 1);
+        assert_eq!(ops.incidents[0].0, "mender-page");
+        assert!(page.contains("test-03.sh"), "{page}");
     }
 
     #[test_id(t71xmyv)]
