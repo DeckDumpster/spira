@@ -2539,3 +2539,58 @@ fn one_verb_is_never_given_the_other_verbs_held_answer() {
     assert!(calls.len() > 1, "{calls:?}");
     assert_ne!(batch, status);
 }
+
+const ESCAPE_REFUSAL: &str = "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway";
+
+fn answer_log_like_gh(gh: &FakeGh, job: u32, raw: &str) {
+    let url = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs");
+    gh.on_err(&["api", &url], 1, "", ESCAPE_REFUSAL);
+    gh.on(&["api", &url, "--allow-escape-sequences"], 0, raw);
+}
+
+const COLOURED_FAIL: &str = "2026-12-05T06:00:00Z \x1b[32mok\x1b[0m 1\n2026-12-05T06:00:01Z \x1b[1;31mFAIL\x1b[0m  naming the repair command (expected 1, got 2)\n";
+
+#[test_id(tc1l0rf)]
+#[test]
+fn check_status_reads_a_failed_step_log_that_carries_escape_sequences() {
+    let gh = FakeGh::default();
+    gh.on(
+        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
+        0,
+        r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
+    );
+    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7/jobs"], 0, r#"{"jobs":[{"id":55,"name":"gate","conclusion":"failure","steps":[{"name":"deploy/ci.sh","conclusion":"failure"}]}]}"#);
+    answer_log_like_gh(&gh, 55, COLOURED_FAIL);
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
+    assert!(out.lines.iter().any(|l| l == "fail-evidence: FAIL  naming the repair command (expected 1, got 2)"), "{:?}", out.lines);
+    assert!(out.lines.iter().any(|l| l.starts_with("step-log:")), "{:?}", out.lines);
+    assert!(!out.lines.iter().any(|l| l.starts_with("step-log-unread:") || l.contains('\x1b')), "{:?}", out.lines);
+}
+
+#[test_id(tp2r9ed)]
+#[test]
+fn pr_red_and_never_tested_read_a_log_that_carries_escape_sequences() {
+    let gh = FakeGh::default();
+    gh.on(
+        &["pr", "view", "spira/sp-a", "--json", "headRefOid,statusCheckRollup"],
+        0,
+        r#"{"headRefOid":"abc123","statusCheckRollup":[{"name":"suites","conclusion":"FAILURE","detailsUrl":"https://x/actions/runs/1/job/77"}]}"#,
+    );
+    answer_log_like_gh(&gh, 77, COLOURED_FAIL);
+    let lines = pr_red(&gh, repo(), "spira/sp-a").lines;
+    assert!(lines.iter().any(|l| l.starts_with("fail-line:") && l.contains("FAIL  naming") && !l.contains('\x1b')), "{lines:?}");
+
+    let gh = rerun_gh("failure", FAULT_LOG_JOBS);
+    answer_log_like_gh(&gh, 99, "\x1b[31mgate: HARNESS FAULT (batch rc=2)\x1b[0m\n");
+    assert!(rerun_refusal(&gh, repo(), "9").is_none());
+}
+
+#[test_id(tg3s8qk)]
+#[test]
+fn job_log_refusal_for_any_other_reason_is_returned_as_gh_gave_it() {
+    let gh = FakeGh::default();
+    gh.on_err(&["api", "repos/{owner}/{repo}/actions/jobs/5/logs"], 1, "", "HTTP 404: Not Found");
+    let out = crate::ports::job_log(&gh, repo(), 5);
+    assert_eq!((out.code, out.err_line().as_deref()), (1, Some("HTTP 404: Not Found")));
+    assert_eq!(gh.calls.borrow().len(), 1);
+}
