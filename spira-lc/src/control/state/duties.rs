@@ -104,7 +104,7 @@ fn show<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
     }
 }
 
-/// `list-duties [--owner O] [--item I] [--state S] [--overdue] [--limit N] [--after ID]`: the
+/// `list-duties [--owner O] [--item I] [--state S] [--condition C] [--overdue] [--limit N] [--after ID]`: the
 /// open duties without `--state`, in id order; `next` is the `--after` of the following page.
 fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
     let verb = "list-duties";
@@ -120,8 +120,8 @@ fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
         Some(Ok(n)) if (1..=LIST_MAX).contains(&n) => n,
         Some(_) => return usage(verb, &format!("--limit is 1 to {LIST_MAX}")),
     };
-    let (owner, item) = (flag(args, "--owner"), flag(args, "--item"));
-    let filter = DutyFilter { owner: owner.as_deref(), item: item.as_deref(), state, overdue: args.iter().any(|a| a == "--overdue") };
+    let (owner, item, condition) = (flag(args, "--owner"), flag(args, "--item"), flag(args, "--condition"));
+    let filter = DutyFilter { owner: owner.as_deref(), item: item.as_deref(), state, overdue: args.iter().any(|a| a == "--overdue"), condition: condition.as_deref() };
     match store.duties_page(&filter, flag(args, "--after").as_deref(), limit + 1) {
         Ok(mut found) => {
             let more = found.len() > limit;
