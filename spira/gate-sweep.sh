@@ -110,5 +110,21 @@ ${_bh_name}
     removed=$((removed + 1))
 done
 
+# GRAFANA LOAD CONTAINERS — grafana-load.sh names its container spira-grafana-load-<pid of the
+# step>. One whose step process is gone was orphaned by a SIGKILL; a live pid is another gate's.
+if command -v podman >/dev/null 2>&1; then
+    for _gl in $(timeout 5 podman ps -a --filter name=spira-grafana-load- --format '{{.Names}}' 2>/dev/null); do
+        _gl_pid="${_gl#spira-grafana-load-}"
+        case "$_gl_pid" in ''|*[!0-9]*) continue ;; esac
+        kill -0 "$_gl_pid" 2>/dev/null && continue
+        if _gl_out="$(timeout 30 podman rm -f -t 0 -v "$_gl" 2>&1)"; then
+            printf 'gate-sweep: removed orphaned container %s\n' "$_gl" >&2
+            removed=$((removed + 1))
+        else
+            printf 'gate-sweep: could not remove %s: %s\n' "$_gl" "${_gl_out:-no answer from podman}" >&2
+        fi
+    done
+fi
+
 [ "$removed" -gt 0 ] && printf 'gate-sweep: removed %d stale entry/entries total\n' "$removed" >&2
 exit 0

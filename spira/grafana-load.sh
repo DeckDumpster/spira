@@ -58,7 +58,11 @@ command -v podman >/dev/null 2>&1 || { echo "grafana-load: podman not found on P
 
 name="spira-grafana-load-$$"
 log="$(mktemp)" || exit 2
-cleanup() { timeout 5 podman rm -f -v "$name" >/dev/null 2>&1; rm -f "$log"; }
+cleanup() {
+    local out
+    out="$(timeout 30 podman rm -f -t 0 -v "$name" 2>&1)" || echo "grafana-load: could not remove $name: ${out:-no answer from podman}" >&2
+    rm -f "$log"
+}
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
