@@ -3769,8 +3769,8 @@ mod on_spira_lcs_rules {
         the_batch_red_ends_in_rework(false);
     }
 
-        #[test_id(tzbiyji)]
-        #[test]
+    #[test_id(tzbiyji)]
+    #[test]
     fn a_member_whose_return_is_refused_once_still_ends_the_batch_red_pass_in_rework_on_spira_lcs_rules()
     {
         the_batch_red_ends_in_rework(true);
