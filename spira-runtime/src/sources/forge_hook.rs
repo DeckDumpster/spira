@@ -14,6 +14,7 @@ use runtime::host::Submit;
 use runtime::ports::Clock;
 use runtime::sources::{on_pool, Running, Source};
 use runtime::{ForgeChanged, ForgeKind, FORGE_STREAM};
+use spira_otel::metrics::{MetricsSink, Point, QueuedMetrics};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -86,22 +87,60 @@ impl Reason {
     }
 }
 
-/// Refusals and drops, counted by reason.
+pub const RECEIVED: &str = "spira_forge_changed_received";
+pub const REFUSED: &str = "spira_forge_changed_refused";
+pub const DROPPED: &str = "spira_forge_changed_dropped";
+pub const CAUGHT_UP: &str = "spira_forge_changed_caught_up";
+
+/// Refusals and drops, counted by reason, and every count pushed as OTLP when a sink is held.
 #[derive(Default)]
-pub struct Counts(Mutex<BTreeMap<&'static str, u64>>);
+pub struct Counts {
+    by_reason: Mutex<BTreeMap<&'static str, u64>>,
+    metrics: Option<QueuedMetrics>,
+}
 
 impl Counts {
+    pub fn pushing_to(sink: MetricsSink) -> Self {
+        Counts { by_reason: Mutex::default(), metrics: Some(sink.queued()) }
+    }
+
     pub async fn note(&self, r: Reason) {
         self.bump(r);
         say(self, r).await;
     }
 
+    /// A refusal answers with an error status; a drop is answered success and submits nothing.
     pub fn bump(&self, r: Reason) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(r.as_str()).or_default() += 1;
+        *self.by_reason.lock().unwrap_or_else(|e| e.into_inner()).entry(r.as_str()).or_default() += 1;
+        let name = if r.status() >= 400 { REFUSED } else { DROPPED };
+        self.push(name, &[("reason", r.as_str())]);
+    }
+
+    pub fn received(&self) {
+        self.push(RECEIVED, &[]);
+    }
+
+    /// `n` deliveries recovered that were never sent; the source has no recovery path yet and starts the series at none.
+    pub fn caught_up(&self, n: u64) {
+        if let Some(m) = &self.metrics {
+            m.push(&[Point::Count { name: CAUGHT_UP, value: n }], &[]);
+        }
+    }
+
+    fn push(&self, name: &str, labels: &[(&str, &str)]) {
+        if let Some(m) = &self.metrics {
+            m.push(&[Point::Count { name, value: 1 }], labels);
+        }
+    }
+
+    pub fn flush(&self, bound: Duration) {
+        if let Some(m) = &self.metrics {
+            m.flush(bound);
+        }
     }
 
     pub fn of(&self, r: Reason) -> u64 {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(r.as_str()).copied().unwrap_or(0)
+        self.by_reason.lock().unwrap_or_else(|e| e.into_inner()).get(r.as_str()).copied().unwrap_or(0)
     }
 }
 
@@ -439,7 +478,10 @@ async fn connection(mut tcp: TcpStream, ctx: Arc<Ctx>) {
             r.status()
         }
         Ok(Ok(req)) => match timeout(ctx.io, ctx.answer(req)).await {
-            Ok(Ok(())) => 200,
+            Ok(Ok(())) => {
+                ctx.counts.received();
+                200
+            }
             Ok(Err(r)) => {
                 ctx.counts.note(r).await;
                 r.status()
@@ -504,10 +546,13 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
             Ok(Err(err)) => return Some(Problem::LogUnreadable(err.to_string())),
             Err(_) => return Some(Problem::LogUnreadable(format!("delivery {id} did not answer within its deadline"))),
         };
-        if let Err(r) = ctx.deliver(&e.guid, &e.event, &body, e.at).await {
-            ctx.counts.bump(r);
-            if r == Reason::Journal {
-                return Some(Problem::LogUnreadable("the journal refused a delivery".into()));
+        match ctx.deliver(&e.guid, &e.event, &body, e.at).await {
+            Ok(()) => ctx.counts.caught_up(1),
+            Err(r) => {
+                ctx.counts.bump(r);
+                if r == Reason::Journal {
+                    return Some(Problem::LogUnreadable("the journal refused a delivery".into()));
+                }
             }
         }
     }
@@ -550,7 +595,7 @@ impl ForgeHook {
             max_bytes: num("SPIRA_FORGE_HOOK_MAX_BYTES")? as usize,
             io,
             max_conns: (num("SPIRA_FORGE_HOOK_MAX_CONNS")? as usize).max(1),
-            counts: Arc::default(),
+            counts: Arc::new(Counts::pushing_to(MetricsSink::for_component(Some(cfg("SPIRA_METRICS_ENDPOINT")?.as_str()), "spira-runtime"))),
             catchup,
         })
     }
@@ -577,6 +622,7 @@ impl ForgeHook {
         let run = self.run_dir.clone();
         let dedupe = on_pool("forge hook delivered", Arc::new(move || load_delivered(&run))).await.unwrap_or_default();
         let ctx = self.ctx(tx.clone(), dedupe);
+        ctx.counts.caught_up(0);
         let mut conns: JoinSet<()> = JoinSet::new();
         let mut reads: JoinSet<()> = JoinSet::new();
         reads.spawn(catch_up(ctx.clone()));
