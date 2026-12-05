@@ -41,6 +41,11 @@ path = "tests/metrics_stack.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "metrics_ready"
+path = "tests/metrics_ready.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "seed"
 path = "tests/seed.rs"
 required-features = ["integration"]
