@@ -8,7 +8,7 @@ use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::reconciler::*;
 
 fn registration() -> runtime::Registration {
-    Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes: 3, shadow_kinds: vec![] }, values: Default::default(), home: "h".into() }.registration()
+    Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes: 3, shadow_kinds: vec![] }, values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration()
 }
 
 fn gap(key: &str, remedy: Remedy) -> Group {
@@ -141,9 +141,9 @@ fn one_reconciler_observe_asks_for_the_claim_view_once_however_many_partitions_i
         let gone = dir.join("no-such-tool").display().to_string();
         let tool = || gone.clone();
         let seams = reconciler::Seams { systemctl: tool(), tmux: tool(), git: tool(), forge: tool(), units_install: tool(), spira_config: tool(), spira_claim: tool(), strand: tool(), queue_helpers: tool(), queue: tool(), spira_lc: tool(), bead: tool(), target_reap: tool(), podman: tool(), rebuild: tool(), layout: tool(), store_unit: tool(), store_gc_unit: tool(), lint: tool(), guard: tool() };
-        let setup = Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes: 3, shadow_kinds: vec![] }, values, home: spira.display().to_string() };
+        let setup = Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes: 3, shadow_kinds: vec![] }, values, home: spira.display().to_string(), stranded_min_age_ms: 300_000 };
         let e = spira_runtime::Effects { world: spira_runtime::world::World { lc_socket: sock, run_dir: dir.join("run"), ..Default::default() }, reconciler: Some(setup), seams: Some(seams), ..Default::default() };
-        let input = serde_json::to_string(&ObserveIn { at: 1_793_000_000_000, values: e.reconciler.as_ref().unwrap().values.clone(), reminded: Default::default(), starting: Default::default() }).unwrap();
+        let input = serde_json::to_string(&ObserveIn { at: 1_793_000_000_000, values: e.reconciler.as_ref().unwrap().values.clone(), reminded: Default::default(), starting: Default::default(), stranded: Default::default() }).unwrap();
         let task = spira_runtime::tasks::all().find(|t| t.name == NAME).unwrap();
         let (_, observe) = task.runners.iter().find(|(effect, _)| *effect == OBSERVE).unwrap();
         observe(&e, "k", &runtime::EffectSpec::keyed(OBSERVE, "k", input, 60_000)).expect("the observe answers");

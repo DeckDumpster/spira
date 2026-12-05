@@ -97,10 +97,14 @@ pub enum ForgeKind {
     PullRequest,
     Check,
     Push,
+    /// A workflow job was queued.
+    JobQueued,
+    /// A workflow job was picked up by a runner or finished: it is no longer waiting for one.
+    JobLeftQueue,
 }
 
 impl ForgeKind {
-    pub const ALL: [ForgeKind; 4] = [ForgeKind::Issue, ForgeKind::PullRequest, ForgeKind::Check, ForgeKind::Push];
+    pub const ALL: [ForgeKind; 6] = [ForgeKind::Issue, ForgeKind::PullRequest, ForgeKind::Check, ForgeKind::Push, ForgeKind::JobQueued, ForgeKind::JobLeftQueue];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -108,6 +112,8 @@ impl ForgeKind {
             ForgeKind::PullRequest => "pull_request",
             ForgeKind::Check => "check",
             ForgeKind::Push => "push",
+            ForgeKind::JobQueued => "job_queued",
+            ForgeKind::JobLeftQueue => "job_left_queue",
         }
     }
 }
@@ -117,7 +123,7 @@ impl ForgeKind {
 pub struct ForgeChanged {
     pub repository: String,
     pub kind: ForgeKind,
-    /// The issue or pull request the change is on; none for a push, or a check naming no pull request.
+    /// The issue, pull request or job the change is on; none for a push, or a check naming no pull request.
     pub number: Option<u64>,
 }
 
