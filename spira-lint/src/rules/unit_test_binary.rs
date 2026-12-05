@@ -50,6 +50,7 @@ impl Rule for UnitTestBinary {
             scanned += 1;
             let cl = rust::classify(src);
             let code = cl.code_only();
+            let comments: Vec<u8> = src.iter().zip(&cl.class).map(|(&b, &c)| if c == rust::Class::Comment || b == b'\n' { b } else { b' ' }).collect();
             for m in call_re().find_iter(&code) {
                 let at = m.end() - 1;
                 let before = String::from_utf8_lossy(&code[..m.start()]);
@@ -58,7 +59,7 @@ impl Rule for UnitTestBinary {
                 }
                 let line_start = src[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
                 let line_end = src[at..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| at + p);
-                let message = match marker_re().captures(&src[line_start..line_end]) {
+                let message = match marker_re().captures(&comments[line_start..line_end]) {
                     Some(c) if c[1].iter().all(u8::is_ascii_whitespace) => EMPTY_MARKER,
                     Some(_) => continue,
                     None => CALL_MESSAGE,
@@ -146,6 +147,12 @@ mod tests {
             assert_eq!(got.len(), 1, "{got:?}");
             assert!(got[0].contains("needs a reason"), "{got:?}");
         }
+    }
+
+    #[test_id(tq7z2dk)]
+    #[test]
+    fn a_marker_inside_a_string_does_not_excuse_the_call() {
+        assert_eq!(run_at("a/src/lib.rs", "fn f() { testkit::bin_exe(\"// unit-test-binary: x\"); }\n").len(), 1);
     }
 
     #[test_id(tfa9m1r)]
