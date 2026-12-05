@@ -2278,3 +2278,11 @@ fn the_funnel_check_is_silent_while_the_listener_is_not_configured_and_warns_whe
     let stopped = RUNNING.replace("Running", "Stopped");
     assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((&stopped, MAPPED))))), [Level::Warn]);
 }
+
+#[test_id(t23quc1)]
+#[test]
+fn a_funnel_port_that_also_serves_other_handlers_is_reported_as_publishing_them() {
+    let shared = MAPPED.replace(r#""Handlers":{"#, r#""Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"},"#);
+    let out = check_funnel(&funnel_world("9123", Some((RUNNING, &shared))));
+    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("would publish more than /github"), "{out:?}");
+}

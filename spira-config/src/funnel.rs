@@ -15,11 +15,13 @@ pub enum Gap {
     Absent(String),
     /// The path is mapped, but not to the listener's port.
     Elsewhere(String),
+    /// The Funnel port serves something besides the webhook path, which Funnel would publish.
+    Foreign(String),
 }
 
 impl std::fmt::Display for Gap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Gap::Down(s) | Gap::Absent(s) | Gap::Elsewhere(s)) = self;
+        let (Gap::Down(s) | Gap::Absent(s) | Gap::Elsewhere(s) | Gap::Foreign(s)) = self;
         f.write_str(s)
     }
 }
@@ -62,6 +64,10 @@ pub fn judge(status: &Value, serve: &Value, funnel_port: u16, hook_port: u16) ->
     if serve["AllowFunnel"][&key] != true || serve["TCP"][&port]["HTTPS"] != true {
         return Err(Gap::Absent(format!("{mapping}: Funnel is not enabled on that port")));
     }
+    let foreign: Vec<&str> = serve["Web"][&key]["Handlers"].as_object().map(|h| h.keys().map(String::as_str).filter(|k| *k != PATH).collect()).unwrap_or_default();
+    if !foreign.is_empty() {
+        return Err(Gap::Foreign(format!("{mapping}: that port also serves {}, which Funnel would publish", foreign.join(", "))));
+    }
     match serve["Web"][&key]["Handlers"][PATH]["Proxy"].as_str() {
         None => Err(Gap::Absent(format!("{mapping}: no {PATH} handler on that port"))),
         Some(p) if !same_target(p, hook_port) => Err(Gap::Elsewhere(format!("{mapping}: {PATH} forwards to {p}"))),
@@ -94,6 +100,10 @@ mod tests {
         assert!(matches!(judge(&status("Running"), &no_funnel, 8443, 9123), Err(Gap::Absent(_))));
         let elsewhere = judge(&status("Running"), &serve("http://127.0.0.1:1"), 8443, 9123).unwrap_err();
         assert!(matches!(elsewhere, Gap::Elsewhere(_)) && elsewhere.to_string().contains("http://127.0.0.1:1"), "{elsewhere}");
+        let mut shared = serve("http://127.0.0.1:9123");
+        shared["Web"]["box.tail.ts.net:8443"]["Handlers"]["/"] = json!({"Proxy": "http://127.0.0.1:8788"}); // not a path: a serve-config handler key
+        let foreign = judge(&status("Running"), &shared, 8443, 9123).unwrap_err();
+        assert!(matches!(foreign, Gap::Foreign(_)) && foreign.to_string().contains("also serves /,"), "{foreign}");
         let mut ungranted = status("Running");
         ungranted["Self"]["CapMap"] = json!({});
         assert!(matches!(judge(&ungranted, &serve("http://127.0.0.1:9123"), 8443, 9123), Err(Gap::Down(_))));

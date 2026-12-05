@@ -54,7 +54,7 @@ fn stdin_bytes() -> Vec<u8> {
 fn webhook() -> ExitCode {
     let configured = (|| {
         let cfg = |k: &str| spira_config::process::cfg(k);
-        let settings = forge::webhook::Settings { secret_file: cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().into(), funnel_port: spira_config::process::cfg_parse("SPIRA_FORGE_HOOK_FUNNEL_PORT")? };
+        let settings = forge::webhook::Settings { secret_file: cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().into(), funnel_port: cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?.trim().parse().map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())? };
         Ok::<_, String>((forge::webhook::RealHook::configured()?, settings))
     })();
     let (hook, settings) = match configured {

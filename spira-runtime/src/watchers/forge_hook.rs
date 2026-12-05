@@ -44,7 +44,7 @@ impl ForgeHook {
 }
 
 fn line(why: &str) -> String {
-    format!("FUNNEL: /github is not forwarded to the forge.changed listener: {why}")
+    format!("FUNNEL: forge.changed is not reached through Funnel as intended: {why}")
 }
 
 /// The carry after `state`, the publish it asks for, and the cause to give the listener if this is Funnel coming back.

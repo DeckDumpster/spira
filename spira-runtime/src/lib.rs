@@ -346,7 +346,6 @@ impl Effects {
         self.watch_topics.get_or_init(build).as_ref()
     }
 
-    /// What a watch row's observe was asked with: nothing to say builds no publisher.
     /// Gives `forge.changed` its Funnel-returned cause.
     pub(crate) fn funnel_returned(&self) -> Result<String, String> {
         let handles = self.forge_catchup.as_ref().ok_or("no forge.changed source is running here")?;
@@ -354,6 +353,7 @@ impl Effects {
         Ok("forge.changed told Funnel returned".into())
     }
 
+    /// What a watch row's observe was asked with: nothing to say builds no publisher.
     pub(crate) fn watch_track(&self, input: &str) {
         if !watch_topics::carries(input) {
             return;

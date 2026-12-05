@@ -72,10 +72,13 @@ impl Funnel {
         let hook = cfg("SPIRA_FORGE_HOOK_PORT")?;
         let secret = cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?;
         let socket = cfg("SPIRA_TAILSCALE_SOCKET")?;
-        let funnel_port = cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?.trim().parse::<u16>().map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())?;
         let io = cfg("SPIRA_FORGE_HOOK_IO_SECS")?.trim().parse::<u64>().map_err(|_| "SPIRA_FORGE_HOOK_IO_SECS: not a number".to_string())?.max(1);
         let hook_port = hook.trim().parse::<u16>().unwrap_or(0);
-        let live = hook_port != 0 && !secret.trim().is_empty() && !socket.trim().is_empty();
+        let live = hook_port != 0 && !secret.trim().is_empty();
+        if live && socket.trim().is_empty() {
+            return Err("SPIRA_TAILSCALE_SOCKET is empty while the forge.changed listener is configured".into());
+        }
+        let funnel_port = if live { cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?.trim().parse::<u16>().map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())? } else { 0 };
         Ok(Funnel { socket: live.then(|| PathBuf::from(socket.trim())), funnel_port, hook_port, io: Duration::from_secs(io) })
     }
 }

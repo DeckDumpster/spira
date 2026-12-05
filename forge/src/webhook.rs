@@ -128,21 +128,8 @@ impl RealHook {
     }
 
     fn jwt(&self) -> Result<String, String> {
-        use base64::Engine as _;
-        use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
-        if self.app_id.is_empty() || self.key_file.as_os_str().is_empty() {
-            return Err("no App credentials: SPIRA_GH_APP_ID and SPIRA_GH_APP_KEY are not set".into());
-        }
-        let pem = std::fs::read_to_string(&self.key_file).map_err(|e| format!("the App key file cannot be read: {e}"))?;
-        let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-        let der = base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|_| "the App key file is not a PEM".to_string())?;
-        let key = if pem.contains("BEGIN RSA PRIVATE KEY") { RsaKeyPair::from_der(&der) } else { RsaKeyPair::from_pkcs8(&der) }.map_err(|_| "the App key file holds no usable RSA key".to_string())?;
-        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let input = format!("{}.{}", b64(br#"{"alg":"RS256","typ":"JWT"}"#), b64(format!(r#"{{"iat":{},"exp":{},"iss":"{}"}}"#, now.saturating_sub(60), now + 540, self.app_id).as_bytes()));
-        let mut sig = vec![0u8; key.public().modulus_len()];
-        key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), input.as_bytes(), &mut sig).map_err(|_| "the App key could not sign".to_string())?;
-        Ok(format!("{input}.{}", b64(&sig)))
+        crate::app_jwt::sign(&self.app_id, &self.key_file, now)
     }
 
     fn call(&self, method: &str, body: Option<&Value>) -> Result<Value, String> {
@@ -162,6 +149,7 @@ impl RealHook {
 
 impl Hook for RealHook {
     fn tailnet_status(&self) -> Result<Value, String> {
+        // EXTERNAL: tailscale, under the bounded runner
         let out = spira_config::bounded::bounded("tailscale").args(["status", "--json"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map_err(|e| format!("tailscale: {e}"))?;
         if !out.status.success() {
             return Err("tailscale status failed: is tailscaled running?".into());
@@ -296,5 +284,56 @@ mod tests {
         let (code, said) = run(&app, &Settings { secret_file: PathBuf::new(), funnel_port: 8443 });
         assert_eq!((code, app.patches.borrow().len()), (1, 0));
         assert!(said.err[0].contains("SPIRA_FORGE_HOOK_SECRET_FILE"), "{said:?}");
+    }
+
+    /// Answers each scripted `(status, body)` in turn on a loopback port, returning the base URL and the requests as they arrived.
+    fn app_api(script: Vec<(u16, &'static str)>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, body) in script {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = conn.read(&mut chunk).unwrap();
+                    got.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    let Some((head, rest)) = text.split_once("\r\n\r\n") else { continue };
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if rest.len() >= length {
+                        break;
+                    }
+                }
+                seen.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
+                write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (base, requests)
+    }
+
+    fn real(api: String) -> RealHook {
+        RealHook { api, app_id: "123".into(), key_file: crate::app_jwt::tests::fixture_key(), timeout: std::time::Duration::from_secs(10) }
+    }
+
+    #[test_id(t3676pt)]
+    #[test]
+    fn the_real_app_call_signs_with_the_app_key_sends_the_secret_in_the_body_only_and_an_error_names_neither() {
+        let (api, requests) = app_api(vec![(200, r#"{"url":"https://x/github","content_type":"json","secret":"********"}"#), (200, "{}"), (401, r#"{"message":"A JSON web token could not be decoded"}"#)]);
+        let hook = real(api);
+        assert_eq!(hook.config().unwrap()["url"], "https://x/github");
+        hook.set(&json!({"url": "https://x/github", "secret": "s3cr3t-value"})).unwrap();
+        let (get, patch) = (requests.recv().unwrap(), requests.recv().unwrap());
+        assert!(get.starts_with("GET /app/hook/config ") && patch.starts_with("PATCH /app/hook/config "), "{get}\n{patch}");
+        let bearer = |req: &str| req.lines().find_map(|l| l.strip_prefix("authorization: Bearer ").or_else(|| l.strip_prefix("Authorization: Bearer "))).map(str::to_string).unwrap();
+        let jwt = bearer(&patch);
+        assert_eq!(jwt.split('.').count(), 3);
+        assert!(patch.contains("s3cr3t-value"), "{patch}");
+        assert!(!patch.lines().take_while(|l| !l.is_empty()).any(|l| l.contains("s3cr3t-value")), "the secret rides the body, not a header");
+        let err = hook.set(&json!({"secret": "s3cr3t-value"})).unwrap_err();
+        let jwt = bearer(&requests.recv().unwrap());
+        assert!(err.contains("status code 401") && !err.contains("s3cr3t-value") && !err.contains(&jwt), "{err}");
     }
 }

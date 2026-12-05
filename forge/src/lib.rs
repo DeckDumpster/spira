@@ -9,6 +9,7 @@ macro_rules! warn {
     };
 }
 
+pub mod app_jwt;
 pub mod client;
 pub mod cmds;
 pub mod diag;

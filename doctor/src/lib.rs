@@ -1052,6 +1052,7 @@ pub fn check_funnel(w: &dyn World) -> Vec<Line> {
     match spira_config::funnel::judge_text(&status, &serve, funnel, hook) {
         Ok(()) => vec![ok(format!("Funnel forwards /github on port {funnel} to the forge.changed listener on 127.0.0.1:{hook}"))],
         Err(gap @ spira_config::funnel::Gap::Down(_)) => vec![warn(format!("Funnel cannot forward /github: {gap}"), "Check: tailscale status; the scheduler raises watch/forge-hook/funnel while this holds")],
+        Err(gap @ spira_config::funnel::Gap::Foreign(_)) => vec![fail(format!("Funnel would publish more than /github: {gap}"), "Move the other handlers off the Funnel port, or set spira.forge_hook_funnel_port to a port that serves only /github")],
         Err(gap) => vec![fail(format!("the Funnel mapping for /github is missing or wrong: {gap}"), installs)],
     }
 }
