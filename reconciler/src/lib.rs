@@ -2444,12 +2444,17 @@ pub enum Act {
     Mail { mail: Mail, unalert: Option<String>, what: String },
 }
 
+pub type NotedMap = std::collections::BTreeMap<String, String>;
+
 /// What a pass remembers of each invariant, between passes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     pub state: StateMap,
     pub pending: PendingMap,
     pub alerted: AlertedSinceMap,
+    /// The observed state each object's last no-effect note named.
+    #[serde(default)]
+    pub noted: NotedMap,
     pub reminded: std::collections::BTreeSet<String>,
     /// Queued-job deadlines armed by a delivery, `<owner/name>#<job id>` to the epoch millisecond they fall due.
     #[serde(default)]
@@ -2458,6 +2463,13 @@ pub struct Book {
 
 /// The invariant metric every remedy here should lower: 0 when satisfied, 1 while it is
 /// not (a gap or an unreadable input).
+fn observed_state(raw: &RawStatus) -> String {
+    match raw {
+        RawStatus::Gap { observed, .. } => observed.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
 fn gap_metric(raw: &RawStatus) -> f64 {
     if matches!(raw, RawStatus::Satisfied) { 0.0 } else { 1.0 }
 }
@@ -2470,7 +2482,7 @@ fn note_concierge(subject: String, body: String, what: String) -> Act {
     Act::Mail { mail: Mail { mailbox: "concierge".into(), subject, kind: "note".into(), default: None, class: None, bead: None, body }, unalert: None, what }
 }
 
-fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, key: &str, after: f64, remedy: &Remedy) {
+fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: &mut NotedMap, key: &str, after: f64, remedy: &Remedy, observed: &str) {
     let Some(prior) = pending.remove(key) else { return };
     match measure(prior.clone(), after, rules.effect_passes) {
         Outcome::Pending(p) => {
@@ -2485,6 +2497,10 @@ fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, k
             if matches!(remedy, Remedy::CallWanted) {
                 return;
             }
+            if noted.get(key).map(String::as_str) == Some(observed) {
+                return;
+            }
+            noted.insert(key.to_string(), observed.to_string());
             let subject = format!("RECONCILER: remedy for {} had no effect", key);
             let body = format!("## Note\n\n{}", compose_no_effect(key, &prior, after, rules.now_secs, rules.effect_passes));
             acts.push(note_concierge(subject, body, format!("{key} → no-effect mail")));
@@ -2492,19 +2508,20 @@ fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, k
     }
 }
 
-pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, check: Check) -> Vec<Act> {
+pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, noted: &mut NotedMap, check: Check) -> Vec<Act> {
     let mut acts = Vec::new();
     let prev = state.remove(&check.key).unwrap_or_default();
     let prev_remedy = last_remedy(&prev).map(str::to_string);
     let metric_now = gap_metric(&check.raw);
     let first_unobservable_unit_read =
         kind_of(&check.key) == "units" && matches!(check.raw, RawStatus::Unobservable { .. }) && prev == HysteresisState::default();
-    let (mut verdict, mut next) = step(rules.now_secs, check.raw, rules.grace_secs, prev);
+    let observed = observed_state(&check.raw);
+    let (mut verdict, mut next) = step(rules.now_secs, check.raw.clone(), rules.grace_secs, prev);
     if first_unobservable_unit_read {
         verdict.is_gap = false;
     }
     acts.push(Act::Status(status_record(&check.key, &verdict)));
-    judge_pending(rules, &mut acts, pending, &check.key, metric_now, &check.remedy);
+    judge_pending(rules, &mut acts, pending, noted, &check.key, metric_now, &check.remedy, &observed);
 
     if verdict.is_gap {
         if verdict.remedy_failed {
@@ -2538,6 +2555,7 @@ pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, ale
         }
     } else {
         alerted.remove(&check.key);
+        noted.remove(&check.key);
     }
 
     if next != HysteresisState::default() {
@@ -2546,8 +2564,8 @@ pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, ale
     acts
 }
 
-pub fn evaluate(cfg: &Config, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, check: Check) {
-    let acts = decide(&cfg.rules(), state, pending, alerted, check);
+pub fn evaluate(cfg: &Config, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, noted: &mut NotedMap, check: Check) {
+    let acts = decide(&cfg.rules(), state, pending, alerted, noted, check);
     perform(cfg, alerted, acts);
 }
 
@@ -2733,7 +2751,7 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
     }
     let judged: Vec<String> = pending.keys().filter(|k| k.starts_with("holds:")).cloned().collect();
     for key in judged {
-        judge_pending(rules, &mut acts, pending, &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 }, &Remedy::Escalate);
+        judge_pending(rules, &mut acts, pending, &mut NotedMap::new(), &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 }, &Remedy::Escalate, "");
     }
     for note in &report.skipped {
         acts.push(Act::Log(format!("reconciler: holds: skipped {note}")));
@@ -2937,6 +2955,7 @@ pub fn run_pass() -> Result<(), String> {
     let mut state = load_state(&cfg.state_path);
     let mut pending = load_pending(&cfg.effect_state);
     let mut alerted = load_alerted(&cfg.alerted_path);
+    let mut noted = NotedMap::new();
 
     let groups = observe_groups(&cfg);
     prune(&mut state, &groups);
@@ -2946,7 +2965,7 @@ pub fn run_pass() -> Result<(), String> {
 
     let n = checks.len();
     for check in checks {
-        evaluate(&cfg, &mut state, &mut pending, &mut alerted, check);
+        evaluate(&cfg, &mut state, &mut pending, &mut alerted, &mut noted, check);
     }
 
     run_hold_sweep(&cfg, &mut pending);
@@ -3147,7 +3166,7 @@ mod tests {
         let cfg = Config { grace_secs: 300, now_secs: 100, ..test_config() };
         let mut state = StateMap::new();
         let mut alerted = AlertedSinceMap::new();
-        evaluate(&cfg, &mut state, &mut PendingMap::new(), &mut alerted, Check {
+        evaluate(&cfg, &mut state, &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), Check {
             key: "k".into(),
             raw: RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None },
             remedy: Remedy::Command { program: "touch".into(), args: vec![marker.to_string_lossy().to_string()] },
@@ -3504,7 +3523,7 @@ mod tests {
         let (mut cfg, _host, _dir) = stranded_world("stranded-act", &["beta"]);
         cfg.grace_secs = 0;
         let check = observe_queue_stranded_runs(&cfg).remove(0);
-        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), check);
+        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), check);
         let noted = acts.iter().find_map(|a| match a {
             Act::Remedy { note, .. } => Some(note.clone()),
             _ => None,
@@ -3519,7 +3538,7 @@ mod tests {
         cfg.grace_secs = 3_600;
         cfg.now_secs = 10_000;
         let check = observe_queue_stranded_runs(&cfg).remove(0);
-        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), check);
+        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), check);
         assert!(acts.iter().any(|a| matches!(a, Act::Remedy { .. })), "one observation is all the check gets, so it cannot wait out a grace: {acts:?}");
     }
 
@@ -4145,7 +4164,7 @@ mod tests {
         let checks = observe_units(&cfg);
         let mut mails = Vec::new();
         for c in checks.clone() {
-            for a in decide(&rules, state, &mut PendingMap::new(), alerted, c) {
+            for a in decide(&rules, state, &mut PendingMap::new(), alerted, &mut NotedMap::new(), c) {
                 if let Act::Mail { mail, .. } = a {
                     mails.push(mail);
                 }
@@ -4268,7 +4287,7 @@ mod tests {
         for now in [1000, 1100, 1200] {
             let rules = Rules { now_secs: now, grace_secs: 60, effect_passes: 2, shadow_kinds: Vec::new() };
             for c in checks.iter().filter(|c| c.key.contains(STARTING_UNIT)) {
-                acts.extend(decide(&rules, &mut state, &mut pending, &mut alerted, c.clone()));
+                acts.extend(decide(&rules, &mut state, &mut pending, &mut alerted, &mut NotedMap::new(), c.clone()));
             }
         }
         let asked = *host.asked.lock().unwrap();
@@ -4346,7 +4365,7 @@ mod tests {
     fn escalation_acts(shadow: &[&str]) -> Vec<Act> {
         let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: shadow.iter().map(|k| k.to_string()).collect() };
         let raw = RawStatus::Gap { desired: "up".into(), observed: "down".into(), since_hint: None };
-        decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), Check { key: "fleet:a".into(), raw, remedy: Remedy::Escalate })
+        decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), Check { key: "fleet:a".into(), raw, remedy: Remedy::Escalate })
     }
 
     #[test_id(ti29zhf)]
@@ -4367,7 +4386,7 @@ mod tests {
         let mut alerted = AlertedSinceMap::new();
         let mut pass = |shadow: &[&str]| {
             let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: shadow.iter().map(|k| k.to_string()).collect() };
-            decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, Check { key: "fleet:a".into(), raw: raw(), remedy: Remedy::Escalate })
+            decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), Check { key: "fleet:a".into(), raw: raw(), remedy: Remedy::Escalate })
         };
         assert!(!pass(&["fleet"]).iter().any(|a| matches!(a, Act::Mail { .. })));
         assert!(pass(&[]).iter().any(|a| matches!(a, Act::Mail { .. })));
@@ -4539,7 +4558,7 @@ mod tests {
         let mut subject = None;
         for pass in 0..4 {
             let rules = Rules { now_secs: 100 + pass, ..rules.clone() };
-            let acts = decide(&rules, &mut state, &mut pending, &mut alerted, observe_fleet(&cfg).remove(0));
+            let acts = decide(&rules, &mut state, &mut pending, &mut alerted, &mut NotedMap::new(), observe_fleet(&cfg).remove(0));
             subject = subject.or(acts.iter().find_map(|a| if let Act::Mail { mail, .. } = a { Some(mail.subject.clone()) } else { None }));
         }
         let subject = subject.expect("a page");
@@ -4578,7 +4597,7 @@ mod tests {
         alerted.insert("fleet:plan".into(), 10);
         let check = observe_fleet(&plan_fleet(&[])).remove(0);
         assert_eq!(check.raw, RawStatus::Satisfied);
-        let acts = decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, check);
+        let acts = decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), check);
         assert!(!acts.iter().any(|a| matches!(a, Act::Mail { .. })), "{acts:?}");
     }
 
@@ -4642,10 +4661,10 @@ mod tests {
         assert_eq!(check(&[]), RawStatus::Gap { desired: "3 (sp-r0, sp-r1, sp-r2, sp-r3, sp-r4)".into(), observed: "2".into(), since_hint: None });
     }
 
-    fn redrive_pass(d: &mut (StateMap, PendingMap, AlertedSinceMap), now_secs: u64, gap: bool) -> Vec<Act> {
+    fn redrive_pass(d: &mut (StateMap, PendingMap, AlertedSinceMap, NotedMap), now_secs: u64, gap: bool) -> Vec<Act> {
         let rules = Rules { now_secs, grace_secs: 100, effect_passes: 2, shadow_kinds: vec![] };
         let raw = if gap { RawStatus::Gap { desired: "3".into(), observed: "2".into(), since_hint: None } } else { RawStatus::Satisfied };
-        decide(&rules, &mut d.0, &mut d.1, &mut d.2, Check { key: "fleet:a".into(), raw, remedy: Remedy::CallWanted })
+        decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: "fleet:a".into(), raw, remedy: Remedy::CallWanted })
     }
 
     fn mails(acts: &[Act]) -> Vec<&Mail> {
@@ -4698,15 +4717,45 @@ mod tests {
     #[test]
     fn another_remedys_no_effect_still_sends_its_note() {
         let rules = Rules { now_secs: 0, grace_secs: 0, effect_passes: 1, shadow_kinds: vec![] };
-        let mut d: (StateMap, PendingMap, AlertedSinceMap) = Default::default();
+        let mut d: (StateMap, PendingMap, AlertedSinceMap, NotedMap) = Default::default();
         let gap = || RawStatus::Gap { desired: "up".into(), observed: "down".into(), since_hint: None };
         let remedy = || Remedy::Command { program: "fix".into(), args: vec![] };
         let mut all = Vec::new();
         for now in [10, 20, 30, 40] {
             let rules = Rules { now_secs: now, ..rules.clone() };
-            all.extend(decide(&rules, &mut d.0, &mut d.1, &mut d.2, Check { key: "disk:/".into(), raw: gap(), remedy: remedy() }));
+            all.extend(decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: "disk:/".into(), raw: gap(), remedy: remedy() }));
         }
         assert!(mails(&all).iter().any(|m| m.subject.contains("had no effect")), "{all:?}");
+    }
+
+    #[test_id(t9iebrb)]
+    #[test]
+    fn a_standing_gap_sends_one_no_effect_note_per_observed_state_and_one_more_after_recovery() {
+        let key = "units-daemon:spira-metrics-grafana-prod.service";
+        let mut d: (StateMap, PendingMap, AlertedSinceMap, NotedMap) = Default::default();
+        let mut now = 0;
+        let mut pass = |d: &mut (StateMap, PendingMap, AlertedSinceMap, NotedMap), raw: RawStatus, passes: u64| {
+            let mut all = Vec::new();
+            for _ in 0..passes {
+                now += 120;
+                let rules = Rules { now_secs: now, grace_secs: 0, effect_passes: 1, shadow_kinds: vec![] };
+                let remedy = Remedy::Command { program: "systemctl".into(), args: vec!["restart".into()] };
+                all.extend(decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: key.into(), raw: raw.clone(), remedy }));
+            }
+            all
+        };
+        let gap = |observed: &str| RawStatus::Gap { desired: "active".into(), observed: observed.into(), since_hint: None };
+        let notes = |acts: &[Act]| mails(acts).iter().filter(|m| m.subject.contains("had no effect")).count();
+        let rows = |acts: &[Act]| acts.iter().filter(|a| matches!(a, Act::Event(e) if e.event == "no-effect")).count();
+
+        let first = pass(&mut d, gap("enabled,activating"), 16);
+        assert_eq!(notes(&first), 1, "{first:?}");
+        assert!(rows(&first) > 1);
+        let changed = pass(&mut d, gap("enabled,failed"), 16);
+        assert_eq!(notes(&changed), 1, "{changed:?}");
+        assert!(pass(&mut d, RawStatus::Satisfied, 1).iter().all(|a| !matches!(a, Act::Mail { .. })));
+        let again = pass(&mut d, gap("enabled,failed"), 16);
+        assert_eq!(notes(&again), 1, "{again:?}");
     }
 
     #[test_id(tmud739)]
