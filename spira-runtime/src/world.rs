@@ -74,6 +74,86 @@ pub struct World {
     pub observe_bound: Option<(std::time::Instant, std::time::Duration)>,
     /// Git program for the landing-ref and log reads; `None` is `git` on `PATH`.
     pub git_bin: Option<PathBuf>,
+    /// The observe's run-volume reads, and the last answer to them.
+    pub run_volume: RunVolume,
+}
+
+type RunVolumeRead = Arc<dyn Fn(&Path, &Path) -> crate::tasks::e::watch_transitions::RunFacts + Send + Sync + std::panic::RefUnwindSafe>;
+
+/// How long the observe waits for its run-volume reads before it goes on with what the last ones found.
+const RUN_VOLUME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[derive(Default)]
+struct Last {
+    facts: Option<crate::tasks::e::watch_transitions::RunFacts>,
+    began: u64,
+    reading: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct RunVolume {
+    last: Arc<Mutex<Last>>,
+    /// The read itself; `None` reads the files. A test holds it.
+    pub read: Option<RunVolumeRead>,
+}
+
+impl std::fmt::Debug for RunVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunVolume")
+    }
+}
+
+impl PartialEq for RunVolume {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RunVolume {}
+
+impl RunVolume {
+    /// A fresh read when the volume answers within `RUN_VOLUME_WAIT`, else the last one that did.
+    /// One read is in flight at a time, so a stuck volume holds one thread, and a read that began
+    /// before the held one is dropped. Only the very first read has nothing to fall back on.
+    fn facts(&self, run_dir: &Path, releases: &Path) -> crate::tasks::e::watch_transitions::RunFacts {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let began = {
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.reading {
+                None
+            } else {
+                last.reading = true;
+                Some(wall_ms())
+            }
+        };
+        match began {
+            Some(began) => {
+                let (last, read, run_dir, releases) = (Arc::clone(&self.last), self.read.clone(), run_dir.to_path_buf(), releases.to_path_buf());
+                std::thread::spawn(move || {
+                    let facts = match read {
+                        Some(read) => read(&run_dir, &releases),
+                        None => crate::tasks::e::watch_transitions::RunFacts::read(&run_dir, &releases),
+                    };
+                    let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
+                    held.reading = false;
+                    if held.facts.is_none() || began >= held.began {
+                        held.facts = Some(facts.clone());
+                        held.began = began;
+                    }
+                    let _ = tx.send(facts);
+                });
+            }
+            None => drop(tx),
+        }
+        match rx.recv_timeout(RUN_VOLUME_WAIT) {
+            Ok(fresh) => fresh,
+            Err(_) => self.last().unwrap_or_else(|| rx.recv().unwrap_or_default()),
+        }
+    }
+
+    fn last(&self) -> Option<crate::tasks::e::watch_transitions::RunFacts> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).facts.clone()
+    }
 }
 
 #[derive(Default)]
@@ -1584,7 +1664,8 @@ impl World {
             } else {
                 format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.current)
             };
-            let blind = crate::tasks::e::watch_transitions::Snapshot { not_store: !store, activated_at: crate::watchers::last_activation(&self.run_dir), activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), halt: read_halt(&self.run_dir), ..crate::tasks::e::watch_transitions::blind(&why) };
+            let seen = self.run_volume.last().unwrap_or_default();
+            let blind = crate::tasks::e::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance.clone(), halt: seen.halt.clone(), ..crate::tasks::e::watch_transitions::blind(&why) };
             serde_json::to_string(&blind).map_err(|e| e.to_string())
         })
     }
@@ -1627,11 +1708,17 @@ impl World {
             seen.asked_at_ms = p.asked_at_ms;
         }
         let marker = self.run_dir.join(wt::PHASE_MARKER);
-        let mark = |name: &str, repo: &str, at: &str| {
-            let scratch = marker.with_extension("tmp");
-            if fs::write(&scratch, format!("{began_ms} {name} {repo} {at}")).is_ok() {
-                let _ = fs::rename(&scratch, &marker);
+        let (marks, written) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for text in written {
+                let scratch = marker.with_extension("tmp");
+                if fs::write(&scratch, text).is_ok() {
+                    let _ = fs::rename(&scratch, &marker);
+                }
             }
+        });
+        let mark = |name: &str, repo: &str, at: &str| {
+            let _ = marks.send(format!("{began_ms} {name} {repo} {at}"));
         };
         let dwell_since = std::cell::Cell::new(0u64);
         let phase = |name: &'static str| {
@@ -1645,9 +1732,9 @@ impl World {
         phase("scheduler");
         let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("dwell");
+        let facts = self.run_volume.facts(&self.run_dir, &p.releases);
         let mut snap = wt::observe(
-            &self.run_dir,
-            &p.releases,
+            &facts,
             &p.release_repo,
             &|argv| {
                 let called = wall_ms();
@@ -1668,12 +1755,12 @@ impl World {
         if snap.readable {
             match self.listed_rows(&["list", "--state", "SUBMITTED,CERTIFIED"]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
                 Ok(rows) => snap.blocked = crate::watchers::dependency::store_blocks(&rows),
-                Err(why) => snap = wt::Snapshot { activated_at: snap.activated_at, activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), ..wt::blind(&format!("spira-lc list: {why}")) },
+                Err(why) => snap = wt::Snapshot { activated_at: snap.activated_at, activation: facts.current_activation(), maintenance: facts.maintenance.clone(), ..wt::blind(&format!("spira-lc list: {why}")) },
             }
         }
         phase("open_rounds");
         snap.open_rounds = self.open_rounds();
-        snap.halt = read_halt(&self.run_dir);
+        snap.halt = facts.halt.clone();
         phase("mark_landed");
         wt::mark_landed(&mut snap, &|repo, tip| {
             let (named, root) = match wt::repo_root(&self.repo_map, repo) {
@@ -2664,6 +2751,39 @@ mod bounded_store_tests {
 
     fn transitions_with_list(list: Option<&'static str>) -> crate::tasks::e::watch_transitions::Snapshot {
         transitions_with(list, None)
+    }
+
+    #[test_id(t2ttk2n)]
+    #[test]
+    fn a_run_volume_held_past_the_bound_does_not_hold_an_observe_the_store_answers() {
+        let t = testkit::TempDir::new("observe-run-volume-held");
+        let rel = t.path().join("releases");
+        std::fs::create_dir_all(&rel).unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| Ok(if argv.iter().any(|a| a == "dwell") { r#"{"beads":[],"horizon":1,"last":{}}"#.to_string() } else { "[]".to_string() })));
+        let held = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let gate = held.clone();
+        let read: super::super::RunVolumeRead = Arc::new(move |run, releases| {
+            let (m, c) = &*gate;
+            let _open = c.wait_while(m.lock().unwrap(), |held| *held).unwrap();
+            crate::tasks::e::watch_transitions::RunFacts::read(run, releases)
+        });
+        let bound = Duration::from_millis(1500);
+        let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, run_volume: super::super::RunVolume { read: Some(read), ..Default::default() }, ..Default::default() };
+        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": super::super::wall_ms() }).to_string();
+        let observe = |world: &super::super::World| {
+            let world = super::super::World { observe_bound: Some((std::time::Instant::now(), bound)), ..world.clone() };
+            serde_json::from_str::<crate::tasks::e::watch_transitions::Snapshot>(&world.transitions_phased(&input, Arc::new(|_| {})).unwrap()).unwrap()
+        };
+        let first = observe(&world);
+        assert!(first.readable && first.activated_at.is_some(), "the first observe reads the volume");
+        *held.0.lock().unwrap() = true;
+        let snap = observe(&world);
+        assert!(snap.readable && snap.activated_at == first.activated_at, "{}", snap.why);
+        *held.0.lock().unwrap() = false;
+        held.1.notify_all();
     }
 
     #[test_id(tehbvce)]
