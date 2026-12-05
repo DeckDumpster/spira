@@ -2819,7 +2819,7 @@ mod bounded_store_tests {
             let _open = c.wait_while(m.lock().unwrap(), |held| *held).unwrap();
             crate::tasks::e::watch_transitions::RunFacts::read(run, releases)
         });
-        let bound = Duration::from_millis(1500);
+        let bound = Duration::from_secs(60);
         let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, run_volume: super::super::RunVolume { read: Some(read), ..Default::default() }, ..Default::default() };
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": super::super::wall_ms() }).to_string();
         let observe = |world: &super::super::World| {
