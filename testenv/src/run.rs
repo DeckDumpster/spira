@@ -257,6 +257,8 @@ pub fn fixture_fault_text(session: &str, message: &str, reason: &str, steps: &st
 
 pub struct Deps<'a> {
     pub rt: &'a dyn ContainerRuntime,
+    /// Where a foreign tier that declares `needs` runs.
+    pub tier_host: &'a dyn crate::tierhost::TierHost,
     pub builder: &'a dyn Builder,
     pub harness: Harness,
     pub env: &'a dyn Fn(&str) -> Option<String>,
@@ -548,6 +550,8 @@ fn run_foreign(
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
+        host: deps.tier_host,
+        repo,
         decl: &decl,
         tree: wt,
         results: &results,

@@ -18,6 +18,11 @@ pub fn scratch_root(declared: &str) -> Result<PathBuf, String> {
     crate::settings::required_path(SCRATCH_ROOT_KEY, declared)
 }
 
+/// [`scratch_root`] on what the config file `$SPIRA_TOML` declares, never on an exported variable.
+pub fn scratch_root_declared() -> Result<PathBuf, String> {
+    scratch_root(&spira_config::process::cfg(SCRATCH_ROOT_KEY)?)
+}
+
 /// Space this user can still write under `p`: statvfs free or quota headroom, whichever is
 /// smaller. `pub(crate)` so [`crate::warm::shed`] and the runner probe the filesystem a build filled.
 pub(crate) fn free_mib(p: &Path) -> Option<u64> {
@@ -404,6 +409,34 @@ mod tests {
         }
         let e = scratch_root("scratch/slots").unwrap_err();
         assert!(e.contains("SPIRA_TESTENV_SCRATCH_ROOT") && e.contains("absolute"), "{e}");
+    }
+
+    #[test_id(to5ngyy)]
+    #[test]
+    fn a_builder_sessions_scratch_root_is_the_one_its_config_file_declares() {
+        let dir = testkit::TempDir::new("scratch-root-builder");
+        let declared = format!("{}/declared-scratch", dir.display());
+        let toml = spira_config::process::fixture_toml(&dir, &[(SCRATCH_ROOT_KEY, &declared)]);
+        let release = spira_config::process::fixture_release(&dir, true);
+        let handed: std::collections::BTreeMap<String, String> = [
+            ("HOME", dir.display().to_string()),
+            ("SPIRA_TOML", toml.display().to_string()),
+            ("SPIRA_RELEASE", release.display().to_string()),
+            (SCRATCH_ROOT_KEY, format!("{}/never-read-from-the-environment", dir.display())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let session = dwarf::restrict::restricted_env("sp-x", &handed, "rel/bin");
+        assert!(!session.contains_key(SCRATCH_ROOT_KEY), "positive control: the session carries no scratch root");
+        let edits: Vec<(&str, Option<&str>)> = [("SPIRA_TOML", "SPIRA_TOML"), ("SPIRA_RELEASE", "SPIRA_RELEASE"), ("HOME", "HOME")]
+            .iter()
+            .map(|(k, _)| (*k, session.get(*k).map(String::as_str)))
+            .chain([(SCRATCH_ROOT_KEY, None), ("SPIRA_HOME", None)])
+            .collect();
+        let _env = testkit::env(&edits);
+        let got = spira_config::process::with_fresh(scratch_root_declared).unwrap();
+        assert_eq!(got, Ok(PathBuf::from(&declared)));
     }
 
     #[test_id(t9y5fjs)]

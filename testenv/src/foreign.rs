@@ -109,6 +109,10 @@ pub struct Tier {
     /// `dir/` is a prefix, `*.ext` a suffix, anything else an exact path.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// What this tier needs that its image does not carry (`podman`, `systemd`, `git`): it runs on
+    /// a round VM, and a need the host cannot give is a fault naming it, never a red.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 fn path_covers(pattern: &str, path: &str) -> bool {
@@ -145,6 +149,9 @@ impl Decl {
             }
             if t.image.as_deref().is_some_and(|i| i.trim().is_empty()) {
                 return Err(format!("{DECL}: tier {n}: image is empty"));
+            }
+            if t.needs.iter().any(|d| !plausible_tier(d)) {
+                return Err(format!("{DECL}: tier {n}: needs must be plain words"));
             }
             if t.paths.iter().any(|p| p.trim().is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..")) {
                 return Err(format!("{DECL}: tier {n}: paths must be non-empty paths inside the tree"));
@@ -635,6 +642,9 @@ const THREAD_ENV: [&str; 3] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "NEXTEST
 pub struct TierRun<'a> {
     pub cache: &'a Cache,
     pub rt: &'a dyn ContainerRuntime,
+    /// Where a tier with `needs` runs.
+    pub host: &'a dyn crate::tierhost::TierHost,
+    pub repo: &'a str,
     pub decl: &'a Decl,
     pub tree: &'a Path,
     pub results: &'a Path,
@@ -694,6 +704,9 @@ impl TierRun<'_> {
         let running = crate::cap::running(name);
         let tier = &self.decl.tier[name];
         let t0 = Instant::now();
+        if !tier.needs.is_empty() {
+            return self.run_on_host(name, &running, t0);
+        }
         if self.cache.prepare().is_err() {
             return (Outcome::Fault("cache-dir"), 0);
         }
@@ -776,6 +789,47 @@ impl TierRun<'_> {
             RC_DEADLINE => Outcome::Fault("deadline-suites"),
             RC_CANCELLED => Outcome::Fault("cancelled"),
             RC_PODMAN => Outcome::Fault("container-run"),
+            _ => Outcome::Red,
+        };
+        (outcome, t0.elapsed().as_secs())
+    }
+
+    /// A tier with `needs`: checked against the host before anything starts, then run there.
+    fn run_on_host(&self, name: &str, running: &crate::cap::Running, t0: Instant) -> (Outcome, u64) {
+        let tier = &self.decl.tier[name];
+        let missing = self.host.missing(&tier.needs);
+        if !missing.is_empty() {
+            for (need, why) in &missing {
+                (self.log)(&format!(
+                    "{name}: needs {need}, which is missing: {why}. Run it where {need} is provided, or remove {need} from the tier's needs in {DECL}"
+                ));
+            }
+            return (Outcome::Fault("tier-needs"), 0);
+        }
+        let req = RunRequest {
+            name: format!("testenv-foreign-{}-{name}", &self.key[..self.key.len().min(12)]),
+            image: self.decl.image_for(name).to_string(),
+            mount: self.tree.to_path_buf(),
+            workdir: self.decl.workdir.clone(),
+            env: tier.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            mounts: vec![],
+            overlays: vec![],
+            argv: tier.argv.clone(),
+            timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),
+            deadline: self.deadline,
+            output: self.log_path(name),
+            cpus: None,
+            pids_limit: Some(self.pids_limit),
+            ends_itself: false,
+        };
+        running.log(&req.output);
+        running.step("host");
+        let rc = self.host.run_once(&req, self.repo).rc;
+        let outcome = match rc {
+            0 => Outcome::Pass,
+            RC_DEADLINE => Outcome::Fault("deadline-suites"),
+            RC_CANCELLED => Outcome::Fault("cancelled"),
+            RC_PODMAN => Outcome::Fault("tier-host"),
             _ => Outcome::Red,
         };
         (outcome, t0.elapsed().as_secs())
@@ -1014,6 +1068,8 @@ mod tests {
         let run = TierRun {
             cache: &cache,
             rt: &rt,
+            host: &crate::fixture::fake::NO_HOST,
+            repo: "r",
             decl: &decl,
             tree: tree.path(),
             results: results.path(),
@@ -1097,7 +1153,7 @@ mod tests {
     }
 
     fn shared_run<'a>(cache: &'a Cache, rt: &'a crate::fixture::fake::FakeRuntime, decl: &'a Decl, tree: &'a Path, results: &'a Path, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
-        TierRun { cache, rt, decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None, session: None }
+        TierRun { cache, rt, host: &crate::fixture::fake::NO_HOST, repo: "r", decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None, session: None }
     }
 
     fn share(key: &str, keep: bool) -> Option<Share> {

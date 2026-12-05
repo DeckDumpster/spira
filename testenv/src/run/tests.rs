@@ -375,6 +375,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
+            tier_host: &crate::fixture::fake::NO_HOST,
             builder,
             harness: Harness { root: harness.clone() },
             env: &envf,
@@ -675,6 +676,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
+            tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
             harness: Harness { root: harness.clone() },
             env: &envf,
@@ -733,6 +735,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     }
 
     fn foreign_run_env(name: &str, tier_extra: &str, deny: Option<&str>, more_env: &[(&str, &str)]) -> ForeignRun {
+        foreign_run_on(name, tier_extra, deny, more_env, &crate::fixture::fake::NO_HOST)
+    }
+
+    fn foreign_run_on(name: &str, tier_extra: &str, deny: Option<&str>, more_env: &[(&str, &str)], host: &dyn crate::tierhost::TierHost) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
@@ -768,6 +774,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
+            tier_host: host,
             builder: &NoBuild,
             harness: Harness { root: harness.clone() },
             env: &envf,
@@ -790,6 +797,44 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let seen = lines.lock().unwrap().join("\n");
         let calls = rt.once_calls.lock().unwrap().clone();
         ForeignRun { root, seen, calls, deny_file }
+    }
+
+    const NEEDS_PODMAN: &str = "needs = [\"podman\", \"systemd\"]\n";
+
+    #[test_id(tjs15gp)]
+    #[test]
+    fn a_tier_whose_need_the_host_lacks_is_a_fault_naming_it_and_never_a_red() {
+        let host = crate::fixture::fake::FakeHost { provides: vec!["systemd".into()], rc: 1, ..Default::default() };
+        let run = foreign_run_on("testenv-tier-needs-missing", NEEDS_PODMAN, None, &[], &host);
+        assert!(run.seen.contains("VERDICT FAULT rc=2"), "{}", run.seen);
+        assert!(run.seen.contains("reason=tier-needs"), "{}", run.seen);
+        assert!(!run.seen.contains("VERDICT RED"), "{}", run.seen);
+        assert!(run.seen.contains("gate: needs podman, which is missing"), "{}", run.seen);
+        assert!(!run.seen.contains("needs systemd"), "only the missing need is named: {}", run.seen);
+        assert!(run.seen.contains("remove podman from the tier's needs"), "the line says how to get past it: {}", run.seen);
+        assert!(host.calls.lock().unwrap().is_empty() && run.calls.is_empty(), "nothing started");
+    }
+
+    #[test_id(t5str5n)]
+    #[test]
+    fn a_tier_whose_needs_the_host_gives_runs_there_and_gives_its_own_verdict() {
+        for (rc, verdict) in [(0, "VERDICT GREEN"), (1, "VERDICT RED")] {
+            let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc, ..Default::default() };
+            let run = foreign_run_on(&format!("testenv-tier-needs-given-{rc}"), NEEDS_PODMAN, None, &[], &host);
+            assert!(run.seen.contains(verdict), "rc {rc}: {}", run.seen);
+            assert!(run.calls.is_empty(), "the tier never ran in its image: {:?}", run.calls);
+            let calls = host.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{}", run.seen);
+            assert_eq!((calls[0].0.argv.clone(), calls[0].1.as_str()), (vec!["x".to_string()], "repo"));
+        }
+    }
+
+    #[test_id(trann9q)]
+    #[test]
+    fn a_tier_whose_host_fails_is_a_fault_not_a_red() {
+        let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc: crate::tierhost::RC_HOST, ..Default::default() };
+        let run = foreign_run_on("testenv-tier-needs-host-fault", NEEDS_PODMAN, None, &[], &host);
+        assert!(run.seen.contains("VERDICT FAULT rc=2") && run.seen.contains("reason=tier-host"), "{}", run.seen);
     }
 
     #[test_id(tjnhyc9)]
@@ -883,6 +928,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
+            tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
             harness: Harness { root: harness.clone() },
             env: &envf,
@@ -1024,6 +1070,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let go = || {
             let deps = Deps {
                 rt: &rt,
+                tier_host: &crate::fixture::fake::NO_HOST,
                 builder: &NoBuild,
                 harness: Harness { root: harness.clone() },
                 env: &envf,
@@ -1112,6 +1159,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let full: Vec<String> = ["--suites", "test-a.sh", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
         let deps = Deps {
             rt: &rt,
+            tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
             harness: Harness { root: harness.clone() },
             env: &envf,

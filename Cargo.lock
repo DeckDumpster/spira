@@ -2807,6 +2807,7 @@ dependencies = [
 name = "testenv"
 version = "1.0.0"
 dependencies = [
+ "dwarf",
  "gate",
  "hel",
  "libc",
