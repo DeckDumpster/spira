@@ -47,6 +47,8 @@ pub struct HostPlan {
     pub remote: Box<dyn Remote>,
     /// [`Remote`] over [`foreign_home`].
     pub foreign_remote: Box<dyn Remote>,
+    /// How a round waits between attempts at the foreign cache's exclusive lock.
+    pub cache_pause: Box<dyn Fn(Duration) + Sync>,
 }
 
 impl HostPlan {
@@ -62,6 +64,7 @@ impl HostPlan {
             remote: Box::new(LocalRemote { home: round_home(run_dir) }),
             foreign_remote: Box::new(LocalRemote { home: foreign_home(run_dir) }),
             load: Box::new(crate::pressure::host_load),
+            cache_pause: Box::new(std::thread::sleep),
         }))
     }
 }
@@ -296,7 +299,7 @@ impl Remote for LocalRemote {
                 self.stop_pass();
                 return Ok(st.code().unwrap_or(255));
             }
-            if job.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if job.cancel.is_raised() {
                 self.stop_pass();
                 let _ = child.wait();
                 return Ok(255);
@@ -445,8 +448,8 @@ mod tests {
         let pgid = leader.id() as i32;
         assert!(group_live(pgid));
         leader.kill().expect("kill");
-        let zombie = (0..500).any(|_| !group_live(pgid) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap on the wait for the kill to land
-        assert!(zombie, "a killed leader its parent has not reaped still holds the group live");
+        wait_until_exited(pgid);
+        assert!(!group_live(pgid), "a killed leader its parent has not reaped still holds the group live");
         leader.wait().expect("reap");
         assert!(!group_live(pgid));
     }
@@ -470,6 +473,30 @@ mod tests {
 
     fn free(d: &Path) -> bool {
         matches!(HostSlot::try_take(d), Ok(Some(_)))
+    }
+
+    fn wait_until_free(d: &Path) {
+        use std::os::fd::AsRawFd;
+        let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(SLOT_FILE)).unwrap();
+        // SAFETY: a blocking flock on a descriptor this function owns; it returns when every holder of the lock has closed it.
+        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
+    }
+
+    fn fifo(path: &Path) {
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path owned by this frame.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    fn wait_until_exited(pid: i32) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: pidfd_open on a child of this test; the descriptor is owned by the OwnedFd.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd, owned by this frame; readable once the process has exited, reaped or not.
+        assert_eq!(unsafe { libc::poll(&mut p, 1, -1) }, 1);
     }
 
     fn dir(tag: &str) -> testkit::TempDir {
@@ -528,8 +555,8 @@ mod tests {
         assert!(HostSlot::try_take(d.path()).unwrap().is_none());
         drop(first);
         // A sibling test's fork holds the descriptor until its exec closes it.
-        let freed = (0..200).any(|_| free(d.path()) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap on the wait for a forked sibling's exec to close the descriptor
-        assert!(freed, "the slot stayed taken after its holder dropped it");
+        wait_until_free(d.path());
+        assert!(free(d.path()), "the slot stayed taken after its holder dropped it");
     }
 
     #[test_id(tptyiig)]
@@ -626,11 +653,11 @@ mod tests {
     fn starting_a_pass_kills_what_the_earlier_pass_left_running_in_the_home() {
         let home = dir("stop-pass");
         let remote = LocalRemote { home: home.path().to_path_buf() };
-        let mut sh = remote.shell("sleep 300 & echo $! > straggler.tmp; mv straggler.tmp straggler; wait");
+        fifo(&home.path().join("straggler"));
+        let mut sh = remote.shell("sleep 300 & echo $! > straggler; wait");
         sh.stdin(Stdio::null());
         let mut child = remote.start_pass(sh).unwrap();
-        let straggler = (0..500).find_map(|_| fs::read_to_string(home.path().join("straggler")).ok().or_else(|| { std::thread::sleep(Duration::from_millis(10)); None })).expect("the script started its job"); // clock-safe: a cap on the wait for the shell to start its job
-        let straggler: i32 = straggler.trim().parse().unwrap();
+        let straggler: i32 = fs::read_to_string(home.path().join("straggler")).expect("the script started its job").trim().parse().unwrap();
         assert!(testkit::alive(straggler as u32));
         let mut next = remote.shell("exit 0");
         next.stdin(Stdio::null());
@@ -649,12 +676,12 @@ mod tests {
     fn stopping_a_pass_kills_the_runner_the_launcher_detached_into_its_own_session() {
         let home = dir("stop-detached");
         let remote = LocalRemote { home: home.path().to_path_buf() };
+        fifo(&home.path().join("straggler"));
         let mut sh = remote.shell(&format!("bash -c {} launcher", crate::run::shell_quote(crate::run::REMOTE_LAUNCHER)));
         sh.stdin(Stdio::piped());
         let mut child = remote.start_pass(sh).unwrap();
-        feed_script(&mut child, b"sleep 300 & echo $! > \"$HOME/straggler.tmp\"; mv \"$HOME/straggler.tmp\" \"$HOME/straggler\"; wait\n").unwrap();
-        let straggler = (0..500).find_map(|_| fs::read_to_string(home.path().join("straggler")).ok().or_else(|| { std::thread::sleep(Duration::from_millis(10)); None })).expect("the script started its job"); // clock-safe: a cap on the wait for the shell to start its job
-        let straggler: i32 = straggler.trim().parse().unwrap();
+        feed_script(&mut child, b"sleep 300 & echo $! > \"$HOME/straggler\"; wait\n").unwrap();
+        let straggler: i32 = fs::read_to_string(home.path().join("straggler")).expect("the script started its job").trim().parse().unwrap();
         remote.stop_pass();
         let _ = child.wait();
         let gone = !testkit::alive(straggler as u32);

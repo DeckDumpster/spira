@@ -498,10 +498,8 @@ mod tests {
         git(tree, &["commit", "-qam", "change"]);
         let n = normalize_mtimes(tree, &base).unwrap();
         assert_eq!(n, 1);
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("crate/src/other.rs")) < SystemTime::now() - Duration::from_secs(3600));
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("crate/src/lib.rs")) > SystemTime::now() - Duration::from_secs(3600));
+        assert!(mtime(&tree.join("crate/src/other.rs")) == UNIX_EPOCH + AGED);
+        assert!(mtime(&tree.join("crate/src/lib.rs")) != UNIX_EPOCH + AGED);
     }
 
     #[test_id(t40f067)]
@@ -546,11 +544,8 @@ mod tests {
         git(tree, &["add", "."]);
         git(tree, &["commit", "-qm", "add"]);
         normalize_mtimes(tree, &base).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("crate/rules")) < old, "a rerun-if-changed directory must look as old as its files");
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("crate/src")) > old, "a directory that gained a file changed");
+        assert!(mtime(&tree.join("crate/rules")) == UNIX_EPOCH + AGED, "a rerun-if-changed directory must look as old as its files");
+        assert!(mtime(&tree.join("crate/src")) != UNIX_EPOCH + AGED, "a directory that gained a file changed");
     }
 
     #[test_id(t0detp5)]
@@ -633,10 +628,8 @@ mod tests {
         assert!(line.contains("1 unchanged files aged, 1 units rebuilt"), "{line}");
         assert_eq!(holds(&b, "bound-aaaa", "libbound-aaaa.rlib"), (false, false), "{line}");
         assert_eq!(holds(&b, "plain-bbbb", "libplain-bbbb.rlib"), (true, true), "{line}");
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("unchanged.rs")) < SystemTime::now() - Duration::from_secs(3600), "an unchanged source must be aged");
-        // clock-safe: compares file mtimes against a stamp set an hour back; no duration is measured
-        assert!(mtime(&tree.join("changed.rs")) > SystemTime::now() - Duration::from_secs(3600), "a changed source must stay new");
+        assert!(mtime(&tree.join("unchanged.rs")) == UNIX_EPOCH + AGED, "an unchanged source must be aged");
+        assert!(mtime(&tree.join("changed.rs")) != UNIX_EPOCH + AGED, "a changed source must stay new");
 
         donor_built_by("tree-c", &tree);
         let (d, line) = adopted_into("tree-d");
