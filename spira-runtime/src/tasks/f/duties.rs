@@ -53,8 +53,8 @@ pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
 /// The most recent commits of the active release read for the items it names: one `git log`.
 pub const ITEM_WINDOW: usize = 5_000;
 
-/// What `spira-lc show` reads for the item a waiting duty names; the task decides from its lifecycle row alone.
-pub const LOOKS: &[&str] = &["deliveries/", "locks/lifecycle/", "readiness/"];
+/// What the look's `show`, `list --batches` and `list --state WORKING` read besides the state it decides from: a duty's item row and each round member's title.
+pub const LOOKS: &[&str] = &["deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
 
 const BOOT: &str = "boot";
 const LOOK_DEADLINE_MS: u64 = 30_000;
