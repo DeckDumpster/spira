@@ -11,8 +11,8 @@ use runtime::ports::Clock;
 use serde_json::Value;
 use tokio::sync::Notify;
 
-/// Deliveries within this many seconds before the saved position are read again: the position's time is
-/// this host's clock for a delivery that arrived directly, and the repeat is dropped by its id.
+/// Deliveries within this many seconds before the point a read must cover are read again: a direct delivery's
+/// time is this host's clock, and a repeat is dropped by its id.
 const SKEW_SECS: u64 = 300;
 /// Pages of the log one catch-up reads before it calls the log unreadable.
 pub const MAX_PAGES: usize = 30;
@@ -142,39 +142,48 @@ fn read_position(run_dir: &Path) -> Result<Option<Position>, String> {
     }
 }
 
-/// A read of the log newest first, up to the saved position: fed one page at a time so each page has its own deadline.
+fn covered_file(run_dir: &Path) -> PathBuf {
+    run_dir.join("forge-hook").join("covered")
+}
+
+/// A read of the log newest first, back to what the previous catch-up covered (or, with none kept, the saved
+/// position): fed one page at a time so each page has its own deadline.
 pub struct Scan {
     pos: Position,
+    from: u64,
     found: Vec<Entry>,
+    saw_position: bool,
     pages: usize,
 }
 
 pub enum Step {
     /// Read the page after this cursor.
     More(String),
-    /// The deliveries logged after the position, oldest first, and whether the log reaches back to it.
+    /// The deliveries logged since the point to cover, oldest first, and whether the log reaches back to it.
     Done(Vec<Entry>, bool),
     Overrun,
 }
 
 impl Scan {
-    pub fn new(pos: Position) -> Self {
-        Scan { pos, found: Vec::new(), pages: 0 }
+    pub fn new(pos: Position, covered: Option<u64>) -> Self {
+        let from = covered.unwrap_or(pos.at);
+        Scan { pos, from, found: Vec::new(), saw_position: false, pages: 0 }
     }
 
     pub fn feed(&mut self, (entries, next): Page) -> Step {
         self.pages += 1;
         for e in entries {
-            if e.guid == self.pos.guid || e.at < self.pos.at.saturating_sub(SKEW_SECS) {
+            if e.at < self.from.saturating_sub(SKEW_SECS) {
                 return self.done(true);
             }
+            self.saw_position |= e.guid == self.pos.guid;
             self.found.push(e);
         }
         match next {
             Some(_) if self.pages >= MAX_PAGES => Step::Overrun,
             Some(c) => Step::More(c),
             None => {
-                let reaches = self.found.is_empty();
+                let reaches = self.found.is_empty() || (self.saw_position && self.pos.at <= self.from);
                 self.done(reaches)
             }
         }
@@ -222,6 +231,26 @@ impl CatchUp {
 
     pub fn position(&self) -> Result<Option<Position>, String> {
         read_position(&self.run_dir)
+    }
+
+    /// When the last catch-up that read the whole log began, in this host's seconds. Blocking.
+    pub fn covered(&self) -> Result<Option<u64>, String> {
+        match std::fs::read_to_string(covered_file(&self.run_dir)) {
+            Ok(t) => t.trim().parse().map(Some).map_err(|_| "the saved covered point does not parse".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Keeps `at` as the start of the last catch-up that read the whole log. Blocking.
+    pub fn cover(&self, at: u64) -> std::io::Result<()> {
+        let file = covered_file(&self.run_dir);
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let staged = file.with_extension("tmp");
+        std::fs::write(&staged, at.to_string())?;
+        std::fs::rename(staged, file)
     }
 
     pub fn page(&self, cursor: Option<&str>) -> Result<Page, String> {
@@ -314,7 +343,11 @@ mod tests {
     }
 
     fn scan(pages: Vec<Page>, pos: Position) -> Result<(Vec<String>, bool), &'static str> {
-        let mut scan = Scan::new(pos);
+        scan_covering(pages, pos, None)
+    }
+
+    fn scan_covering(pages: Vec<Page>, pos: Position, covered: Option<u64>) -> Result<(Vec<String>, bool), &'static str> {
+        let mut scan = Scan::new(pos, covered);
         for p in pages {
             match scan.feed(p) {
                 Step::More(_) => {}
@@ -327,10 +360,18 @@ mod tests {
 
     #[test_id(telzfjx)]
     #[test]
-    fn a_scan_across_pages_stops_at_the_saved_delivery_and_returns_the_newer_ones_oldest_first() {
+    fn a_scan_across_pages_reads_past_the_saved_delivery_to_the_point_it_must_cover_oldest_first() {
         let pos = Position { guid: "p".into(), at: 1_000 };
-        let pages = vec![(vec![entry("e", 1_400), entry("d", 1_300)], Some("c1".into())), (vec![entry("c", 1_200), entry("p", 1_000), entry("o", 900)], Some("c2".into()))];
-        assert_eq!(scan(pages, pos), Ok((vec!["c".into(), "d".into(), "e".into()], true)));
+        let pages = vec![(vec![entry("e", 1_400), entry("d", 1_300)], Some("c1".into())), (vec![entry("c", 1_200), entry("p", 1_000), entry("o", 900)], Some("c2".into())), (vec![entry("z", 600)], None)];
+        assert_eq!(scan(pages, pos), Ok((vec!["o".into(), "p".into(), "c".into(), "d".into(), "e".into()], true)));
+    }
+
+    #[test_id(t4geoeu)]
+    #[test]
+    fn a_scan_reaches_back_to_what_the_previous_catch_up_covered_not_only_to_the_position() {
+        let pos = Position { guid: "p".into(), at: 10_000 };
+        let pages = vec![(vec![entry("p", 10_000), entry("failed", 5_000), entry("old", 1_000)], None)];
+        assert_eq!(scan_covering(pages, pos, Some(4_000)), Ok((vec!["failed".into(), "p".into()], true)));
     }
 
     #[test_id(tz82rwu)]
