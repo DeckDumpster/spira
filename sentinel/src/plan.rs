@@ -1041,4 +1041,28 @@ mod tests {
         let p = plan(&p0_world(3, 4, &["sp-p0"], 0));
         assert_eq!(called(&p), ["ops"], "{:?}", p.log);
     }
+
+    #[test_id(tegdv3l)]
+    #[test]
+    fn a_slot_the_planned_rune_is_refused_is_not_held_from_a_reactive_rune() {
+        let base = p0_world(3, 4, &["sp-p0"], 1);
+        let throttled = CallWorld { throttled: true, express_ready: Some(false), ..base.clone() };
+        let held = CallWorld { holds: vec![SlotHold { id: "h".into(), bead: "sp-x".into() }], ..base.clone() };
+        let paused = CallWorld { capacity_by_rune: BTreeMap::from([("builder".to_string(), Capacity::Paused)]), ..base };
+        for w in [throttled, held, paused] {
+            let p = plan(&w);
+            assert_eq!(called(&p), ["ops"], "{:?}", p.log);
+        }
+    }
+
+    #[test_id(t3ned8x)]
+    #[test]
+    fn a_waiting_p0_express_still_preempts_and_the_reserve_does_not_hide_it() {
+        let mut w = p0_world(4, 4, &["sp-p0"], 1);
+        w.urgent.as_mut().unwrap().push(Urgent { id: "sp-x".into(), p0: true, express: true });
+        w.reactive_dwarves = vec![ReactiveDwarf { rune: "ops".into(), bead: "sp-o".into(), started_ms: 1 }];
+        w.reactive[0].live = 1;
+        let p = plan(&w);
+        assert_eq!(p.preempt.map(|x| x.express), Some("sp-x".to_string()));
+    }
 }
