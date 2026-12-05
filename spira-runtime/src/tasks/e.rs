@@ -33,7 +33,7 @@ pub static TASKS: &[Task] = &[
         e.watch_track(&s.input);
         watch_ci_spill::observe(e, &s.input)
     })], keys: &[watch_ci_spill::KEYS], build: |_| watch_ci_spill::WatchCiSpill::pinned().registration() },
-    Task { name: watch_off_box::NAME, reads: Reads::Undeclarable("the store's head is read through lc-serve's ship-status verb, which no key prefix states"), plane: runtime::Plane::Work, signal: &[], boot: watch_off_box::WatchOffBox::boot, cadence_ms: |_| watch_off_box::CADENCE_MS, files: |_| vec![], units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Poll, "the store head is read over lc-serve, which does not push", |_| watch_off_box::CADENCE_MS)), effects: watch_off_box::EFFECTS, runners: &[(watch_off_box::OBSERVE, |e, _, s| {
+    Task { name: watch_off_box::NAME, reads: Reads::Only(&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_off_box::WatchOffBox::boot, cadence_ms: |_| watch_off_box::CADENCE_MS, files: watch_off_box::files, units: |_| vec![], forge: &[], period: None, effects: watch_off_box::EFFECTS, runners: &[(watch_off_box::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         watch_off_box::observe(&e.world.run_dir, || e.world.ship_head())
     })], keys: &[watch_off_box::KEYS], build: |_| watch_off_box::WatchOffBox::pinned().registration() },
@@ -116,7 +116,7 @@ mod tests {
 
     const MINUTE_MS: u64 = 60_000;
 
-    /// The rows another item owns, which keep today's row until it lands.
+    /// The rows whose observe answer must parse, so the empty double below reads as blindness and retries; their own tests drive them.
     const NOT_THIS_ITEMS: [&str; 2] = [watch_off_box::NAME, watch_dwarf_usage::NAME];
 
     fn fixture() -> Settings {
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn the_rows_that_keep_a_period_say_which_and_the_rest_of_the_family_declares_none() {
         let periods: Vec<&str> = TASKS.iter().filter(|t| t.period.is_some()).map(|t| t.name).collect();
-        assert_eq!(periods, [incident_probe::NAME, watch_dwarf_usage::NAME, watch_unit_usage::NAME, watch_off_box::NAME]);
+        assert_eq!(periods, [incident_probe::NAME, watch_dwarf_usage::NAME, watch_unit_usage::NAME]);
         let s = fixture();
         let period = |name: &str| TASKS.iter().find(|t| t.name == name).and_then(|t| t.period).map(|p| (p.every)(&s));
         assert_eq!((period(watch_unit_usage::NAME), period(incident_probe::NAME)), (Some(60_000), Some(3_600_000)));

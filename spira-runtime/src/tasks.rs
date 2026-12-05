@@ -855,7 +855,11 @@ mod tests {
     fn an_hour_of_a_period_less_row(reg: Registration, effects: &[&str], stream: &str, boot: EventKind) -> (TaskRig, u64) {
         let mut rig = TaskRig::new(1, reg).unwrap().with_sweep();
         for effect in effects {
-            rig = rig.double(effect, |_| Ok(String::new()));
+            let body = match idle_answer(effect) {
+                runtime::Outcome::Succeeded(body) => body,
+                _ => String::new(),
+            };
+            rig = rig.double(effect, move |_| Ok(body.clone()));
         }
         rig.tick(stream, boot).unwrap();
         rig.advance(BOOT_WINDOW_MS).unwrap();
@@ -1482,6 +1486,7 @@ mod tests {
             e if e == view::OBSERVE => r#"{"seed":false,"live":[],"error":null,"dismissed":{"ids":[],"absent":{}}}"#.into(),
             e if e == reconciler::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),
             e if e == heartbeat::PING => String::new(),
+            e if e == e::watch_off_box::OBSERVE => serde_json::to_string(&e::watch_off_box::Snapshot::NoDestination).unwrap(),
             _ => return runtime::Outcome::Failed("scripted".into()),
         };
         runtime::Outcome::Succeeded(body)

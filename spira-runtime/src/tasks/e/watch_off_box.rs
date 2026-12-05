@@ -4,10 +4,11 @@
 //! is taken from what was uploaded, so a stalled stager, a stalled uploader and a refused key
 //! all page alike.
 //!
-//! - **Tick:** looks again at the earliest moment a condition could cross, from `next_look_ms`: with a
-//!   destination, nothing waiting, no snapshot staged and nothing standing, once per
-//!   `SPIRA_LC_SHIP_MAX_AGE_SECS`; every 15 s once a revision has waited that long, a snapshot is past its
-//!   bound, a RED or CANNOT TELL stands, or an observe failed; never with no destination.
+//! - **Tick:** runs when the store gets a revision, when `shipped`, `last-drain.json` or `queue/snapshot`
+//!   changes, or at the deadline `next_look_ms` armed: the moment the oldest unshipped revision could
+//!   first be red, the moment the oldest staged snapshot passes its bound, the moment a failing observe
+//!   has been blind for `SPIRA_LC_SHIP_MAX_AGE_SECS`, and a retry after each failed observe. A standing
+//!   RED arms nothing: `shipped` or the queue moving clears it. No destination arms nothing.
 //! - **Observe:** `watch.off_box.observe` answers `NoDestination` with `SPIRA_LC_BACKUP_URL`
 //!   empty, else `Seen`: the store's head and its oldest unshipped revision with when it started
 //!   waiting (lc-serve's `ship-status`), the `shipped` revision and its mtime in the ship directory, the error a *revlog* drain recorded in `last-drain.json`
@@ -19,7 +20,7 @@
 //!   this task keeps it, and a tick that crosses nothing writes no row.
 //! - **Decide:** red when the oldest unshipped revision is past `shipped` and has waited longer than `SPIRA_LC_SHIP_MAX_AGE_SECS` and the last revlog
 //!   drain was refused, or exceeds `cycle_s` with no refusal: the shipper's worst healthy cycle
-//!   (one upload deadline, one staging period, two shipper ticks and one tick of this task). A stall
+//!   (one upload deadline, one staging period and two shipper ticks). A stall
 //!   that ends inside it is silent. Separately, red when the oldest staged snapshot is older than
 //!   `SPIRA_LC_SHIP_SNAPSHOT_SECS`. An idle store, whose `shipped` equals its head however old, is
 //!   never red; neither is no destination. A failed or timed-out observe makes and clears no RED:
@@ -54,6 +55,7 @@ pub const URL_KEY: &str = "SPIRA_LC_BACKUP_URL";
 pub const DIR_KEY: &str = "SPIRA_LC_SHIP_DIR";
 pub const KEYS: &[&str] = &[URL_KEY, DIR_KEY, "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_RUN"];
 pub const ROW: &str = "off-box";
+/// The shortest time between two looks, and the retry after a failed observe.
 pub const CADENCE_MS: u64 = 15_000;
 const OBSERVE_DEADLINE_MS: u64 = 10_000;
 
@@ -61,8 +63,8 @@ const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub struct Config {
     pub max_age_s: u64,
     pub snapshot_s: u64,
-    /// The longest a revision may wait through a healthy cycle: one upload, one staging period, two
-    /// shipper ticks and one watcher tick.
+    /// The longest a revision may wait through a healthy cycle: one upload, one staging period and two
+    /// shipper ticks.
     pub cycle_s: u64,
 }
 
@@ -77,7 +79,7 @@ impl Config {
 /// The shipper's worst healthy cycle, in seconds, for the configured freshness bound and ship tick.
 pub fn cycle_s(max_age_s: u64, ship_s: u64) -> u64 {
     let stage_s = ship::stage_every_ms(ship_s, max_age_s) / 1_000;
-    PUT_DEADLINE.as_secs().saturating_add(stage_s).saturating_add(ship_s.saturating_mul(2)).saturating_add(CADENCE_MS / 1_000)
+    PUT_DEADLINE.as_secs().saturating_add(stage_s).saturating_add(ship_s.saturating_mul(2))
 }
 
 /// The oldest revision not yet off-box, and when lc-serve's shipper first saw it waiting.
@@ -158,6 +160,12 @@ pub fn observe_dir(url: &str, dir: &Path, head: impl FnOnce() -> Result<ShipHead
     Ok(Snapshot::Seen { head, oldest_unshipped, shipped, shipped_at_ms, last_error, oldest_snapshot_ms })
 }
 
+/// The ship directory's files the observe reads: a change to one wakes the task.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let dir = ship::dir_at(s.task_config.get(DIR_KEY).cloned(), &s.world.run_dir);
+    vec![dir.join("shipped"), dir.join(LAST_DRAIN), dir.join("queue").join(SNAPSHOT)]
+}
+
 /// The runner of [`OBSERVE`].
 pub fn observe(run: &Path, head: impl FnOnce() -> Result<ShipHead, String>) -> Result<String, String> {
     let dir = ship::dir_at(Some(cfg(DIR_KEY)?), run);
@@ -165,19 +173,22 @@ pub fn observe(run: &Path, head: impl FnOnce() -> Result<ShipHead, String>) -> R
     serde_json::to_string(&seen).map_err(|e| e.to_string())
 }
 
-/// When to look again after `snap`, given the carry `decide` made from it; `None` with no destination.
+/// When to look again after `snap`, given the carry `decide` made from it: the first moment a
+/// condition not yet paged could cross; `None` with nothing to wait for.
 pub fn next_look_ms(snap: &Result<Snapshot, String>, carry: &Carry, cfg: &Config, now_ms: u64) -> Option<u64> {
-    let soon = now_ms + CADENCE_MS;
-    let Ok(Snapshot::Seen { shipped, oldest_unshipped, oldest_snapshot_ms, .. }) = snap else {
-        return if matches!(snap, Ok(Snapshot::NoDestination)) { None } else { Some(soon) };
+    let retry = now_ms + CADENCE_MS;
+    let Ok(Snapshot::Seen { shipped, oldest_unshipped, oldest_snapshot_ms, last_error, .. }) = snap else {
+        if matches!(snap, Ok(Snapshot::NoDestination)) {
+            return None;
+        }
+        let blind_for_ms = cfg.max_age_s.saturating_mul(1_000).saturating_add(1);
+        let crossing = carry.blind_since_ms.filter(|_| !carry.blind_red).map(|since| since.saturating_add(blind_for_ms));
+        return Some(crossing.map_or(retry, |at| at.min(retry)));
     };
-    if carry.red || carry.snapshot_red || carry.blind_red {
-        return Some(soon);
-    }
-    let idle = now_ms.saturating_add(cfg.max_age_s.saturating_mul(1_000));
-    let waiting = oldest_unshipped.filter(|u| *shipped < u.rev).map(|u| u.since_ms.saturating_add(cfg.max_age_s.saturating_mul(1_000)).max(soon));
-    let staged = oldest_snapshot_ms.map(|at| at.saturating_add(cfg.snapshot_s.saturating_mul(1_000)).max(soon));
-    [Some(waiting.unwrap_or(idle)), staged].into_iter().flatten().min()
+    let limit_s = if last_error.is_some() { cfg.max_age_s } else { cfg.cycle_s };
+    let waiting = oldest_unshipped.filter(|u| *shipped < u.rev && !carry.red).map(|u| u.since_ms.saturating_add(limit_s.saturating_mul(1_000)).saturating_add(1));
+    let staged = oldest_snapshot_ms.filter(|_| !carry.snapshot_red).map(|at| at.saturating_add(cfg.snapshot_s.saturating_mul(1_000)).saturating_add(1));
+    [waiting, staged].into_iter().flatten().map(|at| at.max(now_ms + 1)).min()
 }
 
 fn secs(ms: u64) -> u64 {
@@ -298,7 +309,7 @@ impl Handler for WatchOffBox {
             Ok(c) => c,
             Err(e) => {
                 ctx.event().set("config.refused", e.as_str());
-                return vec![Command::Timer { at: ev.at + CADENCE_MS, kind: EventKind::new(TICK, "") }];
+                return vec![];
             }
         };
         let seen = match ev.kind.tag.as_str() {
@@ -314,7 +325,9 @@ impl Handler for WatchOffBox {
         let acts = next.watch.pass(ROW, held, ev.at).into_iter().collect();
         let mut out = pattern::commands(STATE, &carry, &next, acts);
         if let Some(at) = next_look_ms(&seen, &next, cfg, ev.at) {
+            // A registration with no wake has no sweep to honour a Due; a woken row drops the Timer.
             out.push(Command::Timer { at, kind: EventKind::new(TICK, "") });
+            out.push(Command::Due { at });
         }
         out
     }
@@ -323,6 +336,16 @@ impl Handler for WatchOffBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn woken(task: WatchOffBox) -> Registration {
+        crate::fixture::fixture_config_door();
+        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
+        crate::waking(row, &crate::settings::fixture(), task.registration())
+    }
+
+    fn rig_for(task: WatchOffBox) -> runtime::taskrig::TaskRig {
+        runtime::taskrig::TaskRig::new(1, woken(task)).unwrap().with_sweep()
+    }
 
     #[test_id(twg0irq)]
     #[test]
@@ -381,7 +404,7 @@ mod tests {
 
     fn rig_of(answer: impl Fn() -> Result<String, String> + Send + Sync + 'static) -> runtime::taskrig::TaskRig {
         let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 });
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| answer());
+        let mut rig = rig_for(task).double(OBSERVE, move |_| answer());
         let (_, stream, kind) = WatchOffBox::boot();
         rig.tick(stream, kind).unwrap();
         rig
@@ -391,34 +414,76 @@ mod tests {
         rig.requested().iter().filter(|q| q.name == OBSERVE).map(|q| q.at).collect()
     }
 
-    #[test_id(tb6w0qo)]
-    #[test]
-    fn an_idle_store_with_a_destination_looks_once_per_freshness_bound() {
-        let world = serde_json::to_string(&idle()).unwrap();
-        let mut rig = rig_of(move || Ok(world.clone()));
-        rig.advance(59_000).unwrap();
-        assert_eq!(looks(&rig), [0]);
-        rig.advance(1_000).unwrap();
-        assert_eq!(looks(&rig), [0, 60_000]);
+    const DAY_MS: u64 = 86_400_000;
+
+    fn change(rev: u64) -> EventKind {
+        runtime::StoreChanged { rev, keys: vec!["lifecycle/sp-x".into()], reload: false, ..Default::default() }.kind()
     }
 
-    #[test_id(tcendwv)]
+    fn texts(rig: &runtime::taskrig::TaskRig) -> Vec<String> {
+        watch_topics::asked(rig).into_iter().flat_map(|c| c.set.into_values().map(|v| v.text).chain(c.clear.into_iter().map(|s| format!("CLEAR {s}")))).collect()
+    }
+
+    fn ship_file(name: &str) -> String {
+        crate::fixture::fixture_config_door();
+        let s = crate::settings::fixture();
+        files(&s).into_iter().find(|f| f.ends_with(name)).unwrap().display().to_string()
+    }
+
+    #[test_id(tvjgn5e)]
     #[test]
-    fn a_waiting_revision_is_looked_at_when_it_could_first_be_red_then_every_cadence_until_shipped() {
-        let shipped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = shipped.clone();
-        let mut rig = rig_of(move || {
-            let waiting = Unshipped { rev: 6, since_ms: 0 };
-            let done = flag.load(std::sync::atomic::Ordering::SeqCst);
-            let snap = if done { idle() } else { Snapshot::Seen { head: 6, oldest_unshipped: Some(waiting), shipped: 5, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: None } };
-            serde_json::to_string(&snap).map_err(|e| e.to_string())
-        });
-        rig.advance(90_000).unwrap();
-        assert_eq!(looks(&rig), [0, 60_000, 75_000, 90_000]);
-        shipped.store(true, std::sync::atomic::Ordering::SeqCst);
-        rig.advance(15_000).unwrap();
-        rig.advance(60_000).unwrap();
-        assert_eq!(looks(&rig), [0, 60_000, 75_000, 90_000, 105_000, 165_000]);
+    fn an_idle_store_with_a_destination_is_looked_at_once_in_a_virtual_day() {
+        let world = serde_json::to_string(&idle()).unwrap();
+        let mut rig = rig_of(move || Ok(world.clone()));
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig), [0]);
+    }
+
+    #[test_id(tpz6629)]
+    #[test]
+    fn a_new_store_revision_is_looked_at_once_within_the_minimum_gap() {
+        let world = serde_json::to_string(&idle()).unwrap();
+        let mut rig = rig_of(move || Ok(world.clone()));
+        rig.advance(CADENCE_MS).unwrap();
+        rig.deliver(runtime::event::STORE_STREAM, change(7)).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(looks(&rig), [0, CADENCE_MS]);
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig).len(), 2);
+    }
+
+    #[test_id(t286egi)]
+    #[test]
+    fn a_revision_left_unshipped_is_paged_at_the_crossing_next_look_gave_and_by_nothing_before() {
+        let waiting = Snapshot::Seen { head: 6, oldest_unshipped: Some(Unshipped { rev: 6, since_ms: 0 }), shipped: 5, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: None };
+        let crossing = next_look_ms(&Ok(waiting.clone()), &Carry::default(), &Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 }, 0).unwrap();
+        let world = serde_json::to_string(&waiting).unwrap();
+        let mut rig = rig_of(move || Ok(world.clone()));
+        rig.advance(crossing - 1).unwrap();
+        assert!(texts(&rig).is_empty());
+        rig.advance(1).unwrap();
+        assert_eq!(looks(&rig), [0, crossing]);
+        let said = texts(&rig);
+        assert!(said.len() == 1 && said[0].starts_with("RED: "), "{said:?}");
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig).len(), 2, "a standing RED arms no look");
+    }
+
+    #[test_id(txwiq3c)]
+    #[test]
+    fn a_standing_red_clears_from_the_wake_shipped_gives_with_no_look_between() {
+        let stalled = Snapshot::Seen { head: 6, oldest_unshipped: Some(Unshipped { rev: 6, since_ms: 0 }), shipped: 5, shipped_at_ms: 0, last_error: Some("403".into()), oldest_snapshot_ms: None };
+        let (stalled, shipped) = (serde_json::to_string(&stalled).unwrap(), serde_json::to_string(&idle()).unwrap());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let mut rig = rig_of(move || Ok(if flag.load(std::sync::atomic::Ordering::SeqCst) { shipped.clone() } else { stalled.clone() }));
+        rig.advance(61_000).unwrap();
+        assert_eq!(texts(&rig).len(), 1);
+        rig.advance(3_600_000).unwrap();
+        let before = looks(&rig).len();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        rig.deliver_files(&[&ship_file("shipped")]).unwrap();
+        assert_eq!((looks(&rig).len(), texts(&rig).last().map(String::as_str)), (before + 1, Some("CLEAR all")));
     }
 
     #[test_id(tus6g8j)]
@@ -430,46 +495,52 @@ mod tests {
         assert_eq!(looks(&rig), [0]);
     }
 
-    #[test_id(tmt7x30)]
+    #[test_id(tejv585)]
     #[test]
-    fn a_failed_observe_looks_again_at_the_cadence() {
+    fn a_failed_observe_looks_again_after_the_retry_and_not_before() {
         let mut rig = rig_of(|| Err("unreadable".to_string()));
-        rig.advance(15_000).unwrap();
+        rig.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(looks(&rig), [0]);
+        rig.advance(1).unwrap();
         assert_eq!(looks(&rig), [0, CADENCE_MS]);
     }
 
-    #[test_id(tko8fow)]
+    #[test_id(tphrvfr)]
     #[test]
-    fn a_staged_snapshot_is_looked_at_when_it_crosses_its_bound_then_every_cadence() {
+    fn a_staged_snapshot_is_paged_when_it_crosses_its_bound_and_looked_at_no_more() {
         let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 30, cycle_s: 319 });
         let snap = Snapshot::Seen { head: 5, oldest_unshipped: None, shipped: 5, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
         let world = serde_json::to_string(&snap).unwrap();
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        let mut rig = rig_for(task).double(OBSERVE, move |_| Ok(world.clone()));
         let (_, stream, kind) = WatchOffBox::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(60_000).unwrap();
-        assert_eq!(looks(&rig), [0, 30_000, 45_000, 60_000]);
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig), [0, 30_001]);
+        assert!(texts(&rig).iter().any(|t| t.starts_with("RED: the oldest staged")));
     }
 
-    #[test_id(tncybkc)]
+    #[test_id(tukim03)]
     #[test]
-    fn a_config_refusal_looks_again_at_the_cadence() {
+    fn a_config_refusal_looks_once_and_arms_nothing() {
         let task = WatchOffBox { config: Err("refused".to_string()) };
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&idle()).unwrap()));
+        let mut rig = rig_for(task).double(OBSERVE, |_| Ok(serde_json::to_string(&idle()).unwrap()));
         let (_, stream, kind) = WatchOffBox::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(30_000).unwrap();
-        assert_eq!(looks(&rig), [0, CADENCE_MS, 2 * CADENCE_MS]);
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig), [0]);
     }
 
-    #[test_id(thcfuky)]
+    #[test_id(tnhss5y)]
     #[test]
-    fn a_standing_red_or_blindness_keeps_the_cadence_whatever_the_snapshot_says() {
+    fn a_standing_red_arms_no_look_and_blindness_arms_a_retry_bounded_by_its_crossing() {
         let cfg = Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 };
         let idle = Ok(idle());
-        for carry in [Carry { red: true, ..Carry::default() }, Carry { snapshot_red: true, ..Carry::default() }, Carry { blind_red: true, ..Carry::default() }] {
-            assert_eq!(next_look_ms(&idle, &carry, &cfg, 1_000), Some(16_000), "{carry:?}");
+        for carry in [Carry { red: true, ..Carry::default() }, Carry { snapshot_red: true, ..Carry::default() }, Carry { blind_red: true, ..Carry::default() }, Carry::default()] {
+            assert_eq!(next_look_ms(&idle, &carry, &cfg, 1_000), None, "{carry:?}");
         }
-        assert_eq!(next_look_ms(&idle, &Carry::default(), &cfg, 1_000), Some(61_000));
+        let failed = Err("down".to_string());
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 1_000), Some(16_000));
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 60_000), Some(61_001));
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), blind_red: true, ..Carry::default() }, &cfg, 70_000), Some(85_000));
     }
 }

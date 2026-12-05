@@ -9,6 +9,7 @@ use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{batcher_forge, queue_step};
+use spira_runtime::tasks::e::watch_off_box::{Snapshot, OBSERVE as OFF_BOX_OBSERVE};
 use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
@@ -40,6 +41,9 @@ impl EffectRunner for Forge {
         }
         if spec.name == batcher_forge::OBSERVE {
             return Ok(serde_json::to_string(&batcher_forge::Snapshot::default()).unwrap());
+        }
+        if spec.name == OFF_BOX_OBSERVE {
+            return Ok(serde_json::to_string(&Snapshot::Seen { head: 1, oldest_unshipped: None, shipped: 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: None }).unwrap());
         }
         Ok(String::new())
     }
@@ -134,7 +138,6 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
 const PERIODS_MS: [(&str, u64); 12] = [
     ("pr-notify", 5_000),
     ("heartbeat", 7_000),
-    ("watch.off_box", 15_000),
     ("watch.unit_usage", 60_000),
     ("watch.dwarf_usage", 60_000),
     ("incident.alarms", 60_000),
