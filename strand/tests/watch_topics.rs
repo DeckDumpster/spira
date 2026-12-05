@@ -52,7 +52,7 @@ fn an_unrostered_episode_is_one_retained_value_while_it_stands() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic"));
     let writer = on(&broker);
 
-    assert_eq!(escalate(&d, &writer), 0);
+    until_held(&broker, 1, || escalate(&d, &writer));
     let first = alarm(&broker);
     assert_eq!(escalate(&d, &writer), 0);
 
@@ -73,11 +73,11 @@ fn an_episode_first_raised_with_the_broker_down_is_retained_by_the_next_pass() {
     assert_eq!(escalate(&d, &on(&broker)), 0, "a stopped broker costs the check nothing");
     assert_eq!(escalated(&d), 0, "a refused publish leaves the episode unmarked");
     broker.restart();
-    assert_eq!(escalate(&d, &on(&broker)), 0);
+    until_held(&broker, 1, || escalate(&d, &on(&broker)));
     assert!(escalated(&d) > 0, "positive control: a taken publish marks it");
     assert_eq!(alarm(&broker)["text"].as_str(), Some(LINE));
     broker.restart();
-    assert_eq!(escalate(&d, &on(&broker)), 0);
+    until_held(&broker, 1, || escalate(&d, &on(&broker)));
     assert_eq!(alarm(&broker)["text"].as_str(), Some(LINE), "a broker that kept nothing is told again");
 }
 
@@ -116,7 +116,7 @@ fn until_held(broker: &Broker, count: usize, mut pass: impl FnMut() -> i32) {
 fn a_pass_that_did_not_look_for_unrostered_beads_clears_nothing() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-unjudged"));
     let writer = on(&broker);
-    assert_eq!(escalate(&d, &writer), 0);
+    until_held(&broker, 1, || escalate(&d, &writer));
     let (first, marked) = (alarm(&broker), escalated(&d));
 
     assert_eq!(pass(&d, &writer, Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: None }), 0);
@@ -130,12 +130,12 @@ fn a_pass_that_did_not_look_for_unrostered_beads_clears_nothing() {
 fn a_pass_that_did_not_look_says_a_kept_alarm_again() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-unjudged-again"));
     let writer = on(&broker);
-    assert_eq!(escalate(&d, &writer), 0);
+    until_held(&broker, 1, || escalate(&d, &writer));
     let first = alarm(&broker);
     broker.restart();
     assert_eq!(broker.retained("alarm/#"), vec![], "positive control: the restarted broker kept nothing");
 
-    assert_eq!(pass(&d, &on(&broker), Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: None }), 0);
+    until_held(&broker, 1, || pass(&d, &on(&broker), Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: None }));
 
     assert_eq!(alarm(&broker), first);
 }
@@ -157,6 +157,6 @@ fn an_alarm_list_that_cannot_be_parsed_is_left_whole_and_nothing_is_raised_over_
     assert_eq!(std::fs::read_to_string(&list).unwrap(), "{not json");
 
     std::fs::remove_file(&list).unwrap();
-    assert_eq!(escalate(&d, &writer), 0);
+    until_held(&broker, 1, || escalate(&d, &writer));
     alarm(&broker);
 }
