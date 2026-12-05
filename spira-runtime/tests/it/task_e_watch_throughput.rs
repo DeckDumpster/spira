@@ -1016,6 +1016,19 @@ fn a_held_submitted_bead_past_the_stall_bound_is_not_waiting_and_files_nothing()
     assert_eq!(snap.states.get("sp-held").map(String::as_str), Some("held"), "it still counts as a held prerequisite");
 }
 
+#[test_id(tggedxj)]
+#[test]
+fn a_bead_sent_back_for_rework_is_not_waiting_to_land_and_files_nothing() {
+    let mut reworked = submitted("sp-red", 7_200, "[]");
+    reworked["state"] = "REWORK".into();
+    let mut exited = submitted("sp-exited", 7_200, "[]");
+    exited["delivery"] = "EXITED".into();
+    let (snap, _) = snapshot_of_rows("throughput-rework", vec![reworked, exited], &[]);
+    assert!(filings(&snap).is_empty(), "{:?}", filings(&snap));
+    let l = &snap.landings[0];
+    assert_eq!((l.waiting, l.oldest.clone(), l.beads.len()), (0, None, 0));
+}
+
 #[test_id(trfo7rw)]
 #[test]
 fn an_unheld_bead_beside_an_older_held_one_files_and_is_named_oldest() {
