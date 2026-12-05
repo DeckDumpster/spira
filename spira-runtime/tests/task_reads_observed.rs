@@ -49,6 +49,7 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt", "incident.alarms.heartbeat"], "pages, mails or heartbeats through hosts the rig does not build"),
     (&["hel.sweep.pr_tip", "hel.sweep.send", "hel.sweep.content_on_base", "hel.sweep.close_on_land", "hel.sweep.archive", "hel.sweep.free_worktree", "hel.sweep.orphan_worktree", "hel.sweep.prune", "hel.reap_terminal.destroy_worktree", "hel.reap_terminal.remove_scratch", "hel.reap_terminal.prune", "hel.reap_stale.destroy_worktree", "hel.reap_stale.prune"], "removes worktrees and prunes checkouts the fixture does not hold"),
     (&["mail.tidy.archive"], "archives mail, and the rig builds no mail environment"),
+    (&["duties.mark-due", "duties.mark-overdue", "duties.mail"], "marks duties through verbs the door does not serve, and mails the operator, which the rig builds no environment for"),
     (&["asks.moot.check", "asks.moot.resolve"], "resolves through the cockpit database, which the rig does not hold"),
     (&["broker.exec.run"], "runs through the broker journal, which the door does not serve"),
     (&["watch.mend.log_append", "watch.mend.lift_stop", "watch.runtime.file_bump", "watch.runtime.metrics", "watch.runtime.log", "watch.tower.prompt", "watch.tower.alarm", "watch.tower.clear", "watch.tower.drain_check", "watch.tower.log", "watch.throughput.clear"], "launches a release binary, which a unit test does not"),
