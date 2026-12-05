@@ -42,6 +42,7 @@ impl Fx {
         std::fs::write(d.join("home/spira/lib.sh"), LIB_STUB).unwrap();
         testkit::write_exe(d.join("bin/tmux"), "#!/bin/sh\nexit 1\n");
         testkit::write_exe(d.join("bin/release"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(d.join("bin/systemctl"), "#!/bin/sh\necho inactive\n");
         testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\necho STUB_CLAUDE_RAN\n");
         fx
     }
@@ -462,6 +463,62 @@ fn the_launcher_starts_claude_in_the_concierge_session_scope() {
     let unit = line.find("--unit=spira-concierge-session ").unwrap_or_else(|| panic!("{line}"));
     let claude = line.find(" claude ").unwrap();
     assert!(scope < unit && unit < claude, "{line}");
+}
+
+/// A unit manager whose `spira-concierge-session.scope` is active and holds `leftover` (a
+/// non-`claude` pid): it refuses a new scope of that name while the name is held, frees the name
+/// when its members are moved to another scope, and logs every call it gets.
+fn hold_scope_with_leftover(fx: &Fx, leftover: u32) {
+    let d = fx.path();
+    std::fs::write(d.join("scope-state"), "active\n").unwrap();
+    std::fs::write(d.join("scope-pid"), format!("{leftover}\n")).unwrap();
+    let sh = |body: &str| format!("#!/bin/sh\nD={}\n{body}", d.display());
+    testkit::write_exe(d.join("bin/systemctl"), &sh("echo \"systemctl $*\" >> $D/calls\ncase \"$*\" in *show*) cat $D/scope-state ;; esac\n"));
+    testkit::write_exe(
+        d.join("bin/busctl"),
+        &sh("echo \"busctl $*\" >> $D/calls
+case \"$*\" in
+*GetUnitProcesses*) echo \"a(sus) 1 \\\"/user.slice/spira-concierge-session.scope\\\" $(cat $D/scope-pid) \\\"conmon --api-version 1\\\"\" ;;
+*StartTransientUnit*) echo inactive > $D/scope-state ;;
+*monitor*) echo signal ;;
+esac
+"),
+    );
+    testkit::write_exe(
+        d.join("bin/systemd-run"),
+        &sh("if grep -qx active $D/scope-state; then echo 'Failed to start transient scope unit: Unit spira-concierge-session.scope was already loaded.' >&2; exit 1; fi
+while [ \"$1\" != -- ]; do shift; done
+shift
+exec \"$@\"
+"),
+    );
+    testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n");
+}
+
+#[test_id(tl3q8vd)]
+#[test]
+fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    let mut leftover = Command::new("sleep").arg("60").spawn().unwrap();
+    hold_scope_with_leftover(&fx, leftover.id());
+    let prompt = d.join("opening");
+    std::fs::write(&prompt, "the opening prompt").unwrap();
+    let started = fx.concierge(&["start", "--opening-prompt-file", prompt.to_str().unwrap()], &[("SPIRA_TOML", "fixture.toml")]);
+    assert!(d.join("run/concierge-launch.sh").exists(), "{}", started.err);
+    // No tmux server comes up here: the launcher is what its pane would run.
+    let ran = fx.run_script(&d.join("run/concierge-launch.sh"), &[], &[]);
+    let alive = leftover.try_wait().unwrap().is_none();
+    let _ = leftover.kill();
+    let _ = leftover.wait();
+    assert_eq!(ran.code, Some(0), "{} calls: {:?}", ran.err, std::fs::read_to_string(d.join("calls")));
+    assert!(!ran.err.contains("already loaded"), "{}", ran.err);
+    let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
+    assert!(argv.contains("--remote-control\0fixture-session\0--dangerously-skip-permissions"), "{argv:?}");
+    assert!(alive, "the leftover process was killed");
+    let calls = std::fs::read_to_string(d.join("calls")).unwrap();
+    assert!(calls.contains("StartTransientUnit") && calls.contains(&format!("PIDs au 1 {}", leftover.id())), "{calls}");
+    assert!(!calls.contains("systemctl --user stop") && !calls.contains("kill"), "{calls}");
 }
 
 const PERSONA: &[(&str, &str)] = &[("STUB_PERSONA_MODEL", "claude-opus-5-5")];
