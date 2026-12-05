@@ -2181,6 +2181,17 @@ mod pr_snapshot_tests {
         assert!(targets.is_empty(), "{:?}", targets.iter().map(|t| &t.slug).collect::<Vec<_>>());
     }
 
+    #[test_id(t0dkwyz)]
+    #[test]
+    fn a_look_with_nothing_queued_and_no_tip_move_asks_the_forge_nothing() {
+        let (api, seen) = stub(vec![]);
+        let carry = at_tip("r", NEW);
+        let targets = [PrTarget { tip: Some(NEW.into()), ..target("r", "queue.local") }];
+        let out = snapshot_of(&targets, &forge_at(api), &carry).unwrap();
+        assert!(seen.join().unwrap().is_empty(), "no forge call for a woken look that has nothing to ask about");
+        assert_eq!(judge(&carry, &out, 1000), (carry, Said::default()));
+    }
+
     #[test_id(trdbu10)]
     #[test]
     fn a_github_not_live_note_quotes_the_repos_declared_deploy() {
