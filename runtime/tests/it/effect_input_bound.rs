@@ -15,9 +15,10 @@ use tokio::sync::mpsc;
 
 use crate::queued_deadline::until;
 
-const BIG: usize = 100 << 20;
 /// What spira-lc's deadline amounts to: a turn encoding past this never commits.
 const TURN_ENCODED_MAX: usize = 8 << 20;
+/// Just past what could commit: a bigger input only lengthens the turn that tick 1 waits behind.
+const BIG: usize = TURN_ENCODED_MAX + 1;
 
 struct Deadlined(Arc<MemJournal>);
 
@@ -60,7 +61,7 @@ impl Handler for Asker {
     }
     fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.kind.tag == "go" {
-            return vec![Command::Effect(EffectSpec { name: "write".into(), input: "x".repeat(self.len), deadline_ms: 30_000, key: "w".into() })];
+            return vec![Command::Effect(EffectSpec { name: "write".into(), input: String::from_utf8(vec![b'x'; self.len]).unwrap(), deadline_ms: 30_000, key: "w".into() })];
         }
         let asked = view.events(&ev.stream).iter().rev().find(|e| ev.cause.as_ref() == Some(&e.id) && e.kind.tag == EFFECT_REQUESTED);
         let name = asked.map(|e| serde_json::from_str::<serde_json::Value>(&e.kind.body).unwrap()["spec"]["name"].as_str().unwrap().to_string());
@@ -98,7 +99,7 @@ fn refusals(sink: &MemSink) -> Vec<Fields> {
 
 #[test_id(tjzetei)]
 #[tokio::test]
-async fn a_hundred_megabyte_input_is_refused_and_the_other_task_keeps_ticking() {
+async fn an_input_too_big_to_commit_is_refused_and_the_other_task_keeps_ticking() {
     let mem = MemJournal::new();
     let clock = VirtualClock::new(1_000);
     let failed = Arc::new(Mutex::new(vec![]));
