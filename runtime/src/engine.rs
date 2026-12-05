@@ -4176,6 +4176,22 @@ mod tests {
         }
     }
 
+    #[test_id(tm3u5ry)]
+    #[test]
+    fn a_restart_that_cannot_read_the_stores_revision_names_the_task_and_does_not_run_it() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let unread = Arc::new(crate::changes::ScriptedChanges::default());
+        let sink = crate::wide::MemSink::new();
+        let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &unread, &sink);
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 0);
+        assert!(e.status().tasks[0].stalled.as_deref().is_some_and(|why| why.contains("revision is unreadable")));
+    }
+
     #[test_id(tpxa76w)]
     #[test]
     fn a_task_that_ran_at_a_later_revision_does_not_run_again_after_a_restart_while_the_store_is_there() {
