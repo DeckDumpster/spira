@@ -121,7 +121,7 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
     let rows = r#"{"rows":[{"bead":"sp-aaaaaa","test":"t","state":"disabled","until":4102444800}]}"#;
     let stub = bin.join("stub");
     let graph = graph_root.display();
-    testkit::write_exe(&stub, &format!("#!/bin/sh\nname=${{0##*/}}\necho \"$name $*\" >> {}\ncase $name in\ntest-registry) echo '{rows}';;\npodman) case \"$1\" in info) echo {graph};; *) echo sha;; esac;;\ndate) exec {} \"$@\";;\ntimeout) shift; exec \"$@\";;\ngh) exit 1;;\n*) echo '[]';;\nesac\n", started.display(), real_tool("date").display()));
+    testkit::write_exe(&stub, &format!("#!/bin/sh\nname=${{0##*/}}\ncase \"$name $*\" in \"podman ps \"*|\"podman container inspect \"*|\"systemctl --user list-units --all \"*|\"systemctl --user show \"*) exit 0;; \"podman volume ls \"*) echo '[]'; exit 0;; esac\necho \"$name $*\" >> {}\ncase $name in\ntest-registry) echo '{rows}';;\npodman) case \"$1\" in info) echo {graph};; *) echo sha;; esac;;\ndate) exec {} \"$@\";;\ntimeout) shift; exec \"$@\";;\ngh) exit 1;;\n*) echo '[]';;\nesac\n", started.display(), real_tool("date").display()));
     for d in [release.join("bin"), release.join("spira"), bin.clone()] {
         std::fs::create_dir_all(&d).unwrap();
         for name in LOGGED_PROGRAMS {

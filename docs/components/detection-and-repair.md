@@ -66,7 +66,7 @@ disk on a fixed cadence regardless of any finding.
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
-| `watchtower` | The Ops sweep, eleven host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
+| `watchtower` | The Ops sweep, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `perf-watch` | Times read commands end to end against a budget | [README](../../perf-watch/README.md) |
 | `refusal-watch` | Repeated refused lifecycle events become incidents | [README](../../refusal-watch/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
@@ -101,6 +101,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | `perf-watch`: alarm per probe over budget. `watchtower` `slow-query`: alarm from the server's slow log | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: Concierge mail when the production checkout is off the activated release | none |
+| A container, volume or user unit left by an ended session | `watchtower` `session-leftover`: alarm per object, naming its bead and session; removes nothing | none |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Goodput pass not running | `incident` alarms pass, dead-man: operator page | none |
 | Goodput gaps in `Lifecycle` and `Alarms` | nothing: both sections are on the shadow list, so a step is planned and recorded and no intent is written | none |

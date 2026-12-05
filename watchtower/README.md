@@ -2,7 +2,7 @@
 
 `watchtower` is the host's general-purpose watch: the collection of checks that do not belong to one
 component. It has three jobs. It gathers a sweep, a one-screen reading of the whole system that the Ops
-persona works from. It runs eleven narrow detectors, each of which either applies a small deterministic
+persona works from. It runs twelve narrow detectors, each of which either applies a small deterministic
 remedy or raises an alarm through the `incident` library. And it publishes the `Host` section, the
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
@@ -26,6 +26,29 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `dolt-drop` | A burst of dropped store client connections | Raises it. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. |
 | `drift` | Installed files that differ from the active release | Raises it. |
+| `session-leftover` | A podman container, volume or user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
+
+### Host state a session leaves outside its control group
+
+A session's unit ends with its control group, and only what is in it. Anything the session started through
+a tool or fence that lands elsewhere survives it, whether it ended by finishing, by its cap, by a kill or
+by a host restart. The kinds, and whether `session-leftover` covers each:
+
+| Kind | Where it lives | Covered | Why |
+|---|---|---|---|
+| podman container | Its own `libpod-*.scope` under the user manager | yes | Listed with its mounts, working directory, create command and labels; named by a worktree path or bead id. |
+| podman volume | podman's storage | yes, by name or label | A volume that carries the bead id in its name or labels. One named by something else (a project's own short name for the work) is not attributable. |
+| podman image | podman's storage | no | An image is shared and content-addressed; nothing in its definition says which session built it. |
+| user unit, transient (`systemd-run --user`) | The user manager | yes | Its working directory, exec lines, environment and fragment path name the worktree or bead. |
+| user unit, installed under the user's systemd config directory | That directory | yes | Its `WorkingDirectory=` and `Exec*=` lines; comments never attribute. |
+| timers, paths and sockets of those units | The user manager | yes | Listed with the units. |
+| files outside the worktree (config directories, caches, temp files) | The filesystem | no | There is no list of them to read, and a path is not owned by naming a bead. Disk pressure is `disk-room`'s. |
+| processes a session detaches | The process table | no | Never scanned (`law-nothing-scans-the-process-table`); one that lives in a unit or container is covered as that. |
+
+Never raised: a `spira-run-*` unit and testenv's containers and volumes (`spira-testenv*`, `spira-warm-*`,
+`spira-unit-cargo-target*`), which their own components bound; an object that names no bead; a bead with no
+`session` fact. A listing that cannot be read ends the pass as skipped and unobservable, never clean. At most
+20 objects are newly raised per pass; the result line names the rest. `SPIRA_SYSTEMCTL` names the systemctl.
 
 The standing conditions are `release-currency`, `failing-units`, `oom-restarts`, `pressure`, `disk-room`,
 `cold-overlap`, `release-store`, `rowless-beads` and `content-drift`.

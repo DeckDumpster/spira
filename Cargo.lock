@@ -3320,6 +3320,7 @@ name = "watchtower"
 version = "1.0.0"
 dependencies = [
  "cockpit-ops",
+ "hel",
  "incident",
  "install",
  "landing-pass",

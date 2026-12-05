@@ -155,6 +155,9 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let (spawned, bin) = (dir.join("git-spawned"), dir.join("bin"));
     std::fs::create_dir(&bin).unwrap();
     testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\necho \"$@\" >> {}\nexec {} \"$@\"\n", spawned.display(), real_git.display()));
+    for (tool, answer) in [("podman", "case \"$1\" in volume) echo '[]';; esac"), ("systemctl", "")] {
+        testkit::write_exe(bin.join(tool), &format!("#!/bin/sh\n{answer}\n"));
+    }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let release = spira_config::process::fixture_release(dir.path(), true);
     std::fs::create_dir_all(release.join("bin")).unwrap();
@@ -196,7 +199,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     assert!(first["plan_ready"].is_number(), "the fixture's ready count answers, or it could never be held: {first}");
     assert!(first["land_log_tail"].as_str().unwrap().lines().count() == 30);
 
-    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check"].contains(c)).collect();
+    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check", "session-leftover-check"].contains(c)).collect();
     assert_eq!(nine.len(), 9);
     let detectors = || {
         let before = runtime::ports::thread_read_calls().unwrap();
