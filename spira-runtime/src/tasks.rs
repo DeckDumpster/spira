@@ -1149,6 +1149,7 @@ mod tests {
             (a::sentinel_call::NAME, run.join("worktree/wt1/marker")),
             (a::sift::NAME, s.world.wiki.join("wiki/projects/p/identity.md")),
             (a::gate_worker::NAME, run.join("gate-admission/lease")),
+            (a::gate_worker::NAME, run.join("rounds/r1.event")),
             (a::sweep_target::NAME, run.join("foreign-cache/r/runs/run1")),
             (c::hel_sweep::NAME, run.join("hold-x.pid")),
             (e::watch_transitions::NAME, run.join("gate-admission/lease")),

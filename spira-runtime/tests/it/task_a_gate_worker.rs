@@ -359,3 +359,80 @@ fn a_slot_standing_still_is_looked_at_again_when_the_stuck_bound_passes() {
     r.advance(1).unwrap();
     assert_eq!(observes(&r), before + 1, "past it the worker looks again and recovers the slot");
 }
+
+fn host_round_open(snap: Snapshot) -> Snapshot {
+    Snapshot { host_round_open: true, ..snap }
+}
+
+fn claims(r: &TaskRig) -> usize {
+    r.requested().iter().filter(|q| q.name == CLAIM).count()
+}
+
+#[test_id(tpjwaf2)]
+#[test]
+fn no_claim_is_asked_for_while_a_host_round_is_open_and_the_tick_is_silent() {
+    let mut r = rig(1, host_round_open(busy()));
+    kit::assert_unpoisoned(&r, STREAM);
+    assert_silent_tick(&mut r, STREAM);
+    assert_eq!(claims(&r), 0, "{:?}", r.requested());
+}
+
+#[test_id(tcxm4k8)]
+#[test]
+fn the_same_job_is_claimed_once_the_host_round_has_ended() {
+    let mut r = rig(1, busy());
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(claims(&r), 1, "{:?}", r.requested());
+}
+
+#[test_id(thrn5v1)]
+#[test]
+fn an_express_job_is_claimed_at_once_while_a_host_round_is_open() {
+    let express = Job { express: true, ..job("spira", "x", false, 3, 99) };
+    let snap = Snapshot { inbox: vec![job("spira", "fix", true, 1, 1), express], ..host_round_open(idle()) };
+    let (_, acts) = decide(&Carry { slots: vec![Slot::default(), Slot::default()] }, &snap);
+    assert_eq!(acts.iter().filter(|a| a.effect == CLAIM).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["spira.x.x-tip"], "the fix branch waits, the express job does not");
+}
+
+fn effects_with_pool(state_dir: &std::path::Path) -> spira_runtime::Effects {
+    let pool = round_vm::pool::Pool { state_dir: state_dir.to_path_buf(), retry_interval: std::time::Duration::ZERO, max_retries: 0, wait_poll: std::time::Duration::ZERO, acquire_deadline: std::time::Duration::ZERO };
+    spira_runtime::Effects { vm_pool: Some(std::sync::Arc::new(pool)), ..Default::default() }
+}
+
+#[test_id(tzq0b7d)]
+#[test]
+fn a_host_round_is_open_only_while_the_host_round_slot_is_held() {
+    let dir = testkit::TempDir::new("gw-host-round");
+    let e = effects_with_pool(dir.path());
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&e), "no round has ever held the slot");
+    let slot = round_vm::host::HostSlot::try_take(dir.path()).unwrap().expect("free");
+    assert!(spira_runtime::tasks::a::gate_worker::host_round_open(&e));
+    drop(slot);
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&e), "a round on a VM never takes the slot, so it reads as no host round");
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&spira_runtime::Effects::default()), "no pool, no host round");
+}
+
+#[test_id(tk9s3ew)]
+#[test]
+fn the_rounds_ending_is_what_makes_the_waiting_job_be_claimed_with_no_tick_between() {
+    let t = spira_runtime::tasks::all().find(|t| t.name == NAME).unwrap();
+    let s = spira_runtime::settings::fixture();
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = ended.clone();
+    let mut r = TaskRig::new(1, spira_runtime::waking(t, &s, (t.build)(&s))).unwrap().with_sweep().double(OBSERVE, move |_| {
+        let open = !seen.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(serde_json::to_string(&Snapshot { host_round_open: open, ..busy() }).unwrap())
+    }).double(TIP, |_| Ok("a-tip".into()));
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, TIP].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(claims(&r), 0, "nothing but the round's ending can start it: {:?}", r.requested());
+    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    let rounds = s.world.run_dir.join("rounds/r1.event");
+    let change = runtime::FileChanged { seq: 1, paths: vec![rounds.to_string_lossy().into_owned()], overflow: false, ..Default::default() };
+    r.deliver(runtime::event::FILE_STREAM, change.kind()).unwrap();
+    r.advance(1).unwrap();
+    assert_eq!(claims(&r), 1, "the round's ending woke the task: {:?}", r.requested());
+}
