@@ -431,7 +431,7 @@ mod tests {
         let answer = std::sync::Arc::new(std::sync::Mutex::new(pair_set(&["a"])));
         let mut rig = rig_answering(&answer);
         let (_, stream, boot) = WakeAudit::boot();
-        let mut answer_with = |rig: &mut TaskRig, body: String| {
+        let answer_with = |rig: &mut TaskRig, body: String| {
             *answer.lock().unwrap() = body;
             rig.tick(stream, boot.clone()).unwrap();
             rig.run_until_idle().unwrap();
