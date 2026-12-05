@@ -329,9 +329,9 @@ impl Real {
             Err(bd::Refused::Gone) => return Err((BuilderMiss::Gone, "it is gone".into())),
             Err(bd::Refused::NotASlot) => return Err((BuilderMiss::Gone, "it is not a pool directory".into())),
         };
-        let linked = (|| -> Result<(), String> {
+        let linked = (|| -> Result<usize, String> {
             self.clean_leased(&mut lease, tree, b)?;
-            crate::warm::normalize_mtimes(tree, &b.tip)?;
+            let (_, newer) = crate::warm::normalize(tree, &b.tip)?;
             let (link, debug) = (tree.join("target").join("debug"), lease.dir().join("debug"));
             fs::create_dir_all(&debug).map_err(|e| format!("{}: {e}", debug.display()))?;
             let own = fs::read_link(&link).ok();
@@ -345,13 +345,16 @@ impl Real {
             if let Some(own) = own {
                 let _ = fs::remove_dir_all(own);
             }
-            Ok(())
+            Ok(newer)
         })();
-        if let Err(e) = linked {
-            self.release_lease(lease, &b.bead);
-            return Err((BuilderMiss::Unusable, e));
-        }
-        let line = format!("{}{} (leased from {}'s builder at {})", crate::warm::BUILDER_IN, lease.dir().display(), b.bead, b.tip);
+        let newer = match linked {
+            Ok(n) => n,
+            Err(e) => {
+                self.release_lease(lease, &b.bead);
+                return Err((BuilderMiss::Unusable, e));
+            }
+        };
+        let line = format!("{}{} (leased from {}'s builder at {}, {newer} changed files made newer)", crate::warm::BUILDER_IN, lease.dir().display(), b.bead, b.tip);
         self.leases.borrow_mut().insert(tree.to_path_buf(), (lease, b.path.clone(), b.bead.clone()));
         Ok(line)
     }
@@ -1540,6 +1543,28 @@ mod tests {
         assert!(std::fs::symlink_metadata(p.tree.join("target/debug")).is_err());
         assert!(lockable(&p), "the lease is released");
         let _ = &p.t;
+    }
+
+    #[test_id(tb5e9mz)]
+    #[test]
+    fn a_file_the_tree_changed_since_the_builders_tip_is_newer_than_every_output_in_the_leased_directory() {
+        let p = pool("exit 0\n");
+        std::fs::write(p.tree.join("f"), "2").unwrap();
+        let git = |a: &[&str]| {
+            let o = std::process::Command::new("git").arg("-C").arg(&p.tree).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
+            assert!(o.status.success(), "{a:?}");
+        };
+        git(&["commit", "-qam", "change"]);
+        let out = p.slot.join("debug/deps/libx.rlib");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, "x").unwrap();
+        let built = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::open(&out).unwrap().set_modified(built).unwrap();
+        std::fs::File::open(p.tree.join("f")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5000)).unwrap();
+        let line = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap();
+        assert!(line.contains("1 changed files made newer"), "{line}");
+        let at = |f: &std::path::Path| std::fs::metadata(f).unwrap().modified().unwrap();
+        assert!(at(&p.tree.join("f")) > at(&out));
     }
 
     // Exception to the no-binary unit rule: only a real lease from `pool()`, which runs git, can show what its report reads.
