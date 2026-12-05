@@ -323,6 +323,9 @@ fn quiet_after_one_read(r: &Rig, t: Tier, verbs: &[&str]) {
 #[test]
 fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rereads_the_asks() {
     let mut r = rig("cockpit-tiers-idle");
+    // Each publish writes the pass's time into `cockpit.env`, the fast view's input: a second
+    // ticking between two would read the view again.
+    r.set_clock(spira_config::vtime::wall_epoch());
 
     quiet_after_one_read(&r, FIVE, &["list-asks", "list-duties", "mending list --live", "ops-view ops_recent"]);
     quiet_after_one_read(&r, MINUTE, &["list", "ops-graph", "ops-view ops_dwell", "ops-view ops_edges", "plan repo-labels", "section snapshot", "content list"]);
