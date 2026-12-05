@@ -76,6 +76,52 @@ pub struct World {
     pub git_bin: Option<PathBuf>,
     /// The observe's run-volume reads, and the last answer to them.
     pub run_volume: RunVolume,
+    /// The clock the observe's bound and phase seconds run on, and how its worker is waited for.
+    pub time: ObserveTime,
+}
+
+type NowFn = Arc<dyn Fn() -> std::time::Instant + Send + Sync + std::panic::RefUnwindSafe>;
+type LapseFn = Arc<dyn Fn(std::time::Duration) + Send + Sync + std::panic::RefUnwindSafe>;
+
+/// Real time unless a test holds it: `now` is the instant, and `lapse` stands in for waiting out a span on the worker, after which the worker is looked at once.
+#[derive(Clone, Default)]
+pub struct ObserveTime {
+    pub now: Option<NowFn>,
+    pub lapse: Option<LapseFn>,
+}
+
+impl std::fmt::Debug for ObserveTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ObserveTime")
+    }
+}
+
+impl PartialEq for ObserveTime {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ObserveTime {}
+
+impl ObserveTime {
+    fn now(&self) -> std::time::Instant {
+        self.now.as_ref().map_or_else(std::time::Instant::now, |f| f())
+    }
+
+    fn since(&self, at: std::time::Instant) -> std::time::Duration {
+        self.now().saturating_duration_since(at)
+    }
+
+    fn wait<T>(&self, rx: &std::sync::mpsc::Receiver<T>, span: std::time::Duration) -> Option<T> {
+        match &self.lapse {
+            Some(lapse) => {
+                lapse(span);
+                rx.try_recv().ok()
+            }
+            None => rx.recv_timeout(span).ok(),
+        }
+    }
 }
 
 type RunVolumeRead = Arc<dyn Fn(&Path, &Path) -> crate::tasks::e::watch_transitions::RunFacts + Send + Sync + std::panic::RefUnwindSafe>;
@@ -704,7 +750,7 @@ impl World {
     /// names the command and what the store said.
     fn lc_named(&self, argv: &[&str]) -> Result<String, String> {
         if let Some((began, total)) = self.observe_bound {
-            return lc_bounded(&spira_store::lc_call::LcClient::socket(&self.lc_socket), total, began.elapsed(), argv);
+            return lc_bounded(&spira_store::lc_call::LcClient::socket(&self.lc_socket), total, self.time.since(began), argv);
         }
         let mut last = String::new();
         for attempt in 0..STORE_ATTEMPTS {
@@ -1073,7 +1119,7 @@ impl World {
         let held = match self.observe_bound {
             Some((began, total)) if store_view::shared().is_some() => {
                 let owned: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-                let left = total.saturating_sub(began.elapsed());
+                let left = total.saturating_sub(self.time.since(began));
                 run_within(left, move || store_view::held_read(&owned.iter().map(String::as_str).collect::<Vec<_>>()))
                     .ok_or_else(|| format!("store unavailable: the view's answer to spira-lc {} was not ready in the observe's bound of {} s", argv.join(" "), total.as_secs()))?
             }
@@ -1126,7 +1172,7 @@ impl World {
         let mut lc = spira_store::lc_call::LcClient::socket(&self.lc_socket);
         let mut metrics = spira_otel::query::Store::new(self.metrics_endpoint.as_deref()).map_err(|e| e.to_string())?;
         if let Some((began, total)) = self.observe_bound {
-            let left = total.saturating_sub(began.elapsed());
+            let left = total.saturating_sub(self.time.since(began));
             if left.is_zero() {
                 return Err(format!("store unavailable: tried for {} s, the observe's bound, before the bead-stage check", total.as_secs()));
             }
@@ -1460,7 +1506,7 @@ impl World {
     /// The day's landings and rounds for `watch.throughput`: per repo, the beads landed on its
     /// landing ref by hour and the beads waiting to land, and every repo's rounds from the batch rows.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
-        let bounded = World { observe_bound: Some((std::time::Instant::now(), crate::tasks::e::watch_throughput::STORE_BOUND)), ..self.clone() };
+        let bounded = World { observe_bound: Some((self.time.now(), crate::tasks::e::watch_throughput::STORE_BOUND)), ..self.clone() };
         bounded.throughput_observed(input)
     }
 
@@ -1553,7 +1599,7 @@ impl World {
     /// A git re-read is spent only while less than half the observe bound is gone, so the store
     /// reads after it keep the time they need to answer inside the deadline.
     fn has_time_to_reread(&self) -> bool {
-        self.observe_bound.is_none_or(|(began, total)| began.elapsed() < total / 2)
+        self.observe_bound.is_none_or(|(began, total)| self.time.since(began) < total / 2)
     }
 
     /// The beads landed over the 24 h ending `now`, per registered repo, read from its landing ref
@@ -1620,7 +1666,7 @@ impl World {
     /// control store, and the newest activation among the release machine records. Anything
     /// unreadable, or no release ever recorded, answers BLIND rather than an empty table.
     pub fn transitions_snapshot(&self, input: &str) -> Result<String, String> {
-        let bounded = World { observe_bound: Some((std::time::Instant::now(), crate::tasks::e::watch_transitions::STORE_BOUND)), ..self.clone() };
+        let bounded = World { observe_bound: Some((self.time.now(), crate::tasks::e::watch_transitions::STORE_BOUND)), ..self.clone() };
         bounded.transitions_observed(input)
     }
 
@@ -1631,29 +1677,29 @@ impl World {
     /// Every phase of the observe runs on a worker the caller waits for only what is left of the
     /// bound, so a phase that hangs is a BLIND snapshot naming it. `enter` is called as each phase begins.
     fn transitions_phased(&self, input: &str, enter: Arc<dyn Fn(&str) + Send + Sync>) -> Result<String, String> {
-        let progress: Arc<Mutex<Phases>> = Arc::default();
+        let progress = Arc::new(Mutex::new(Phases::new(&self.time)));
         let Some((began, total)) = self.observe_bound else {
             return self.transitions_phases(input, &progress, &*enter);
         };
         let asked_at_ms = serde_json::from_str::<serde_json::Value>(input).ok().and_then(|v| v["asked_at_ms"].as_u64()).unwrap_or(0);
         let (world, text, track) = (self.clone(), input.to_string(), Arc::clone(&progress));
-        let left = total.saturating_sub(began.elapsed()) + PHASE_GRACE;
+        let left = total.saturating_sub(self.time.since(began)) + PHASE_GRACE;
         let engine_deadline = (asked_at_ms > 0).then(|| std::time::Duration::from_millis((asked_at_ms + crate::tasks::e::watch_transitions::DEADLINE_MS).saturating_sub(ENGINE_MARGIN_MS).saturating_sub(wall_ms())));
         let pushed_early = std::sync::atomic::AtomicBool::new(false);
-        let answered = run_within_noting(left, engine_deadline, move || world.transitions_phases(&text, &track, &*enter), || {
+        let answered = run_within_noting(&self.time, left, engine_deadline, move || world.transitions_phases(&text, &track, &*enter), || {
             let seen = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            self.push_phase_durations(&seen, began.elapsed(), true);
+            self.push_phase_durations(&seen, self.time.since(began), true);
             pushed_early.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         let phases = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if answered.is_some() || !pushed_early.load(std::sync::atomic::Ordering::SeqCst) {
-            self.push_phase_durations(&phases, began.elapsed(), answered.is_none());
+            self.push_phase_durations(&phases, self.time.since(began), answered.is_none());
         }
         answered.unwrap_or_else(|| {
             use crate::tasks::e::watch_transitions as wt;
             let parts = phases.dwell_parts();
             let (part, store) = wt::open_part(phases.current, &phases.detail, parts.as_ref());
-            let open = phases.since.elapsed().as_secs_f64();
+            let open = phases.elapsed().as_secs_f64();
             let seen = match &parts {
                 Some(p) => format!("open {open:.2} s; {}", p.describe()),
                 None => format!("open {open:.2} s"),
@@ -1677,7 +1723,7 @@ impl World {
             let asked_for = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64).saturating_sub(phases.asked_at_ms) as f64 / 1000.0;
             points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_outside_bound", value: (asked_for - bounded.as_secs_f64()).max(0.0) });
         }
-        points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_open", value: phases.since.elapsed().as_secs_f64() });
+        points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_open", value: phases.elapsed().as_secs_f64() });
         if let Some(parts) = phases.dwell_parts().filter(|_| timed_out) {
             points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_dwell_run_volume", value: parts.run_volume });
             points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_dwell_answer", value: parts.answer });
@@ -1739,11 +1785,11 @@ impl World {
             &|argv| {
                 let called = wall_ms();
                 let since = dwell_since.get();
-                progress.lock().unwrap_or_else(|e| e.into_inner()).call_from = Some(std::time::Instant::now());
+                progress.lock().unwrap_or_else(|e| e.into_inner()).call_from = Some(self.time.now());
                 mark("dwell", "", &format!("since={since} call_from={called}"));
                 enter("dwell_call");
                 let answer = self.lc_json(argv);
-                progress.lock().unwrap_or_else(|e| e.into_inner()).call_to = Some(std::time::Instant::now());
+                progress.lock().unwrap_or_else(|e| e.into_inner()).call_to = Some(self.time.now());
                 mark("dwell", "", &format!("since={since} call_from={called} call_to={}", wall_ms()));
                 answer
             },
@@ -1860,15 +1906,18 @@ struct Phases {
     asked_at_ms: u64,
     call_from: Option<std::time::Instant>,
     call_to: Option<std::time::Instant>,
-}
-
-impl Default for Phases {
-    fn default() -> Self {
-        Phases { current: "start", since: std::time::Instant::now(), done: vec![], detail: String::new(), before_start: None, asked_at_ms: 0, call_from: None, call_to: None }
-    }
+    time: ObserveTime,
 }
 
 impl Phases {
+    fn new(time: &ObserveTime) -> Self {
+        Phases { current: "start", since: time.now(), done: vec![], detail: String::new(), before_start: None, asked_at_ms: 0, call_from: None, call_to: None, time: time.clone() }
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        self.time.since(self.since)
+    }
+
     fn enter(&mut self, next: &'static str) {
         let name = match self.current {
             "scheduler" => "spira_observe_phase_seconds_scheduler",
@@ -1880,17 +1929,17 @@ impl Phases {
             _ => "",
         };
         if !name.is_empty() {
-            self.done.push((name, self.since.elapsed().as_secs_f64()));
+            self.done.push((name, self.elapsed().as_secs_f64()));
         }
         self.current = next;
-        self.since = std::time::Instant::now();
+        self.since = self.time.now();
         self.call_from = None;
         self.call_to = None;
     }
 
     fn dwell_parts(&self) -> Option<crate::tasks::e::watch_transitions::DwellParts> {
         let into = |at: Option<std::time::Instant>| at.map(|t| t.saturating_duration_since(self.since).as_secs_f64());
-        (self.current == "dwell").then(|| crate::tasks::e::watch_transitions::DwellParts::of(self.since.elapsed().as_secs_f64(), into(self.call_from), into(self.call_to)))
+        (self.current == "dwell").then(|| crate::tasks::e::watch_transitions::DwellParts::of(self.elapsed().as_secs_f64(), into(self.call_from), into(self.call_to)))
     }
 }
 
@@ -1906,11 +1955,11 @@ const PHASE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `f` on a worker, abandoned when it has not answered within `left`: `None`.
 fn run_within<T: Send + 'static>(left: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    run_within_noting(left, None, f, || {})
+    run_within_noting(&ObserveTime::default(), left, None, f, || {})
 }
 
 /// `run_within`, calling `note` once if `f` has not answered after `early` (when that is inside `left`).
-fn run_within_noting<T: Send + 'static>(left: std::time::Duration, early: Option<std::time::Duration>, f: impl FnOnce() -> T + Send + 'static, note: impl FnOnce()) -> Option<T> {
+fn run_within_noting<T: Send + 'static>(time: &ObserveTime, left: std::time::Duration, early: Option<std::time::Duration>, f: impl FnOnce() -> T + Send + 'static, note: impl FnOnce()) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let task = spira_store::lc_call::current_task();
     let tally = spira_config::bounded::tally();
@@ -1918,14 +1967,14 @@ fn run_within_noting<T: Send + 'static>(left: std::time::Duration, early: Option
         let _ = tx.send(spira_config::bounded::in_tally(tally, || spira_store::lc_call::as_task_of(task.as_deref(), f)));
     });
     match early.filter(|e| *e < left) {
-        Some(early) => match rx.recv_timeout(early) {
-            Ok(answer) => Some(answer),
-            Err(_) => {
+        Some(early) => match time.wait(&rx, early) {
+            Some(answer) => Some(answer),
+            None => {
                 note();
-                rx.recv_timeout(left - early).ok()
+                time.wait(&rx, left - early)
             }
         },
-        None => rx.recv_timeout(left).ok(),
+        None => time.wait(&rx, left),
     }
 }
 
@@ -2775,7 +2824,7 @@ mod bounded_store_tests {
             let _open = c.wait_while(m.lock().unwrap(), |held| *held).unwrap();
             crate::tasks::e::watch_transitions::RunFacts::read(run, releases)
         });
-        let bound = Duration::from_millis(1500);
+        let bound = Duration::from_secs(60);
         let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, run_volume: super::super::RunVolume { read: Some(read), ..Default::default() }, ..Default::default() };
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": super::super::wall_ms() }).to_string();
         let observe = |world: &super::super::World| {
@@ -2913,34 +2962,62 @@ mod bounded_store_tests {
     }
 
     fn slow_phase_pushed(phase: &'static str) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>) {
-        let (snap, body, raw, _) = slow_phase_timed(phase, Arc::new(|_| {}));
+        let (snap, body, raw, _) = slow_phase_timed(phase, Arc::new(|_, _| {}));
         (snap, body, raw)
     }
 
-    /// As `slow_phase_pushed`, with `seen` told each phase as it begins; also returns the instant the observe's bound ran out.
-    fn slow_phase_timed(phase: &'static str, seen: Arc<dyn Fn(&str) + Send + Sync>) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, std::time::Instant) {
+    type PhaseSeen = Arc<dyn Fn(&str, u64) + Send + Sync>;
+    const SLOW_BOUND: Duration = Duration::from_millis(1500);
+
+    /// As `slow_phase_pushed`, with `seen` told each phase as it begins and the injected clock's millisecond then;
+    /// the observe's bound runs out when the clock is advanced past it, once the held phase has begun. Also returns the
+    /// clock's reading, in ms, once the observe answered.
+    fn slow_phase_timed(phase: &'static str, seen: PhaseSeen) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, u64) {
+        use runtime::ports::{Clock, VirtualClock};
         let t = testkit::TempDir::new("observe-phase");
         let rel = t.path().join("releases");
         std::fs::create_dir_all(&rel).unwrap();
         release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
-        let bound = Duration::from_millis(1500);
+        let bound = SLOW_BOUND;
         let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(t.path().join("hangup.sock")).unwrap();
-        std::thread::spawn(move || listener.incoming().flatten().for_each(drop));
-        let began = std::time::Instant::now();
-        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: t.path().join("hangup.sock"), metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((began, bound)), ..Default::default() };
+        let listener = std::os::unix::net::UnixListener::bind(t.path().join("answers.sock")).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| Ok(if argv.iter().any(|a| a == "dwell") { r#"{"beads":[],"horizon":1,"last":{}}"#.to_string() } else { "[]".to_string() })));
+        let clock = VirtualClock::new(0);
+        let epoch = std::time::Instant::now();
+        let reading = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let time = super::ObserveTime {
+            now: Some({
+                let clock = clock.clone();
+                Arc::new(move || epoch + Duration::from_millis(clock.now_ms()))
+            }),
+            lapse: Some({
+                let (clock, reading) = (clock.clone(), reading.clone());
+                Arc::new(move |span| {
+                    drop(reading.1.wait_while(reading.0.lock().unwrap(), |held| !*held).unwrap());
+                    clock.advance(span.as_millis() as u64);
+                })
+            }),
+        };
+        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: t.path().join("answers.sock"), metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((time.now(), bound)), time, ..Default::default() };
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": super::wall_ms() }).to_string();
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let held = blocked_in(phase, release.clone());
-        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |entered| {
-            seen(entered);
-            held(entered);
+        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new({
+            let clock = clock.clone();
+            move |entered| {
+                seen(entered, clock.now_ms());
+                if entered == phase {
+                    *reading.0.lock().unwrap() = true;
+                    reading.1.notify_all();
+                }
+                held(entered);
+            }
         });
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, hook).unwrap()).unwrap();
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
         let (_, body, raw) = read_push(&sink);
-        (snap, body, raw, began + bound)
+        (snap, body, raw, clock.now_ms())
     }
 
     fn gauge(raw: &[u8], name: &str) -> f64 {
@@ -2958,13 +3035,13 @@ mod bounded_store_tests {
     #[test_id(tqjh4w3)]
     #[test]
     fn a_dwell_held_in_the_stores_answer_is_blind_with_its_seconds_and_parts_pushed() {
-        let entered: Arc<Mutex<std::collections::BTreeMap<String, std::time::Instant>>> = Arc::default();
+        let entered: Arc<Mutex<std::collections::BTreeMap<String, u64>>> = Arc::default();
         let note = Arc::clone(&entered);
-        let (snap, body, raw, out) = slow_phase_timed("dwell_call", Arc::new(move |phase| {
-            note.lock().unwrap().insert(phase.to_string(), std::time::Instant::now());
+        let (snap, body, raw, out) = slow_phase_timed("dwell_call", Arc::new(move |phase, at_ms| {
+            note.lock().unwrap().insert(phase.to_string(), at_ms);
         }));
         let entered = entered.lock().unwrap().clone();
-        let at_least = |phase: &str| out.saturating_duration_since(entered[phase]).as_secs_f64();
+        let at_least = |phase: &str| out.saturating_sub(entered[phase]) as f64 / 1000.0;
         let open: f64 = snap.why.split_once("open ").and_then(|(_, r)| r.split_once(" s")).and_then(|(n, _)| n.parse().ok()).unwrap_or_else(|| panic!("the why names how long the phase was open: {}", snap.why));
         assert!(!snap.readable && !snap.not_store && open >= at_least("dwell") - 0.01 && snap.why.contains("run-volume reads") && snap.why.contains("waited"), "{}", snap.why);
         for gauge in ["spira_observe_phase_seconds_dwell_run_volume", "spira_observe_phase_seconds_dwell_answer", "spira_observe_phase_seconds_dwell_other", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_open"] {
@@ -2977,14 +3054,14 @@ mod bounded_store_tests {
     #[test_id(tgvt6j8)]
     #[test]
     fn a_dwell_held_in_the_run_volume_reads_is_blind_not_store_naming_them() {
-        let entered: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let entered: Arc<Mutex<Option<u64>>> = Arc::default();
         let note = Arc::clone(&entered);
-        let (snap, body, raw, out) = slow_phase_timed("dwell", Arc::new(move |phase| {
+        let (snap, body, raw, out) = slow_phase_timed("dwell", Arc::new(move |phase, at_ms| {
             if phase == "dwell" {
-                *note.lock().unwrap() = Some(std::time::Instant::now());
+                *note.lock().unwrap() = Some(at_ms);
             }
         }));
-        let at_least = out.saturating_duration_since(entered.lock().unwrap().expect("the dwell phase began")).as_secs_f64();
+        let at_least = out.saturating_sub(entered.lock().unwrap().expect("the dwell phase began")) as f64 / 1000.0;
         assert!(!snap.readable && snap.not_store && snap.why.contains("run-volume reads") && !snap.why.contains("store"), "{}", snap.why);
         assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= at_least, "{body}");
     }
