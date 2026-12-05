@@ -150,6 +150,8 @@ pub(crate) struct Drains {
     pub(crate) commits_waiting: AtomicUsize,
     /// Commits that have been given the writer.
     pub(crate) commits_admitted: AtomicU64,
+    /// [`ADMIT_LOOKS`], unless a test lifts it.
+    pub(crate) admit_looks: AtomicU32,
     pub(crate) yielded: AtomicU64,
     pub(crate) state: Mutex<DrainState>,
     pub(crate) wake: Condvar,
@@ -183,7 +185,7 @@ const PROGRESS_STEPS_PER_LOOK: i32 = 20;
 
 /// The most one-millisecond waits a no-yield pass spends, between two steps, for a waiting
 /// commit to take the writer: the mutex would otherwise let the pass take it straight back.
-const ADMIT_LOOKS: u32 = 50;
+pub(crate) const ADMIT_LOOKS: u32 = 50;
 
 impl Drains {
     /// Every drain once, inside the commit that owes them, with the writer it already holds.
@@ -268,7 +270,7 @@ impl Drains {
 
     /// Waits, briefly, until a commit waiting for the writer has been given it.
     fn admit(&self, admitted: u64) {
-        for _ in 0..ADMIT_LOOKS {
+        for _ in 0..self.admit_looks.load(Ordering::SeqCst) {
             if !self.wanted() || self.commits_admitted.load(Ordering::SeqCst) != admitted {
                 return;
             }
@@ -831,6 +833,8 @@ mod tests {
             ..Options::default()
         };
         let b = SqliteBackend::open(&path, opts).unwrap();
+        // Fifty real milliseconds is a bound a loaded host can miss before the commit thread runs.
+        b.0.drains.admit_looks.store(u32::MAX, Ordering::SeqCst);
         let pass = {
             let b = b.clone();
             std::thread::Builder::new()

@@ -34,7 +34,7 @@ mod writer;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -1426,6 +1426,7 @@ impl SqliteBackend {
             clock: opts.clock.clone(),
             commits_waiting: AtomicUsize::new(0),
             commits_admitted: AtomicU64::new(0),
+            admit_looks: AtomicU32::new(drains::ADMIT_LOOKS),
             yielded: AtomicU64::new(0),
             state: Default::default(),
             wake: Condvar::new(),
