@@ -1049,7 +1049,7 @@ mod tests {
         pin("incident.file", &["incidents/"], &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"]);
         pin("watch.refusals", &["refusals/"], looks);
         pin("watch.sop_lint", &[], looks);
-        pin("watch.throughput", &["lifecycle/", "batches/", "deliveries/", "planning/"], &["locks/lifecycle/", "readiness/", "incidents/"]);
+        pin("watch.throughput", &["lifecycle/", "batches/", "deliveries/", "planning/"], &["locks/lifecycle/", "readiness/", "incidents/", "history/"]);
         pin("watch.tower", &["lifecycle/", "planning/", "readiness/"], &["events/", "locks/lifecycle/"]);
     }
 
@@ -1264,7 +1264,7 @@ mod tests {
     fn the_throughput_and_cockpit_tier_rows_declare_what_they_read() {
         let row = |name: &str| all().find(|t| t.name == name).unwrap().reads;
         let throughput = row(e::watch_throughput::NAME);
-        assert_eq!((throughput.prefixes(), throughput.looks()), (&["lifecycle/", "batches/", "deliveries/", "planning/"][..], &["locks/lifecycle/", "readiness/", "incidents/"][..]));
+        assert_eq!((throughput.prefixes(), throughput.looks()), (&["lifecycle/", "batches/", "deliveries/", "planning/"][..], &["locks/lifecycle/", "readiness/", "incidents/", "history/"][..]));
         let tier5 = row(g::cockpit_tier_5s::NAME);
         assert_eq!((tier5.prefixes(), tier5.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"][..], &["locks/lifecycle/"][..]));
         let tier60 = row(g::cockpit_tier_60s::NAME);
