@@ -49,7 +49,7 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt", "incident.alarms.heartbeat"], "pages, mails or heartbeats through hosts the rig does not build"),
     (&["hel.sweep.pr_tip", "hel.sweep.send", "hel.sweep.content_on_base", "hel.sweep.close_on_land", "hel.sweep.archive", "hel.sweep.free_worktree", "hel.sweep.orphan_worktree", "hel.sweep.prune", "hel.reap_terminal.destroy_worktree", "hel.reap_terminal.remove_scratch", "hel.reap_terminal.prune", "hel.reap_stale.destroy_worktree", "hel.reap_stale.prune"], "removes worktrees and prunes checkouts the fixture does not hold"),
     (&["mail.tidy.archive"], "archives mail, and the rig builds no mail environment"),
-    (&["duties.mark-due", "duties.mark-overdue", "duties.mail"], "marks duties through verbs the door does not serve, and mails the operator, which the rig builds no environment for"),
+    (&["duties.mail"], "mails the operator, and the rig builds no mail environment"),
     (&["asks.moot.check", "asks.moot.resolve"], "resolves through the cockpit database, which the rig does not hold"),
     (&["broker.exec.run"], "runs through the broker journal, which the door does not serve"),
     (&["watch.mend.log_append", "watch.mend.lift_stop", "watch.runtime.file_bump", "watch.runtime.metrics", "watch.runtime.log", "watch.tower.prompt", "watch.tower.alarm", "watch.tower.clear", "watch.tower.drain_check", "watch.tower.log", "watch.throughput.clear"], "launches a release binary, which a unit test does not"),
@@ -115,6 +115,8 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
     ("asks.verify.withdraw", |b| serde_json::json!({"id": b[2], "work": b[1]})),
     ("incident.settle.close", |b| serde_json::json!({"id": b[2], "text": "t"})),
     ("pr-notify.publish", |_| serde_json::json!({})),
+    ("duties.mark-due", |b| serde_json::json!({"duty_id": duty_of(b), "owner": "o", "item": b[1], "condition": "item-state=WORKING", "deadline": 4_000_000_000_i64, "text": "t", "state": "WAITING"})),
+    ("duties.mark-overdue", |b| serde_json::json!({"duty_id": duty_of(b), "owner": "o", "item": b[1], "condition": "item-state=WORKING", "deadline": 4_000_000_000_i64, "text": "t", "state": "WAITING"})),
 ];
 
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
@@ -123,7 +125,7 @@ const SILENT: &[&str] = &[
     "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
-    "intake.filings", "intake.kit_bump", "duties", "cockpit-tier-60s", "cockpit-tier-600s",
+    "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s",
 ];
 
 /// The rows as they were declared before the audit named their reads, and what each was missing.
@@ -131,6 +133,7 @@ const BEFORE: &[(&str, &[&str])] = &[
     ("cockpit-tier-60s", &["deliveries/"]),
     ("intake.gh_closeout", &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"]),
     ("skuld-drafts", &["locks/lifecycle/"]),
+    ("duties", &["deliveries/", "locks/lifecycle/", "readiness/"]),
 ];
 
 /// A pair the audit named that the run does not reach.
@@ -158,6 +161,12 @@ struct Drove {
     unaccounted: Vec<String>,
 }
 
+/// The duty `seed` opens for a row: the store numbers them in the order the rows are seeded.
+fn duty_of(b: &Beads) -> String {
+    let row: usize = b[0].trim_start_matches("sp-r").trim_end_matches('a').parse().unwrap();
+    format!("du-{:08}", row + 1)
+}
+
 fn beads(row: usize) -> Beads {
     [format!("sp-r{row}a"), format!("sp-r{row}b"), format!("sp-r{row}c")]
 }
@@ -174,6 +183,7 @@ fn seed(sock: &std::path::Path, row: usize) {
     lc(&["create-bead", &b, "--repo", "spira", "--ready"]);
     lc(&["event", "bead", &b, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-2","lease_until":1767229200}}"#]);
     lc(&["create-bead", &c, "--repo", "spira"]);
+    lc(&["create-duty", "--owner", "o", "--item", &b, "--when", "item-state=WORKING", "--deadline", "4000000000", "--text", "t"]);
 }
 
 fn not_run_reason(effect: &str) -> Option<&'static str> {
