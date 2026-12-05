@@ -2250,7 +2250,7 @@ fn funnel_world(hook_port: &str, documents: Option<(&str, &str)>) -> Fake {
 }
 
 const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
-const MAPPED: &str = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
+const MAPPED: &str = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123/github"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
 
 #[test_id(tp3ry1h)]
 #[test]
@@ -2267,6 +2267,9 @@ fn a_mapping_to_another_port_is_reported_and_a_correct_one_is_ok() {
     let elsewhere = MAPPED.replace("9123", "1111");
     let out = check_funnel(&funnel_world("9123", Some((RUNNING, &elsewhere))));
     assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:1111"), "{out:?}");
+    let bare = MAPPED.replace("9123/github", "9123");
+    let out = check_funnel(&funnel_world("9123", Some((RUNNING, &bare))));
+    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:9123"), "{out:?}");
     assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((RUNNING, MAPPED))))), [Level::Ok]);
 }
 

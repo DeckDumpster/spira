@@ -2018,7 +2018,7 @@ fn funnel_command(status: &str, serve: &str, funnel_port: u16, hook_port: u16) -
             return Err(format!("port {funnel_port} already serves {}; Funnel is per port and would publish it: set spira.forge_hook_funnel_port to a port that serves only {PATH}", foreign.join(", ")));
         }
     }
-    Ok(FunnelPlan::Set(["funnel", "--bg", "--yes"].iter().map(|a| a.to_string()).chain([format!("--https={funnel_port}"), format!("--set-path={PATH}"), format!("http://127.0.0.1:{hook_port}")]).collect()))
+    Ok(FunnelPlan::Set(["funnel", "--bg", "--yes"].iter().map(|a| a.to_string()).chain([format!("--https={funnel_port}"), format!("--set-path={PATH}"), spira_config::funnel::proxy_target(hook_port)]).collect()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2882,9 +2882,12 @@ mod funnel_tests {
     #[test]
     fn the_mapping_is_set_where_absent_left_where_right_and_refused_on_a_port_that_serves_something_else() {
         let FunnelPlan::Set(set) = funnel_command(STATUS, "{}", 8443, 9123).unwrap() else { panic!("a mapping to set") };
-        assert_eq!(set, ["funnel", "--bg", "--yes", "--https=8443", "--set-path=/github", "http://127.0.0.1:9123"]);
-        let right = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
+        assert_eq!(set, ["funnel", "--bg", "--yes", "--https=8443", "--set-path=/github", "http://127.0.0.1:9123/github"]);
+        let right = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123/github"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
         assert_eq!(funnel_command(STATUS, right, 8443, 9123), Ok(FunnelPlan::Right));
+        let bare = right.replace("9123/github", "9123");
+        let FunnelPlan::Set(reset) = funnel_command(STATUS, &bare, 8443, 9123).unwrap() else { panic!("a bare target is set again") };
+        assert_eq!(reset.last().map(String::as_str), Some("http://127.0.0.1:9123/github"));
         let shared = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"}}}}}"#;
         let refused = funnel_command(STATUS, shared, 443, 9123).unwrap_err();
         assert!(refused.contains("already serves /") && refused.contains("would publish it"), "{refused}");

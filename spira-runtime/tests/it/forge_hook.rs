@@ -558,12 +558,35 @@ async fn one_received_count_is_pushed_per_accepted_delivery_and_one_refused_or_d
     }
     counts.flush(WAIT);
     let got = cap.settled();
-    let of = |name: &str, reason: Option<&str>| got.iter().filter(|s| s.name == name && s.label("reason") == reason).map(|s| s.value as u64).sum::<u64>();
+    let of = |name: &str, reason: Option<&str>| got.iter().filter(|s| s.name == name && s.label("reason") == reason).map(|s| s.value as u64).max().unwrap_or(0);
     assert_eq!(of(spira_runtime::sources::forge_hook::RECEIVED, None), 2, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::REFUSED, Some("signature")), 2, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("duplicate")), 1, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("repository")), 1, "{got:?}");
     assert_eq!(got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED).count(), 2, "every refusal is its own sample");
+    let mut signature: Vec<u64> = got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED && s.label("reason") == Some("signature")).map(|s| s.value as u64).collect();
+    signature.sort();
+    assert_eq!(signature, [1, 2], "each sample of a series is its running total");
+}
+
+#[test_id(tfqpf9a)]
+#[tokio::test]
+async fn n_deliveries_dropped_for_one_reason_read_n_as_the_latest_sample_of_that_series() {
+    use spira_otel::metrics::{fixture::Capture, MetricsSink};
+    let dir = testkit::TempDir::new("forge-hook-drops");
+    let cap = Capture::start();
+    let mut counted = hook(dir.path(), 1 << 20);
+    counted.counts = Arc::new(Counts::pushing_to(MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30))));
+    let (tx, _rx) = mpsc::channel::<Submit>(8);
+    let (addr, counts) = listen_to(counted, tx).await;
+    for n in 0..8 {
+        let body = br#"{"issue":{"number":1},"repository":{"full_name":"acme/widgets"}}"#;
+        assert_eq!(status(addr, &signed(&format!("k-{n}"), "issues", body)).await, "HTTP/1.1 200 OK");
+    }
+    counts.flush(WAIT);
+    let got = cap.settled();
+    let latest = got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::DROPPED && s.label("reason") == Some("kind")).map(|s| s.value as u64).max();
+    assert_eq!(latest, Some(8), "{got:?}");
 }
 
 async fn listen_to(hook: ForgeHook, into: mpsc::Sender<Submit>) -> (std::net::SocketAddr, Arc<Counts>) {
@@ -595,4 +618,50 @@ async fn a_delivery_recovered_from_the_log_is_pushed_as_one_caught_up_and_not_as
     let total = |name: &str| got.iter().filter(|s| s.name == name).map(|s| s.value as u64).sum::<u64>();
     assert_eq!((total(spira_runtime::sources::forge_hook::CAUGHT_UP), total(spira_runtime::sources::forge_hook::RECEIVED)), (1, 0), "{got:?}");
     second.stopped().await;
+}
+
+/// The path the listener receives for a request to `mount` when Tailscale forwards it to `target`: the mount path is
+/// stripped and what is left is appended to the target's own path, an empty result read as `/`.
+fn path_after_funnel_rewrite(mount: &str, target: &str, request_path: &str) -> String {
+    let target_path = target.trim_start_matches("http://").split_once('/').map_or("", |(_, p)| p);
+    let rest = request_path.strip_prefix(mount).unwrap_or(request_path);
+    format!("/{}{}", target_path.trim_matches('/'), rest).replace("//", "/")
+}
+
+#[test_id(twqofsq)]
+#[tokio::test]
+async fn every_proxy_target_the_funnel_judge_accepts_delivers_a_signed_delivery_to_the_listeners_github_path() {
+    let dir = testkit::TempDir::new("forge-hook-funnel");
+    let mut served = hook(dir.path(), 1 << 20);
+    served.kinds = BTreeSet::from([ForgeKind::Issue]);
+    let journaled = Arc::new(AtomicUsize::new(0));
+    let (tx, mut rx) = mpsc::channel::<Submit>(8);
+    let seen = journaled.clone();
+    tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if let Some(r) = s.reply {
+                let _ = r.send(Ok(()));
+            }
+        }
+    });
+    let (addr, _) = listen_to(served, tx).await;
+    let port = addr.port();
+    let status_doc = serde_json::json!({"BackendState": "Running", "Self": {"DNSName": "box.tail.ts.net.", "CapMap": {"funnel": null}}});
+    let body = br#"{"action":"opened","issue":{"number":3},"repository":{"full_name":"acme/widgets"}}"#;
+    let targets = [format!("http://127.0.0.1:{port}"), format!("http://127.0.0.1:{port}/"), format!("http://localhost:{port}"), format!("http://127.0.0.1:{port}/github"), format!("http://localhost:{port}/github/")];
+    let mut accepted = 0;
+    for (i, target) in targets.iter().enumerate() {
+        let serve = serde_json::json!({"TCP": {"8443": {"HTTPS": true}}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": target}}}}, "AllowFunnel": {"box.tail.ts.net:8443": true}}); // not a path: a serve-config handler key
+        if spira_config::funnel::judge(&status_doc, &serve, 8443, port).is_err() {
+            continue;
+        }
+        accepted += 1;
+        let path = path_after_funnel_rewrite("/github", target, "/github"); // not a path: the mount and the request URL path
+        let guid = format!("f-{i}");
+        let bytes = request("POST", &path, &[("X-GitHub-Delivery", &guid), ("X-GitHub-Event", "issues"), ("X-Hub-Signature-256", &sign(body))], body);
+        assert_eq!(status(addr, &bytes).await, "HTTP/1.1 200 OK", "{target} gave the listener POST {path}");
+    }
+    assert!(accepted >= 1, "the judge accepts at least one target");
+    assert_eq!(journaled.load(Ordering::SeqCst), accepted, "every accepted target's delivery was journaled");
 }
