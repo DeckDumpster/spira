@@ -3048,7 +3048,9 @@ impl runtime::units::Units for SlotHoldingScope {
         self.inner.start(spec)
     }
     fn stop(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
-        self.slot.lock().unwrap().take();
+        if h.name.ends_with(".scope") {
+            self.slot.lock().unwrap().take();
+        }
         self.inner.stop(h)
     }
     fn restart(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
@@ -3074,6 +3076,9 @@ fn slot_free_after_stop(acts: &[Act], scope_held: &std::sync::Arc<SlotHoldingSco
         let spec = EffectSpec::keyed(a.effect.clone(), a.key.clone(), a.input.clone(), STOP_SCOPES_DEADLINE_MS);
         edge::stop_scopes(&fx, "", &spec).unwrap();
     }
+    let other = format!("{}.scope", runtime::units::round_scope_unit("spira", "r10", "7-1"));
+    let spared = runtime::units::Units::list(&**scope_held, &other).unwrap().iter().any(|d| runtime::units::is_live(d.state));
+    assert!(spared, "another round's scope was stopped");
     round_vm::host::HostSlot::try_take(state_dir).unwrap().is_some()
 }
 
@@ -3082,6 +3087,8 @@ fn holding_scope(state_dir: &std::path::Path) -> std::sync::Arc<SlotHoldingScope
     let inner = runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
     let scope = format!("{}.scope", runtime::units::round_scope_unit("spira", "r9", "7-1"));
     inner.install(&scope, UnitFacts { state: UnitState::Active, main_pid: None, exit: None, since_ms: Some(0) });
+    let other = format!("{}.scope", runtime::units::round_scope_unit("spira", "r10", "7-1"));
+    inner.install(&other, UnitFacts { state: UnitState::Active, main_pid: None, exit: None, since_ms: Some(0) });
     let slot = round_vm::host::HostSlot::try_take(state_dir).unwrap().expect("the stand-in takes the free slot");
     assert!(round_vm::host::HostSlot::try_take(state_dir).unwrap().is_none(), "the slot is held");
     std::sync::Arc::new(SlotHoldingScope { inner, slot: std::sync::Mutex::new(Some(slot)) })
@@ -3118,4 +3125,31 @@ fn stopping_a_leg_when_the_rounds_head_turns_green_frees_the_host_round_slot() {
     let (_, acts) = decide(&carry, &snap);
     assert!(acts.iter().any(|a| a.effect == runtime::units::UNIT_STOP), "{acts:?}");
     assert!(slot_free_after_stop(&acts, &units, dir.path()), "the stopped leg's probe still holds the slot: {acts:?}");
+}
+
+#[test_id(tz4n7qc)]
+#[test]
+fn stopping_a_leg_for_a_moved_head_frees_the_slot_and_holds_the_survivors_certify_until_it_is_free() {
+    let dir = testkit::TempDir::new("slot-moved");
+    let units = holding_scope(dir.path());
+    let mut carry = driving(State::Certifying, "spira.c3");
+    let rc = carry.repos.get_mut("spira").unwrap();
+    rc.leg_head = "h0".into();
+    rc.head = "h0".into();
+    rc.leg_at_ms = NOW;
+    let round = Round { id: "r9".into(), members: vec!["sp-a".into()], tips: vec!["t1".into()], head: "h1".into(), worktree: "w".into(), phase: "certifying".into(), driven: true, ejected: vec!["sp-b".into()], ejected_by: vec!["concierge".into()], ..Round::default() };
+    let snap = Snapshot { repos: [("spira".to_string(), Repo { open_round: Some(round), live_legs: Some(vec!["spira.c3".into()]), scoped_batches: Some(vec!["r9".into()]), ..busy().repos["spira"].clone() })].into(), now_ms: NOW, ..Default::default() };
+    let (_, acts) = decide(&carry, &snap);
+    assert!(acts.iter().any(|a| a.effect == runtime::units::UNIT_STOP), "{acts:?}");
+    assert!(!acts.iter().any(|a| a.effect == CERTIFY), "certify must not start beside the scope stop: {acts:?}");
+    assert!(slot_free_after_stop(&acts, &units, dir.path()), "{acts:?}");
+}
+
+#[test_id(tk3w8re)]
+#[test]
+fn stopping_scopes_for_a_leg_that_names_no_round_is_refused() {
+    let units = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+    let fx = spira_runtime::Effects { units: Some(units), ..Default::default() };
+    let spec = runtime::event::EffectSpec::keyed(STOP_SCOPES, "k", serde_json::to_string(&Leg::on("spira")).unwrap(), STOP_SCOPES_DEADLINE_MS);
+    assert!(edge::stop_scopes(&fx, "", &spec).is_err());
 }

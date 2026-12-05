@@ -1972,7 +1972,7 @@ impl Machine<'_> {
         if recertify {
             self.rc.state = State::Certifying;
             self.rc.run += 1;
-            self.certify();
+            self.hold_certify();
             return false;
         }
         if open.phase != "green" {
@@ -4354,6 +4354,9 @@ pub mod edge {
     /// Ends every live `round-vm` scope of the leg's round, which the stopped leg's own unit does not hold.
     pub fn stop_scopes(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let leg = leg(spec)?;
+        if leg.batch.is_empty() {
+            return Err("the stopped leg names no round, so no scope of it can be told from another's".into());
+        }
         let units = e.units.as_deref().ok_or("no unit manager configured")?;
         runtime::units::stop_pass_scopes(units, &leg.repo, &leg.batch)?;
         Ok("{}".into())
