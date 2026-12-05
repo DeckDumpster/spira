@@ -2537,6 +2537,7 @@ dependencies = [
  "state-store",
  "state-store-sqlite",
  "store-view",
+ "strand",
  "system-paths",
  "testenv",
  "testkit",
