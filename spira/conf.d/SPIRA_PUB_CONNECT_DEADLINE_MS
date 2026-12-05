@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=runtime
+DOC=SPIRA_PUB_CONNECT_DEADLINE_MS — Milliseconds a configured publisher (the spira-pub CLI and every in-process publisher built from the configuration) waits for the broker to accept its connection before a publish fails.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_PUB_CONNECT_DEADLINE_MS:=1000}"
+SPIRA_CONF_DEFAULT_EOF
