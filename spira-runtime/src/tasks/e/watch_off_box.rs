@@ -7,8 +7,8 @@
 //! - **Tick:** runs when the store gets a revision, when `shipped`, `last-drain.json` or `queue/snapshot`
 //!   changes, or at the deadline `next_look_ms` armed: the moment the oldest unshipped revision could
 //!   first be red, the moment the oldest staged snapshot passes its bound, the moment a failing observe
-//!   has been blind for `SPIRA_LC_SHIP_MAX_AGE_SECS`, and a retry after each failed observe. A standing
-//!   RED arms nothing: `shipped` or the queue moving clears it. No destination arms nothing.
+//!   has been blind for `SPIRA_LC_SHIP_MAX_AGE_SECS`, a retry after each failed observe, and one look per
+//!   `SPIRA_LC_SHIP_MAX_AGE_SECS` while a CANNOT TELL stands. A standing RED arms nothing: `shipped` or the queue moving clears it. No destination arms nothing.
 //! - **Observe:** `watch.off_box.observe` answers `NoDestination` with `SPIRA_LC_BACKUP_URL`
 //!   empty, else `Seen`: the store's head and its oldest unshipped revision with when it started
 //!   waiting (lc-serve's `ship-status`), the `shipped` revision and its mtime in the ship directory, the error a *revlog* drain recorded in `last-drain.json`
@@ -181,8 +181,10 @@ pub fn next_look_ms(snap: &Result<Snapshot, String>, carry: &Carry, cfg: &Config
         if matches!(snap, Ok(Snapshot::NoDestination)) {
             return None;
         }
-        let blind_for_ms = cfg.max_age_s.saturating_mul(1_000).saturating_add(1);
-        let crossing = carry.blind_since_ms.filter(|_| !carry.blind_red).map(|since| since.saturating_add(blind_for_ms));
+        if carry.blind_red {
+            return Some(now_ms.saturating_add(cfg.max_age_s.saturating_mul(1_000)).max(retry));
+        }
+        let crossing = carry.blind_since_ms.map(|since| since.saturating_add(cfg.max_age_s.saturating_mul(1_000)).saturating_add(1));
         return Some(crossing.map_or(retry, |at| at.min(retry)));
     };
     let limit_s = if last_error.is_some() { cfg.max_age_s } else { cfg.cycle_s };
@@ -528,9 +530,10 @@ mod tests {
         rig.tick(stream, kind).unwrap();
         rig.advance(DAY_MS).unwrap();
         assert_eq!(looks(&rig), [0]);
+        assert!(rig.wide_set("config.refused"), "the refusal is said on the tick's record");
     }
 
-    #[test_id(tnhss5y)]
+    #[test_id(t80av7j)]
     #[test]
     fn a_standing_red_arms_no_look_and_blindness_arms_a_retry_bounded_by_its_crossing() {
         let cfg = Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 };
@@ -541,6 +544,6 @@ mod tests {
         let failed = Err("down".to_string());
         assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 1_000), Some(16_000));
         assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 60_000), Some(61_001));
-        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), blind_red: true, ..Carry::default() }, &cfg, 70_000), Some(85_000));
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), blind_red: true, ..Carry::default() }, &cfg, 70_000), Some(130_000));
     }
 }

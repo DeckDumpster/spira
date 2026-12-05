@@ -173,7 +173,7 @@ fn an_observe_failing_past_the_bound_says_cannot_tell_with_the_probes_error_once
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 1);
     *world.lock().unwrap() = Ok(seen(7, 7, None));
-    r.advance(CADENCE_MS).unwrap();
+    r.advance(BOUND_S * 1_000).unwrap();
     assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "{:?}", lines(&r));
 }
 
@@ -430,7 +430,7 @@ fn a_standing_red_survives_an_err_and_blindness_says_cannot_tell_once_across_a_r
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 2, "blindness is said once, across a reopen: {:?}", lines(&r));
     *world.lock().unwrap() = Ok(seen(1_859_610, 1_859_610, None));
-    r.advance(CADENCE_MS).unwrap();
+    r.advance(BOUND_S * 1_000).unwrap();
     let said = lines(&r);
     assert_eq!(said.len(), 3, "{said:?}");
     assert_eq!(said[2], "CLEAR all", "{said:?}");
@@ -468,4 +468,29 @@ fn a_ship_status_with_no_waiting_key_is_blindness_and_not_nothing_waiting() {
     assert_eq!(ShipHead::parse(r#"{"head":7,"oldest_unshipped":{"rev":6,"since_ms":9}}"#), Ok(ShipHead { head: 7, oldest_unshipped: Some(Unshipped { rev: 6, since_ms: 9 }) }));
     assert!(ShipHead::parse(r#"{"head":7}"#).unwrap_err().contains("oldest_unshipped"));
     assert!(ShipHead::parse(r#"{"oldest_unshipped":null}"#).unwrap_err().contains("head"));
+}
+
+#[test_id(tw42opj)]
+#[test]
+fn an_idle_store_with_a_destination_asks_the_observe_once_in_a_virtual_day_through_the_row() {
+    let world: World = Arc::new(Mutex::new(Ok(seen(1_000, 1_000, None))));
+    let mut r = rig(&world);
+    r.advance(24 * 3_600_000).unwrap();
+    let looks: Vec<u64> = r.requested().iter().filter(|q| q.name == OBSERVE).map(|q| q.at).collect();
+    assert_eq!(looks, [0]);
+    assert!(acc::row(NAME).period.is_none());
+}
+
+#[test_id(t0sy77e)]
+#[test]
+fn a_standing_cannot_tell_is_looked_at_once_per_freshness_bound_and_clears_when_the_store_answers() {
+    let world: World = Arc::new(Mutex::new(Err("lc-serve: connection refused".into())));
+    let mut r = rig(&world);
+    r.advance(24 * 3_600_000).unwrap();
+    let looks = r.requested().iter().filter(|q| q.name == OBSERVE).count() as u64;
+    assert!(looks <= 24 * 3_600 / BOUND_S + 8, "{looks} looks in a blind day");
+    assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
+    *world.lock().unwrap() = Ok(seen(7, 7, None));
+    r.advance(BOUND_S * 1_000).unwrap();
+    assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "{:?}", lines(&r));
 }
