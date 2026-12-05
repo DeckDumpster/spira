@@ -3687,7 +3687,7 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         assert!(rule.contains("evaluator: { type: gt, params: [10] }") && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"), "{rule}");
     }
     let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
-    let pushed = ["spira_gh_api_calls", "spira_forge_changed_received", "spira_forge_changed_refused", "spira_forge_changed_dropped", "spira_forge_changed_caught_up", "spira_runtime_forge_delivery_to_act_seconds", "spira_runtime_task_runs_total"];
+    let pushed = ["spira_gh_api_calls", "spira_forge_changed_received", "spira_forge_changed_refused", "spira_forge_changed_dropped", "spira_forge_changed_caught_up", "spira_runtime_forge_delivery_to_act_seconds", "spira_runtime_task_runs_total", "spira_archive_bytes_written"];
     let strangers = |exprs: &str| -> Vec<String> {
         let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
         exprs.match_indices("spira_").filter(|(i, _)| !exprs[..*i].ends_with(ident)).map(|(i, _)| exprs[i..].chars().take_while(|c| ident(*c)).collect::<String>()).filter(|n| !pushed.contains(&n.as_str())).collect()
