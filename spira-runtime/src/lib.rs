@@ -63,7 +63,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), ..Default::default() }
+    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), ..Default::default() }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has
@@ -858,8 +858,8 @@ mod waking_tests {
     #[test]
     fn a_rows_declared_files_units_period_and_prefixes_reach_its_registration_wake() {
         let s = settings::fixture();
-        let row = tasks::Task { files: |_| vec!["d/x".into()], units: |_| vec!["x.service".into()], period: None, reads: tasks::Reads::Only(&["lifecycle/"]), ..*tasks::all().next().unwrap() };
+        let row = tasks::Task { files: |_| vec!["d/x".into()], units: |_| vec!["x.service".into()], period: None, forge: &[runtime::ForgeKind::PullRequest], reads: tasks::Reads::Only(&["lifecycle/"]), ..*tasks::all().next().unwrap() };
         let wake = waking(&row, &s, (row.build)(&s)).wake.expect("every row has a wake");
-        assert_eq!((wake.files, wake.units, wake.period_ms, wake.reads), (vec![std::path::PathBuf::from("d/x")], vec!["x.service".to_string()], None, vec!["lifecycle/"]));
+        assert_eq!((wake.files, wake.units, wake.period_ms, wake.reads, wake.forge), (vec![std::path::PathBuf::from("d/x")], vec!["x.service".to_string()], None, vec!["lifecycle/"], vec![runtime::ForgeKind::PullRequest]));
     }
 }

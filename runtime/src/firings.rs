@@ -13,6 +13,7 @@ pub enum CauseKind {
     Store,
     File,
     Unit,
+    Forge,
     Event,
     Sweep,
 }
@@ -26,6 +27,7 @@ impl CauseKind {
             CauseKind::Store => "store",
             CauseKind::File => "file",
             CauseKind::Unit => "unit",
+            CauseKind::Forge => "forge",
             CauseKind::Event => "event",
             CauseKind::Sweep => "sweep",
         }

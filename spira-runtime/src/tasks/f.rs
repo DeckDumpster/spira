@@ -31,6 +31,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
         // forge poll: GitHub pushes nothing this task can wait on
+        forge: &[],
         period: Some(Period::new(Duty::Poll, "GitHub pushes nothing this task can wait on", |s| cadence(s, intake_gh::CADENCE_KEY))),
         effects: intake_gh::EFFECTS,
         runners: &[
@@ -54,6 +55,7 @@ pub static TASKS: &[Task] = &[
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
         files: intake_gh_closeout::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: intake_gh_closeout::EFFECTS,
         runners: &[(intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe), (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain)],
@@ -68,6 +70,7 @@ pub static TASKS: &[Task] = &[
         boot: incident_file::IncidentFile::boot,
         cadence_ms: |_| incident_file::CADENCE_MS,
         files: |_| vec![], units: |_| vec![],
+        forge: &[],
         period: None,
         effects: incident_file::EFFECTS,
         runners: &[(incident_file::OBSERVE, incident_file::run_observe), (incident_file::RUN, incident_file::run_file)],
@@ -82,6 +85,7 @@ pub static TASKS: &[Task] = &[
         boot: persona_ops::PersonaOps::boot,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
         files: persona_ops::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: persona_ops::EFFECTS,
         runners: &[
@@ -102,6 +106,7 @@ pub static TASKS: &[Task] = &[
         boot: trigger_groom::TriggerGroom::boot,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
         files: trigger_groom::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -119,6 +124,7 @@ pub static TASKS: &[Task] = &[
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
         files: trigger_warden::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: trigger_warden::EFFECTS,
         runners: &[
@@ -136,6 +142,7 @@ pub static TASKS: &[Task] = &[
         boot: trigger_mimir::TriggerMimir::boot,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
         files: trigger_mimir::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[
@@ -154,6 +161,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
         // remote poll: the outboxes are on other hosts, read over ssh
+        forge: &[],
         period: Some(Period::new(Duty::Poll, "the outboxes are on other hosts, read over ssh", |s| cadence(s, intake_filings::CADENCE_KEY))),
         effects: intake_filings::EFFECTS,
         runners: &[
@@ -174,6 +182,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
         files: super::land_ref_files, units: |_| vec![],
         // remote poll: the crates index is read over HTTP
+        forge: &[],
         period: Some(Period::new(Duty::Poll, "the crates index is read over HTTP", |s| cadence(s, intake_kit_bump::CADENCE_KEY))),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
@@ -192,6 +201,7 @@ pub static TASKS: &[Task] = &[
         boot: persona_archivist::PersonaArchivist::boot,
         cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
         files: persona_archivist::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: persona_archivist::EFFECTS,
         runners: &[
