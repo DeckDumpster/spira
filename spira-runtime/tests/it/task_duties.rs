@@ -383,6 +383,46 @@ fn an_item_state_duty_publishes_once_when_its_item_reaches_the_state_and_nothing
     assert_eq!(w.model.data().marks, [(id, "due".to_string())]);
 }
 
+fn delivered(held: &Value, topic: &str) -> Vec<String> {
+    let mut subscriber = spira_sub::core::Core::new(Arc::new(VirtualClock::new(0)), spira_sub::core::Saved::default(), Duration::ZERO);
+    subscriber.add("duty/concierge/#", "", false, spira_sub::core::Mode::Spending).unwrap();
+    subscriber.message(topic, held.to_string().as_bytes(), true, spira_sub::core::Mode::Spending).lines
+}
+
+#[test_id(tskpwgv)]
+#[test]
+fn a_due_duty_with_an_item_is_delivered_as_the_design_line() {
+    let mut w = World::fresh();
+    w.model.data().lifecycle.insert("sp-76newr".into(), "READY".into());
+    let id = w.add("concierge", Some("sp-76newr"), Some("item-state=LANDED"), 7 * 86_400, "compare the cube page with the deck page before saying deployed");
+    w.set_item("sp-76newr", "LANDED");
+    let topic = format!("duty/concierge/{id}");
+    let held = w.model.data().retained[&topic].clone();
+    let at = strand::timefmt::utc_stamp(held["deadline"].as_i64().unwrap());
+    assert_eq!(delivered(&held, &topic), [format!("[sub:s1] {topic} DUE item=sp-76newr deadline={at} — compare the cube page with the deck page before saying deployed")]);
+}
+
+#[test_id(tf57aha)]
+#[test]
+fn an_overdue_duty_without_an_item_is_delivered_without_item_and_a_moved_deadline_is_a_new_line() {
+    let mut w = World::fresh_alone();
+    let id = w.add("concierge", None, None, 600, "deadline only");
+    w.run_for(600_000);
+    let topic = format!("duty/concierge/{id}");
+    let held = w.model.data().retained[&topic].clone();
+    let at = strand::timefmt::utc_stamp(held["deadline"].as_i64().unwrap());
+    assert_eq!(delivered(&held, &topic), [format!("[sub:s1] {topic} OVERDUE deadline={at} — deadline only")]);
+
+    let mut later = held.clone();
+    later["deadline"] = json!(held["deadline"].as_i64().unwrap() + 3600);
+    let mut subscriber = spira_sub::core::Core::new(Arc::new(VirtualClock::new(0)), spira_sub::core::Saved::default(), Duration::ZERO);
+    subscriber.add("duty/concierge/#", "", false, spira_sub::core::Mode::Spending).unwrap();
+    for v in [&held, &later] {
+        let out = subscriber.message(&topic, v.to_string().as_bytes(), true, spira_sub::core::Mode::Spending);
+        assert_eq!(out.lines.len(), 1, "{v}");
+    }
+}
+
 #[test_id(thg7j80)]
 #[test]
 fn a_duty_added_when_its_item_is_already_in_the_named_state_is_due_on_that_add() {

@@ -35,7 +35,21 @@ fn tagged(id: &str, what: &str, note: &str) -> String {
     flat(&format!("[sub:{id}] {what}{note}"))
 }
 
+/// A duty's value as the duties design's user path reads it; `None` when the value is not a duty's.
+fn duty(topic: &str, value: &Value) -> Option<String> {
+    let mut parts = topic.split('/');
+    let (Some("duty"), Some(_), Some(_), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+    let state = value.get("state")?.as_str()?;
+    let deadline = value.get("deadline")?.as_i64()?;
+    let text = value.get("text")?.as_str()?;
+    let item = value.get("item").and_then(Value::as_str).map_or(String::new(), |i| format!(" item={i}"));
+    Some(format!("{topic} {state}{item} deadline={} — {text}", strand::timefmt::utc_stamp(deadline)))
+}
+
 fn said(topic: &str, value: &Value) -> String {
+    if let Some(line) = duty(topic, value) {
+        return line;
+    }
     let fields = fields(value);
     if fields.is_empty() { topic.to_string() } else { format!("{topic} {fields}") }
 }
