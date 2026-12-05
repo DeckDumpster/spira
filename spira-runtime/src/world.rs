@@ -2684,7 +2684,7 @@ mod bounded_store_tests {
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, Arc::new(|_| {})).unwrap()).unwrap();
         assert!(snap.readable, "{}", snap.why);
 
-        let (mut push, body) = read_push(&sink);
+        let (mut push, body, _) = read_push(&sink);
         let mut buf = [0u8; 4096];
         for gauge in ["spira_observe_phase_seconds_scheduler", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_outside_bound"] {
             assert!(body.contains(gauge), "the push after the answer carries {gauge}");
@@ -2700,7 +2700,7 @@ mod bounded_store_tests {
         assert!(still_waiting, "the push had given up on the stalled sink before the observe answered");
     }
 
-    fn read_push(sink: &std::net::TcpListener) -> (std::net::TcpStream, String) {
+    fn read_push(sink: &std::net::TcpListener) -> (std::net::TcpStream, String, Vec<u8>) {
         use std::io::Read;
         let (mut push, _) = sink.accept().unwrap();
         let mut request = Vec::new();
@@ -2715,7 +2715,7 @@ mod bounded_store_tests {
             let n = push.read(&mut buf).unwrap();
             request.extend_from_slice(&buf[..n]);
         }
-        (push, String::from_utf8_lossy(&request).into_owned())
+        (push, String::from_utf8_lossy(&request).into_owned(), request)
     }
 
     fn transitions_with(list: Option<&'static str>, scheduler: Option<String>) -> crate::tasks::e::watch_transitions::Snapshot {
@@ -2787,7 +2787,7 @@ mod bounded_store_tests {
         slow_phase_pushed(phase).0
     }
 
-    fn slow_phase_pushed(phase: &'static str) -> (crate::tasks::e::watch_transitions::Snapshot, String) {
+    fn slow_phase_pushed(phase: &'static str) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>) {
         let t = testkit::TempDir::new("observe-phase");
         let rel = t.path().join("releases");
         std::fs::create_dir_all(&rel).unwrap();
@@ -2803,8 +2803,15 @@ mod bounded_store_tests {
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, hook).unwrap()).unwrap();
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
-        let (_, body) = read_push(&sink);
-        (snap, body)
+        let (_, body, raw) = read_push(&sink);
+        (snap, body, raw)
+    }
+
+    fn gauge(raw: &[u8], name: &str) -> f64 {
+        let at = raw.windows(name.len()).position(|w| w == name.as_bytes()).unwrap_or_else(|| panic!("{name} is pushed"));
+        let rest = &raw[at..];
+        let value = rest.iter().position(|b| *b == 0x21).map(|i| &rest[i + 1..i + 9]).unwrap();
+        f64::from_le_bytes(value.try_into().unwrap())
     }
 
     fn slow_phase_is_blind(held: &'static str, phase: &str) {
@@ -2815,19 +2822,21 @@ mod bounded_store_tests {
     #[test_id(tqjh4w3)]
     #[test]
     fn a_dwell_held_in_the_stores_answer_is_blind_with_its_seconds_and_parts_pushed() {
-        let (snap, body) = slow_phase_pushed("dwell_call");
+        let (snap, body, raw) = slow_phase_pushed("dwell_call");
         assert!(!snap.readable && !snap.not_store && snap.why.contains("open 1.") && snap.why.contains("run-volume reads") && snap.why.contains("waited"), "{}", snap.why);
         for gauge in ["spira_observe_phase_seconds_dwell_run_volume", "spira_observe_phase_seconds_dwell_answer", "spira_observe_phase_seconds_dwell_other", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_open"] {
             assert!(body.contains(gauge), "the push carries {gauge}: {body}");
         }
+        assert!(gauge(&raw, "spira_observe_phase_seconds_open") >= 1.5, "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_answer") >= 1.4, "{body}");
     }
 
     #[test_id(tgvt6j8)]
     #[test]
     fn a_dwell_held_in_the_run_volume_reads_is_blind_not_store_naming_them() {
-        let (snap, body) = slow_phase_pushed("dwell");
+        let (snap, body, raw) = slow_phase_pushed("dwell");
         assert!(!snap.readable && snap.not_store && snap.why.contains("run-volume reads") && !snap.why.contains("store"), "{}", snap.why);
-        assert!(body.contains("spira_observe_phase_seconds_dwell_run_volume"), "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= 1.5, "{body}");
     }
 
     #[test_id(tx3m9pa)]
@@ -2842,10 +2851,10 @@ mod bounded_store_tests {
         let asked = super::super::wall_ms() + crate::tasks::e::watch_transitions::DEADLINE_MS - super::super::ENGINE_MARGIN_MS - 300;
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": asked }).to_string();
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let (hold, w) = (blocked_in("scheduler", release.clone()), world.clone());
+        let (hold, w) = (blocked_in("dwell_call", release.clone()), world.clone());
         let observe = std::thread::spawn(move || w.transitions_phased(&input, hold));
-        let (_, body) = read_push(&sink);
-        assert!(body.contains("spira_observe_phase_seconds_open"), "{body}");
+        let (_, body, _) = read_push(&sink);
+        assert!(body.contains("spira_observe_phase_seconds_dwell_answer"), "{body}");
         assert!(!observe.is_finished(), "the push came while the observe was still open");
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
