@@ -64,7 +64,7 @@ when the scheduler is wedged or absent.
   that cannot start ends in the failed state rather than looping.
 - **`[X-Spira]` and `X-Spira-*` lines.** These are read by the harness, not by systemd.
   `Plane=observability` marks a unit that is not part of the work path. `X-Spira-StartWhenChanged=` lists
-  source paths whose change makes activation start the unit once. `X-Spira-NoDrain=true` and
-  `X-Spira-RestartWhenIdle=` tell activation how to treat a running instance.
+  source paths whose change makes activation start the unit once. Activation restarts every running
+  long-lived service; no key exempts one.
 - **Opting out of the first run.** After an activation, `first-run.sh` starts each changed oneshot once; a
   template opts out with a line `# first-run: skip <reason>`.

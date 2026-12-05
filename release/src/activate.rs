@@ -2,8 +2,6 @@
 //! (DESIGN.md "activate", "Hotfix", "rollback").
 
 use spira_config::bounded::Counted as _;
-use crate::config_delta::registry_keys;
-use crate::script_inputs::{identifiers, script_inputs};
 use crate::broker;
 use crate::config::Config;
 use crate::downtime::Timings;
@@ -133,9 +131,6 @@ pub struct Ctx<'a> {
     pub landed_ref: String,
     /// The cap on waiting for restarted units to reach `active` (or `failed`).
     pub settle: Duration,
-    /// How long a running oneshot whose unit changed gets to finish its in-flight work and
-    /// exit before activation stops waiting for it.
-    pub drain: Duration,
     /// The steady read limit a warm-up read must answer inside.
     pub steady: Duration,
     /// The cap on waiting for the store server's reads to answer inside `steady`.
@@ -308,13 +303,11 @@ pub struct Switched {
     pub store_restarted_at: Option<std::time::Instant>,
     pub rewritten: Vec<String>,
     pub restarted: Vec<String>,
-    /// Running services whose unit text and programs match the outgoing release's: untouched.
-    pub left_running: Vec<String>,
     /// Installed services found failed that this activation did not restart: reset and
     /// started. One that fails again is reported, never a reason to roll back.
     pub revived: Vec<String>,
-    /// Services whose Exec lines changed but were not restarted (inactive, or a oneshot
-    /// mid-run): they pick up the new file on their next start.
+    /// Services whose unit text changed but were not restarted (inactive, or a oneshot):
+    /// they pick up the new file on their next start.
     pub deferred: Vec<String>,
     /// An already-installed unit whose template's gate (`units::gate_open`) is now closed —
     /// disabled, stopped and removed rather than re-rendered (sp-xtdqi-2): the same thing
@@ -325,14 +318,6 @@ pub struct Switched {
     /// unit is a fact about its config, not about whether this activation's own restarts
     /// came up.
     pub retired: Vec<String>,
-    /// Running services left on the previous release's code, each with why (sp-m9rruh): only
-    /// one whose template gives a reason for never being restarted by activation
-    /// (`X-Spira-NoRestart=<reason>`), or whose restart failed after the drain wait ran out.
-    /// Never silent: `release activate` names every one as STALE.
-    pub stale: Vec<String>,
-    /// Running services on the previous release's code whose restart would cut in-flight work,
-    /// each with why: they restart themselves at their next idle point. Reported, not STALE.
-    pub when_idle: Vec<String>,
     /// Units this activation started because it changed a path they list
     /// (`X-Spira-StartWhenChanged`), each with why. A start that failed is reported to stderr
     /// and never undoes the activation.
@@ -447,7 +432,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let cur_link = cfg.releases.join(CURRENT);
     let prev = fs::read_link(&cur_link).ok().map(|t| t.to_string_lossy().to_string());
     let prev_root = prev.as_ref().map(|p| cfg.releases.join(p));
-    let roots = Roots { releases: &cfg.releases, old: prev_root.as_deref(), new: &rel };
+    let roots = Roots { old: prev_root.as_deref(), new: &rel };
 
     for (written, c) in changes.iter().enumerate() {
         if let Err(e) = fsutil::write_atomic(&c.path, &c.new) {
@@ -505,54 +490,32 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
 
     let mut out = Switched { rewritten: changes.iter().map(|c| c.unit.clone()).collect(), retired, ..Default::default() };
-    let mut draining = Vec::new();
-    for (unit, old, new, changed) in &rendered {
+    let mut up = Vec::new();
+    for (unit, _, text, changed) in &rendered {
         if !unit.ends_with(".service") {
             continue;
         }
-        let fixed = restart_reason(unit, old, new, &roots).or_else(|| (conf.is_some() && *unit == broker_unit).then(|| "its config changed".to_string()));
         let st = match ctx.sc.state(unit) {
             Ok(st) => st,
-            Err(e) if fixed.is_some() => {
+            Err(e) => {
                 let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
                 return Err(format!("cannot read the state of {unit}: {e}; rolled back{undo}"));
             }
-            Err(e) => {
-                eprintln!("release: WARN: cannot read the state of {unit}: {e}; not checked for running stale code");
-                continue;
-            }
         };
-        let long_running = is_up(&st.active) && st.kind != "oneshot";
-        let why = fixed.or_else(|| (long_running && unit != KILL_RESTARTED && unit != COMPILER_CACHE_BACKEND).then(|| live_reason(old, new, &roots, ctx.sc.running_exe(unit).as_deref(), ctx.sc.running_release(unit).as_deref())).flatten());
-        let Some(why) = why else {
-            if long_running {
-                out.left_running.push(unit.clone());
-            }
-            if *changed {
-                eprintln!("release: {unit} differs only in the release root and runs the same bytes; left running");
-            }
-            continue;
-        };
-        eprintln!("release: {unit}: {why}");
-        if long_running {
-            match (units::never_restart(new), units::restarts_itself_when_idle(old, new)) {
-                (Some(reason), _) => out.stale.push(left_running(unit, &why, &reason)),
-                (None, Some(how)) => out.when_idle.push(format!("{unit} ({why}; restarts itself when idle: {how})")),
-                (None, None) => out.restarted.push(unit.clone()),
-            }
-        } else {
-            if st.kind == "oneshot" && is_up(&st.active) && !units::undrained(new) {
-                draining.push(unit.clone());
-            }
+        if is_up(&st.active) && st.kind != "oneshot" {
+            up.push((unit.clone(), text.clone()));
+        } else if *changed {
             out.deferred.push(unit.clone());
         }
     }
+    out.restarted = units::restart_order(STORE_SERVER, &up);
+    let waited_on = units::depended_on(&up);
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();
     let mut timings = Timings::new(ctx.downtime);
-    let store_first = out.restarted.iter().filter(|u| *u == STORE_SERVER).chain(out.restarted.iter().filter(|u| *u != STORE_SERVER));
-    for u in store_first {
+    let order = out.restarted.clone();
+    for u in &order {
         eprintln!("release: restarting {u}");
         if let Some(text) = rendered.iter().find(|r| &r.0 == u).map(|r| &r.2) {
             logs.mark(u, text);
@@ -568,6 +531,13 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
             break;
         }
         timings.returned(u);
+        if waited_on.contains(u) {
+            let st = crate::systemctl::await_settled(ctx.sc, std::slice::from_ref(u), ctx.settle).remove(0).1;
+            if !matches!(&st, Ok(s) if s.active == "active") {
+                failed.push(format!("{u}: not up, and units that depend on it are restarted after it{}", logs.since_restart(u)));
+                break;
+            }
+        }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
         for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle) {
@@ -622,30 +592,6 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     revive_failed(ctx, &mut out);
     for s in units::path_shadows(&cfg.unit_dir, &rel, &cfg.releases) {
         eprintln!("release: WARN: {s}");
-    }
-    let still_running = drain(ctx, &draining);
-    let (to_restart, left) = split_by_exemption(&still_running, |u| rendered.iter().find(|r| &r.0 == u).and_then(|r| units::never_restart(&r.2)));
-    let why = format!("still on its previous pass after the {}s drain wait", ctx.drain.as_secs());
-    for (u, reason) in left {
-        out.stale.push(left_running(&u, &why, &reason));
-    }
-    for u in to_restart {
-        eprintln!("release: restarting {u}: {why}");
-        timings.issue(&u);
-        match ctx.sc.reset_failed(&u).and_then(|()| restart_unit(ctx.sc, &u)) {
-            Ok(()) => {
-                timings.returned(&u);
-                timings.settled_on_return(&u);
-                out.restarted.push(u);
-            }
-            Err(e) => out.stale.push(format!("{u} ({why}; restarting it failed: {e}; its next start runs {sha})")),
-        }
-    }
-    for s in &out.stale {
-        eprintln!("release: STALE: {s}");
-    }
-    for s in &out.when_idle {
-        eprintln!("release: WHEN IDLE: {s}");
     }
     if install_new {
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
@@ -733,9 +679,7 @@ fn superseded_program(exe: &Path, releases: &Path, new: &Path) -> Option<PathBuf
 }
 
 /// Up, long-lived units with a process executing a binary from a superseded release whose
-/// bytes differ from the same program in `new` (identical bytes are no reason to cycle a
-/// service), each with that binary. A unit that never restarts, or restarts itself when idle,
-/// is returned too: the caller names it rather than restarting it.
+/// bytes differ from the same program in `new`, each with that binary.
 fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path) -> Vec<(String, PathBuf)> {
     let mut stale = Vec::new();
     for (unit, _, _, _) in rendered {
@@ -757,14 +701,7 @@ fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new
 /// Activation does not finish while a long-lived service still executes a superseded
 /// release's binary: restart it, say so, and fail (rolling back) if it is still there.
 fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>, timings: &mut Timings) -> Vec<String> {
-    let exempt = |u: &str| rendered.iter().find(|r| r.0 == u).is_some_and(|r| units::never_restart(&r.2).is_some() || units::restarts_itself_when_idle(&r.1, &r.2).is_some());
-    let (left, first): (Vec<_>, Vec<_>) = stale_executables(ctx, rendered, new).into_iter().partition(|(u, _)| exempt(u));
-    for (unit, exe) in left {
-        let line = format!("{unit} (a process runs {}; not restarted by activation, by its own declaration)", exe.display());
-        if !out.stale.iter().chain(&out.when_idle).any(|s| s.starts_with(&unit)) {
-            out.stale.push(line);
-        }
-    }
+    let first = stale_executables(ctx, rendered, new);
     let mut failed = Vec::new();
     for (unit, exe) in &first {
         eprintln!("release: HEALED: {unit}: a process runs {}; restarting it onto {}", exe.display(), new.display());
@@ -902,24 +839,6 @@ fn stayed_up(ctx: &Ctx, units: &[String], logs: &OwnLogs) -> Vec<String> {
     failed
 }
 
-fn left_running(unit: &str, why: &str, reason: &str) -> String {
-    format!("{unit} ({why}; never restarted by activation: {reason})")
-}
-
-/// Units split into those activation restarts and those it leaves, each left unit with the
-/// reason its template gives.
-fn split_by_exemption(units: &[String], reason: impl Fn(&String) -> Option<String>) -> (Vec<String>, Vec<(String, String)>) {
-    let mut restart = Vec::new();
-    let mut left = Vec::new();
-    for u in units {
-        match reason(u) {
-            Some(r) => left.push((u.clone(), r)),
-            None => restart.push(u.clone()),
-        }
-    }
-    (restart, left)
-}
-
 fn revive_failed(ctx: &Ctx, out: &mut Switched) {
     let failed = match ctx.sc.list_failed("spira-*.service") {
         Ok(f) => f,
@@ -935,37 +854,6 @@ fn revive_failed(ctx: &Ctx, out: &mut Switched) {
             Err(e) => eprintln!("release: WARN: {u} is still failed: {e}"),
         }
     }
-}
-
-/// Wait for each running oneshot of a changed unit to exit, so its next start runs the new
-/// release. The worker's own release check ends its pass between jobs; this only bounds how
-/// long the deploy waits for that, and a unit still running at the bound is named, not fatal:
-/// it is returned, for the caller to report as stale.
-fn drain(ctx: &Ctx, units: &[String]) -> Vec<String> {
-    let mut left = Vec::new();
-    let deadline = std::time::Instant::now() + ctx.drain;
-    let mut next_note = std::time::Instant::now() + Duration::from_secs(30);
-    for u in units {
-        eprintln!("release: waiting for {u} to finish its pass on the previous release");
-        loop {
-            match ctx.sc.state(u) {
-                Ok(st) if is_up(&st.active) => {}
-                _ => break,
-            }
-            let now = std::time::Instant::now();
-            if now >= next_note {
-                eprintln!("release: still waiting for {u}; {}s of the {}s drain wait left", deadline.saturating_duration_since(now).as_secs(), ctx.drain.as_secs());
-                next_note = now + Duration::from_secs(30);
-            }
-            if now >= deadline {
-                eprintln!("release: {u} still running its previous release after {}s; continuing", ctx.drain.as_secs());
-                left.push(u.clone());
-                break;
-            }
-            std::thread::sleep((ctx.drain / 20).clamp(Duration::from_millis(10), Duration::from_secs(1)));
-        }
-    }
-    left
 }
 
 fn restore_files(changes: &[Change]) -> Vec<String> {
@@ -1136,199 +1024,19 @@ fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<st
 /// `Restart=always` is the sanctioned way to cycle it.
 const KILL_RESTARTED: &str = "dolt-beads.service";
 
-/// The compiler cache's storage backend. Every restart leaves the sccache server holding dead
-/// connections and wedges the next compile, so it restarts only when its unit text, its launcher
-/// or its source changes. A rebuild that changed the binary's bytes but not the source it is
-/// compiled from (`backend_source`) leaves it running.
+/// The compiler cache's storage backend; its restart leaves the sccache server holding dead
+/// connections, so [`cycle_cache_server`] follows it.
 const COMPILER_CACHE_BACKEND: &str = "sccache-dav.service";
-const BACKEND_CRATE_DIR: &str = "sccache-dav";
 
-/// What [`script_tree_changed`] compares whole: for a script whose inputs
-/// [`script_inputs`] cannot resolve, and for [`live_reason`]'s environment that pins a release.
-const SCRIPT_TREE: &str = "spira";
-/// The config key registry. Between releases only the defaults its keys declare are compared
-/// ([`registry_changed`]): a running process resolved its config at start, so only a changed
-/// default changes a value it holds. A new key can only be read by new code, whose bytes are
-/// compared on their own.
-const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
-/// Derived from [`REGISTRY`], which is judged on its own; the index also carries a
-/// stat-derived stamp that differs on every build.
-pub(crate) const REGISTRY_DERIVED: [&str; 2] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh"];
+/// Generated registry files; the index carries a stat-derived stamp that differs on every build.
+const REGISTRY_DERIVED: [&str; 2] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh"];
 
-/// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
-/// before this switch, which the running process started from, and the one it switches to.
-/// Installed units name their programs through `<releases>/current/`, and the switch compares
-/// after `current` has moved, so a path through the link must be resolved per side; reading it
-/// as written read the NEW binary for both and left every such service on its old code.
+/// The two release roots a unit's paths resolve under: the one `current` named before this
+/// switch, and the one it switches to.
 struct Roots<'a> {
-    releases: &'a Path,
-    /// `None` when no release was current: nothing names what the old side ran.
+    /// `None` when no release was current.
     old: Option<&'a Path>,
     new: &'a Path,
-}
-
-impl Roots<'_> {
-    fn current_prefix(&self) -> String {
-        format!("{}/{CURRENT}/", self.releases.display())
-    }
-
-    /// `path` with a leading `<releases>/current/` resolved under `root`; `None` when it runs
-    /// through the link and `root` is unknown.
-    fn resolve(&self, path: &str, root: Option<&Path>) -> Option<PathBuf> {
-        match path.strip_prefix(&self.current_prefix()) {
-            Some(rest) => root.map(|r| r.join(rest)),
-            None => Some(PathBuf::from(path)),
-        }
-    }
-}
-
-/// Why a rendered service must be restarted whatever its run state (over-broad-scopes #4,
-/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed; the default
-/// of a config key it reads changed; or [`program_changed`] finds that what it runs did. Every unit names the
-/// release root, so comparing exec lines verbatim restarted 80 of 82 services on every release
-/// — a single changed binary cycled loom, watchd and the scheduler and drained every running
-/// oneshot.
-///
-/// The store server restarts like any other service: when its unit text or `bin/spira-lc`'s
-/// bytes change, and a restart is an outage for every caller.
-fn restart_reason(unit: &str, old: &str, new: &str, roots: &Roots) -> Option<String> {
-    let text_changed = unrooted(&units::without_documentation(old), roots.new) != unrooted(&units::without_documentation(new), roots.new);
-    if text_changed {
-        return Some("its unit changed".into());
-    }
-    if unit == KILL_RESTARTED {
-        return None;
-    }
-    if unit == COMPILER_CACHE_BACKEND {
-        return backend_binary_changed(roots);
-    }
-    registry_changed(&keys_read(new, roots), roots).or_else(|| program_changed(old, new, roots))
-}
-
-/// The config keys a unit's program can read.
-enum KeysRead {
-    All,
-    Named(BTreeSet<String>),
-}
-
-/// What the script `ExecStart=` runs names, in either release; every key for a binary, a
-/// script whose inputs cannot be resolved, and one that execs a binary.
-fn keys_read(unit: &str, roots: &Roots) -> KeysRead {
-    let named = || {
-        let program = roots.resolve(&units::exec_start_program(unit)?, Some(roots.new))?;
-        let script = program.strip_prefix(roots.new).ok()?;
-        if !std::fs::read(&program).ok()?.starts_with(b"#!") {
-            return None;
-        }
-        let mut names = BTreeSet::new();
-        for root in [roots.old?, roots.new] {
-            let inputs = script_inputs(root, script).ok()?;
-            if inputs.execs_binary {
-                return None;
-            }
-            names.extend(inputs.names);
-        }
-        Some(names)
-    };
-    named().map_or(KeysRead::All, KeysRead::Named)
-}
-
-/// Why a key in `reads` has another default in the new release, or `None`: of the keys both
-/// releases declare, one whose default differs, or whose new default names such a key. Why they
-/// cannot be compared when they cannot.
-fn registry_changed(reads: &KeysRead, roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
-    // `registry_keys` reads a missing directory as no keys, which would hide every change in it.
-    if let Some(dir) = REGISTRY.iter().find(|d| old.join(d).is_dir() != roots.new.join(d).is_dir()) {
-        return Some(format!("cannot load the config registry: {dir} is in only one of the releases"));
-    }
-    let (old, new) = match (registry_keys(old), registry_keys(roots.new)) {
-        (Ok(o), Ok(n)) => (o, n),
-        (Err(e), _) | (_, Err(e)) => return Some(format!("cannot load the config registry: {e}")),
-    };
-    let old: std::collections::BTreeMap<_, _> = old.iter().map(|k| (k.name.as_str(), k)).collect();
-    let kept: Vec<_> = new.iter().filter_map(|n| Some((*old.get(n.name.as_str())?, n))).collect();
-    let mut changed: BTreeSet<&str> = kept.iter().filter(|(o, n)| o.default_expr() != n.default_expr()).map(|(_, n)| n.name.as_str()).collect();
-    loop {
-        let follow: Vec<&str> = kept
-            .iter()
-            .filter(|(_, n)| !changed.contains(n.name.as_str()))
-            .filter(|(_, n)| n.default_expr().is_some_and(|e| identifiers(e).any(|i| changed.contains(i))))
-            .map(|(_, n)| n.name.as_str())
-            .collect();
-        if follow.is_empty() {
-            break;
-        }
-        changed.extend(follow);
-    }
-    let key = changed.into_iter().find(|k| match reads {
-        KeysRead::All => true,
-        KeysRead::Named(names) => names.contains(*k),
-    })?;
-    let dir = REGISTRY.iter().rev().find(|d| roots.new.join(d).join(key).is_file()).unwrap_or(&REGISTRY[0]);
-    Some(format!("{dir}/{key}'s default changed"))
-}
-
-fn backend_binary_changed(roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return Some("cannot tell which release its backend ran before; restarted".into()) };
-    let files = |root: &Path| (std::fs::read(root.join("bin/sccache-dav")), std::fs::read(root.join("spira/sccache-dav.sh")));
-    let unreadable = || Some("cannot compare its backend binaries; restarted".to_string());
-    let ((Ok(ob), Ok(ol)), (Ok(nb), Ok(nl))) = (files(old), files(roots.new)) else { return unreadable() };
-    if ol != nl {
-        return Some("its backend launcher changed".into());
-    }
-    if ob == nb {
-        return None;
-    }
-    match (backend_source(old), backend_source(roots.new)) {
-        (Some(o), Some(n)) => {
-            first_difference(&o, &n).map(|p| format!("its backend's source changed ({})", p.display()))
-        }
-        _ => unreadable(),
-    }
-}
-
-/// Every file the backend is compiled from, by path under `root`: the crates reached from
-/// `sccache-dav/Cargo.toml` through `path =` entries of `[dependencies]` (not dev-dependencies),
-/// plus `Cargo.lock` and `rust-toolchain.toml` when present. `None` when any cannot be read.
-fn backend_source(root: &Path) -> Option<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
-    let mut files = std::collections::BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![PathBuf::from(BACKEND_CRATE_DIR)];
-    while let Some(dir) = pending.pop() {
-        if !seen.insert(dir.clone()) {
-            continue;
-        }
-        let manifest: toml::Table = std::fs::read_to_string(root.join(&dir).join("Cargo.toml")).ok()?.parse().ok()?;
-        for dep in manifest.get("dependencies").and_then(|d| d.as_table()).into_iter().flat_map(|t| t.values()) {
-            if let Some(p) = dep.get("path").and_then(|p| p.as_str()) {
-                pending.push(lexical_join(&dir, p)?);
-            }
-        }
-        collect_files(root, &dir, &mut files)?;
-    }
-    files.insert(PathBuf::from("Cargo.lock"), std::fs::read(root.join("Cargo.lock")).ok()?);
-    if let Ok(b) = std::fs::read(root.join("rust-toolchain.toml")) {
-        files.insert(PathBuf::from("rust-toolchain.toml"), b);
-    }
-    Some(files)
-}
-
-pub(crate) fn lexical_join(base: &Path, rel: &str) -> Option<PathBuf> {
-    let mut out = base.to_path_buf();
-    for part in Path::new(rel).components() {
-        match part {
-            std::path::Component::Normal(p) => out.push(p),
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    Some(out)
 }
 
 fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<()> {
@@ -1357,11 +1065,6 @@ fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str,
             o.remove(Path::new(derived));
             n.remove(Path::new(derived));
         }
-        if p == SCRIPT_TREE {
-            for side in [&mut o, &mut n] {
-                side.retain(|file, _| !REGISTRY.iter().any(|d| file.starts_with(d)));
-            }
-        }
         if let Some(file) = first_difference(&o, &n) {
             return Some(Ok((p, file.clone())));
         }
@@ -1375,138 +1078,8 @@ fn listed_paths_changed(paths: &[String], roots: &Roots) -> Option<String> {
     first_change(&paths, roots).map(|c| c.map_or_else(|why| why, |(listed, _)| format!("{listed} changed")))
 }
 
-/// [`first_change`] as a reason naming the file.
-fn inputs_changed(paths: &[&str], roots: &Roots) -> Option<String> {
-    first_change(paths, roots).map(|c| c.map_or_else(|why| why, |(_, file)| format!("{} changed", file.display())))
-}
-
-/// [`inputs_changed`] over the tree scripts and release-pinned servers read; an old release
-/// without one cannot be shown to match.
-fn script_tree_changed(roots: &Roots) -> Option<String> {
-    if roots.old.is_some_and(|old| !old.join(SCRIPT_TREE).is_dir()) {
-        return Some(format!("cannot compare {SCRIPT_TREE} between releases"));
-    }
-    inputs_changed(&[SCRIPT_TREE], roots)
-}
-
-/// Why a script with identical bytes at `script` in the new release reads something else
-/// there: one of its [`script_inputs`] in either release changed. When they cannot be
-/// resolved, why not, and what changed in the whole [`SCRIPT_TREE`].
-fn read_inputs_changed(script: &Path, roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return script_tree_changed(roots) };
-    let inputs = script
-        .strip_prefix(roots.new)
-        .map_err(|_| format!("cannot resolve the inputs of a script outside {}", roots.new.display()))
-        .and_then(|rel| {
-            let mut inputs = script_inputs(old, rel)?.paths;
-            inputs.extend(script_inputs(roots.new, rel)?.paths);
-            Ok(inputs)
-        });
-    match inputs {
-        Ok(inputs) => {
-            let inputs: Vec<String> = inputs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            inputs_changed(&inputs.iter().map(String::as_str).collect::<Vec<_>>(), roots)
-        }
-        Err(unresolved) => script_tree_changed(roots).map(|why| format!("{unresolved}; {why}")),
-    }
-}
-
 fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {
     o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min()
-}
-
-/// The first program an `Exec*=` line runs whose content differs between the two roots (or
-/// cannot be shown to match), as a reason; `None` when every one matches. A script also reads
-/// files its bytes do not show, so it matches only when [`read_inputs_changed`] finds nothing. A
-/// binary it goes on to exec is [`stale_executables`]'s to compare.
-fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
-    let path_of = |w: &str| w.find('/').map(|i| w[i..].trim_end_matches(['"', '\'', ';']).to_string());
-    for (o, n) in units::exec_lines(old).iter().zip(units::exec_lines(new).iter()) {
-        let (ov, nv) = (o.split_once('=').map_or("", |x| x.1), n.split_once('=').map_or("", |x| x.1));
-        for (ow, nw) in ov.split_whitespace().zip(nv.split_whitespace()) {
-            let (op, np) = match (path_of(ow), path_of(nw)) {
-                (None, None) if ow == nw => continue,
-                (Some(op), Some(np)) => (op, np),
-                _ => return Some(format!("{ow} became {nw}")),
-            };
-            let Some(or) = roots.resolve(&op, roots.old) else {
-                return Some(format!("cannot tell which release {op} ran before; restarted"));
-            };
-            let nr = roots.resolve(&np, Some(roots.new)).unwrap_or_else(|| PathBuf::from(&np));
-            if or == nr {
-                continue;
-            }
-            match (std::fs::read(&or), std::fs::read(&nr)) {
-                (Ok(a), Ok(b)) if a == b => {
-                    if let Some(why) = b.starts_with(b"#!").then(|| read_inputs_changed(&nr, roots)).flatten() {
-                        return Some(format!("{} is a script and {why}", nr.display()));
-                    }
-                }
-                (Ok(_), Ok(_)) => return Some(format!("{} differs from {}", nr.display(), or.display())),
-                _ => return Some(format!("cannot compare {} with {}; restarted", or.display(), nr.display())),
-            }
-        }
-    }
-    None
-}
-
-/// Why a RUNNING long-lived service is on old code although its unit's programs match
-/// (sp-m9rruh), or `None`: its process started under another release; its environment differs
-/// by more than how it names the release root; it names a release by sha, which it reads at run
-/// time, and `spira/` changed; or the executable its main process runs (`exe`, from
-/// [`Systemctl::running_exe`]) differs in bytes from the program its `ExecStart=` names — a
-/// process left behind by an earlier activation, whatever the unit file now says.
-fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_under: Option<&str>) -> Option<String> {
-    if let Some(r) = started_under.map(|r| r.trim_end_matches('/').rsplit('/').next().unwrap_or(r)) {
-        if r != CURRENT && Some(r) != roots.new.file_name().and_then(|n| n.to_str()) {
-            return Some(format!("its process started under release {r}"));
-        }
-    }
-    fn env(t: &str) -> impl Iterator<Item = &str> {
-        t.lines().filter(|l| l.starts_with("Environment="))
-    }
-    if let Some((o, n)) = env(old).zip(env(new)).find(|(o, n)| unrooted(o, roots.new) != unrooted(n, roots.new)) {
-        return Some(format!("its environment changed ({o}; now {n})"));
-    }
-    if let Some(line) = env(old).find(|l| pins_another_release(l, roots)) {
-        if let Some(why) = script_tree_changed(roots) {
-            return Some(format!("its environment names a release by sha ({line}) and {why}"));
-        }
-    }
-    let exe = exe?;
-    let prog = units::exec_start_program(new)?;
-    if !prog.starts_with(&format!("{}/", roots.releases.display())) {
-        return None;
-    }
-    units::outlived(exe, &roots.resolve(&prog, Some(roots.new))?)
-}
-
-/// Whether `line` names, other than through `current`, a release that is not the one being
-/// switched to.
-fn pins_another_release(line: &str, roots: &Roots) -> bool {
-    let prefix = format!("{}/", roots.releases.display());
-    line.split(&prefix).skip(1).any(|tail| {
-        let name = tail.split(|c: char| matches!(c, '/' | ':' | '"') || c.is_whitespace()).next().unwrap_or(tail);
-        name != CURRENT && Some(name) != roots.new.file_name().and_then(|n| n.to_str())
-    })
-}
-
-/// The text with every `<releases>/<name>` prefix collapsed, whatever `<name>` is: an installed
-/// unit may name a release by sha or by the `current` link, and neither is a change to the unit.
-fn unrooted(text: &str, root: &Path) -> String {
-    let Some(parent) = root.parent() else { return text.to_string() };
-    let prefix = format!("{}/", parent.display());
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(&prefix) {
-        out.push_str(&rest[..i]);
-        out.push_str("ROOT");
-        let tail = &rest[i + prefix.len()..];
-        let end = tail.find(|c: char| c == '/' || c.is_whitespace() || c == ':').unwrap_or(tail.len());
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
@@ -1783,170 +1356,5 @@ mod handover_tests {
         let e = decide("verify", &releases, &me).expect_err("an unverifiable target is refused");
         assert!(e.contains("not handing verify to its binary"), "{e}");
         assert!(e.contains("stray"), "{e}");
-    }
-}
-
-#[cfg(test)]
-mod restart_tests {
-    use super::{left_running, live_reason, restart_reason, split_by_exemption, Roots};
-    use crate::units;
-    use std::fs;
-    use std::path::Path;
-
-    fn restart_needed(unit: &str, old: &str, new: &str, releases: &Path, from: &str, to: &str) -> bool {
-        let (o, n) = (releases.join(from), releases.join(to));
-        restart_reason(unit, old, new, &Roots { releases, old: Some(&o), new: &n }).is_some()
-    }
-
-    /// Over-broad-scopes #4 (sp-ipwlic): a release that changed only another binary leaves a
-    /// service running; one that changed this service's binary, its unit text, or the script it
-    /// runs restarts it.
-    #[test_id(twverpw)]
-    #[test]
-    fn a_service_restarts_only_when_its_program_bytes_or_unit_text_changed() {
-        let t = testkit::TempDir::new("release-restart-needed");
-        let rel = t.path().join("releases");
-        let script = "#!/bin/sh\n. \"$(dirname \"$0\")/sibling.sh\"\n";
-        for (sha, loom, other) in [("a1", "LOOM1", "X1"), ("b2", "LOOM1", "X2"), ("c3", "LOOM2", "X2")] {
-            fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
-            fs::write(rel.join(sha).join("bin/loom"), loom).unwrap();
-            fs::write(rel.join(sha).join("bin/other"), other).unwrap();
-            fs::write(rel.join(sha).join("job.sh"), script).unwrap();
-            fs::write(rel.join(sha).join("sibling.sh"), format!("V={other}\n")).unwrap();
-        }
-        let unit = |sha: &str, extra: &str| {
-            let r = rel.join(sha).display().to_string();
-            format!("[Service]\nEnvironment=SPIRA_RELEASE={r}\nExecStart={r}/bin/loom --serve{extra}\n")
-        };
-        assert!(!restart_needed("spira-loom.service", &unit("a1", ""), &unit("b2", ""), &rel, "a1", "b2"), "only bin/other changed");
-        assert!(restart_needed("spira-loom.service", &unit("b2", ""), &unit("c3", ""), &rel, "b2", "c3"), "bin/loom changed");
-        assert!(restart_needed("spira-loom.service", &unit("a1", ""), &unit("b2", " --fast"), &rel, "a1", "b2"), "the unit text changed");
-        let job = |sha: &str| format!("[Service]\nType=oneshot\nExecStart={}/job.sh\n", rel.join(sha).display());
-        assert!(restart_needed("spira-job.service", &job("a1"), &job("b2"), &rel, "a1", "b2"), "a script reads siblings its bytes do not show");
-    }
-
-    /// sp-m9rruh: an installed unit names its programs through the `current` link, and
-    /// activation compares after `current` has moved, so reading the old unit's path read the
-    /// NEW binary and every such service was "left running" on its old code. Each side's
-    /// program resolves under its own release root; identical bytes still leave it running.
-    #[test_id(tphqwqe)]
-    #[test]
-    fn a_unit_naming_current_restarts_when_the_binary_under_the_old_root_differs() {
-        let t = testkit::TempDir::new("release-restart-current");
-        let rel = t.path().join("releases");
-        for (sha, rt) in [("a1", "RUNTIME1"), ("b2", "RUNTIME2"), ("c3", "RUNTIME2")] {
-            fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
-            fs::write(rel.join(sha).join("bin/spira-runtime"), rt).unwrap();
-        }
-        std::os::unix::fs::symlink("b2", rel.join("current")).unwrap();
-        let cur = rel.join("current").display().to_string();
-        let at = |sha: &str| rel.join(sha).display().to_string();
-        let old = format!("[Service]\nEnvironment=SPIRA_HOME={cur}/spira\nExecStart={cur}/bin/spira-runtime serve\n");
-        let new = |sha: &str| format!("[Service]\nEnvironment=SPIRA_HOME={}/spira\nExecStart={}/bin/spira-runtime serve\n", at(sha), at(sha));
-        assert!(restart_needed("spira-runtime-prod.service", &old, &new("b2"), &rel, "a1", "b2"), "a1's binary differs from b2's; the unit runs a1's");
-        assert!(!restart_needed("spira-runtime-prod.service", &old, &new("c3"), &rel, "b2", "c3"), "b2's and c3's binaries match: left running");
-        let both = |sha: &str| format!("[Service]\nEnvironment=SPIRA_HOME={}/spira\nExecStart={cur}/bin/spira-runtime serve\n", at(sha));
-        assert!(restart_needed("lc-serve.service", &both("a1"), &both("b2"), &rel, "a1", "b2"), "the same current path names a1's binary before the flip");
-        let no_prev = Roots { releases: &rel, old: None, new: &rel.join("b2") };
-        assert!(restart_reason("lc-serve.service", &both("a1"), &both("b2"), &no_prev).is_some(), "no previous release: cannot show the bytes match");
-    }
-
-    /// sp-m9rruh: a running server is on old code when its environment pins the previous
-    /// release by name, or when its process runs an executable other than the one its unit now
-    /// names (left behind by an earlier activation); not when both match.
-    #[test_id(tz5b8da)]
-    #[test]
-    fn a_running_server_pinned_to_an_old_release_or_running_an_old_executable_is_stale() {
-        let t = testkit::TempDir::new("release-live-reason");
-        let rel = t.path().join("releases");
-        for (sha, lc) in [("a1", "LC1"), ("b2", "LC2")] {
-            fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
-            fs::write(rel.join(sha).join("bin/spira-lc"), lc).unwrap();
-        }
-        let cur = rel.join("current").display().to_string();
-        let (a1, b2) = (rel.join("a1"), rel.join("b2"));
-        let roots = Roots { releases: &rel, old: Some(&a1), new: &b2 };
-        let unit = |home: &str| format!("[Service]\nEnvironment=SPIRA_HOME={home}/spira\nExecStart={cur}/bin/spira-lc serve\n");
-        let pinned = unit(&a1.display().to_string());
-        let now = unit(&b2.display().to_string());
-        assert!(live_reason(&pinned, &now, &roots, None, None).is_some_and(|w| w.contains("environment")), "SPIRA_HOME names a1");
-        assert_eq!(live_reason(&unit(&cur), &now, &roots, None, None), None, "current follows the flip");
-        let exe = a1.join("bin/spira-lc");
-        assert!(live_reason(&now, &now, &roots, Some(&exe), None).is_some_and(|w| w.contains("executable")), "the process runs a1's spira-lc");
-        assert_eq!(live_reason(&now, &now, &roots, Some(&b2.join("bin/spira-lc")), None), None, "the process runs b2's bytes");
-    }
-
-    /// sp-r1gmno: a running process whose executable cannot be read, or a program the unit
-    /// names that cannot be read, is not shown to match, so the service restarts.
-    #[test_id(tmwlbfa)]
-    #[test]
-    fn a_running_executable_that_cannot_be_compared_restarts_the_service() {
-        let t = testkit::TempDir::new("release-live-unreadable");
-        let rel = t.path().join("releases");
-        fs::create_dir_all(rel.join("b2").join("bin")).unwrap();
-        fs::write(rel.join("b2/bin/spira-lc"), "LC2").unwrap();
-        let (a1, b2) = (rel.join("a1"), rel.join("b2"));
-        let roots = Roots { releases: &rel, old: Some(&a1), new: &b2 };
-        let unit = |sha: &str| format!("[Service]\nExecStart={}/{sha}/bin/spira-lc serve\n", rel.display());
-        let gone = t.path().join("no-such-exe");
-        assert!(live_reason(&unit("b2"), &unit("b2"), &roots, Some(&gone), None).is_some_and(|w| w.contains("cannot")), "unreadable process executable");
-        let pruned = Roots { releases: &rel, old: Some(&a1), new: &rel.join("c3") };
-        let exe = b2.join("bin/spira-lc");
-        assert!(live_reason(&unit("c3"), &unit("c3"), &pruned, Some(&exe), None).is_some_and(|w| w.contains("cannot")), "unreadable new program");
-    }
-
-    /// A release restarts no subscriber: neither restart judgement finds a reason to restart a
-    /// running broker when only the release changes.
-    #[test_id(txumw36)]
-    #[test]
-    fn the_shipped_broker_unit_is_left_running_across_releases() {
-        let t = testkit::TempDir::new("release-broker-unit");
-        let rel = t.path().join("releases");
-        let (a1, b2) = (rel.join("a1"), rel.join("b2"));
-        let template = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/spira-broker.service");
-        let text = fs::read_to_string(template).unwrap();
-        let env_bin = t.path().join("env-bin");
-        let host = [("SPIRA_ENV_PATH", env_bin.clone()), ("SPIRA_RUN", t.path().join("run")), ("SPIRA_TOML", t.path().join("cfg.toml"))].map(|(k, v)| (k.to_string(), v.display().to_string())).into();
-        let render = |r: &Path| units::render("spira-broker.service", &text, r, &host, None, "prod").unwrap();
-        let (old, new) = (render(&a1), render(&b2));
-        let roots = Roots { releases: &rel, old: Some(&a1), new: &b2 };
-        let started: Vec<u8> = old.lines().filter_map(|l| l.strip_prefix("Environment=")).flat_map(|l| format!("{l}\0").into_bytes()).collect();
-        let started = crate::systemctl::release_of_environ(&started);
-        assert_eq!(restart_reason("spira-broker-prod.service", &old, &new, &roots), None);
-        assert_eq!(live_reason(&old, &new, &roots, Some(&env_bin.join("mosquitto")), started.as_deref()), None);
-    }
-
-    /// sp-sv2lw2: a stale unit is restarted unless its template states a reason for never
-    /// being restarted; a bare boolean is no reason, and a left unit is named with its reason.
-    #[test_id(tk7gu1x)]
-    #[test]
-    fn a_stale_unit_is_restarted_unless_its_template_gives_a_reason_to_leave_it() {
-        let texts = [
-            ("plain.service", "[Unit]\nDescription=x\n"),
-            ("cockpit.service", "[Unit]\nX-Spira-NoRestart=a restart disturbs the operator's panes\n"),
-            ("bare.service", "[Unit]\nX-Spira-NoRestart=true\n"),
-        ];
-        let stale: Vec<String> = texts.iter().map(|t| t.0.to_string()).collect();
-        let (restart, left) = split_by_exemption(&stale, |u| texts.iter().find(|t| t.0 == u).and_then(|t| units::never_restart(t.1)));
-        assert_eq!(restart, vec!["plain.service", "bare.service"]);
-        assert_eq!(left, vec![("cockpit.service".to_string(), "a restart disturbs the operator's panes".to_string())]);
-        let named = left_running(&left[0].0, "its unit changed", &left[0].1);
-        assert!(named.contains("cockpit.service") && named.contains("operator's panes"), "{named}");
-    }
-
-    /// sp-sv2lw2: an earlier activation rewrote the unit file and left the process; the file
-    /// now names the current release but the process started under another, so it is stale.
-    #[test_id(tacgx3a)]
-    #[test]
-    fn a_process_started_under_another_release_is_stale_though_its_unit_file_is_current() {
-        let t = testkit::TempDir::new("release-started-under");
-        let rel = t.path().join("releases");
-        let (a1, b2) = (rel.join("a1"), rel.join("b2"));
-        let roots = Roots { releases: &rel, old: Some(&b2), new: &b2 };
-        let unit = format!("[Service]\nEnvironment=SPIRA_RELEASE={}\nExecStart=/prod/bin/unit-run watch\n", b2.display());
-        let started = |r: &Path| crate::systemctl::release_of_environ(format!("A=1\0SPIRA_RELEASE={}\0B=2\0", r.display()).as_bytes());
-        assert!(live_reason(&unit, &unit, &roots, None, started(&a1).as_deref()).is_some_and(|w| w.contains("a1")), "started under a1");
-        assert_eq!(live_reason(&unit, &unit, &roots, None, started(&b2).as_deref()), None, "started under b2");
-        assert_eq!(live_reason(&unit, &unit, &roots, None, started(&rel.join("current")).as_deref()), None, "current is judged by the executable");
     }
 }

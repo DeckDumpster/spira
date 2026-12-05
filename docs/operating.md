@@ -324,8 +324,8 @@ Exit 3 is never "no finding". See [install](install.md) for upgrades and hotfixe
 
 Landing a change does not deploy it; only an activation changes what runs. `release build` accepts
 `--repo R` and `--target-dir T` or `--bin-dir D` (use programs already built), `release verify` accepts
-`--no-pre-activate`, and `release activate` and `rollback` accept `--settle SECS` and `--drain-wait SECS`,
-the bounds on waiting for restarted units to settle and for running passes to finish.
+`--no-pre-activate`, and `release activate` and `rollback` accept `--settle SECS`,
+the bound on waiting for restarted units to settle.
 
 ## Alarms and incidents
 

@@ -343,9 +343,9 @@ same; exit 2 is a refusal that a retry cannot fix.
    refused. Give a long-running service start limits.
 2. Add it to the manifest in `install/src/manifest.rs`, saying when an instance gets it and whether it is
    enabled at install.
-3. State how activation should treat a running instance, where the default is wrong:
-   `X-Spira-NoRestart=<reason>`, `X-Spira-RestartWhenIdle=<how>`, `X-Spira-StartWhenChanged=<paths>`, or
-   `# first-run: skip <reason>` for a oneshot that must not run after each activation.
+3. Where the default is wrong, say so: `X-Spira-StartWhenChanged=<paths>` starts a oneshot when its paths
+   change, and `# first-run: skip <reason>` keeps a oneshot from running after each activation. Every
+   activation restarts every running long-lived service; there is no opt-out.
 4. Prefer a scheduler task to a timer. Only the backup pair and the watchdog are timers.
 
 `install/tests/units_lint.rs` renders the real templates and checks them. `units-install --render` prints
