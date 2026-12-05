@@ -4006,6 +4006,7 @@ fn certify_pass(
     };
     if attest.is_none() && gate::own::declares_own_testenv(&wt) {
         let results = rounds_dir(c).join(format!("{batch}.results"));
+        spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&rounds_dir(c), batch));
         let _ = fs::remove_dir_all(&results);
         let _ = fs::create_dir_all(&results);
         let declared = gate::own::ci_entry(&wt);
@@ -4112,6 +4113,7 @@ fn certify_pass(
         }
     } else if attest.is_none() {
         let results = rounds_dir(c).join(format!("{batch}.results"));
+        spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&rounds_dir(c), batch));
         let kept_deny = fs::read_to_string(results.join(DENY_LIST)).ok();
         let only_dir = rounds_dir(c).join(format!("{batch}.only"));
         if rerun.is_some() {

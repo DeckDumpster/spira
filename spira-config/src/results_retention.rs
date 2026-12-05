@@ -424,6 +424,18 @@ mod tests {
         assert_eq!(names(t.path()), ["spira%2Fb2.results", "spira-open.result", "spira-open.results"]);
     }
 
+    #[test_id(tb8mymc)]
+    #[test]
+    fn a_rounds_red_pass_record_is_pruned_with_its_round_and_kept_while_the_round_is_open() {
+        let t = testkit::TempDir::new("retention-red-pass");
+        for n in ["spira-old.results", "spira-old.red-pass", "spira-open.results", "spira-open.red-pass"] {
+            dir(t.path(), n, 8);
+        }
+        let p = prune_rounds(t.path(), "spira", &["spira-open".to_string()], &rounds(7, 50, 100), NOW);
+        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(names(t.path()), ["spira-open.red-pass", "spira-open.results"]);
+    }
+
     #[test_id(tkdempe)]
     #[test]
     fn only_the_newest_rounds_stay_loose_files_included() {

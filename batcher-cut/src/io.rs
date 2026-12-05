@@ -2698,6 +2698,7 @@ pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&R
     if let Some(p) = prune {
         p.retention.prune_rounds("batcher", &run.join("rounds"), &p.scope, spira_config::vtime::now_epoch());
     }
+    spira_config::red_pass::keep(&round_results_dir(run, batch), &spira_config::red_pass::dir(&run.join("rounds"), batch));
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
 }
@@ -2780,21 +2781,22 @@ pub fn keep_attribution_deny_list(run: &Path, batch: &str, evidence: &Path) -> R
     fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, &to)).map_err(|e| format!("{}: {e}", to.display()))
 }
 
-/// What a red test phase leaves at the top of a pass's results; round-vm's TEST_PHASE_FILES.
-pub const RED_TEST_OUTPUT: [&str; 6] = ["unit.json", "unit-tests.out", "unit-tests-failures.out", "integration.json", "integration-tests.out", "integration-tests-failures.out"];
-
-/// Where a round keeps the red pass's test output, under its own batch-results directory.
+/// Where a batchless pass keeps its red test output, beside its evidence.
 pub const RED_PASS_DIR: &str = "red-pass";
 
 /// Copies the red test phases' output of `pass` into `to`, which a later pass of the batch
 /// does not overwrite; the dir when it holds any, else None.
 pub fn keep_red_test_output(pass: &Path, to: &Path) -> Option<PathBuf> {
-    if red_test_results(pass).is_empty() {
-        return None;
+    spira_config::red_pass::copy_red(pass, to)
+}
+
+/// Keeps the red output of `pass` in the round's record under `<run>/rounds`, named by `batch`; without a
+/// batch, beside `evidence`.
+pub fn keep_red_pass(run: &Path, batch: Option<&str>, pass: &Path, evidence: &Path) -> Option<PathBuf> {
+    match batch {
+        Some(b) => spira_config::red_pass::keep(pass, &spira_config::red_pass::dir(&run.join("rounds"), b)),
+        None => keep_red_test_output(pass, &evidence.parent()?.join(RED_PASS_DIR)),
     }
-    fs::create_dir_all(to).ok()?;
-    let kept = RED_TEST_OUTPUT.iter().filter(|f| fs::copy(pass.join(f), to.join(f)).is_ok()).count();
-    (kept > 0).then(|| to.to_path_buf())
 }
 
 /// The bead-body line naming where a red's test output is kept.
@@ -4871,8 +4873,15 @@ pub fn file_flip_bead(
 
 /// The body of a flipped test's follow-up bead.
 pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> String {
+    let failing = match red_output {
+        None => String::new(),
+        Some(d) => match spira_config::red_pass::failing_block(d, test) {
+            Some(block) => format!("\n\nFailing lines of {test} in the red pass:\n{block}"),
+            None => format!("\n\nThe red pass kept no failing block for {test} in round {round_branch}."),
+        },
+    };
     format!(
-        "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\nDeliverable: find the nondeterminism, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}\n",
+        "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\nDeliverable: find the nondeterminism, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}{failing}\n",
         red_output_line(red_output)
     )
 }
@@ -4950,6 +4959,18 @@ pub fn disable_flips_with(
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// [`disable_flips_with`] for the batcher's own round: each flip's bead quotes the failing lines
+/// of `red`, the red pass's kept output, and its row goes through `registry`.
+pub fn disable_flips_quoting(env: &Env, repo: &Repo, registry: &str, results: &Path, round_branch: &str, red: Option<&Path>, tests: &[String]) -> Result<Vec<DisabledRow>, String> {
+    disable_flips_with(
+        &mut |id| file_flip_bead(env, repo, id, round_branch, red),
+        &mut through_registry(registry, env),
+        results,
+        round_branch,
+        tests,
+    )
 }
 
 /// Adds `row` to the deny list a pass of the round reads from `results`.
