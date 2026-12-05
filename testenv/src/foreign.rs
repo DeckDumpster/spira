@@ -23,7 +23,7 @@ use crate::runtime::{ContainerRuntime, Overlay, RunRequest, RC_CANCELLED, RC_DEA
 pub const DECL: &str = ".spira/testenv.toml";
 
 /// podman's own failure (no such image, cannot start): the harness, not the tier.
-const RC_PODMAN: i32 = 125;
+pub const RC_PODMAN: i32 = 125;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

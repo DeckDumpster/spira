@@ -832,7 +832,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(trann9q)]
     #[test]
     fn a_tier_whose_host_fails_is_a_fault_not_a_red() {
-        let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc: crate::tierhost::RC_HOST, ..Default::default() };
+        let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc: crate::foreign::RC_PODMAN, ..Default::default() };
         let run = foreign_run_on("testenv-tier-needs-host-fault", NEEDS_PODMAN, None, &[], &host);
         assert!(run.seen.contains("VERDICT FAULT rc=2") && run.seen.contains("reason=tier-host"), "{}", run.seen);
     }

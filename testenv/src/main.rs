@@ -339,7 +339,7 @@ fn real_main() -> ExitCode {
     let repo_root = |name: &str| registry.root(name).map(std::path::PathBuf::from);
     let deps = Deps {
         rt: &rt,
-        tier_host: &testenv::tierhost::RoundVm,
+        tier_host: &testenv::tierhost::RoundVm { round_vm: spira_config::release_env::tool("round-vm").map(std::path::PathBuf::from) },
         builder: &Cargo,
         harness,
         env: &env,

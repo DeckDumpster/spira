@@ -1397,7 +1397,7 @@ pub mod fake {
             needs.iter().map(|n| (n.clone(), "this host provides nothing".to_string())).collect()
         }
         fn run_once(&self, _: &crate::runtime::RunRequest, _: &str) -> ExecOutcome {
-            ExecOutcome { rc: crate::tierhost::RC_HOST, output: String::new() }
+            ExecOutcome { rc: crate::foreign::RC_PODMAN, output: String::new() }
         }
     }
 
