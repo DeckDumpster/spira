@@ -2606,7 +2606,7 @@ fn check_status_red_evidence_for_a_failed_curl_step_excludes_earlier_steps_outpu
     let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     let ev: Vec<&String> = out.lines.iter().filter(|l| l.starts_with("fail-evidence:")).collect();
     assert!(ev.iter().any(|l| l.contains("curl: (22) The requested URL returned error: 502")), "{:?}", out.lines);
-    assert!(!ev.iter().any(|l| l.contains("/nix/store") || l.contains("483 paths")), "{:?}", out.lines);
+    assert!(!ev.iter().any(|l| l.contains("483 paths") || l.contains("libassert") || l.contains("hello-2.12")), "{:?}", out.lines);
 }
 
 #[test_id(t19ayup)]
