@@ -6,13 +6,33 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// One published `host/pressure` payload, as watchtower records it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Band {
     pub cpu: f64,
     pub io: f64,
     pub cpu_over: bool,
     pub io_over: bool,
     pub at: u64,
+    /// The units consuming the resource that crossed, most pressured first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumers: Vec<Consumer>,
+    /// Units whose pressure file could not be read, so are not in `consumers`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unread: u32,
+}
+
+/// One systemd unit's own pressure reading (`some`) from its cgroup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Consumer {
+    pub unit: String,
+    pub avg10: f64,
+    pub avg60: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Band {
@@ -223,15 +243,27 @@ mod tests {
         std::fs::create_dir_all(band_path(r.path()).parent().unwrap()).unwrap();
         std::fs::write(band_path(r.path()), "not json").unwrap();
         assert!(matches!(read_band(r.path()), BandRead::Unreadable(_)));
-        let band = |cpu_over, io_over| Band { cpu: 0.0, io: 0.0, cpu_over, io_over, at: 1 };
+        let band = |cpu_over, io_over| Band { cpu_over, io_over, at: 1, ..Band::default() };
         assert!(band(false, false).clear() && !band(true, false).clear() && !band(false, true).clear());
+    }
+
+    #[test_id(t86m4mn)]
+    #[test]
+    fn a_band_recorded_without_consumers_loads_and_is_judged_as_before() {
+        let r = run();
+        std::fs::create_dir_all(band_path(r.path()).parent().unwrap()).unwrap();
+        std::fs::write(band_path(r.path()), r#"{"cpu":1.0,"io":45.0,"cpu_over":false,"io_over":true,"at":7}"#).unwrap();
+        let BandRead::Band(band) = read_band(r.path()) else { panic!("an old record must load") };
+        assert!(!band.clear() && band.consumers.is_empty() && band.unread == 0);
+        let with = Band { io_over: true, consumers: vec![Consumer { unit: "u.service".into(), avg10: 1.0, avg60: 2.0, item: None }], unread: 1, ..Band::default() };
+        assert_eq!(serde_json::from_str::<Band>(&serde_json::to_string(&with).unwrap()).unwrap(), with);
     }
 
     #[test_id(t7rx7ej)]
     #[test]
     fn the_status_line_names_the_count_the_oldest_slay_and_an_unreadable_band() {
         let holds = [Hold::overload("a", "sp-old", 11 * 3_600_000 + 18 * 60_000), Hold::overload("a", "sp-new", 12 * 3_600_000)];
-        let clear = BandRead::Band(Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: true, at: 1 });
+        let clear = BandRead::Band(Band { io_over: true, at: 1, ..Band::default() });
         let line = status_line(&holds, &clear).unwrap();
         assert!(line.contains(" 2 ") && line.contains("sp-old") && line.contains("11:18") && line.contains("lifts when host/pressure clears"), "{line}");
         assert!(status_line(&holds, &BandRead::Unreadable("gone".into())).unwrap().contains("unreadable"));
