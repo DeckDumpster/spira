@@ -2848,7 +2848,7 @@ mod bounded_store_tests {
         release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
         let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((std::time::Instant::now(), Duration::from_secs(60))), ..Default::default() };
-        let asked = super::super::wall_ms() + crate::tasks::e::watch_transitions::DEADLINE_MS - super::super::ENGINE_MARGIN_MS - 300;
+        let asked = super::super::wall_ms() - (crate::tasks::e::watch_transitions::DEADLINE_MS - super::super::ENGINE_MARGIN_MS - 300);
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": asked }).to_string();
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let (hold, w) = (blocked_in("dwell_call", release.clone()), world.clone());
