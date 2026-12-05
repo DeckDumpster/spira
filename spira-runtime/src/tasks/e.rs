@@ -38,7 +38,7 @@ pub static TASKS: &[Task] = &[
         watch_off_box::observe(&e.world.run_dir, || e.world.ship_head())
     })], keys: &[watch_off_box::KEYS], build: |_| watch_off_box::WatchOffBox::pinned().registration() },
     Task { name: watch_pass_rate::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[watch_pass_rate::MAIL], boot: watch_pass_rate::WatchPassRate::boot, cadence_ms: |_| watch_pass_rate::CADENCE_MS, files: watch_pass_rate::files, units: |_| vec![], forge: &[], period: None, effects: watch_pass_rate::EFFECTS, runners: &[(watch_pass_rate::OBSERVE, |_, _, _| watch_pass_rate::observe()), (watch_pass_rate::MAIL, |e, _, s| alert::send(e, &s.input))], keys: &[watch_pass_rate::KEYS], build: |_| watch_pass_rate::WatchPassRate::pinned().registration() },
-    Task { name: watch_store_unit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[watch_store_unit::MAIL], boot: watch_store_unit::WatchStoreUnit::boot, cadence_ms: |_| watch_store_unit::BOOT_DELAY_MS, files: |_| vec![], units: watch_store_unit::units, forge: &[], period: None, effects: watch_store_unit::EFFECTS, runners: &[(watch_store_unit::OBSERVE, |e, _, s| {
+    Task { name: watch_store_unit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[watch_store_unit::MAIL], boot: watch_store_unit::WatchStoreUnit::boot, cadence_ms: |_| 0, files: |_| vec![], units: watch_store_unit::units, forge: &[], period: None, effects: watch_store_unit::EFFECTS, runners: &[(watch_store_unit::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         watch_store_unit::observe(e.units.as_deref())
     }), (watch_store_unit::MAIL, |e, _, s| alert::send(e, &s.input))], keys: &[watch_store_unit::KEYS], build: |_| watch_store_unit::WatchStoreUnit::pinned().registration() },
@@ -154,7 +154,7 @@ mod tests {
         for t in rows {
             let mut rig = rig_of(t, &s);
             boot(t, &mut rig);
-            rig.advance(watch_store_unit::BOOT_DELAY_MS + MINUTE_MS).unwrap();
+            rig.advance(MINUTE_MS).unwrap();
             let asked = observes(t, &rig);
             assert!(asked > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
             for _ in 0..61 {
