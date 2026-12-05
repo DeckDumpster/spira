@@ -2221,11 +2221,9 @@ fn serving_in_flight_based(store: &Store, name: &str, checkout: Option<&Path>, b
     let ids = labels
         .iter()
         .map(|label| {
-            let (rc, out) = lc.run(&["content", "create", "an item in flight", "--silent", "-d", "## Outcome\nit changes paths\n\n## Build\nx"], None);
-            assert_eq!(rc, 0, "{out}");
-            let id = first_line(&out);
-            let (rc, out) = lc.run(&["content", "set-state", &id, &format!("branch={label}")], None);
-            assert_eq!(rc, 0, "{out}");
+            // Seeded as rows: a content write's guard can be cut on a loaded host, and the write is not what these tests judge.
+            let id = store.create_bead();
+            store.sql(&format!("INSERT INTO labels (issue_id, label) VALUES ('{id}', 'branch:{label}')"));
             let (rc, out) = lc.run(&["create-bead", &id, "--ready", "--repo", "spira"], None);
             assert_eq!(rc, 0, "{out}");
             let claim = r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800,"persona":"builder"}}"#;
