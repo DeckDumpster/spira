@@ -2461,8 +2461,6 @@ pub struct Book {
     pub stranded: std::collections::BTreeMap<String, u64>,
 }
 
-/// The invariant metric every remedy here should lower: 0 when satisfied, 1 while it is
-/// not (a gap or an unreadable input).
 fn observed_state(raw: &RawStatus) -> String {
     match raw {
         RawStatus::Gap { observed, .. } => observed.clone(),
@@ -2470,6 +2468,8 @@ fn observed_state(raw: &RawStatus) -> String {
     }
 }
 
+/// The invariant metric every remedy here should lower: 0 when satisfied, 1 while it is
+/// not (a gap or an unreadable input).
 fn gap_metric(raw: &RawStatus) -> f64 {
     if matches!(raw, RawStatus::Satisfied) { 0.0 } else { 1.0 }
 }
@@ -4750,8 +4750,9 @@ mod tests {
         let notes = |acts: &[Act]| mails(acts).iter().filter(|m| m.subject.contains("had no effect")).count();
         let rows = |acts: &[Act]| acts.iter().filter(|a| matches!(a, Act::Event(e) if e.event == "no-effect")).count();
 
-        let first = pass(&mut d, gap("enabled,activating"), 16);
+        let first = pass(&mut d, gap("enabled,activating"), 17);
         assert_eq!(notes(&first), 1, "{first:?}");
+        assert!(first.iter().filter(|a| matches!(a, Act::Remedy { .. })).count() > 1);
         assert!(rows(&first) > 1);
         let changed = pass(&mut d, gap("enabled,failed"), 16);
         assert_eq!(notes(&changed), 1, "{changed:?}");

@@ -8,7 +8,11 @@ use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::reconciler::*;
 
 fn registration() -> runtime::Registration {
-    Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes: 3, shadow_kinds: vec![] }, values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration()
+    registration_judging_after(3)
+}
+
+fn registration_judging_after(effect_passes: u32) -> runtime::Registration {
+    Reconciler { interval_ms: 300_000, rules: Rules { now_secs: 0, grace_secs: 1800, effect_passes, shadow_kinds: vec![] }, values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration()
 }
 
 fn gap(key: &str, remedy: Remedy) -> Group {
@@ -21,9 +25,13 @@ fn reminder() -> Reminder {
 
 /// Passes at each of `passes` over a world with one gap under `remedy` and one due reminder (which the world stops offering once told), then a world whose clock reads `next`.
 fn passes_then(remedy: Remedy, passes: &[u64], next: u64) -> TaskRig {
+    passes_judged_after(3, remedy, passes, next)
+}
+
+fn passes_judged_after(effect_passes: u32, remedy: Remedy, passes: &[u64], next: u64) -> TaskRig {
     let now = Arc::new(Mutex::new(0u64));
     let clock = now.clone();
-    let mut r = TaskRig::new(1, registration()).unwrap()
+    let mut r = TaskRig::new(1, registration_judging_after(effect_passes)).unwrap()
         .double(OBSERVE, move |input| {
             let asked: ObserveIn = serde_json::from_str(input).unwrap();
             let due = if asked.reminded.contains("susp-1") { vec![] } else { vec![reminder()] };
@@ -67,6 +75,16 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     }
     let rows = kit::assert_kept_as_rows(&passes_then(repairing(), &[1000, 2900], 4700), NAME);
     assert!(rows.iter().any(|r| r == "pending/disk:/"), "{rows:?}");
+}
+
+#[test_id(tbqpv3p)]
+#[test]
+fn the_state_a_no_effect_note_named_is_kept_so_a_standing_gap_is_not_noted_again() {
+    let rig = passes_judged_after(1, repairing(), &[1000, 2900, 3000, 3100, 3200, 3300, 3400, 3500, 3600, 3700, 3800], 4000);
+    let rows = kit::assert_kept_as_rows(&rig, NAME);
+    assert!(rows.iter().any(|r| r == "noted/disk:/"), "{rows:?}");
+    let notes = rig.requested().iter().filter(|q| q.name == MAIL && q.input.contains("had no effect")).count();
+    assert_eq!(notes, 1, "{:?}", rig.requested());
 }
 
 #[test_id(t2p2nkm)]

@@ -129,7 +129,11 @@ impl Reconciler {
             book.stranded.retain(|key, due| !(asked.stranded.contains(slug_of(key)) && *due <= asked.at));
         }
         let rules = Rules { now_secs: obs.now_secs, ..self.rules.clone() };
+        let before: Vec<String> = book.state.keys().cloned().collect();
         prune(&mut book.state, &obs.groups);
+        for key in before.iter().filter(|k| !book.state.contains_key(*k)) {
+            book.noted.remove(key);
+        }
         let checks = checks_of(obs.groups);
         ctx.event().set("reconciler.checks", checks.len() as u64);
         let mut acts: Vec<Act> = checks.into_iter().flat_map(|c| decide(&rules, &mut book.state, &mut book.pending, &mut book.alerted, &mut book.noted, c)).collect();
