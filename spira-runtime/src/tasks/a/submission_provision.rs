@@ -586,7 +586,7 @@ impl SubmissionProvision {
 
     /// The tick the engine wakes this task on.
     pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("submission-provision/tick", STREAM, EventKind::new(TICK, "boot"))
+        ("submission-provision/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 

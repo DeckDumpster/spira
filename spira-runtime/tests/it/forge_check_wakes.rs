@@ -132,7 +132,7 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
 
 /// Every task row that re-arms on a period, with that period in ms (one entry per row). The
 /// instants a day may visit are at most one per period of each, plus the hourly sweeps.
-const PERIODS_MS: [(&str, u64); 15] = [
+const PERIODS_MS: [(&str, u64); 14] = [
     ("reconciler-flow", 5_000),
     ("pr-notify", 5_000),
     ("reconciler", 7_000),
@@ -147,7 +147,6 @@ const PERIODS_MS: [(&str, u64); 15] = [
     ("intake.filings", 600_000),
     ("incident.probe", 3_600_000),
     ("sweep", 3_600_000),
-    ("look", DAY_MS),
 ];
 
 #[test_id(tbq8n2w)]
@@ -156,5 +155,7 @@ fn a_day_with_no_delivery_visits_no_more_instants_than_the_declared_periods_arm(
     let (_, d) = drive(queue_step::Check::Pending, vec![], NOW + DAY_MS);
     let bound: u64 = PERIODS_MS.iter().map(|(_, period)| DAY_MS.div_ceil(*period)).sum();
     assert!(d.instants() <= bound, "{} instants in a day; the declared periods arm at most {bound}", d.instants());
-    assert!(d.instants() > DAY_MS / 5_000, "the day must reach the fastest periodic rows ({} instants of {bound})", d.instants());
+    let distinct: std::collections::BTreeSet<u64> = PERIODS_MS.iter().map(|(_, period)| *period).collect();
+    let coinciding: u64 = distinct.iter().map(|period| DAY_MS.div_ceil(*period)).sum();
+    assert!(d.instants() > coinciding / 2, "the day must reach the periodic rows ({} instants of {coinciding})", d.instants());
 }

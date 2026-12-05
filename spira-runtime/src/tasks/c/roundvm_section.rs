@@ -141,7 +141,7 @@ pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
 
 impl RoundvmSection {
     pub fn tick() -> (&'static str, &'static str, EventKind) {
-        (NAME, STREAM, EventKind::new(TICK, kit::BOOT))
+        (NAME, STREAM, EventKind::new(TICK, kit::RESUME))
     }
 
     pub fn registration(self) -> Registration {

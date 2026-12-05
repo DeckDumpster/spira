@@ -228,4 +228,17 @@ mod restart {
         assert!(got.keys().all(|name| armed.contains(name)), "{got:?} ran, but only {armed:?} were due at {at}");
         assert!(got.values().flatten().all(|c| ["timer", "period", "due"].contains(&c.as_str())), "{got:?}");
     }
+
+        #[test_id(tb8jv0s)]
+        #[test]
+    fn a_restart_after_every_task_ran_runs_only_what_a_saved_timer_arms() {
+        let host = Host::new();
+        host.first_life();
+        let sink = MemSink::new();
+        let mut d = host.open(&sink);
+        d.run_until(host.clock.now_ms() + WINDOW_MS).unwrap();
+        let got = runs(&sink);
+        assert!(!got.is_empty(), "the periods the first life armed came due");
+        assert!(got.values().flatten().all(|c| ["period", "timer", "due"].contains(&c.as_str())), "no input moved, so only a time armed may run a task: {got:?}");
+    }
 }

@@ -796,7 +796,7 @@ impl SentinelPass {
 
     /// The tick the engine wakes this task on.
     pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("sentinel-pass/tick", STREAM, EventKind::new(TICK, "boot"))
+        ("sentinel-pass/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     fn observe(&self, carry: &Carry) -> Vec<Command> {

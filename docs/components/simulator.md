@@ -49,7 +49,7 @@ runs as a task is always simulated through its real registration with doubles.
    the scripted manager by `sim::units::with_units`, and doubles for the call, screening, batching and
    publishing tasks that answer from the store.
 3. It opens the runtime `Engine` over an in-memory journal with `spira_runtime::registrations` and the seed,
-   declares every task's tick as the service does and starts each, as a look at all of them, registers the service's own source of unit-ended events over the
+   declares every task's tick as the service does and hands each its tick once, as a look at all of them, so the scenario has work to judge, registers the service's own source of unit-ended events over the
    scripted manager, and runs a `VirtualDriver` to the scenario's `until`.
 4. The handlers ask for effects; the driver hands each to the doubles. A double that stands for a store write
    applies the event through `lifecycle::bead::apply`, so a write the real store would refuse is refused.
