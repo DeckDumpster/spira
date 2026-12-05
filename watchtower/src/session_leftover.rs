@@ -50,6 +50,9 @@ pub struct Cfg {
     pub cap: usize,
 }
 
+/// Objects newly raised in one pass.
+pub const CAP: usize = 20;
+
 fn made_by_harness(o: &Object) -> bool {
     let own: &[&str] = match o.kind {
         Kind::Unit => &[runtime::units::PREFIX],
@@ -320,7 +323,7 @@ mod tests {
     use super::*;
     use crate::incident::recorder;
 
-    const RUN: &str = "/r/run";
+    const RUN: &str = "r/run";
     const UUID: &str = "0b9d6f3a-1c2e-4f5a-8b7c-9d0e1f2a3b4c";
 
     struct Listings {
@@ -399,7 +402,7 @@ mod tests {
     fn what_the_harness_made_and_what_names_no_bead_raise_nothing() {
         let dir = testkit::TempDir::new("wt-leftover-own");
         let host = Listings {
-            containers: Ok(vec![obj(Kind::Container, "spira-testenv", "/x/sp-aaaaaa"), obj(Kind::Container, "plain", "/srv/data")]),
+            containers: Ok(vec![obj(Kind::Container, "spira-testenv", "x/sp-aaaaaa"), obj(Kind::Container, "plain", "srv/data")]),
             volumes: vec![obj(Kind::Volume, "spira-testenv-state", "sp-aaaaaa"), obj(Kind::Volume, "spira-unit-cargo-target-spira-sp-aaaaaa", "spira-unit-cargo-target-spira-sp-aaaaaa"), obj(Kind::Volume, "spira-warm-0-1-2-cargo-reg", "sp-aaaaaa")],
             units: vec![obj(Kind::Unit, "spira-run-gate.worker-1-sp-aaaaaa.service", "sp-aaaaaa")],
         };
@@ -441,21 +444,21 @@ mod tests {
     #[test_id(tq9v2ls)]
     #[test]
     fn podman_and_systemctl_answers_become_objects_carrying_their_mounts_labels_and_exec_lines() {
-        let c = containers_of(r#"[{"Name":"viz","Mounts":[{"Source":"/r/worktree/sp-aaaaaa/o","Destination":"/o"}],"Config":{"WorkingDir":"/w","Labels":{"k":"v"},"CreateCommand":["podman","run"]}}]"#).unwrap();
-        assert_eq!((c[0].name.as_str(), c[0].text.contains("/r/worktree/sp-aaaaaa/o")), ("viz", true));
+        let c = containers_of(r#"[{"Name":"viz","Mounts":[{"Source":"r/worktree/sp-aaaaaa/o","Destination":"/o"}],"Config":{"WorkingDir":"w","Labels":{"k":"v"},"CreateCommand":["podman","run"]}}]"#).unwrap();
+        assert_eq!((c[0].name.as_str(), c[0].text.contains("r/worktree/sp-aaaaaa/o")), ("viz", true));
         let v = volumes_of(r#"[{"Name":"data-sp-aaaaaa","Labels":{}}]"#).unwrap();
         assert_eq!(beads_named(&v[0].text).len(), 1);
-        let u = units_of("Id=a.service\nExecStart=/bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=/h/b.service\n");
+        let u = units_of("Id=a.service\nExecStart=bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=h/b.service\n");
         assert_eq!(u.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a.service", "b.service"]);
         assert!(containers_of("not json").is_err());
-        let file = unit_file_text("# the fix of sp-aaaaaa\n[Service]\nWorkingDirectory=/r/worktree/sp-bbbbbb\nExecStart=/bin/x\nDescription=sp-cccccc\n");
+        let file = unit_file_text("# the fix of sp-aaaaaa\n[Service]\nWorkingDirectory=r/worktree/sp-bbbbbb\nExecStart=bin/x\nDescription=sp-cccccc\n");
         assert_eq!(beads_named(&file).into_iter().collect::<Vec<_>>(), ["sp-bbbbbb"]);
     }
 
     #[test_id(tm4h8zc)]
     #[test]
     fn bead_ids_are_read_from_paths_names_and_exec_lines_only_at_a_word_start() {
-        let found = beads_named("/r/worktree/sp-9e9q43/x ExecStart=run --bead=sp-aaaaaa. xsp-bbbbbb sp-cc1.2 spira-run-gate.worker-1-sp-dddddd.service");
+        let found = beads_named("r/worktree/sp-9e9q43/x ExecStart=run --bead=sp-aaaaaa. xsp-bbbbbb sp-cc1.2 spira-run-gate.worker-1-sp-dddddd.service");
         assert_eq!(found.into_iter().collect::<Vec<_>>(), ["sp-9e9q43", "sp-aaaaaa", "sp-cc1.2", "sp-dddddd"]);
     }
 }

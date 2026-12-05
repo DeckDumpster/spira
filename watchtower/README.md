@@ -48,8 +48,7 @@ by a host restart. The kinds, and whether `session-leftover` covers each:
 Never raised: a `spira-run-*` unit and testenv's containers and volumes (`spira-testenv*`, `spira-warm-*`,
 `spira-unit-cargo-target*`), which their own components bound; an object that names no bead; a bead with no
 `session` fact. A listing that cannot be read ends the pass as skipped and unobservable, never clean. At most
-`SPIRA_SESSION_LEFTOVER_CAP` (default 20) objects are newly raised per pass; the result line names the rest.
-`SPIRA_PODMAN` names the podman binary and `SPIRA_SYSTEMCTL` the systemctl.
+20 objects are newly raised per pass; the result line names the rest. `SPIRA_SYSTEMCTL` names the systemctl.
 
 The standing conditions are `release-currency`, `failing-units`, `oom-restarts`, `pressure`, `disk-room`,
 `cold-overlap`, `release-store`, `rowless-beads` and `content-drift`.
@@ -63,7 +62,7 @@ Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
 `SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_DOLT_DROP_PER_MIN` and `SPIRA_DOLT_DROP_WINDOW_MINS` (`dolt-drop`);
-`SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_SESSION_LEFTOVER_CAP` (`session-leftover`); `SPIRA_CONDITIONS_MAX_FILE` (the number
+`SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT`, `SPIRA_MEM_WARN_MB` and `SPIRA_WATCH_PROMPT_FILE`, the

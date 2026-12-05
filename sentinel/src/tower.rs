@@ -190,24 +190,20 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
         }
         "session-leftover-check" => {
             let units = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user");
-            Watch { units: true, ..w }.files(dir_entries(&units)).value(session_leftover_cap()).value(getenv("SPIRA_PODMAN").unwrap_or_default()).due(300)
+            Watch { units: true, ..w }.files(dir_entries(&units)).due(300)
         }
         other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
     })
 }
 
-fn session_leftover_cap() -> usize {
-    getenv_i64("SPIRA_SESSION_LEFTOVER_CAP", 20).max(1) as usize
-}
-
 fn session_leftover(n: i64, run: &Path) -> Result<String, String> {
     let host = session_leftover::RealHost {
-        podman: getenv("SPIRA_PODMAN").unwrap_or_else(|| "podman".into()),
+        podman: "podman".into(),
         systemctl: getenv("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".into()),
         unit_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user"),
     };
     let beads = session_leftover::RealBeads { lc: client()?, run: run.to_path_buf() };
-    Ok(session_leftover::check(n, run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &session_leftover::Cfg { cap: session_leftover_cap() }, &host, &beads))
+    Ok(session_leftover::check(n, run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &session_leftover::Cfg { cap: session_leftover::CAP }, &host, &beads))
 }
 
 /// One check as `run` does, unless its answer is held: what it last said stands while nothing it decides from has
