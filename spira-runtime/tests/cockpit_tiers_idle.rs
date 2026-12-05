@@ -324,7 +324,7 @@ fn quiet_after_one_read(r: &Rig, t: Tier, verbs: &[&str]) {
 fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rereads_the_asks() {
     let mut r = rig("cockpit-tiers-idle");
 
-    quiet_after_one_read(&r, FIVE, &["list-asks", "mending list --live", "ops-view ops_recent"]);
+    quiet_after_one_read(&r, FIVE, &["list-asks", "list-duties", "mending list --live", "ops-view ops_recent"]);
     quiet_after_one_read(&r, MINUTE, &["list", "ops-graph", "ops-view ops_dwell", "ops-view ops_edges", "plan repo-labels", "section snapshot", "content list"]);
 
     quiet_after_one_read(&r, TEN_MINUTES, &["content list", "content gate list"]);
@@ -351,7 +351,7 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     r.open_ask("sp-ask");
     r.changed("asks/sp-ask");
     r.observe(FIVE.probes);
-    assert_eq!(r.asked(), ["list-asks"], "the 5 s tier re-reads the changed asks once, and nothing else");
+    assert_eq!(r.asked(), ["list-asks", "list-duties --limit 500"], "the 5 s tier re-reads the changed asks and the duties of the same refresh once, and nothing else");
     r.open_ask("sp-other");
     r.changed("asks/sp-other");
     published(&r, &r.observe(MINUTE.probes), MINUTE);
