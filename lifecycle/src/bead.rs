@@ -909,7 +909,9 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                 return Outcome::refuse(row.clone(), Refusal::BreakGlassIncomplete { missing });
             }
             let mut new = row.clone();
-            new.ejected_red_tip = None;
+            if new.ejected_red_tip.as_deref() == Some(tip.as_str()) {
+                new.ejected_red_tip = None;
+            }
             if new.round_red_tip.as_deref() == Some(tip.as_str()) {
                 new.round_red_tip = None;
                 new.round_red_cause = None;
@@ -2523,6 +2525,20 @@ mod tests {
         let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::Requeued { tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), red: false, cause: None }));
         assert!(out.applied);
         assert_eq!(out.row.state, BeadState::Certified);
+    }
+
+    #[test_id(tqam8mt)]
+    #[test]
+    fn absolving_a_rounds_red_leaves_an_ejected_red_at_another_tip_standing() {
+        let (t, other) = ("1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222");
+        let mut r = row(BeadState::Certified);
+        r.tip = Some(t.into());
+        r.round_red_tip = Some(t.into());
+        r.ejected_red_tip = Some(other.into());
+        let bg = BreakGlass { reason: "infra".into(), evidence: "e".into(), evidence_tip: t.into() };
+        let out = apply(&r, &ev(r.state, r.version, BeadEventKind::Absolve { tip: t.into(), break_glass: bg }));
+        assert!(out.applied);
+        assert_eq!((out.row.round_red_tip.as_deref(), out.row.ejected_red_tip.as_deref()), (None, Some(other)));
     }
 
     #[test_id(tuau8hw)]

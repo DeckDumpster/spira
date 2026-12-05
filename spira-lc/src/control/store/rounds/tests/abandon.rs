@@ -129,6 +129,14 @@ fn a_blocker_certified_at_the_tip_a_red_pass_abandoned_is_not_stacked_on_and_a_n
     assert!(matches!(claim_of_b_on(&r, T2), crate::control::store::Outcome::Applied { .. }));
 }
 
+#[test_id(tj7fk3v)]
+#[test]
+fn a_blocker_certified_at_the_tip_of_a_red_pass_that_a_restarted_pass_followed_is_not_stacked_on() {
+    let r = abandoned_at_the_pass(Some(true), true);
+    assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "blocked");
+    assert!(matches!(claim_of_b_on(&r, T1), crate::control::store::Outcome::BlockerMoved { .. }));
+}
+
 #[test_id(tbmffjk)]
 #[test]
 fn a_blocker_certified_after_a_pass_that_gave_no_verdict_is_still_stacked_on() {

@@ -814,8 +814,11 @@ fn barred_ids(
         .cloned()
         .collect();
     rows.extend(lc_rows_of(env, &outside)?);
-    Ok(rows
-        .iter()
+    Ok(barred_of(&rows))
+}
+
+fn barred_of(rows: &[serde_json::Value]) -> std::collections::BTreeSet<String> {
+    rows.iter()
         .filter(|r| {
             !holds_empty(r)
                 || (r.get("ejected_red_tip").and_then(|t| t.as_str()).is_some()
@@ -823,7 +826,7 @@ fn barred_ids(
                 || round_red_at_tip(r).is_some()
         })
         .filter_map(|r| r.get("bead_id")?.as_str().map(str::to_string))
-        .collect())
+        .collect()
 }
 
 /// The pool's own left-out rows whose commits a stacked member would carry into the cut unjudged.
@@ -5555,6 +5558,13 @@ mod pool_parity_tests {
             let (pool, left) = pool_rows(&[row(state, "tnew")], "spira", Land::Local);
             assert_eq!((pool.len(), left.len()), (1, 0), "{state}: a new tip is cut");
         }
+    }
+
+    #[test_id(tks4234)]
+    #[test]
+    fn a_prerequisite_carrying_a_rounds_red_at_its_tip_bars_what_stacks_on_it_and_one_at_a_new_tip_does_not() {
+        let row = |id: &str, tip: &str| serde_json::json!({"bead_id": id, "state": "CERTIFIED", "tip": tip, "holds": [], "round_red_tip": "tr"});
+        assert_eq!(barred_of(&[row("sp-r", "tr"), row("sp-m", "tm")]), ["sp-r".to_string()].into());
     }
 
     #[test_id(t6ohgxl)]

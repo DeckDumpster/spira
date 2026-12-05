@@ -2666,6 +2666,22 @@ fn open_still_refuses_a_submitted_member_at_its_ejected_red_tip() {
     assert!(!t.lc.has("cut"));
 }
 
+#[test_id(tb31s9j)]
+#[test]
+fn open_refuses_a_submitted_member_at_a_rounds_red_tip_and_admits_it_at_a_new_tip() {
+    let t = round_world();
+    t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+    set_row(&t, "sp-s", |r| {
+        r.round_red_tip = Some("ts".into());
+        r.round_red_cause = Some("round b-9 pass 2: tkfuiq1".into());
+    });
+    assert_eq!(t.run(&["round", "open", "--members", "sp-s:ts"]), 1);
+    assert!(t.err().contains("sp-s: ts carries a red from round b-9 pass 2: tkfuiq1"), "{}", t.err());
+    assert!(!t.lc.has("cut"));
+    set_row(&t, "sp-s", |r| r.tip = Some("tn".into()));
+    assert_eq!(t.run(&["round", "open", "--members", "sp-s:tn"]), 0, "{}", t.err());
+}
+
 #[test_id(tza5uk5)]
 #[test]
 fn stage_merges_a_blocker_named_after_its_dependant_ahead_of_it() {
