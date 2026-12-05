@@ -2482,7 +2482,7 @@ fn note_concierge(subject: String, body: String, what: String) -> Act {
     Act::Mail { mail: Mail { mailbox: "concierge".into(), subject, kind: "note".into(), default: None, class: None, bead: None, body }, unalert: None, what }
 }
 
-fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: &mut NotedMap, key: &str, after: f64, remedy: &Remedy, observed: &str) {
+fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: Option<(&mut NotedMap, &str)>, key: &str, after: f64, remedy: &Remedy) {
     let Some(prior) = pending.remove(key) else { return };
     match measure(prior.clone(), after, rules.effect_passes) {
         Outcome::Pending(p) => {
@@ -2497,10 +2497,12 @@ fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, n
             if matches!(remedy, Remedy::CallWanted) {
                 return;
             }
-            if noted.get(key).map(String::as_str) == Some(observed) {
-                return;
+            if let Some((noted, observed)) = noted {
+                if noted.get(key).map(String::as_str) == Some(observed) {
+                    return;
+                }
+                noted.insert(key.to_string(), observed.to_string());
             }
-            noted.insert(key.to_string(), observed.to_string());
             let subject = format!("RECONCILER: remedy for {} had no effect", key);
             let body = format!("## Note\n\n{}", compose_no_effect(key, &prior, after, rules.now_secs, rules.effect_passes));
             acts.push(note_concierge(subject, body, format!("{key} → no-effect mail")));
@@ -2521,7 +2523,7 @@ pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, ale
         verdict.is_gap = false;
     }
     acts.push(Act::Status(status_record(&check.key, &verdict)));
-    judge_pending(rules, &mut acts, pending, noted, &check.key, metric_now, &check.remedy, &observed);
+    judge_pending(rules, &mut acts, pending, Some((noted, &observed)), &check.key, metric_now, &check.remedy);
 
     if verdict.is_gap {
         if verdict.remedy_failed {
@@ -2751,7 +2753,7 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
     }
     let judged: Vec<String> = pending.keys().filter(|k| k.starts_with("holds:")).cloned().collect();
     for key in judged {
-        judge_pending(rules, &mut acts, pending, &mut NotedMap::new(), &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 }, &Remedy::Escalate, "");
+        judge_pending(rules, &mut acts, pending, None, &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 }, &Remedy::Escalate);
     }
     for note in &report.skipped {
         acts.push(Act::Log(format!("reconciler: holds: skipped {note}")));
