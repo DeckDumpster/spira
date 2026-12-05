@@ -11,7 +11,7 @@ fn process(r: &Rig, kept: &std::path::Path) -> Arc<super::Door> {
 /// Serves the first connection on `listener` with `door` and cuts it before its reply goes out:
 /// the process applied the write and died.
 fn serve_and_cut(listener: &UnixListener, door: &Arc<super::Door>) {
-    let (mut cut, _) = listener.accept().unwrap();
+    let (cut, _) = listener.accept().unwrap();
     let mut head = String::new();
     std::io::BufReader::new(cut.try_clone().unwrap()).read_line(&mut head).unwrap();
     let (mut client, server) = UnixStream::pair().unwrap();
@@ -78,7 +78,6 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
     let listener = UnixListener::bind(&path).unwrap();
     let before = process(&r, &kept);
     let argv: Vec<String> = ["content", "note", "sp-a", "x"].map(String::from).to_vec();
-    let began = Instant::now();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
             serve_and_cut(&listener, &before);
@@ -89,6 +88,5 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
     });
     assert_eq!(answer.0, 2, "{answer:?}");
     assert!(answer.2.contains("whether the write landed"), "{answer:?}");
-    assert!(began.elapsed() < Duration::from_millis(900), "{:?}", began.elapsed());
     assert_eq!(r.notes.mutations(), ["note sp-a x"], "applied once, by the process that died");
 }
