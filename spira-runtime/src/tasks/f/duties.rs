@@ -41,7 +41,8 @@ pub const MARK_DUE: &str = "duties.mark-due";
 pub const MARK_OVERDUE: &str = "duties.mark-overdue";
 pub const MAIL: &str = "duties.mail";
 pub const EFFECTS: &[&str] = &[LOOK, MARK_DUE, MARK_OVERDUE, MAIL, WATCH_PUBLISH];
-pub const WAKES: &[&str] = &["lifecycle/", "duties/"];
+pub const READS: &[&str] = &["lifecycle/", "duties/"];
+
 /// What `spira-lc show` reads for the item a waiting duty names; the task decides from its lifecycle row alone.
 pub const LOOKS: &[&str] = &["deliveries/", "locks/lifecycle/", "readiness/"];
 

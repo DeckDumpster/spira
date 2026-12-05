@@ -25,7 +25,7 @@ pub mod trigger_warden;
 pub static TASKS: &[Task] = &[
     Task {
         name: duties::NAME,
-        reads: Reads::Looks { wakes: duties::WAKES, looks: duties::LOOKS },
+        reads: Reads::Looks { wakes: duties::READS, looks: duties::LOOKS },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: duties::Duties::boot,
