@@ -20,6 +20,7 @@ fn count(v: &RefCell<Vec<String>>, prefix: &str) -> usize {
 #[test_id(tk0jqms)]
 #[test]
 fn classifiers_match_the_table() {
+    let _env = testkit::env_read();
     assert_eq!(
         classify_pending(None, None, 3600, 600),
         Pending::WaitUnknown
@@ -61,6 +62,7 @@ fn classifiers_match_the_table() {
 #[test_id(td0exhz)]
 #[test]
 fn cli_takes_exactly_one_repository() {
+    let _env = testkit::env_read();
     let p = |a: &[&str]| cli::parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert_eq!(
         p(&["verdict", "spira"]),
@@ -1745,6 +1747,7 @@ fn an_image_build_red_with_an_infra_signature_never_bars_the_single_members_tip(
 #[test_id(tf167ol)]
 #[test]
 fn infra_red_reads_signatures_and_runner_provisioning_and_nothing_else() {
+    let _env = testkit::env_read();
     assert!(infra_red("red\nfailed-step: build / Build image\nstep-log: sccache: error: Timed out waiting for server startup\n"));
     assert!(infra_red("red\nfailed-step: gate / Set up runner\n"));
     assert!(infra_red(
@@ -3292,6 +3295,7 @@ fn mode_switch_refuses_on_an_unsettled_batch() {
 #[test_id(t0ur415)]
 #[test]
 fn an_ungated_landing_walks_a_submitted_member_to_landed_with_the_override_on_the_transition() {
+    let _env = testkit::env_read();
     use crate::model::Member;
     use crate::ops::land::{lc_deliver, BreakGlass};
     let t = T::new(LandMode::Queue);
@@ -3327,6 +3331,7 @@ fn an_ungated_landing_walks_a_submitted_member_to_landed_with_the_override_on_th
 #[test_id(tji6lp1)]
 #[test]
 fn lc_deliver_takes_a_submitted_member_at_its_tip_to_landed() {
+    let _env = testkit::env_read();
     use crate::model::Member;
     use crate::ops::land::lc_deliver;
     let t = T::new(LandMode::Queue);
@@ -3345,6 +3350,7 @@ fn lc_deliver_takes_a_submitted_member_at_its_tip_to_landed() {
 #[test_id(tdx10cf)]
 #[test]
 fn an_ungated_landing_of_an_already_landed_member_is_not_a_fault() {
+    let _env = testkit::env_read();
     use crate::ops::land::{lc_deliver, BreakGlass};
     use crate::model::Member;
     let t = T::new(LandMode::Queue);
