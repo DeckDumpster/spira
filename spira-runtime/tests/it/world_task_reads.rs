@@ -91,6 +91,23 @@ fn the_live_reads_of_the_rows_that_file_incidents_are_all_declared() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+#[test_id(tg13x57)]
+#[test]
+fn the_live_reads_of_asks_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let read = [("asks".to_string(), ["planning/", "lifecycle/", "readiness/"].iter().map(|s| s.to_string()).collect())].into_iter().collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test_id(tlbcvqg)]
+#[test]
+fn asks_wakes_on_planning_and_lifecycle_only_and_readiness_is_a_look() {
+    let row = spira_runtime::tasks::all().into_iter().find(|t| t.name == "asks").unwrap();
+    assert_eq!(row.reads.prefixes(), ["planning/", "lifecycle/"]);
+    assert_eq!(row.reads.looks(), ["readiness/"]);
+}
+
 #[test_id(tyc7y03)]
 #[test]
 fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_declared() {
