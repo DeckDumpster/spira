@@ -3527,7 +3527,6 @@ fn a_pass_the_forge_does_not_answer_keeps_the_unread_clock() {
     }
 }
 
-#[cfg(feature = "integration")]
 mod on_spira_lcs_rules {
     use super::*;
 
@@ -3535,7 +3534,7 @@ mod on_spira_lcs_rules {
     const TIP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const BOTH: [(&str, &str); 2] = [("sp-a", TIP_A), ("sp-b", TIP_B)];
 
-    /// spira-lc, the binary, on a throwaway control store: every call is one process.
+    /// spira-lc's own dispatch, in this process, on a throwaway control store.
     struct SpiraLcProgram {
         toml: PathBuf,
         home: PathBuf,
@@ -3544,21 +3543,21 @@ mod on_spira_lcs_rules {
 
     impl SpiraLcProgram {
         fn run(&self, args: &[String]) -> (i32, String, String) {
-            let out = std::process::Command::new(testkit::bin_exe("spira-lc"))
-                .args(args)
-                .env_clear()
-                .env("PATH", std::env::var("PATH").unwrap_or_default())
-                .env("SPIRA_TOML", &self.toml)
-                .env("SPIRA_HOME", &self.home)
-                .env("SPIRA_RELEASE", self.dir.join("release"))
-                .env("HOME", self.dir.join("home"))
-                .output()
-                .expect("spira-lc runs");
-            (
-                out.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-            )
+            let release = self.dir.join("release");
+            let home = self.dir.join("home");
+            let _env = testkit::env(&[
+                ("SPIRA_TOML", self.toml.to_str()),
+                ("SPIRA_HOME", self.home.to_str()),
+                ("SPIRA_RELEASE", release.to_str()),
+                ("HOME", home.to_str()),
+            ]);
+            let (code, out) = spira_config::process::with_fresh(|| spira_lc::dispatch(args))
+                .expect("the fixture config resolves");
+            if code == 0 {
+                (code, out, String::new())
+            } else {
+                (code, String::new(), out)
+            }
         }
     }
 
@@ -3718,60 +3717,87 @@ mod on_spira_lcs_rules {
         );
     }
 
+    fn the_batch_red_ends_in_rework(return_refused: bool) {
+        let t = rules_world(&BOTH);
+        t.lc.return_refused_once.set(return_refused);
+        let red = "red\nfailed-step: gate / Lint\nstep-log: app/a.py:3:1: I001 [*] Import block is un-sorted or un-formatted\nstep-log: Found 1 error.\n";
+        let rc = pass_on(&t, red);
+        the_ejected_member_is_in_rework_and_the_other_requeued(&t, "app/a.py:3:1: I001", true);
+        assert_eq!(rc, 0, "{}", t.err());
+        assert!(
+            !t.err().contains("not returned to REWORK"),
+            "a return made good is not reported: {}",
+            t.err()
+        );
+    }
+
+    fn the_setup_red_ends_in_rework(scenario: &str, return_refused: bool) {
+        let t = rules_world(&BOTH[..1]);
+        t.lc.return_refused_once.set(return_refused);
+        refused_setup_red(&t);
+        match scenario {
+            "spent rerun" => {
+                *t.forge.rerun_decided.borrow_mut() = None;
+                let rec = record(&t);
+                t.open_record(&format!(
+                    "{rec}setup_rerun=1\nsetup_step=gate / Run bash tests/x.sh\n"
+                ));
+                past_the_unread_bound(&t);
+            }
+            "unread log past its bound" => {
+                t.forge.status.borrow_mut().clear();
+                pass_with(&t, UNREAD_RED);
+                past_the_unread_bound(&t);
+                t.forge.status.borrow_mut().push(Some(UNREAD_RED.into()));
+            }
+            _ => {}
+        }
+        let rc = t.run(&["verdict", "spira"]);
+        let line = if scenario == "unread log past its bound" {
+            "failed step: gate / Run CI"
+        } else {
+            "failed step: gate / Run bash tests/x.sh"
+        };
+        the_ejected_member_is_in_rework_and_the_other_requeued(&t, line, false);
+        assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
+    }
+
     #[test_id(tl9xr2k)]
     #[test]
     fn a_member_a_batch_red_names_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules()
     {
-        for return_refused in [false, true] {
-            let t = rules_world(&BOTH);
-            t.lc.return_refused_once.set(return_refused);
-            let red = "red\nfailed-step: gate / Lint\nstep-log: app/a.py:3:1: I001 [*] Import block is un-sorted or un-formatted\nstep-log: Found 1 error.\n";
-            let rc = pass_on(&t, red);
-            the_ejected_member_is_in_rework_and_the_other_requeued(&t, "app/a.py:3:1: I001", true);
-            assert_eq!(rc, 0, "refused={return_refused}: {}", t.err());
-            assert!(
-                !t.err().contains("not returned to REWORK"),
-                "a return made good is not reported: {}",
-                t.err()
-            );
-        }
+        the_batch_red_ends_in_rework(false);
+    }
+
+        #[test_id(tzbiyji)]
+        #[test]
+    fn a_member_whose_return_is_refused_once_still_ends_the_batch_red_pass_in_rework_on_spira_lcs_rules()
+    {
+        the_batch_red_ends_in_rework(true);
     }
 
     #[test_id(tm3wq8d)]
     #[test]
     fn a_single_member_setup_red_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules() {
-        for scenario in ["refused rerun", "spent rerun", "unread log past its bound"] {
-            for return_refused in [false, true] {
-                let t = rules_world(&BOTH[..1]);
-                t.lc.return_refused_once.set(return_refused);
-                refused_setup_red(&t);
-                match scenario {
-                    "spent rerun" => {
-                        *t.forge.rerun_decided.borrow_mut() = None;
-                        let rec = record(&t);
-                        t.open_record(&format!(
-                            "{rec}setup_rerun=1\nsetup_step=gate / Run bash tests/x.sh\n"
-                        ));
-                        past_the_unread_bound(&t);
-                    }
-                    "unread log past its bound" => {
-                        t.forge.status.borrow_mut().clear();
-                        pass_with(&t, UNREAD_RED);
-                        past_the_unread_bound(&t);
-                        t.forge.status.borrow_mut().push(Some(UNREAD_RED.into()));
-                    }
-                    _ => {}
-                }
-                let rc = t.run(&["verdict", "spira"]);
-                let line = if scenario == "unread log past its bound" {
-                    "failed step: gate / Run CI"
-                } else {
-                    "failed step: gate / Run bash tests/x.sh"
-                };
-                the_ejected_member_is_in_rework_and_the_other_requeued(&t, line, false);
-                assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
-            }
-        }
+        the_setup_red_ends_in_rework("refused rerun", false);
+    }
+
+    #[test_id(tp0melt)]
+    #[test]
+    fn a_setup_red_whose_return_is_refused_once_still_ends_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("refused rerun", true);
+    }
+
+    #[test_id(tnomx7z)]
+    #[test]
+    fn a_spent_setup_rerun_ends_the_pass_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("spent rerun", false);
+    }
+
+    #[test_id(tfy7bdv)]
+    #[test]
+    fn an_unread_log_past_its_bound_ends_the_pass_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("unread log past its bound", false);
     }
 }
 
