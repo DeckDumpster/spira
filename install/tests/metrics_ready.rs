@@ -34,7 +34,7 @@ fn check_tree(edit_launcher: impl Fn(String) -> String) -> (testkit::TempDir, Co
         .arg("--tree")
         .arg(d.join("tree"))
         .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
+        .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("HOME", d.join("home"))
         .env("TMPDIR", d);
     (t, cmd)
@@ -44,7 +44,7 @@ fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-#[test_id(t6kz3qm)]
+#[test_id(tl773zl)]
 #[test]
 fn the_check_passes_four_services_when_each_image_prints_the_text_the_launcher_waits_for() {
     let (_t, mut cmd) = check_tree(|s| s);
@@ -54,7 +54,7 @@ fn the_check_passes_four_services_when_each_image_prints_the_text_the_launcher_w
     assert!(all.contains("fence: metrics-ready checked 4 services"), "{all}");
 }
 
-#[test_id(tm3v8hd)]
+#[test_id(tzcuuvl)]
 #[test]
 fn the_check_fails_naming_the_service_image_and_text_when_the_launcher_waits_for_a_line_the_image_never_prints() {
     let (_t, mut cmd) = check_tree(|s| {
@@ -72,12 +72,12 @@ fn the_check_fails_naming_the_service_image_and_text_when_the_launcher_waits_for
     assert!(!all.contains("fence: metrics-ready"), "{all}");
 }
 
-#[test_id(tp9w2xc)]
+#[test_id(tj0y811)]
 #[test]
 fn a_diff_touching_neither_input_starts_no_container_and_prints_its_skip_and_fence_lines() {
     let (t, mut cmd) = check_tree(|s| s);
     let git = |args: &[&str]| {
-        let o = Command::new("git").arg("-C").arg(t.path().join("tree")).args(args).env_clear().env("PATH", "/usr/bin:/bin").output().unwrap();
+        let o = Command::new("git").arg("-C").arg(t.path().join("tree")).args(args).env_clear().env("PATH", std::env::var("PATH").unwrap()).output().unwrap();
         assert!(o.status.success(), "{args:?}: {}", text(&o));
     };
     git(&["init", "-q", "-b", "main"]);
