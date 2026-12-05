@@ -71,6 +71,8 @@ fn registry_check(refusal: &str) -> String {
     let dir = testkit::TempDir::new("pre-activate-registry");
     let (rel, toml) = (dir.join("rel"), dir.join("in-force.toml"));
     std::fs::create_dir_all(rel.join("bin")).unwrap();
+    std::fs::create_dir_all(rel.join("systemd")).unwrap();
+    std::fs::write(rel.join("systemd/spira-runtime.service"), "[Service]\n").unwrap();
     std::fs::write(&toml, "").unwrap();
     testkit::write_exe(rel.join("bin/spira-runtime"), &format!("#!/bin/sh\ncat >&2 <<'EOF_REFUSAL'\n{refusal}\nEOF_REFUSAL\nexit 1\n"));
     let script = testkit::manifest_dir().parent().unwrap().join("spira/pre-activate.sh");
