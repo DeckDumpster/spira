@@ -30,6 +30,18 @@ pub fn first_paragraph(raw: &str) -> String {
     lines.join("\n")
 }
 
+/// The whole body, leading and trailing blank lines trimmed, inner blank lines kept.
+pub fn whole_body(raw: &str) -> String {
+    let (_, body) = message::split_headers_body(raw);
+    let lines: Vec<&str> = body.lines().collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty());
+    let last = lines.iter().rposition(|l| !l.trim().is_empty());
+    match (first, last) {
+        (Some(f), Some(l)) => lines[f..=l].join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// Saves the message under `run_dir/spira-sendmail` before delivery; the caller removes it on
 /// success, so what remains is exactly the messages that failed to send.
 pub fn spool_message(run_dir: &Path, raw: &str) -> Option<PathBuf> {

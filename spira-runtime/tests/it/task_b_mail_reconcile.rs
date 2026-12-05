@@ -20,6 +20,7 @@ fn reply(key: &str, kind: &str, done: &[&str]) -> Reply {
         in_reply_to: format!("<orig-{key}@spira>"),
         actor: "ryan".into(),
         para: "yes, go".into(),
+        body: "yes, go".into(),
         orig: Some(Orig { bead: "sp-q1".into(), kind: kind.into(), work_bead: String::new(), subject: "decide X".into() }),
         done: done.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
         fails: BTreeMap::new(),
