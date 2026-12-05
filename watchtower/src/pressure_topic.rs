@@ -121,7 +121,7 @@ pub fn top_consumers(root: &Path, file: &str) -> (Vec<Consumer>, u32) {
 
 /// The cgroup the user's systemd units live under, from this process's own cgroup.
 fn manager_cgroup() -> Option<PathBuf> {
-    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let text = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup")).ok()?;
     let own = text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
     let mut path = PathBuf::from(system_paths::SYS_FS_CGROUP);
     for part in own.split('/') {
