@@ -54,7 +54,7 @@
 //! | state × event | → state | effects |
 //! |---|---|---|
 //! | idle × tick, `pick` = Some, admission free | claimed | `gate.worker.claim` |
-//! | idle × tick, inbox empty or no admission | idle | none (silent) |
+//! | idle × tick, inbox empty or no admission, or a host round open and no express job | idle | none (silent) |
 //! | claimed × tip probe: gone or moved | dropped → idle | `gate.worker.discard` |
 //! | claimed × tip probe: matches | gating | `unit.start` gate leg |
 //! | gating × `unit.ran` rc, out | filing | `gate.worker.retain_output` if not PASS, then `gate.worker.complete` |
@@ -189,6 +189,9 @@ pub struct Snapshot {
     pub run_dir: String,
     #[serde(default)]
     pub now_ms: u64,
+    /// A round placed on this host holds the host round slot. Only an express job is claimed meanwhile.
+    #[serde(default)]
+    pub host_round_open: bool,
     /// The base environment a transient unit does not inherit: release, PATH, HOME, config spec.
     #[serde(default)]
     pub base_env: Vec<(String, String)>,
@@ -459,14 +462,20 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
 }
 
 /// What the probe's snapshot moves each slot to. An idle slot claims the next job while host
-/// admission has room; a slot whose leg ended moves on: a gate leg to filing; a slot whose leg is gone with no status, after a restart, gives its claim back.
+/// admission has room and, while a host round is open, only an express one (a host round keeps the
+/// host's I/O to itself; the number of gate legs started is the control, never a limit on a leg).
+/// Measured: round spira-20261205T103611Z went red in all three passes with two gate legs running
+/// (io.pressure avg60 28.0 and 26.7, the compile cache serving them 16.2), builders not the cause.
+/// Retired when sp-ah6fnc and its split pieces have landed and the overlap is measured again.
+/// A slot with a job picked waits; a slot whose leg ended moves on: a gate leg to filing; a slot whose leg is gone with no status, after a restart, gives its claim back.
 /// The CLAIM, TIP, DISCARD and COMPLETE outcomes move a slot in `on_outcome`.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
     let mut acts = vec![];
     let held: Vec<String> = carry.slots.iter().filter_map(|s| s.job.as_ref().map(Job::key)).collect();
     let mut free = snap.free_slots;
-    let mut queue = Snapshot { inbox: snap.inbox.iter().filter(|j| !held.contains(&j.key())).cloned().collect(), ..snap.clone() };
+    let startable = |j: &&Job| !held.contains(&j.key()) && (j.express || !snap.host_round_open);
+    let mut queue = Snapshot { inbox: snap.inbox.iter().filter(startable).cloned().collect(), ..snap.clone() };
     for (i, slot) in next.slots.iter_mut().enumerate() {
         if watchdog(slot, snap.now_ms) {
             acts.push(Act::new(RECOVER, i.to_string()).with_input(i.to_string()));
@@ -670,6 +679,7 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     snap.claimed = q.claimed_slots().into_iter().map(|s| (s, q.claimed(s).iter().map(task_job).collect())).collect();
     snap.running_by_repo = q.running_by_repo().into_iter().map(|(r, n)| (r, n as u32)).collect();
     snap.free_slots = landing_pass::real::admission_free(&e.world.run_dir.join("gate-admission"), par) as u32;
+    snap.host_round_open = e.vm_pool.as_ref().is_some_and(|p| round_vm::host::HostSlot::is_held(&p.state_dir));
     snap.now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else { continue };

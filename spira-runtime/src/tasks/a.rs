@@ -34,6 +34,7 @@ fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
     let gate = s.world.run_dir.join("gate-worker");
     let slots: usize = s.task_config.get("SPIRA_CERTIFY_PAR").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
     let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs"), spira_config::admission::Pool::Gate.dir(&s.world.run_dir)];
+    files.push(s.world.run_dir.join("rounds"));
     files.extend(super::all_ref_files(s));
     for n in 0..slots {
         files.push(gate.join("claimed").join(n.to_string()));
