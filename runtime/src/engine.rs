@@ -3303,7 +3303,8 @@ mod tests {
         let before = crate::event::declares_calls();
         file_changed(&mut e, 1, &["dir/t417/x"], false);
         e.run_until_idle().unwrap();
-        assert_eq!(names.iter().filter(|n| wake_runs(&e, n, "signal") == 1).collect::<Vec<_>>(), [&"t417"]);
+        let woke: Vec<String> = e.status().tasks.into_iter().filter(|t| t.runs_by_wake.get("signal") == Some(&1)).map(|t| t.name).collect();
+        assert_eq!(woke, ["t417"]);
         assert_eq!(crate::event::declares_calls(), before);
     }
 
