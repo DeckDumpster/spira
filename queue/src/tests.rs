@@ -4385,6 +4385,18 @@ fn land_local_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered()
     assert!(!t.lc.calls.borrow().iter().any(|c| c.starts_with("event bead sp-a")));
 }
 
+#[test_id(t6rd1ug)]
+#[test]
+fn land_local_does_not_count_a_landed_member_whose_tip_is_not_in_the_head() {
+    let t = T::new(LandMode::QueueLocal);
+    local_repo(&t);
+    t.lc.bead_rows
+        .borrow_mut()
+        .insert("sp-a".into(), ("LANDED".into(), "7".into()));
+    assert_eq!(t.run(&["land-local", "--head", "h1", "--members", "sp-a:tz"]), 1);
+    assert!(t.err().contains("sp-a: tip tz is not an ancestor of h1"), "{}", t.err());
+}
+
 #[test_id(tm1j2ev)]
 #[test]
 fn land_local_with_lifecycle_on_does_not_deliver_a_tip_that_is_not_in_the_head() {

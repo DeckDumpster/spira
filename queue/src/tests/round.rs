@@ -217,8 +217,10 @@ fn round_land_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered()
     for id in ["sp-a", "sp-b"] {
         t.lc.bead_rows.borrow_mut().insert(id.into(), ("LANDED".into(), "9".into()));
     }
+    let before = t.lc.calls.borrow().len();
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     assert!(!t.err().contains("not LANDED on spira-lc"), "{}", t.err());
+    assert!(!t.lc.calls.borrow()[before..].iter().any(|c| c.starts_with("event bead")));
 }
 
 /// A [`RoundBus`](crate::round_bus::RoundBus) on the throwaway broker at `socket`.
