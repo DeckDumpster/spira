@@ -90,6 +90,7 @@ mod task_c_sweep_archive_growth;
 mod task_c_sweep_reclaim;
 mod task_c_sweep_tsd;
 mod task_d_watch_mend;
+mod task_duties;
 mod task_d_watch_perf;
 mod task_d_watch_refusals;
 mod task_d_watch_runtime;

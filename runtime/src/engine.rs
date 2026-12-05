@@ -319,6 +319,8 @@ struct Ticking {
     armed: BTreeSet<String>,
     /// Why the saved wake row could not be trusted: the task is not woken until its tick has run.
     stalled: Option<String>,
+    /// Declared reads moved since the previous tick, for a task that asks for them: [`STORE_KEY_PREFIX`] each, or [`STORE_KEYS_OVERFLOW`] when there are more than the window.
+    pending_keys: BTreeSet<String>,
 }
 
 /// What a task that declared its reads keeps across a restart, under [`WAKE_KEY_PREFIX`] and its name.
@@ -358,6 +360,11 @@ fn is_staged_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once(".tmp").is_some_and(|(_, tail)| tail.is_empty() || tail.len() >= 3 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
+
+/// What a run's `Ctx::delivered` carries for each key a `Wake::keys` task declared that moved: this, then the key.
+pub const STORE_KEY_PREFIX: &str = "store:";
+/// What it carries instead when more keys moved than the window, or every view was reloaded.
+pub const STORE_KEYS_OVERFLOW: &str = "store:*";
 
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
@@ -607,7 +614,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
@@ -1529,7 +1536,8 @@ impl Engine {
             } else {
                 self.rev_pending.insert(name.to_string());
             }
-            return std::mem::take(&mut t.pending_files).into_iter().collect();
+            let keys = std::mem::take(&mut t.pending_keys);
+            return std::mem::take(&mut t.pending_files).into_iter().chain(keys).collect();
         }
         Vec::new()
     }
@@ -1559,6 +1567,16 @@ impl Engine {
                     t.held = None;
                 } else {
                     settled.push(name.clone());
+                }
+            }
+            if t.wake.keys && delay.is_some() {
+                if change.reload {
+                    t.pending_keys = BTreeSet::from([STORE_KEYS_OVERFLOW.to_string()]);
+                } else if !t.pending_keys.contains(STORE_KEYS_OVERFLOW) {
+                    t.pending_keys.extend(moved.clone().filter(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map(|k| format!("{STORE_KEY_PREFIX}{k}")));
+                    if t.pending_keys.len() > WINDOW {
+                        t.pending_keys = BTreeSet::from([STORE_KEYS_OVERFLOW.to_string()]);
+                    }
                 }
             }
             if let Some(delay) = delay {
@@ -3117,6 +3135,29 @@ mod tests {
             let ticks = seen.lock().unwrap().len();
             assert_eq!(ticks == 1, want_idle, "period {period:?} ran {ticks} ticks in an hour");
         }
+    }
+
+    #[test_id(t4y1wtm)]
+    #[test]
+    fn a_task_that_asks_for_keys_is_delivered_the_moved_keys_it_declares_and_one_that_does_not_is_delivered_none() {
+        let (clock, changes) = quiet();
+        let reading = |name: &'static str, keys: bool| {
+            let seen = Seen::default();
+            let wake = crate::event::Wake { reads: vec!["lifecycle/", "duties/"], keys, ..Default::default() };
+            (Registration::new(name, Looker { tag: name, seen: seen.clone() }).with_wake(wake), seen)
+        };
+        let ((asking, asked), (plain, plained)) = (reading("asking", true), reading("plain", false));
+        let mut e = started(vec![asking, plain], &clock, &changes);
+        e.run_until_idle().unwrap();
+        let change = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into(), "other/x".into(), "duties/du-1".into(), "lifecycle/sp-quiet".into()], unmoved: vec!["lifecycle/sp-quiet".into()], ..Default::default() };
+        e.submit("c2", STORE_STREAM, change.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(asked.lock().unwrap().last().unwrap(), &["store:duties/du-1", "store:lifecycle/sp-a"], "the declared keys that moved, once each");
+        assert_eq!(plained.lock().unwrap().last().unwrap(), &Vec::<String>::new());
+        let reload = StoreChanged { rev: 3, reload: true, ..Default::default() };
+        e.submit("c3", STORE_STREAM, reload.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(asked.lock().unwrap().last().unwrap(), &[STORE_KEYS_OVERFLOW], "a reload says any key may have moved");
     }
 
     #[test_id(t9o2n9x)]

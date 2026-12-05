@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{Duty, Period, Reads, Task};
 use crate::watchers::answers_observe;
 
+pub mod duties;
 pub mod incident_file;
 pub mod intake_filings;
 pub mod intake_gh;
@@ -22,6 +23,26 @@ pub mod trigger_mimir;
 pub mod trigger_warden;
 
 pub static TASKS: &[Task] = &[
+    Task {
+        name: duties::NAME,
+        reads: Reads::Only(duties::READS),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: duties::Duties::boot,
+        cadence_ms: |_| 1_000,
+        files: |_| vec![], units: |_| vec![],
+        forge: &[],
+        period: None,
+        effects: duties::EFFECTS,
+        runners: &[
+            (duties::LOOK, |e, _, s| duties::look(&crate::tasks::b::lc(e), &s.input)),
+            (duties::MARK_DUE, |e, _, s| duties::mark_due(&crate::tasks::b::lc(e), &s.input)),
+            (duties::MARK_OVERDUE, |e, _, s| duties::mark_overdue(&crate::tasks::b::lc(e), &s.input)),
+            (duties::MAIL, |e, _, s| duties::mail(&s.input, &|subject, body| e.operator_alert(duties::OPERATOR_FROM, subject, body))),
+        ],
+        keys: &[],
+        build: |_| duties::Duties.registration(),
+    },
     Task {
         name: intake_gh::NAME,
         reads: Reads::Only(&["planning/", "lifecycle/"]),

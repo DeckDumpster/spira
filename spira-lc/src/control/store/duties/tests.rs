@@ -223,3 +223,35 @@ fn a_bad_when_on_change_is_refused_naming_the_conditions_and_empty_text_names_it
     assert!(out.contains("WAITING") && !out.contains("IllegalTransition"), "{out}");
     assert_eq!(r.json(&["show-duty", &id])["condition"], Value::Null);
 }
+
+#[test_id(txkg5rl)]
+#[test]
+fn mark_duty_sets_due_and_overdue_once_and_the_deadline_read_skips_an_overdue_duty() {
+    let r = Rig::new();
+    let (a, b, c) = (r.add("concierge", Some("sp-a"), "300", "a"), r.add("concierge", None, "100", "b"), r.add("dwarf", None, "200", "c"));
+    let ids = |through: Option<&str>| -> Vec<String> {
+        let mut argv = vec!["duty-deadlines"];
+        argv.extend(through.into_iter().flat_map(|t| ["--through", t]));
+        r.json(&argv)["duties"].as_array().unwrap().iter().map(|d| d["duty_id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(None), [b.clone(), c.clone(), a.clone()], "soonest deadline first");
+    assert_eq!(ids(Some("200")), [b.clone(), c.clone()]);
+
+    let due = r.json(&["mark-duty", &a, "--as", "due"]);
+    assert_eq!((due["state"].as_str(), due["overdue"].as_bool()), (Some("DUE"), Some(false)));
+    let (rc, out) = r.lc(&["mark-duty", &a, "--as", "due"]);
+    assert_eq!(rc, crate::REFUSED, "{out}");
+
+    let late = r.json(&["mark-duty", &b, "--as", "overdue"]);
+    assert_eq!((late["state"].as_str(), late["overdue"].as_bool()), (Some("WAITING"), Some(true)));
+    let (rc, out) = r.lc(&["mark-duty", &b, "--as", "overdue"]);
+    assert_eq!(rc, crate::REFUSED, "{out}");
+    assert_eq!(ids(None), [c.clone(), a.clone()], "an overdue duty leaves the deadline index");
+    assert_eq!(r.ids(&["--overdue"]), std::slice::from_ref(&b));
+    assert_eq!(r.ids(&[]).len(), 3, "it stays open");
+
+    r.json(&["change-duty", &b, "--deadline", "250"]);
+    assert_eq!(ids(None), [c, b, a], "a moved deadline clears the mark and re-enters the index");
+    assert_eq!(r.lc(&["mark-duty", "du-99999999", "--as", "due"]).0, 1);
+    assert_eq!(r.lc(&["mark-duty", "x", "--as", "sooner"]).0, 2);
+}

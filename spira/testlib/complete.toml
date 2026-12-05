@@ -175,6 +175,7 @@ concierge.ensure=act
 cr-cadence=act
 design-asks=act
 forge-hook=act
+duties=act
 gate.worker=act
 heartbeat=act
 hel.reap_stale=act
