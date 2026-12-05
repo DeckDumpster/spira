@@ -184,9 +184,9 @@ fn a_settled_publish_pr_is_published_merged_within_two_minutes() {
     assert!(at[0] <= TWO_MIN);
 }
 
-#[test_id(tclepck)]
+#[test_id(tvhuc9e)]
 #[test]
-fn a_settle_that_waited_says_nothing() {
+fn a_settle_that_waited_says_green_and_not_merged() {
     let script: Script = Arc::new(|name, now, _| match name {
         publish::OBSERVE => Some(publish_snapshot(Some((1304, HEAD)), open_pr("green", false), "OPEN", HEAD, "f0", now)),
         publish::SETTLE => Some(json!({ "settled": false, "why": "PR 1304 CI is pending" }).to_string()),

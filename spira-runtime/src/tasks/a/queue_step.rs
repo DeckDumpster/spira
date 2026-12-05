@@ -1241,9 +1241,8 @@ pub mod edge {
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
     pub fn observe(e: &Effects, input: &str, spec: &EffectSpec) -> Result<String, String> {
-        let carry: super::Carry = serde_json::from_str(input).unwrap_or_default();
-        let told: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
-        e.pr_topics.track(super::NAME, told.repos.iter().flat_map(|(repo, rc)| rc.told.open_topics(repo)).collect());
+        let carry: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
+        e.pr_topics.track(super::NAME, carry.repos.iter().flat_map(|(repo, rc)| rc.told.open_topics(repo)).collect());
         let reg = registry()?;
         let lc = lc(e);
         let view = store_view::Projection::hot(lc.clone())?;

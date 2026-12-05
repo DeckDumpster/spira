@@ -539,7 +539,10 @@ impl Machine<'_> {
     /// The record's PR as the forge shows it open: its checks' state, and the checks that fail.
     fn say_open(&mut self, r: &Repo) {
         self.now = r.observed_at;
-        let Some(rec) = &r.publish_rec else { return };
+        let Some(rec) = &r.publish_rec else {
+            self.rc.told.forget_open_except(0);
+            return;
+        };
         self.rc.told.forget_open_except(rec.pr);
         if let Pr::Open { ci, fail, .. } = &r.pr {
             self.say(rec.pr, pr_topics::open_state(ci), fail);

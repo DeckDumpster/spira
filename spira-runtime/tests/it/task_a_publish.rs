@@ -775,3 +775,14 @@ fn a_fetch_that_fails_while_a_publish_waits_open_is_still_mailed_once() {
     let (_, again) = decide(&carry, &fetch_failed(true, Some(LOCK_MESSAGE)));
     assert!(notifies(&again).is_empty(), "{again:?}");
 }
+
+#[test_id(tuue7ha)]
+#[test]
+fn a_publish_record_retired_leaves_no_open_pr_to_republish() {
+    let (carry, acts) = real::decide(&Carry::default(), &idle());
+    assert_eq!(acts.iter().filter(|a| a.effect == PR_TOPIC).count(), 1, "the open PR is told");
+    assert!(!carry.repos["spira"].told.open_topics("spira").is_empty());
+    let gone = with(Repo { publish_rec: None, ..repo(Pr::Gone) });
+    let (carry, _) = real::decide(&carry, &gone);
+    assert!(carry.repos["spira"].told.open_topics("spira").is_empty());
+}

@@ -896,3 +896,28 @@ fn a_land_refused_while_the_batch_is_not_landed_is_still_refused() {
     let refused = land_against("GREEN").expect_err("a GREEN batch was not landed");
     assert!(refused.starts_with("spira-lc land refused for batch-7 (rc=3)"), "{refused}");
 }
+
+fn topics_of(acts: &[Act]) -> Vec<String> {
+    acts.iter().filter(|a| a.effect == PR_TOPIC).map(|a| a.input.clone()).collect()
+}
+
+#[test_id(tvxjfoh)]
+#[test]
+fn a_batch_pr_the_forge_shows_closed_is_told_closed_once() {
+    let closed = with(Repo { pr_state: PrState::Closed, check: Check::None, ..busy().repos["spira"].clone() });
+    let (carry, acts) = real::decide(&Carry::default(), &closed);
+    let said = topics_of(&acts);
+    assert_eq!(said.len(), 1, "{acts:?}");
+    assert!(said[0].contains("\"CLOSED\"") && said[0].contains("pr/spira/88"), "{said:?}");
+    assert!(topics_of(&real::decide(&carry, &closed).1).is_empty(), "told once");
+}
+
+#[test_id(t03c1e4)]
+#[test]
+fn a_batch_record_gone_before_its_end_was_read_leaves_no_open_pr_to_republish() {
+    let (carry, acts) = real::decide(&Carry::default(), &busy());
+    assert_eq!(topics_of(&acts).len(), 1, "the open PR is told");
+    assert!(!carry.repos["spira"].told.open_topics("spira").is_empty());
+    let (carry, _) = real::decide(&carry, &idle());
+    assert!(carry.repos["spira"].told.open_topics("spira").is_empty(), "a restart republishes no PR whose record is gone");
+}
