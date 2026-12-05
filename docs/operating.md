@@ -395,7 +395,7 @@ printed command, then set the task back to `act`. When the reconciler's dead-man
 |---|---|
 | See the set, the broker's state and whether the session is reading | `spira-sub list` |
 | Subscribe to a topic filter | `spira-sub add <filter> [--note <text>] [--once \| --batch <interval>]` |
-| Set a one-shot reminder | `spira-sub add --at <RFC 3339 instant> --note <text>` |
+| Record a promise with a deadline | `duty add --text "<what>" --by <RFC 3339 instant> [--when <condition>]` |
 | Change delivery | `spira-sub set <id> (--now \| --batch <interval>)` |
 | Remove one | `spira-sub drop <id>` |
 | Watch deliveries without consuming them | `spira-sub follow` |

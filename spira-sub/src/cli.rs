@@ -5,7 +5,6 @@ spira-sub — one subscriber's connection to the harness's MQTT broker.
 
 usage: spira-sub run --as <name>
        spira-sub add <filter> [--note <text>] [--once | --batch <interval>] [--as <name>]
-       spira-sub add --at <instant> --note <text> [--as <name>]
        spira-sub set <id> (--now | --batch <interval>) [--as <name>]
        spira-sub drop <id> [--as <name>]
        spira-sub list [--as <name>]
@@ -57,10 +56,8 @@ arguments
                      client is already initialized, at this MCP protocol revision
   --once             drop the subscription after its first delivery
   --batch <interval> deliver in batches, one per interval (10m, 90s, 2h); not with --once
-                     or --at
+
   --now              (set) deliver at once, starting with what the pending batch holds
-  --at <instant>     fire once at this RFC 3339 instant, such as 2026-11-26T09:45:00Z;
-                     requires --note
   -h, --help         this text
 
 A delivery is one line: [sub:<id>] <topic> <fields> — <note>
@@ -70,7 +67,7 @@ once. Subscriptions due together share one batch.
 A resident publisher going is said at once, as one line for every subscription that depends on
 it, and so is its return: [publisher] <topic> <fields> — blinds <id> <id>
 Only an acknowledging reader (`spira-sub channel`) spends a delivery: until one has acked it, a
---once subscription stays, an --at timer stays due and a state value stays unseen.
+--once subscription stays and a state value stays unseen.
 
 The broker is the one SPIRA_BROKER_SOCKET names; the control socket and the subscription set
 are in the directory SPIRA_SUB_CONTROL_DIR names.
@@ -82,6 +79,8 @@ exit codes:
      configuration
 ";
 
+const AT_REMOVED: &str = "--at is gone: record a promise with `duty add --text \"<what>\" --by <instant>`";
+
 pub const DEFAULT_NAME: &str = "concierge";
 
 /// A channel looks for this in another binary's help before handing over to it.
@@ -91,7 +90,6 @@ pub const RESUMED: &str = "--resumed";
 pub enum Command {
     Run,
     Add { filter: String, note: String, once: bool, batch_s: Option<u64> },
-    At { at_ms: u64, note: String },
     Drop { id: String },
     Set { id: String, batch_s: Option<u64> },
     List,
@@ -107,16 +105,6 @@ pub enum Parsed {
 }
 
 const VERBS: [&str; 8] = ["run", "add", "set", "drop", "list", "follow", "channel", "hello"];
-
-fn instant(text: &str) -> Result<u64, String> {
-    let zoned = text.ends_with(['Z', 'z']) || text.len() > 6 && text.get(text.len() - 6..).is_some_and(|t| t.starts_with(['+', '-']));
-    zoned
-        .then(|| strand::timefmt::parse_rfc3339(text))
-        .flatten()
-        .and_then(|secs| u64::try_from(secs).ok())
-        .map(|secs| secs * 1000)
-        .ok_or_else(|| format!("--at {text:?} is not an RFC 3339 instant with a zone, such as 2026-11-26T09:45:00Z"))
-}
 
 fn interval(text: &str) -> Result<u64, String> {
     spira_config::amendment::parse_duration(text)
@@ -185,14 +173,11 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     let command = match verb.as_str() {
         "run" if name.is_none() => return Err("run requires --as <name>".to_string()),
         "run" => Command::Run,
-        "add" => match (operand, at) {
-            (Some(_), Some(_)) => return Err("give a filter or --at, not both".to_string()),
-            (Some(_), None) if once && batch_s.is_some() => return Err("--batch conflicts with --once: give one".to_string()),
-            (Some(filter), None) => Command::Add { filter, note: note.unwrap_or_default(), once, batch_s },
-            (None, Some(_)) if batch_s.is_some() => return Err("--batch conflicts with --at: a timer fires at once".to_string()),
-            (None, Some(_)) if once => return Err("--at already fires once; drop --once".to_string()),
-            (None, Some(at)) => Command::At { at_ms: instant(&at)?, note: note.ok_or("--at requires --note <text>")? },
-            (None, None) => return Err("add needs a <filter> or --at <instant>".to_string()),
+        "add" if at.is_some() => return Err(AT_REMOVED.to_string()),
+        "add" => match operand {
+            Some(_) if once && batch_s.is_some() => return Err("--batch conflicts with --once: give one".to_string()),
+            Some(filter) => Command::Add { filter, note: note.unwrap_or_default(), once, batch_s },
+            None => return Err("add needs a <filter>".to_string()),
         },
         "set" => {
             let id = operand.ok_or("set needs an <id>")?;
@@ -228,8 +213,6 @@ mod tests {
         assert_eq!(of(&["drop", "s12", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Drop { id: "s12".into() } });
         assert_eq!(of(&["drop", "--id", "s1"]), of(&["drop", "s1"]));
         assert_eq!(of(&["add", "--filter", "round/#"]), of(&["add", "round/#"]));
-        let at = of(&["add", "--at", "1970-01-01T01:00:00+00:00", "--note", "n"]).unwrap();
-        assert_eq!(at, Parsed::Command { name: "concierge".into(), command: Command::At { at_ms: 3_600_000, note: "n".into() } });
         assert_eq!(of(&["channel", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Channel { resumed: None } });
         assert_eq!(of(&["hello"]).unwrap(), Parsed::Command { name: "concierge".into(), command: Command::Hello });
         assert_eq!(of(&["list", "-h"]).unwrap(), Parsed::Help);
@@ -272,10 +255,18 @@ mod tests {
             (&["set", "s1", "--once"][..], "--once"),
             (&["add", "round/#", "--now"][..], "--now"),
             (&["add", "round/#", "--batch", "10m", "--once"][..], "--once"),
-            (&["add", "--at", "2026-11-26T09:45:00Z", "--note", "n", "--batch", "10m"][..], "--at"),
         ] {
             let why = of(words).unwrap_err();
             assert!(why.contains(want), "{words:?}: {why}");
+        }
+    }
+
+    #[test_id(tsxtwls)]
+    #[test]
+    fn add_at_is_refused_naming_the_duty_that_replaces_it() {
+        for words in [&["add", "--at", "2026-11-26T09:45:00Z", "--note", "n"][..], &["add", "x", "--at", "2026-11-26T09:45:00Z"][..]] {
+            let why = of(words).unwrap_err();
+            assert!(why.contains("duty add --text \"<what>\" --by <instant>"), "{words:?}: {why}");
         }
     }
 
@@ -286,10 +277,7 @@ mod tests {
             (&["add", "round/#", "look"][..], "--note"),
             (&["list", "pane"][..], "--as"),
             (&["run"][..], "--as"),
-            (&["add"][..], "--at"),
-            (&["add", "--at", "2026-11-26T09:45:00", "--note", "n"][..], "RFC 3339"),
-            (&["add", "--at", "2026-11-26T09:45:00Z"][..], "--note"),
-            (&["add", "x", "--at", "2026-11-26T09:45:00Z"][..], "not both"),
+            (&["add"][..], "<filter>"),
             (&["follow", "--once"][..], "--once"),
             (&["list", "--as", "a/b"][..], "segment"),
             (&["watch"][..], "unknown verb"),
