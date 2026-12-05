@@ -394,11 +394,22 @@ fn an_express_job_is_claimed_at_once_while_a_host_round_is_open() {
     assert_eq!(acts.iter().filter(|a| a.effect == CLAIM).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["spira.x.x-tip"], "the fix branch waits, the express job does not");
 }
 
+fn effects_with_pool(state_dir: &std::path::Path) -> spira_runtime::Effects {
+    let pool = round_vm::pool::Pool { state_dir: state_dir.to_path_buf(), retry_interval: std::time::Duration::ZERO, max_retries: 0, wait_poll: std::time::Duration::ZERO, acquire_deadline: std::time::Duration::ZERO };
+    spira_runtime::Effects { vm_pool: Some(std::sync::Arc::new(pool)), ..Default::default() }
+}
+
 #[test_id(tzq0b7d)]
 #[test]
-fn a_round_open_on_a_vm_holds_no_job_back() {
-    let (_, acts) = decide(&Carry { slots: vec![Slot::default(), Slot::default()] }, &Snapshot { host_round_open: false, ..busy() });
-    assert_eq!(acts.iter().filter(|a| a.effect == CLAIM).count(), 1);
+fn a_host_round_is_open_only_while_the_host_round_slot_is_held() {
+    let dir = testkit::TempDir::new("gw-host-round");
+    let e = effects_with_pool(dir.path());
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&e), "no round has ever held the slot");
+    let slot = round_vm::host::HostSlot::try_take(dir.path()).unwrap().expect("free");
+    assert!(spira_runtime::tasks::a::gate_worker::host_round_open(&e));
+    drop(slot);
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&e), "a round on a VM never takes the slot, so it reads as no host round");
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open(&spira_runtime::Effects::default()), "no pool, no host round");
 }
 
 #[test_id(tk9s3ew)]

@@ -81,8 +81,8 @@ impl HostSlot {
         }))
     }
 
-    /// Whether a host round holds the slot now. Takes nothing and writes nothing; an unreadable
-    /// slot reads as free, which is what the caller did before it asked.
+    /// Whether a host round holds the slot now. Holds nothing past the call and writes nothing; an
+    /// unreadable slot reads as free.
     pub fn is_held(state_dir: &Path) -> bool {
         let path = state_dir.join(SLOT_FILE);
         path.exists() && matches!(FileLock::try_exclusive(&path), Ok(None))

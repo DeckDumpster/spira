@@ -462,11 +462,11 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
 }
 
 /// What the probe's snapshot moves each slot to. An idle slot claims the next job while host
-/// admission has room and, while a host round is open, only an express one (a host round keeps the
-/// host's I/O to itself; the number of gate legs started is the control, never a limit on a leg).
-/// Measured: round spira-20261205T103611Z went red in all three passes with two gate legs running
-/// (io.pressure avg60 28.0 and 26.7, the compile cache serving them 16.2), builders not the cause.
-/// Retired when sp-ah6fnc and its split pieces have landed and the overlap is measured again.
+/// admission has room and, while a host round is open, only an express one: the number of legs
+/// started is the control, never a limit on a leg. Measured: with two legs running, a round's passes
+/// went red on timing and per-unit io.pressure put those legs and their compile cache on top. Retired
+/// when the tests no longer depend on elapsed time and the overlap is measured again
+/// (`law-a-concurrency-ceiling-names-its-measurement`).
 /// A slot with a job picked waits; a slot whose leg ended moves on: a gate leg to filing; a slot whose leg is gone with no status, after a restart, gives its claim back.
 /// The CLAIM, TIP, DISCARD and COMPLETE outcomes move a slot in `on_outcome`.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
@@ -662,6 +662,11 @@ fn read_leg(rc_path: &str, out_path: &str) -> (Option<i32>, String) {
     (rc, std::fs::read_to_string(out_path).unwrap_or_default())
 }
 
+/// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
+pub fn host_round_open(e: &crate::Effects) -> bool {
+    e.vm_pool.as_ref().is_some_and(|p| round_vm::host::HostSlot::is_held(&p.state_dir))
+}
+
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
 /// each slot whose leg started, whether it still runs and, once ended, how.
 pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
@@ -679,7 +684,7 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     snap.claimed = q.claimed_slots().into_iter().map(|s| (s, q.claimed(s).iter().map(task_job).collect())).collect();
     snap.running_by_repo = q.running_by_repo().into_iter().map(|(r, n)| (r, n as u32)).collect();
     snap.free_slots = landing_pass::real::admission_free(&e.world.run_dir.join("gate-admission"), par) as u32;
-    snap.host_round_open = e.vm_pool.as_ref().is_some_and(|p| round_vm::host::HostSlot::is_held(&p.state_dir));
+    snap.host_round_open = host_round_open(e);
     snap.now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else { continue };
