@@ -1885,8 +1885,17 @@ mod tests {
     }
 
     fn touch(p: &Path, accessed_ago: u64, modified_ago: u64) {
+        touch_from(SystemTime::now(), p, accessed_ago, modified_ago);
+    }
+
+    /// A fixed instant: a test that hands `trim` this as its now reads no real clock.
+    fn epoch_now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+    }
+
+    fn touch_from(now: SystemTime, p: &Path, accessed_ago: u64, modified_ago: u64) {
         fill(p, 1);
-        let ago = |s: u64| SystemTime::now() - std::time::Duration::from_secs(s);
+        let ago = |s: u64| now - std::time::Duration::from_secs(s);
         let times = std::fs::FileTimes::new().set_accessed(ago(accessed_ago)).set_modified(ago(modified_ago));
         std::fs::File::options().write(true).open(p).unwrap().set_times(times).unwrap();
     }
@@ -1896,46 +1905,46 @@ mod tests {
     #[test_id(taihmvp)]
     #[test]
     fn trim_drops_incremental_session_folders_the_lease_did_not_touch_and_a_day_old() {
+        let now = epoch_now();
         let d = testkit::TempDir::new("bdir-trim-inc");
         let inc = d.path().join("debug/incremental/crate_a-1");
-        touch(&inc.join("s-old/dep-graph.bin"), 30 * H, 30 * H);
-        touch(&inc.join("s-fresh/dep-graph.bin"), 30 * H, 30 * H);
-        touch(&inc.join("s-read/dep-graph.bin"), 30 * H, 30 * H);
-        touch(&inc.join("s-recent/dep-graph.bin"), 2 * H, 2 * H);
-        touch(&d.path().join("debug/deps/anchor"), 0, 0);
-        let lease_start = SystemTime::now() - std::time::Duration::from_secs(5 * H);
-        touch(&inc.join("s-fresh/query-cache.bin"), 30 * H, H);
-        touch(&inc.join("s-read/query-cache.bin"), H, 30 * H);
-        let t = trim(d.path(), lease_start, SystemTime::now());
+        touch_from(now, &inc.join("s-old/dep-graph.bin"), 30 * H, 30 * H);
+        touch_from(now, &inc.join("s-fresh/dep-graph.bin"), 30 * H, 30 * H);
+        touch_from(now, &inc.join("s-read/dep-graph.bin"), 30 * H, 30 * H);
+        touch_from(now, &inc.join("s-recent/dep-graph.bin"), 2 * H, 2 * H);
+        touch_from(now, &d.path().join("debug/deps/anchor"), 0, 0);
+        let lease_start = now - std::time::Duration::from_secs(5 * H);
+        touch_from(now, &inc.join("s-fresh/query-cache.bin"), 30 * H, H);
+        touch_from(now, &inc.join("s-read/query-cache.bin"), H, 30 * H);
+        let t = trim(d.path(), lease_start, now);
         assert!(!inc.join("s-old").exists(), "untouched in the lease and over 24 hours old goes");
         assert!(inc.join("s-fresh").exists(), "written in the lease stays");
         assert!(inc.join("s-read").exists(), "read in the lease stays");
         assert!(inc.join("s-recent").exists(), "untouched but under 24 hours old stays");
-        // clock-safe: trim ages files against the real now; fixture mtimes are set relative to it
         assert!(t.incremental > 0 && t.stale == 0 && t.idle_profiles == 0 && t.after < t.before, "{t:?}");
     }
 
     #[test_id(tmdikj5)]
     #[test]
     fn trim_drops_deps_fingerprint_and_build_entries_untouched_in_the_lease_and_a_day_old() {
+        let now = epoch_now();
         let d = testkit::TempDir::new("bdir-trim-deps");
         let p = d.path().join("debug");
-        touch(&p.join("anchor"), 0, 0);
+        touch_from(now, &p.join("anchor"), 0, 0);
         for sub in ["deps/old.rlib", ".fingerprint/old-1/lib-old", "build/old-1/out"] {
-            touch(&p.join(sub), 30 * H, 30 * H);
+            touch_from(now, &p.join(sub), 30 * H, 30 * H);
         }
-        touch(&p.join("deps/used.rlib"), H, 30 * H);
-        touch(&p.join("deps/written.rlib"), 30 * H, H);
-        touch(&p.join("deps/newish.rlib"), 3 * H, 3 * H);
-        let lease_start = SystemTime::now() - std::time::Duration::from_secs(5 * H);
-        let t = trim(d.path(), lease_start, SystemTime::now());
+        touch_from(now, &p.join("deps/used.rlib"), H, 30 * H);
+        touch_from(now, &p.join("deps/written.rlib"), 30 * H, H);
+        touch_from(now, &p.join("deps/newish.rlib"), 3 * H, 3 * H);
+        let lease_start = now - std::time::Duration::from_secs(5 * H);
+        let t = trim(d.path(), lease_start, now);
         for gone in ["deps/old.rlib", ".fingerprint/old-1", "build/old-1"] {
             assert!(!p.join(gone).exists(), "{gone}");
         }
         for kept in ["deps/used.rlib", "deps/written.rlib", "deps/newish.rlib"] {
             assert!(p.join(kept).exists(), "{kept}");
         }
-        // clock-safe: trim ages files against the real now; fixture mtimes are set relative to it
         assert!(t.stale > 0 && t.incremental == 0, "{t:?}");
     }
 
@@ -1980,17 +1989,17 @@ mod tests {
     #[test_id(ty9ixba)]
     #[test]
     fn trim_drops_a_profile_nothing_wrote_in_six_hours_and_keeps_a_fresh_one() {
+        let now = epoch_now();
         let d = testkit::TempDir::new("bdir-trim-profile");
-        touch(&d.path().join("unittest/deps/x"), 8 * H, 8 * H);
-        touch(&d.path().join("debug/deps/y"), 8 * H, 2 * H);
-        touch(&d.path().join(".unit-tests-built-manifest"), 8 * H, 8 * H);
-        touch(&d.path().join("scratch/note"), 8 * H, 8 * H);
-        let t = trim(d.path(), SystemTime::now(), SystemTime::now());
+        touch_from(now, &d.path().join("unittest/deps/x"), 8 * H, 8 * H);
+        touch_from(now, &d.path().join("debug/deps/y"), 8 * H, 2 * H);
+        touch_from(now, &d.path().join(".unit-tests-built-manifest"), 8 * H, 8 * H);
+        touch_from(now, &d.path().join("scratch/note"), 8 * H, 8 * H);
+        let t = trim(d.path(), now, now);
         assert!(!d.path().join("unittest").exists(), "idle over 6 hours goes");
         assert!(d.path().join("debug/deps/y").exists(), "written within 6 hours stays");
         assert!(d.path().join(".unit-tests-built-manifest").exists(), "files beside the profiles are not profiles");
         assert!(d.path().join("scratch/note").exists(), "a directory that is no profile is not trimmed");
-        // clock-safe: trim ages files against the real now; fixture mtimes are set relative to it
         assert!(t.idle_profiles > 0, "{t:?}");
     }
 
@@ -2102,13 +2111,13 @@ mod tests {
 
     /// Run `f` while a forked child, not yet exec'd, shares every open file description.
     fn beside_a_forked_child<T>(f: impl FnOnce() -> T) -> T {
-        // SAFETY: the child calls only the async-signal-safe sleep and _exit.
+        // SAFETY: the child calls only the async-signal-safe prctl, pause and _exit.
         let child = unsafe { libc::fork() };
         if child == 0 {
             // SAFETY: as above.
             unsafe {
-                // clock-safe: nothing waits on it; the parent kills the child, and this only caps an orphan's life
-                libc::sleep(5);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                libc::pause();
                 libc::_exit(0);
             }
         }

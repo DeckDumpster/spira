@@ -731,9 +731,11 @@ mod tests {
         let mut paths = walked(t.join(".git/refs"));
         paths.push(t.join(".git/HEAD"));
         assert!(paths.contains(&t.join(".git/refs/heads/main")), "the commit wrote a ref: {paths:?}");
-        let limit = SystemTime::now() - std::time::Duration::from_secs(30); // clock-safe: file mtimes are real time, and nothing waits on this
+        let fresh = t.join("fresh");
+        std::fs::write(&fresh, "").unwrap();
+        let limit = std::fs::metadata(&fresh).unwrap().modified().unwrap() - std::time::Duration::from_secs(30);
         for p in paths {
-            assert!(std::fs::metadata(&p).unwrap().modified().unwrap() <= limit, "{} reads as recently written", p.display()); // clock-safe: file mtimes are real time, and nothing waits on this
+            assert!(std::fs::metadata(&p).unwrap().modified().unwrap() <= limit, "{} reads as recently written", p.display());
         }
     }
 

@@ -1700,7 +1700,15 @@ pub(crate) mod in_process_tests {
         assert_eq!(first, second);
     }
 
-    struct Followed(std::sync::Mutex<Vec<String>>);
+    #[derive(Default)]
+    struct Followed(std::sync::Mutex<Vec<String>>, std::sync::Mutex<bool>, std::sync::Condvar);
+
+    impl Followed {
+        fn end_long_poll(&self) {
+            *self.1.lock().unwrap() = true;
+            self.2.notify_all();
+        }
+    }
 
     impl Transport for Followed {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
@@ -1708,8 +1716,7 @@ pub(crate) mod in_process_tests {
             let out = match argv[0].as_str() {
                 "rc" => json!({ "ok": { "items": [], "list_rev": 5 } }).to_string(),
                 "watch" => {
-                    // clock-safe: the double's long-poll, ending after a pause
-                    std::thread::sleep(Duration::from_millis(5));
+                    drop(self.2.wait_while(self.1.lock().unwrap(), |ended| !*ended).unwrap());
                     json!({ "progress_rev": 5 }).to_string()
                 }
                 _ => "[]".to_string(),
@@ -1721,7 +1728,7 @@ pub(crate) mod in_process_tests {
     #[test_id(trwf4dx)]
     #[tokio::test]
     async fn a_second_factory_build_with_no_store_change_asks_the_store_for_no_list() {
-        let followed = Arc::new(Followed(Default::default()));
+        let followed = Arc::new(Followed::default());
         let views = Arc::new(store_view::Projection::new(LcClient::over(followed.clone(), true), Duration::from_secs(30), Arc::new(std::time::Instant::now)));
         views.load().unwrap();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1747,6 +1754,7 @@ pub(crate) mod in_process_tests {
         let first = counted.1.lock().unwrap().len();
         loom.factory_via(|| Ok(LcClient::over(counted.clone(), true)), Some(&views)).await.unwrap();
         stop.store(true, Ordering::Relaxed);
+        followed.end_long_poll();
         watch.join().unwrap();
         let sent = counted.1.lock().unwrap().clone();
         assert!(first > 0 && sent.len() >= 2 * first - 2, "the builds did read the store for what the views do not hold: {sent:?}");

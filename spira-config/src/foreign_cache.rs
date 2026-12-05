@@ -135,13 +135,13 @@ mod tests {
 
     /// Runs `f` while a forked, not-yet-exec'd child shares every descriptor this process holds.
     fn beside_a_forked_child<T>(f: impl FnOnce() -> T) -> T {
-        // SAFETY: the child calls only the async-signal-safe sleep and _exit.
+        // SAFETY: the child calls only the async-signal-safe prctl, pause and _exit.
         let child = unsafe { libc::fork() };
         if child == 0 {
             // SAFETY: as above.
             unsafe {
-                // clock-safe: nothing waits on it; the parent kills the child, and this only caps an orphan's life
-                libc::sleep(5);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                libc::pause();
                 libc::_exit(0);
             }
         }

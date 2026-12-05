@@ -310,19 +310,24 @@ pub fn offload<T: Send + 'static>(what: &'static str, permit: Option<OwnedSemaph
 
 /// The monotonic start of the handler call in progress; zero when none is.
 pub struct Busy {
-    base: Instant,
+    now: Box<dyn Fn() -> Duration + Send + Sync>,
     since: AtomicU64,
 }
 
 impl Default for Busy {
     fn default() -> Self {
-        Busy { base: Instant::now(), since: AtomicU64::new(0) }
+        let base = Instant::now();
+        Busy::reading(move || base.elapsed())
     }
 }
 
 impl Busy {
+    pub fn reading(now: impl Fn() -> Duration + Send + Sync + 'static) -> Self {
+        Busy { now: Box::new(now), since: AtomicU64::new(0) }
+    }
+
     pub fn enter(&self) {
-        self.since.store(self.base.elapsed().as_nanos() as u64 + 1, Ordering::SeqCst);
+        self.since.store((self.now)().as_nanos() as u64 + 1, Ordering::SeqCst);
     }
 
     pub fn exit(&self) {
@@ -332,7 +337,7 @@ impl Busy {
     pub fn held_for(&self) -> Duration {
         match self.since.load(Ordering::SeqCst) {
             0 => Duration::ZERO,
-            s => self.base.elapsed().saturating_sub(Duration::from_nanos(s - 1)),
+            s => (self.now)().saturating_sub(Duration::from_nanos(s - 1)),
         }
     }
 }
@@ -401,11 +406,13 @@ mod tests {
     #[test_id(t0l6gny)]
     #[test]
     fn busy_reads_zero_until_entered() {
-        let b = Busy::default();
+        let clock = VirtualClock::new(0);
+        let read = clock.clone();
+        let b = Busy::reading(move || Duration::from_millis(read.now_ms()));
         assert_eq!(b.held_for(), Duration::ZERO);
         b.enter();
-        std::thread::sleep(Duration::from_millis(20)); // clock-safe: measures a real elapsed interval
-        assert!(b.held_for() >= Duration::from_millis(15));
+        clock.advance_to(20);
+        assert_eq!(b.held_for(), Duration::from_millis(20));
         b.exit();
         assert_eq!(b.held_for(), Duration::ZERO);
     }
