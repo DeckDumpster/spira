@@ -70,10 +70,6 @@ pub fn record_done(run_dir: &Path, seq: u64, batch: &[u64], through: u64) -> Res
 /// How the source waits out a backoff; a test hands it one that records the span and returns.
 pub type Pause = Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-fn real_pause() -> Pause {
-    Arc::new(|wait| Box::pin(tokio::time::sleep(wait))) // clock-safe: the retry wait on the source's own task
-}
-
 pub struct MarginChanged {
     /// `None`: the reader is not configured, and the source parks.
     pub client: Option<HttpMargin>,
@@ -81,7 +77,8 @@ pub struct MarginChanged {
     pub hold_secs: u64,
     pub backoff_first: Duration,
     pub backoff_cap: Duration,
-    pub pause: Pause,
+    /// `None` waits on the runtime's clock.
+    pub pause: Option<Pause>,
 }
 
 fn wall_ms() -> u64 {
@@ -95,7 +92,7 @@ impl MarginChanged {
             "" => None,
             _ => Some(HttpMargin::configured(cfg)?),
         };
-        Ok(MarginChanged { client, run_dir, hold_secs: HOLD_SECS, backoff_first: BACKOFF_FIRST, backoff_cap: BACKOFF_CAP, pause: real_pause() })
+        Ok(MarginChanged { client, run_dir, hold_secs: HOLD_SECS, backoff_first: BACKOFF_FIRST, backoff_cap: BACKOFF_CAP, pause: None })
     }
 }
 
@@ -261,9 +258,13 @@ impl MarginChanged {
                         Some(last) => (last * 2).min(self.backoff_cap),
                     };
                     failing = Some(wait);
+                    let waited: Pin<Box<dyn Future<Output = ()> + Send>> = match &self.pause {
+                        Some(pause) => pause(wait),
+                        None => Box::pin(tokio::time::sleep(wait)), // clock-safe: the retry wait on the source's own task
+                    };
                     tokio::select! {
                         _ = tx.closed() => return,
-                        () = (self.pause)(wait) => {}
+                        () = waited => {}
                     }
                 }
             }
@@ -321,7 +322,7 @@ mod tests {
         let token = dir.path().join("token");
         std::fs::write(&token, "tok").unwrap();
         let client = HttpMargin { base: base.into(), token_file: token.to_str().unwrap().into(), timeout: Duration::from_secs(60) };
-        Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: recording().0 })
+        Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(recording().0) })
     }
 
     fn start(s: Box<MarginChanged>) -> mpsc::Receiver<Submit> {
@@ -355,7 +356,7 @@ mod tests {
         let (base, _) = serve(vec![(500, "no"), (500, "no"), (500, "no"), (200, r#"{"last_seq":4,"changes":[]}"#)]);
         let (pause, waits) = recording();
         let mut s = source(&base, &dir);
-        s.pause = pause;
+        s.pause = Some(pause);
         let mut rx = start(s);
         let down = rx.recv().await.unwrap();
         let back = rx.recv().await.unwrap();
@@ -503,7 +504,7 @@ mod tests {
         let token = dir.path().join("token");
         std::fs::write(&token, "s3cret-bearer").unwrap();
         let client = HttpMargin { base, token_file: token.to_str().unwrap().into(), timeout: Duration::from_secs(5) };
-        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: recording().0 }));
+        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(recording().0) }));
         let down = rx.recv().await.unwrap();
         assert_eq!(down.kind.tag.as_str(), MARGIN_UNREACHABLE);
         let u: Unreachable = serde_json::from_str(&down.kind.body).unwrap();

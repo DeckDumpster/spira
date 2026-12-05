@@ -41,8 +41,10 @@ impl Transport for Store {
             }
             "watch" => {
                 let held = argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] != "0");
-                while held {
-                    std::thread::park();
+                if held {
+                    loop {
+                        std::thread::park();
+                    }
                 }
                 ok(json!({ "progress_rev": 5 }).to_string())
             }

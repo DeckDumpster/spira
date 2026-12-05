@@ -2961,12 +2961,13 @@ mod bounded_store_tests {
         (snap, body, raw)
     }
 
+    type PhaseSeen = Arc<dyn Fn(&str, u64) + Send + Sync>;
     const SLOW_BOUND: Duration = Duration::from_millis(1500);
 
     /// As `slow_phase_pushed`, with `seen` told each phase as it begins and the injected clock's millisecond then;
     /// the observe's bound runs out when the clock is advanced past it, once the held phase has begun. Also returns the
     /// clock's reading, in ms, at which the bound ran out.
-    fn slow_phase_timed(phase: &'static str, seen: Arc<dyn Fn(&str, u64) + Send + Sync>) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, u64) {
+    fn slow_phase_timed(phase: &'static str, seen: PhaseSeen) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, u64) {
         use runtime::ports::{Clock, VirtualClock};
         let t = testkit::TempDir::new("observe-phase");
         let rel = t.path().join("releases");
