@@ -368,7 +368,7 @@ pub mod archive {
         pub projects: PathBuf,
         /// `~/.claude/projects`: missing before the box's first session, which is not a refusal.
         pub default_projects: PathBuf,
-        /// `(label, <claude_config_dir>/projects)` per directory a rune signs in from; the label is the rune, or `<rune>/<account_key>` when it lists several.
+        /// `(label, <claude_config_dir>/projects)` per distinct directory a rune signs in from, labelled by the least of its labels; the label is the rune, or `<rune>/<account_key>` when it lists several.
         pub extra: Vec<(String, PathBuf)>,
         /// `$SPIRA_RUN/worktree`: its entries are the live worktrees.
         pub worktree_root: PathBuf,
@@ -1124,7 +1124,8 @@ pub mod archive {
 /// The paths from the pinned config; `HOME` names the default projects dir the script exempts.
 pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Path, spec: &str) -> Result<archive::Paths, String> {
     let doc = spira_config::load(std::path::Path::new(spec))?;
-    let extra = doc
+    let mut roots: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
+    for (label, root) in doc
         .persona
         .iter()
         .filter(|(rune, _)| !rune.is_empty() && !rune.contains('/'))
@@ -1136,7 +1137,13 @@ pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Pat
                 (label, d.join("projects"))
             })
         })
-        .collect();
+    {
+        let first = roots.entry(root).or_insert_with(|| label.clone());
+        if label < *first {
+            *first = label;
+        }
+    }
+    let extra = roots.into_iter().map(|(root, label)| (label, root)).collect();
     Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects"), extra, worktree_root: std::path::Path::new(&get("SPIRA_RUN")?).join("worktree") })
 }
 
@@ -1162,10 +1169,14 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
     let Ok(spec) = spira_config::process::spec() else { return vec![] };
     let Ok(p) = paths(&get, &std::env::home_dir().unwrap_or_default(), &spec) else { return vec![] };
+    files_of(&p)
+}
+
+fn files_of(p: &archive::Paths) -> Vec<std::path::PathBuf> {
     let mut files = vec![];
-    for root in std::iter::once(p.projects).chain(p.extra.into_iter().map(|(_, root)| root)) {
-        let subdirs = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
-        files.push(root);
+    for root in std::iter::once(&p.projects).chain(p.extra.iter().map(|(_, root)| root)) {
+        let subdirs = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+        files.push(root.clone());
         files.extend(subdirs);
     }
     files
@@ -1651,5 +1662,87 @@ mod tests {
         assert_eq!(reclaim(&p, &ekey), format!("removed {ekey}"));
         assert!(!extra.join(&ename).exists());
         assert!(reclaim(&p, "claude-config/builder/x/y").starts_with("kept"), "not a top-level directory");
+    }
+
+    const SHARED: &str = "-w-x/11111111-2222-3333-4444-555555555555.jsonl";
+
+    /// Three personas listing one config directory (one of them also a second): `(spec paths, shared dir)`.
+    fn shared_world() -> (testkit::TempDir, Paths, std::path::PathBuf) {
+        let dir = testkit::TempDir::new("sweep-archive-shared");
+        let (a, b) = (dir.path().join("acc/a"), dir.path().join("acc/b"));
+        std::fs::create_dir_all(a.join("projects/-w-x")).unwrap();
+        std::fs::write(a.join("projects").join(SHARED), lines(0, 3, 10)).unwrap();
+        let spec = dir.path().join("spec.toml");
+        let list = format!("[\"{}\", \"{}\"]", a.display(), b.display());
+        std::fs::write(&spec, format!("[persona.beta]\nmodel = \"m\"\nclaude_config_dir = \"{0}\"\n[persona.alpha]\nmodel = \"m\"\nclaude_config_dir = \"{0}\"\n[persona.gamma]\nmodel = \"m\"\nclaude_config_dir = {list}\n", a.display())).unwrap();
+        let get = |k: &str| -> Result<String, String> { Ok(dir.path().join(k).display().to_string()) };
+        let paths = sa::paths(&get, dir.path(), &spec.display().to_string()).unwrap();
+        (dir, paths, a)
+    }
+
+    fn shared_rel() -> String {
+        format!("claude-config/alpha/{SHARED}")
+    }
+
+    #[test_id(tyaqutb)]
+    #[test]
+    fn a_config_dir_listed_by_several_personas_is_one_root_under_its_first_label() {
+        let (_d, p, a) = shared_world();
+        let snap = sa::archive::observe(&p);
+        let rels: Vec<&str> = snap.sources.iter().map(|s| s.rel.as_str()).collect();
+        assert_eq!(rels, [shared_rel().as_str()]);
+        assert_eq!(sa::files_of(&p).iter().filter(|f| **f == a.join("projects")).count(), 1);
+    }
+
+    #[test_id(tabd0vt)]
+    #[test]
+    fn a_transcript_in_a_shared_config_dir_grows_by_one_store_one_body_and_one_cursor() {
+        let (_d, p, a) = shared_world();
+        let proc = Fake::new(false);
+        let file = a.join("projects").join(SHARED);
+        let cfg = crate::tasks::b::kit::testing::handler::<sa::SweepArchive>(&[(sa::CADENCE_KEY, "1200")]).cfg;
+        let pass = |p: &Paths| -> usize {
+            let (c, _) = sa::decide(&cfg, &sa::Carry::default(), &crate::tasks::b::kit::Input::Observed(sa::archive::observe(p)), 1_200_000).unwrap();
+            let queued = c.queue.len() + c.rels.len();
+            for src in sa::archive::observe(p).sources {
+                run_store(p, &proc, &src.rel);
+            }
+            index(p).unwrap();
+            queued
+        };
+        assert_eq!(pass(&p), 1);
+        let mut more = std::fs::read(&file).unwrap();
+        more.extend(lines(3, 2, 10));
+        std::fs::write(&file, more).unwrap();
+        assert_eq!(pass(&p), 1);
+        let count = |sub: &str| walk_count(&p.archive.join(sub));
+        assert_eq!((count("bodies"), count("cursors")), (1, 1));
+    }
+
+    fn walk_count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| if e.path().is_dir() { walk_count(&e.path()) } else { 1 }).sum()
+    }
+
+    #[test_id(t3g2lq1)]
+    #[test]
+    fn an_archive_holding_every_old_label_stores_nothing_and_keeps_every_body() {
+        let (_d, p, a) = shared_world();
+        let old = Paths { extra: ["alpha", "beta", "gamma"].map(|l| (l.to_string(), a.join("projects"))).to_vec(), ..shared_world_paths(&p) };
+        let proc = Fake::new(false);
+        for src in sa::archive::observe(&old).sources {
+            run_store(&old, &proc, &src.rel);
+        }
+        index(&old).unwrap();
+        let before = walk_count(&p.archive.join("bodies"));
+        assert_eq!(before, 3);
+        let cfg = crate::tasks::b::kit::testing::handler::<sa::SweepArchive>(&[(sa::CADENCE_KEY, "1200")]).cfg;
+        let snap = sa::archive::observe(&p);
+        let (c, acts) = sa::decide(&cfg, &sa::Carry::default(), &crate::tasks::b::kit::Input::Observed(snap), 1_200_000).unwrap();
+        assert!(c.queue.is_empty() && c.rels.is_empty() && acts.is_empty(), "{c:?}");
+        assert_eq!(walk_count(&p.archive.join("bodies")), before);
+    }
+
+    fn shared_world_paths(p: &Paths) -> Paths {
+        Paths { archive: p.archive.clone(), projects: p.projects.clone(), default_projects: p.default_projects.clone(), extra: vec![], worktree_root: p.worktree_root.clone() }
     }
 }
