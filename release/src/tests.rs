@@ -1195,7 +1195,6 @@ fn install_tarball_dry_run_reports_intent_and_changes_nothing() {
     assert!(sc.restarts.borrow().is_empty());
 }
 
-
 // ---------------------------------------------------------------- config delta
 
 fn delta_git(delta: &str) -> FakeGit {
@@ -1924,7 +1923,6 @@ fn change_new_release_file(w: &World, path: &str, content: &str) {
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
 }
 
-
 const LC_UNIT: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
 
 /// Release `A` whose `spira-lc` differs from the previous release `P`'s, with `current`
@@ -2241,7 +2239,6 @@ fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     assert!(read.starts_with("timeout 20 "), "{read}");
 }
 
-
 /// `current` on the previous release `P`, whose installed `lc-serve` unit names it; release `A`
 /// ships `spira-lc` with `new_bytes`, `P` with the bytes `spira-lc v1`.
 fn world_switching_lc_serve_from_the_previous_release(new_bytes: &str) -> World {
@@ -2269,9 +2266,6 @@ fn an_activation_that_changes_spira_lc_records_that_it_restarted_lc_serve() {
     assert_eq!(*sc.restarts.borrow(), vec!["lc-serve.service".to_string()]);
     assert_eq!(recorded_restarts(&w), vec!["lc-serve.service".to_string()]);
 }
-
-
-
 
 /// `template`'s render against `root`, for the three keys the unchanged-unit templates use.
 fn rendered_at(template: &str, root: &Path) -> String {
@@ -2306,16 +2300,6 @@ fn world_activating_over_unchanged(template: &str, installed_root: &str, incomin
     file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(template, &root));
     w
 }
-
-
-
-
-
-
-
-
-
-
 
 const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh state-store-sqlite/src/durability/\n[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/lc-backup.sh drill\n";
 
@@ -2403,7 +2387,7 @@ fn a_drill_that_cannot_be_started_is_reported_and_the_activation_stands() {
 #[test]
 fn start_when_changed_lists_the_paths_of_the_key_and_nothing_else() {
     assert_eq!(units::start_when_changed(DRILL_UNIT), ["spira/lc-backup.sh", "state-store-sqlite/src/durability/"]);
-    assert!(units::start_when_changed("[Unit]\nX-Spira-NoDrain=true\n").is_empty());
+    assert!(units::start_when_changed("[Unit]\nX-Spira-Other=x\n").is_empty());
 }
 
 #[test_id(t8dtw9i)]
@@ -3580,7 +3564,6 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
     }
 }
 
-
 #[test_id(tcq4npr)]
 #[test]
 fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it() {
@@ -3603,7 +3586,6 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
     assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
 }
 
-
 #[test_id(tw8ltdk)]
 #[test]
 fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
@@ -3616,7 +3598,6 @@ fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
     activate::activate(&ctx, A, Some("hotfix reason")).unwrap();
     assert!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "spira-tool-prod.service").is_some());
 }
-
 
 #[test_id(tpxwo13)]
 #[test]
@@ -3736,15 +3717,23 @@ fn restart_order_follows_after_requires_and_wants_through_a_chain_and_survives_a
     assert_eq!(units::restart_order("store.service", &outside), ["x.service"]);
 }
 
-#[test_id(t1cyqe2)]
-#[test]
-fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
+/// How many times the fake was asked the state of the running oneshot during an activation.
+fn polls_of_the_running_oneshot(oneshot_changes: bool) -> usize {
     let (w, sc) = world_activating_over_an_unchanged_fleet();
+    if !oneshot_changes {
+        file(&w.cfg.unit_dir.join("spira-job-prod.service"), "[Service]\nType=oneshot\nExecStart=/bin/true new\n");
+    }
     sc.exits_after.borrow_mut().insert("spira-job-prod.service".into(), 1_000_000);
     let out = activate_as(&w, &sc, None).unwrap();
     assert!(!sc.restarts.borrow().iter().chain(sc.kills.borrow().iter()).any(|u| u == "spira-job-prod.service"));
-    assert!(out.deferred.contains(&"spira-job-prod.service".to_string()), "{out:?}");
+    assert_eq!(out.deferred.contains(&"spira-job-prod.service".to_string()), oneshot_changes, "{out:?}");
     assert_eq!(sc.states.borrow()["spira-job-prod.service"].active, "active");
-    let polls = *sc.exits_after.borrow().get("spira-job-prod.service").unwrap();
-    assert!(polls > 999_990, "its state was polled {} times", 1_000_000 - polls);
+    let left = *sc.exits_after.borrow().get("spira-job-prod.service").unwrap();
+    1_000_000 - left
+}
+
+#[test_id(t1cyqe2)]
+#[test]
+fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
+    assert_eq!(polls_of_the_running_oneshot(true), polls_of_the_running_oneshot(false), "a changed oneshot is read as often as an unchanged one: nothing waits on it");
 }

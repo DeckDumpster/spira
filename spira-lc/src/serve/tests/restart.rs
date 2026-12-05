@@ -4,8 +4,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 /// A server process whose answers outlive it: its own memory, the shared kept-answers directory.
 fn process(r: &Rig, kept: &std::path::Path) -> Arc<super::Door> {
+    process_within(r, kept, three_seconds())
+}
+
+fn process_within(r: &Rig, kept: &std::path::Path, deadlines: super::Deadlines) -> Arc<super::Door> {
     let ledger = super::Ledger::keeping(Duration::from_secs(60), kept.to_path_buf()).unwrap();
-    Arc::new(super::Door { ledger, work: Arc::clone(&r.door.work), deadlines: three_seconds(), task_reads: None })
+    Arc::new(super::Door { ledger, work: Arc::clone(&r.door.work), deadlines, task_reads: None })
 }
 
 /// Serves the first connection on `listener` with `door` and cuts it before its reply goes out:
@@ -89,4 +93,20 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
     assert_eq!(answer.0, 2, "{answer:?}");
     assert!(answer.2.contains("whether the write landed"), "{answer:?}");
     assert_eq!(r.notes.mutations(), ["note sp-a x"], "applied once, by the process that died");
+}
+
+#[test_id(tem3zia)]
+#[test]
+fn a_write_the_dead_server_began_and_never_answered_is_not_applied_again_and_says_it_is_unknown() {
+    let r = rig(true, fifty_ms());
+    let kept = testkit::TempDir::new("lc-restart-begun").join("kept");
+    let argv = ["content", "note", "sp-a", "x"];
+    let (before, after) = (process_within(&r, &kept, fifty_ms()), process(&r, &kept));
+    let cut = send(&before, &argv, Some("req-1"));
+    assert_eq!(cut.0, 2, "{cut:?}: the write is parked, so the first process answers its deadline");
+    let again = send(&after, &argv, Some("req-1"));
+    assert_eq!(again.0, 2, "{again:?}");
+    assert!(again.1.contains("whether the write landed"), "{again:?}");
+    assert!(r.notes.mutations().is_empty(), "the restarted server did not apply the write");
+    r.notes.release();
 }

@@ -149,6 +149,22 @@ impl KeptAnswers {
         self.dir.join(name)
     }
 
+    fn begun(&self, id: &str) -> std::path::PathBuf {
+        self.file(id).with_extension("begun")
+    }
+
+    /// Marks `id` as being applied, so a process that dies mid-write leaves a trace the next one finds.
+    fn begin(&self, id: &str) {
+        if let Err(e) = std::fs::write(self.begun(id), b"") {
+            eprintln!("spira-lc serve: request {id} not marked as begun: {e}");
+        }
+    }
+
+    /// Whether an earlier process began `id` and never kept an answer to it.
+    fn began_unanswered(&self, id: &str, ttl: Duration) -> bool {
+        std::fs::metadata(self.begun(id)).ok().and_then(|m| m.modified().ok()).is_some_and(|at| at.elapsed().unwrap_or_default() < ttl)
+    }
+
     fn read(&self, id: &str, ttl: Duration) -> Option<Answer> {
         let path = self.file(id);
         let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
@@ -166,6 +182,7 @@ impl KeptAnswers {
         if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
             eprintln!("spira-lc serve: answer to request {id} not kept for a restart: {e}");
         }
+        let _ = std::fs::remove_file(self.begun(id));
         self.sweep(ttl);
     }
 
@@ -198,8 +215,12 @@ struct Settle {
 
 impl Settle {
     fn record(&mut self, ans: &Answer) {
-        if let (Some(kept), false) = (&self.ledger.0.kept, ans.rejudge) {
-            kept.write(&self.id, ans, self.ledger.0.ttl);
+        match (&self.ledger.0.kept, ans.rejudge) {
+            (Some(kept), false) => kept.write(&self.id, ans, self.ledger.0.ttl),
+            (Some(kept), true) => {
+                let _ = std::fs::remove_file(kept.begun(&self.id));
+            }
+            (None, _) => {}
         }
         let mut slots = self.ledger.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots.insert(self.id.clone(), Entry::Done(ans.clone(), Instant::now()));
@@ -215,6 +236,12 @@ impl Drop for Settle {
             self.ledger.0.changed.notify_all();
         }
     }
+}
+
+/// The answer to a re-send of a write an earlier process began and never answered: it may have
+/// been applied, and sending it again would apply it twice.
+fn unknown_landing(id: &str) -> Answer {
+    Answer::out(2, format!("cannot tell whether the write landed: the server that began request {id} stopped before it answered; it is not applied again"))
 }
 
 pub(crate) fn deadline_answer() -> Answer {
@@ -274,9 +301,13 @@ impl Ledger {
                 None => break,
             }
         }
-        if let Some(ans) = self.0.kept.as_ref().and_then(|k| k.read(id, self.0.ttl)) {
-            slots.insert(id.to_string(), Entry::Done(ans.clone(), Instant::now()));
-            return Ok(ans);
+        if let Some(kept) = &self.0.kept {
+            let earlier = kept.read(id, self.0.ttl).or_else(|| kept.began_unanswered(id, self.0.ttl).then(|| unknown_landing(id)));
+            if let Some(ans) = earlier {
+                slots.insert(id.to_string(), Entry::Done(ans.clone(), Instant::now()));
+                return Ok(ans);
+            }
+            kept.begin(id);
         }
         slots.insert(id.to_string(), Entry::InFlight);
         drop(slots);
