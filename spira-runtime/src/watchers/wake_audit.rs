@@ -50,7 +50,7 @@ fn undeclared_text(found: &[Undeclared]) -> String {
     let mut pairs: Vec<String> = found.iter().map(Undeclared::said).collect();
     pairs.sort();
     pairs.dedup();
-    let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare in the row's reads in spira-runtime/src/tasks*.rs:", pairs.len());
+    let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare each in the row's reads in spira-runtime/src/tasks*.rs, as a wake when the row decides from it, or as a look when the row reads it only while carrying out an act:", pairs.len());
     let (mut text, total) = (head, pairs.len());
     for (n, pair) in pairs.iter().enumerate() {
         if text.len() + pair.len() > UNDECLARED_LIST_BYTES {
@@ -375,6 +375,7 @@ mod tests {
         let text = &change.set["reads"].text;
         assert!(text.starts_with("WAKE-MISSED reads: 30"), "{text}");
         assert!(text.contains("task0000 lifecycle/") && text.contains("tasks*.rs"), "{text}");
+        assert!(text.contains("as a wake when the row decides from it") && text.contains("as a look when the row reads it only while carrying out an act"), "{text}");
         let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot.clone()).unwrap();
         rig.run_until_idle().unwrap();

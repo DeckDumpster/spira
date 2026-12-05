@@ -62,7 +62,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_file::NAME,
-        reads: Reads::Only(&["incidents/"]),
+        reads: Reads::Looks { wakes: &["incidents/"], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: incident_file::IncidentFile::boot,

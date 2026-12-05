@@ -55,7 +55,7 @@ const SILENT: &[&str] = &[
     "pr-notify", "asks", "design-asks", "readiness-dependents", "reconciler",
     "sentinel-call", "sift", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
-    "watch.refusals", "watch.runtime", "watch.tower", "watch.throughput", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
+    "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "watch.throughput", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
     "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s",
 ];
 
