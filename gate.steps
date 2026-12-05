@@ -30,6 +30,7 @@ own gate/
 own spira/lint-staged.sh
 own spira/build-fence.sh
 own spira/round-image-preflight.sh
+own spira/grafana-load.sh
 own spira/ci-spill-guard.sh
 own spira/boundary.sh
 # The round machinery: a member blocked on a change to it waits until the running release carries that change.
@@ -68,6 +69,8 @@ bin SPIRA_FIXTURE_BIN gate
 step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE" && { ! "$SPIRA_FIXTURE_BIN" -h | grep -q 'gate spawn-tally ' || "$SPIRA_FIXTURE_BIN" spawn-tally --tree . --base "$SPIRA_GATE_BASE"; }
 # A branch touching a round-image recipe input runs the image setup in a base-OS container; any other branch skips it.
 step bash spira/round-image-preflight.sh
+# A branch touching Grafana provisioning, dashboards or the pinned image starts that Grafana on them; any other skips.
+step bash spira/grafana-load.sh --base "$SPIRA_GATE_BASE"
 # Every provisioned CI workflow spills to EC2 only; prints `fence: ci-spill-guard checked <n> provision steps`.
 step bash spira/ci-spill-guard.sh --gate .
 # README is rendered from spira/boundary, so a change to what ships is checked here or lands with a
