@@ -121,7 +121,7 @@ check_registry() {
     if [ -x "$REL/bin/queue" ]; then
         out="$(SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/queue" check-config 2>&1)"
         rc=$?
-        [ "$rc" -eq 0 ] || fail registry "queue reads a key $REL/spira/conf.d does not register: $out"
+        [ "$rc" -eq 0 ] || fail registry "queue check-config refused: $out"
     fi
     if [ -x "$REL/bin/spira-runtime" ]; then
         local -a unit_env
@@ -130,7 +130,7 @@ check_registry() {
             out="$(env ${unit_env[@]+"${unit_env[@]}"} SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/spira-runtime" check-config 2>&1)"
             rc=$?
             if [ "$rc" -ne 0 ]; then
-                fail registry "spira-runtime reads a key $REL/spira/conf.d does not register (environment from the unit's EnvironmentFile $envfile): $out"
+                fail registry "spira-runtime check-config refused (environment from the unit's EnvironmentFile $envfile): $out"
             fi
         fi
     fi
