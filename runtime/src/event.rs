@@ -422,6 +422,8 @@ pub struct Wake {
     /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.
     pub period_ms: Option<u64>,
     pub delivery: Delivery,
+    /// The keys under `reads` that moved since the task's previous tick are delivered with its run, as `Ctx::delivered` entries.
+    pub keys: bool,
     /// Deliveries that differ from `delivery`, one per declared cause.
     pub by_cause: Vec<(Cause, Delivery)>,
 }

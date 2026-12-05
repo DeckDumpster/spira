@@ -6,13 +6,12 @@
 //!
 //! ## Causes
 //!
-//! - A `store.changed` naming `lifecycle/<item>` or `duties/<id>`: the row hears the keys, says
-//!   them to its own stream as [`MOVED`], and one [`LOOK`] answers for exactly those items and
-//!   duties. The wake the engine arms for the same change runs a tick that does nothing.
+//! - A change to `lifecycle/<item>` or `duties/<id>` wakes the row, and the run is delivered the
+//!   keys that moved (`Wake::keys`): one [`LOOK`] answers for exactly those items and duties.
 //! - [`DEADLINE`], the one timer the row arms: for the nearest deadline among the open duties,
 //!   re-armed from each look that reads the deadlines.
-//! - The boot tick, the restart's catch-up: the one read of every WAITING `item-state` duty and
-//!   of every deadline passed, for what changed while the process was stopped.
+//! - A run delivered no key (the boot tick, or a change the watch missed) is the catch-up: one
+//!   read of every WAITING `item-state` duty and of every deadline passed.
 //!
 //! The row has no period and runs on no elapsed time.
 //!
@@ -39,6 +38,7 @@
 
 use std::collections::BTreeSet;
 
+use runtime::engine::{STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,7 +50,6 @@ use crate::watchers::{answered_spec, WATCH_PUBLISH};
 pub const NAME: &str = "duties";
 pub const STREAM: &str = "task.duties";
 pub const TICK: EventKindTag = "duties.tick";
-pub const MOVED: EventKindTag = "duties.moved";
 pub const DEADLINE: EventKindTag = "duties.deadline";
 pub const LOOK: &str = "duties.look";
 pub const MARK_DUE: &str = "duties.mark-due";
@@ -59,7 +58,6 @@ pub const EFFECTS: &[&str] = &[LOOK, MARK_DUE, MARK_OVERDUE, WATCH_PUBLISH];
 pub const READS: &[&str] = &["lifecycle/", "duties/"];
 
 const BOOT: &str = "boot";
-const CHANGED: &str = "changed";
 const LOOK_DEADLINE_MS: u64 = 30_000;
 const ACT_DEADLINE_MS: u64 = 15_000;
 const PUBLISH_DEADLINE_MS: u64 = 10_000;
@@ -147,14 +145,6 @@ pub struct Looked {
     pub next_deadline: Option<i64>,
 }
 
-/// What [`MOVED`] carries.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub items: Vec<String>,
-    pub duties: Vec<String>,
-}
-
-/// What a mark answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Marked {
@@ -164,17 +154,17 @@ pub struct Marked {
 
 pub struct Duties;
 
-/// The items and duties a change's moved keys name.
-pub fn moved_by(keys: &[String], unmoved: &[String]) -> Moved {
-    let mut moved = Moved::default();
-    for k in keys.iter().filter(|k| !unmoved.contains(k)) {
+/// The items and duties the delivered keys name; a key of another shape names none.
+pub fn moved_by(delivered: &[String]) -> Look {
+    let mut look = Look::default();
+    for k in delivered.iter().filter_map(|d| d.strip_prefix(STORE_KEY_PREFIX)) {
         if let Some(item) = k.strip_prefix(LIFECYCLE).filter(|i| !i.is_empty() && !i.contains('/')) {
-            moved.items.push(item.to_string());
+            look.items.push(item.to_string());
         } else if let Some(id) = k.strip_prefix(DUTIES).filter(|i| !i.is_empty() && !i.contains('/')) {
-            moved.duties.push(id.to_string());
+            look.duties.push(id.to_string());
         }
     }
-    moved
+    look
 }
 
 fn spec(name: &str, key: String, input: &impl Serialize, deadline_ms: u64) -> EffectSpec {
@@ -249,30 +239,25 @@ impl Duties {
 
 impl Handler for Duties {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, STORE_CHANGED, MOVED, DEADLINE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, DEADLINE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         let look = |look: Look| vec![Command::Probe(spec(LOOK, format!("{NAME}/look/{}", ev.id.0), &look, LOOK_DEADLINE_MS))];
+        let now = Some((ev.at / 1000) as i64);
         match ev.kind.tag.as_str() {
-            TICK if ev.stream.0 == STREAM && ev.kind.body == BOOT => {
-                let mut cmds = look(Look { now: Some((ev.at / 1000) as i64), catch_up: true, ..Look::default() });
-                cmds.push(Command::Timer { at: ev.at, kind: EventKind::new(TICK, CHANGED) });
-                cmds
-            }
-            STORE_CHANGED => {
-                let Some(change) = StoreChanged::parse(&ev.kind.body) else { return vec![] };
-                let moved = moved_by(&change.keys, &change.unmoved);
+            TICK if ev.stream.0 == STREAM => {
+                let heard = ctx.delivered().iter().any(|d| d.starts_with(STORE_KEY_PREFIX));
+                if !heard || ctx.delivered().iter().any(|d| d == STORE_KEYS_OVERFLOW) {
+                    return look(Look { now, catch_up: true, ..Look::default() });
+                }
+                let moved = moved_by(ctx.delivered());
                 if moved.items.is_empty() && moved.duties.is_empty() {
                     return vec![];
                 }
-                vec![Command::EmitTo { stream: StreamKey(STREAM.into()), kind: EventKind::new(MOVED, &serde_json::to_string(&moved).unwrap_or_default()) }]
+                look(moved)
             }
-            MOVED if ev.stream.0 == STREAM => {
-                let Ok(moved) = serde_json::from_str::<Moved>(&ev.kind.body) else { return vec![] };
-                look(Look { items: moved.items, duties: moved.duties, now: None, catch_up: false })
-            }
-            DEADLINE if ev.stream.0 == STREAM => look(Look { now: Some((ev.at / 1000) as i64), ..Look::default() }),
+            DEADLINE if ev.stream.0 == STREAM => look(Look { now, ..Look::default() }),
             EFFECT_SUCCEEDED => {
                 let Some(asked) = answered_spec(view, ev).filter(|s| s.name == LOOK || s.name == MARK_DUE || s.name == MARK_OVERDUE) else { return vec![] };
                 if asked.name == LOOK {
