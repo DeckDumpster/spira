@@ -1727,7 +1727,7 @@ mod tests {
     #[test]
     fn an_archive_holding_every_old_label_stores_nothing_and_keeps_every_body() {
         let (_d, p, a) = shared_world();
-        let old = Paths { extra: ["alpha", "beta", "gamma"].map(|l| (l.to_string(), a.join("projects"))).to_vec(), ..shared_world_paths(&p) };
+        let old = Paths { extra: ["alpha".to_string(), "beta".to_string(), format!("gamma/{}", spira_config::claude_usage::account_key(&a))].map(|l| (l, a.join("projects"))).to_vec(), ..shared_world_paths(&p) };
         let proc = Fake::new(false);
         for src in sa::archive::observe(&old).sources {
             run_store(&old, &proc, &src.rel);
