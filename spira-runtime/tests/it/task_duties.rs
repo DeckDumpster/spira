@@ -1,20 +1,20 @@
 //! The `duties` row, booted the way `main.rs` boots it, on a virtual clock with scripted store
 //! changes, over a model of the verbs of `spira-lc` the row reads and writes through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use runtime::changes::ScriptedChanges;
 use runtime::engine::StatusBoard;
-use runtime::Engine;
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::wide::{MemSink, Value as Wide};
-use runtime::{EffectSpec, MemJournal, NullMarker, StoreChanged};
+use runtime::Engine;
+use runtime::{EffectSpec, FileChanged, MemJournal, NullMarker, StoreChanged};
 use serde_json::{json, Value};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::f::duties;
+use spira_runtime::tasks::f::duties::{self, Active, Releases};
 use spira_runtime::watch_topics::Change;
 use spira_runtime::watchers::WATCH_PUBLISH;
 use spira_runtime::{open_engine, start_tasks};
@@ -43,6 +43,18 @@ struct Data {
     said: Vec<(String, Option<String>)>,
     /// The seconds the model's own deadlines count from.
     now: i64,
+    /// Every lookup by condition, as the spec asked for.
+    cond_reads: Vec<String>,
+    /// Each round as `(repo, state)`, by batch id.
+    batches: BTreeMap<String, (String, String)>,
+    /// The release the `current` link names.
+    active: Option<(String, String)>,
+    /// The items the commits of each release commit name.
+    carried: BTreeMap<String, BTreeSet<String>>,
+    /// Each release commit whose commits were read.
+    commit_reads: Vec<String>,
+    /// The items named only by commits older than the window of each release commit.
+    deep: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -67,10 +79,31 @@ impl Transport for Model {
         let mut m = self.data();
         let verb = argv[0].as_str();
         match verb {
+            "list" if argv.iter().any(|a| a == "--batches") => {
+                let ended = |s: &str| matches!(s, "LANDED" | "SETTLED" | "ABANDONED" | "DISCARDED");
+                let windowed = flag(argv, "--window").is_some();
+                let newest: Vec<(&String, &(String, String))> = m.batches.iter().rev().take(8).collect();
+                let rows: Vec<Value> = m
+                    .batches
+                    .iter()
+                    .filter(|(id, (_, state))| if windowed { !ended(state) } else { newest.iter().any(|(n, _)| n == id) })
+                    .map(|(id, (repo, state))| json!({ "batch_id": id, "repo": repo, "state": state }))
+                    .collect();
+                Model::reply(0, Value::Array(rows))
+            }
+            "list" => {
+                let rows: Vec<Value> = m.lifecycle.iter().filter(|(_, s)| flag(argv, "--state").is_none_or(|w| *s == w)).map(|(id, s)| json!({ "bead_id": id, "state": s })).take(1).collect();
+                Model::reply(0, Value::Array(rows))
+            }
             "list-duties" => {
-                let (item, state) = (flag(argv, "--item"), flag(argv, "--state"));
-                m.reads.push(format!("list-duties {}", item.unwrap_or("*")));
-                let found: Vec<Value> = m.duties.values().filter(|d| item.is_none_or(|i| d["item"] == i) && state.is_none_or(|s| d["state"] == s)).cloned().collect();
+                let (item, state, cond) = (flag(argv, "--item"), flag(argv, "--state"), flag(argv, "--condition"));
+                match cond {
+                    Some(c) => m.cond_reads.push(c.to_string()),
+                    None => m.reads.push(format!("list-duties {}", item.unwrap_or("*"))),
+                }
+                let named = |d: &Value, c: &str| d["condition"].as_str().is_some_and(|k| k == c || k.split('=').next() == Some(c));
+                let found: Vec<Value> =
+                    m.duties.values().filter(|d| item.is_none_or(|i| d["item"] == i) && state.is_none_or(|s| d["state"] == s) && cond.is_none_or(|c| named(d, c))).cloned().collect();
                 Model::reply(0, json!({ "duties": found, "next": null }))
             }
             "show-duty" => {
@@ -97,7 +130,9 @@ impl Transport for Model {
             }
             "mark-duty" => {
                 let (id, as_) = (argv[1].clone(), flag(argv, "--as").unwrap_or_default().to_string());
-                let Some(d) = m.duties.get_mut(&id) else { return Model::reply(1, Value::Null) };
+                let Some(d) = m.duties.get_mut(&id) else {
+                    return Model::reply(1, Value::Null);
+                };
                 let moves = match as_.as_str() {
                     "due" => d["state"] == "WAITING",
                     "overdue" => Model::open(d) && d["overdue"] == false,
@@ -123,6 +158,25 @@ impl Transport for Model {
 
 struct Runner(Arc<Model>);
 
+struct Scripted(Arc<Model>);
+
+impl Releases for Scripted {
+    fn active(&self) -> Option<Active> {
+        self.0.data().active.clone().map(|(name, commit)| Active { name, commit })
+    }
+
+    fn items(&self, commit: &str) -> Result<BTreeSet<String>, String> {
+        let mut m = self.0.data();
+        m.commit_reads.push(commit.to_string());
+        Ok(m.carried.get(commit).cloned().unwrap_or_default())
+    }
+
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
+        let m = self.0.data();
+        Ok(m.deep.get(commit).is_some_and(|d| d.contains(item)))
+    }
+}
+
 impl EffectRunner for Runner {
     fn run(&self, _: &str, _: &EffectSpec) -> Result<String, String> {
         unreachable!("the driver names the task")
@@ -131,7 +185,7 @@ impl EffectRunner for Runner {
     fn run_for_task(&self, _: &str, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let lc = LcClient::over(self.0.clone(), true);
         match spec.name.as_str() {
-            duties::LOOK => duties::look(&lc, &spec.input),
+            duties::LOOK => duties::look(&lc, &spec.input, &Scripted(self.0.clone())),
             duties::MARK_DUE => duties::mark_due(&lc, &spec.input),
             duties::MARK_OVERDUE => duties::mark_overdue(&lc, &spec.input),
             duties::MAIL => duties::mail(&spec.input, &|subject, _| {
@@ -233,6 +287,24 @@ impl World {
         self.rev += 1;
         self.changes.set(self.rev);
         self.d.submit(StoreChanged { rev: self.rev, keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() }.submit()).unwrap();
+        self.run_for(1_000);
+    }
+
+    fn set_batch(&mut self, repo: &str, id: &str, state: &str) {
+        self.model.data().batches.insert(id.into(), (repo.into(), state.into()));
+        self.store_changed(&[&format!("batches/{repo}/{id}")]);
+    }
+
+    /// The `current` link moved to release `name` at `commit`, which carries `items`; the file watch says so.
+    fn activate(&mut self, name: &str, commit: &str, items: &[&str]) {
+        {
+            let mut m = self.model.data();
+            m.active = Some((name.into(), commit.into()));
+            m.carried.insert(commit.into(), items.iter().map(|i| i.to_string()).collect());
+        }
+        self.rev += 1;
+        let link = std::path::Path::new(&fixture().task_config["SPIRA_RELEASES"]).join("current");
+        self.d.submit(FileChanged { seq: self.rev, paths: vec![link.to_string_lossy().into_owned()], ..Default::default() }.submit()).unwrap();
         self.run_for(1_000);
     }
 
@@ -448,4 +520,200 @@ fn a_refused_overdue_mail_leaves_the_topic_saying_overdue() {
     w.run_for(360_000);
     assert_eq!(w.state_of(&format!("duty/concierge/{id}")).as_deref(), Some("OVERDUE"));
     assert_eq!(w.model.data().mails, Vec::<String>::new());
+}
+
+fn topic(id: &str) -> String {
+    format!("duty/concierge/{id}")
+}
+
+#[test_id(tfuj0k8)]
+#[test]
+fn a_round_finished_duty_is_due_once_when_the_last_open_round_of_its_repo_ends_and_no_other_repo_moves_it() {
+    let mut w = World::fresh();
+    w.model.data().batches.insert("b-1".into(), ("spira".into(), "CI_RUNNING".into()));
+    let id = w.add("concierge", None, Some("round-finished=spira"), 86_400, "tell him the round ended");
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "a round is open");
+
+    w.set_batch("spira", "b-1", "GREEN");
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "GREEN is still open");
+    w.set_batch("harness", "b-2", "LANDED");
+    w.set_batch("harness", "b-3", "OPEN");
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "another repository's rounds change nothing");
+
+    w.set_batch("spira", "b-1", "LANDED");
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())]);
+    w.set_batch("spira", "b-4", "OPEN");
+    w.set_batch("spira", "b-4", "LANDED");
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())], "once");
+    assert_eq!(w.model.data().marks, [(id, "due".to_string())]);
+}
+
+#[test_id(t4x5gsm)]
+#[test]
+fn a_round_finished_duty_added_when_no_round_of_its_repo_is_open_is_due_at_once() {
+    let mut w = World::fresh();
+    w.model.data().batches.insert("b-1".into(), ("spira".into(), "SETTLED".into()));
+    w.model.data().batches.insert("b-2".into(), ("harness".into(), "OPEN".into()));
+    let id = w.add("concierge", None, Some("round-finished=spira"), 86_400, "now");
+    assert_eq!(w.state_of(&topic(&id)).as_deref(), Some("DUE"));
+}
+
+#[test_id(txcr8zb)]
+#[test]
+fn a_fleet_idle_duty_waits_for_the_last_working_item_and_the_last_open_round_and_is_due_once() {
+    let mut w = World::fresh();
+    w.model.data().lifecycle.insert("sp-a".into(), "WORKING".into());
+    let busy = w.add("concierge", None, Some("fleet-idle"), 86_400, "while a session works");
+    assert_eq!(w.said(&topic(&busy)), Vec::<Option<String>>::new());
+    w.set_item("sp-a", "SUBMITTED");
+    assert_eq!(w.said(&topic(&busy)), [Some("DUE".to_string())]);
+    w.set_item("sp-a", "WORKING");
+    w.set_item("sp-a", "SUBMITTED");
+    assert_eq!(w.said(&topic(&busy)), [Some("DUE".to_string())], "once");
+
+    w.model.data().batches.insert("b-1".into(), ("spira".into(), "REBUILDING".into()));
+    let round = w.add("concierge", None, Some("fleet-idle"), 86_400, "while a round runs");
+    assert_eq!(w.said(&topic(&round)), Vec::<Option<String>>::new(), "a round is open with no item WORKING");
+    w.set_batch("spira", "b-1", "GREEN");
+    assert_eq!(w.said(&topic(&round)), Vec::<Option<String>>::new(), "a second state change that leaves a round open");
+    w.set_batch("spira", "b-1", "ABANDONED");
+    assert_eq!(w.said(&topic(&round)), [Some("DUE".to_string())]);
+}
+
+#[test_id(tnbg991)]
+#[test]
+fn a_release_active_duty_is_due_once_when_the_link_moves_to_the_named_release_and_not_when_it_moves_elsewhere() {
+    let mut w = World::fresh();
+    let id = w.add("concierge", None, Some("release-active=cafe01"), 86_400, "after the release");
+    w.activate("rel-1", "aaaa00", &[]);
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "another release");
+    w.activate("rel-2", "cafe01", &[]);
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())]);
+    w.activate("rel-1", "aaaa00", &[]);
+    w.activate("rel-2", "cafe01", &[]);
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())], "once");
+}
+
+#[test_id(tgrqzlc)]
+#[test]
+fn an_item_live_duty_is_due_once_when_an_activated_release_carries_its_item_and_a_rollback_does_not_repeat_it() {
+    let mut w = World::fresh();
+    let id = w.add("concierge", Some("sp-a"), Some("item-live"), 86_400, "tell him it is live");
+    w.activate("rel-1", "c1", &["sp-b"]);
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "a release that does not carry sp-a");
+    w.activate("rel-2", "c2", &["sp-a", "sp-b"]);
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())]);
+    w.activate("rel-1", "c1", &["sp-b"]);
+    w.activate("rel-2", "c2", &["sp-a", "sp-b"]);
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())], "a rollback and a return publish nothing more");
+}
+
+#[test_id(t3irufm)]
+#[test]
+fn an_item_live_duty_added_when_the_active_release_already_carries_its_item_is_due_at_once() {
+    let mut w = World::fresh();
+    w.activate("rel-1", "c1", &["sp-a"]);
+    let id = w.add("concierge", Some("sp-a"), Some("item-live"), 86_400, "already live");
+    assert_eq!(w.state_of(&topic(&id)).as_deref(), Some("DUE"));
+}
+
+#[test_id(tkuvrn4)]
+#[test]
+fn an_activation_with_five_hundred_item_live_duties_waiting_marks_the_forty_it_carries_and_reads_the_commits_once() {
+    let mut w = World::fresh();
+    for i in 0..500 {
+        w.insert("concierge", Some(&format!("sp-{i}")), Some("item-live"), 86_400, "x");
+    }
+    w.activate("rel-1", "c1", &[]);
+    let (marks, reads) = {
+        let m = w.model.data();
+        (m.marks.len(), m.commit_reads.len())
+    };
+    let carried: Vec<String> = (0..40).map(|i| format!("sp-{}", i * 12)).collect();
+    let refs: Vec<&str> = carried.iter().map(String::as_str).collect();
+    w.activate("rel-2", "c2", &refs);
+    let (made_due, read) = {
+        let m = w.model.data();
+        (m.marks.len() - marks, m.commit_reads.len() - reads)
+    };
+    assert_eq!((made_due, read), (40, 1), "forty duties made DUE, the release's commits read once");
+    assert_eq!(w.evaluated().last().map(|e| e.0), Some(500), "each waiting duty is checked against the one set");
+}
+
+#[test_id(tywc3mh)]
+#[test]
+fn a_wake_with_no_duty_waiting_on_the_moved_fact_is_one_empty_lookup_per_fact_and_reads_no_release() {
+    let mut w = World::fresh();
+    w.model.data().cond_reads.clear();
+    w.set_batch("spira", "b-1", "OPEN");
+    assert_eq!(w.model.data().cond_reads, ["round-finished=spira", "fleet-idle"]);
+    w.model.data().cond_reads.clear();
+    w.activate("rel-1", "c1", &["sp-a"]);
+    assert_eq!(w.model.data().cond_reads, ["release-active", "item-live"]);
+    assert_eq!(w.model.data().commit_reads, Vec::<String>::new(), "no duty waits on a release's items");
+    assert_eq!(w.evaluated().last(), Some(&(0, 0)));
+}
+
+#[test_id(tk2xmqs)]
+#[test]
+fn a_round_open_beyond_the_newest_eight_still_holds_round_finished_waiting() {
+    let mut w = World::fresh();
+    w.model.data().batches.insert("b-00".into(), ("spira".into(), "CI_RUNNING".into()));
+    for i in 1..=12 {
+        w.model.data().batches.insert(format!("b-{i:02}"), ("harness".into(), "LANDED".into()));
+    }
+    let id = w.add("concierge", None, Some("round-finished=spira"), 86_400, "old round");
+    assert_eq!(w.said(&topic(&id)), Vec::<Option<String>>::new(), "the oldest round is still open");
+    w.set_batch("spira", "b-00", "LANDED");
+    assert_eq!(w.said(&topic(&id)), [Some("DUE".to_string())]);
+}
+
+#[test_id(tpf327u)]
+#[test]
+fn an_item_live_duty_added_for_an_item_older_than_the_window_is_due_at_once_but_a_waiting_one_is_not_searched_for_on_each_activation() {
+    let mut w = World::fresh();
+    w.model.data().deep.insert("c1".into(), BTreeSet::from(["sp-old".to_string()]));
+    w.activate("rel-1", "c1", &[]);
+    let id = w.add("concierge", Some("sp-old"), Some("item-live"), 86_400, "landed long ago");
+    assert_eq!(w.state_of(&topic(&id)).as_deref(), Some("DUE"));
+    let waiting = w.insert("concierge", Some("sp-other"), Some("item-live"), 86_400, "never landed");
+    w.activate("rel-2", "c2", &[]);
+    assert_eq!(w.said(&topic(&waiting)), Vec::<Option<String>>::new());
+}
+
+#[test_id(txavkpe)]
+#[test]
+fn the_disk_reads_the_current_link_and_the_items_the_commits_of_its_release_name() {
+    let tree = testkit::TempDir::new("duties-disk");
+    let (repo, releases) = (tree.path().join("repo"), tree.path().join("releases"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "spira: land sp-aaaaaa — first"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "spira: land sp-bbbbbb — second"]);
+    let (old, tip) = (git(&["rev-parse", "HEAD~1"]), git(&["rev-parse", "HEAD"]));
+    std::fs::create_dir_all(releases.join("rel-9")).unwrap();
+    std::fs::write(releases.join("rel-9/MANIFEST"), format!("commit {tip}\n")).unwrap();
+    let disk = duties::Disk { releases: releases.clone(), repo: repo.clone() };
+    assert_eq!(disk.active(), None, "no link is no active release");
+    std::os::unix::fs::symlink("rel-9", releases.join("current")).unwrap();
+    assert_eq!(disk.active(), Some(Active { name: "rel-9".into(), commit: tip.clone() }));
+    let items = disk.items(&tip).unwrap();
+    assert!(items.contains("sp-aaaaaa") && items.contains("sp-bbbbbb"), "{items:?}");
+    assert!(!disk.items(&old).unwrap().contains("sp-bbbbbb"), "a commit past the active one is not carried");
+    assert_eq!((disk.names(&tip, "sp-aaaaaa"), disk.names(&old, "sp-bbbbbb")), (Ok(true), Ok(false)));
+}
+
+#[test_id(t533haz)]
+#[test]
+fn the_row_wakes_on_the_current_link_of_the_releases_root_and_declares_the_key_it_reads() {
+    let s = fixture();
+    let row = spira_runtime::tasks::all().find(|t| t.name == duties::NAME).unwrap();
+    assert_eq!((row.files)(&s), [std::path::Path::new(&s.task_config["SPIRA_RELEASES"]).join("current")]);
+    assert!(row.keys.iter().any(|k| k.contains(&"SPIRA_RELEASES")));
+    assert!(row.reads.prefixes().contains(&"batches/"));
 }

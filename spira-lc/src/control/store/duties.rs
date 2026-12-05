@@ -52,6 +52,8 @@ pub struct DutyFilter<'a> {
     /// `None` is the open duties: WAITING and DUE.
     pub state: Option<DutyState>,
     pub overdue: bool,
+    /// A condition name, any argument, or a whole `name=arg` spec.
+    pub condition: Option<&'a str>,
 }
 
 impl DutyFilter<'_> {
@@ -61,6 +63,7 @@ impl DutyFilter<'_> {
             && self.item.is_none_or(|i| row.item.as_deref() == Some(i))
             && self.state.is_none_or(|s| s == row.state)
             && (!self.overdue || row.overdue)
+            && self.condition.is_none_or(|c| row.condition.as_ref().is_some_and(|k| k.spec() == c || k.name == c))
     }
 }
 

@@ -2,26 +2,33 @@
 //!
 //! Contract page: `wiki/projects/spira/designs/tasks/duties.md`; its acceptance is `tests/it/task_duties.rs`.
 //!
-//! Tells a duty's owner once when the fact the duty names becomes true: a WAITING `item-state=<S>`
-//! duty is DUE when its item's lifecycle row is in `S`, and is published retained on
-//! `duty/<owner>/<id>`. At its deadline a duty still open is marked overdue, its topic says
-//! OVERDUE, and the operator is mailed once. A DONE or WITHDRAWN duty's topic is cleared.
+//! Tells a duty's owner once when the fact the duty names becomes true, and publishes it retained
+//! on `duty/<owner>/<id>`. Each fact is read from its decider, never from a topic:
 //!
-//! Causes: a change under `lifecycle/` or `duties/`, whose run is delivered the keys that moved
-//! (`Wake::keys`); the one [`DEADLINE`] timer, armed for the nearest deadline. A run delivered no
-//! key (the first tick of a process, or a change the watch missed) reads every WAITING
-//! `item-state` duty once. No period.
+//! | Condition | Decided by | Wakes on |
+//! |---|---|---|
+//! | `item-state=<S>` | bead machine | `lifecycle/` |
+//! | `round-finished=<repo>` | batch machine: no batch OPEN, CI_RUNNING, GREEN, ATTRIBUTING or REBUILDING | `batches/` |
+//! | `fleet-idle` | bead machine (no WORKING row, any persona) and batch machine (no open round) | `lifecycle/`, `batches/` |
+//! | `release-active=<release>` | `release`'s `current` link: its name or commit | the link |
+//! | `item-live` | the link: the active release's last [`ITEM_WINDOW`] commits name the item | the link |
+//!
+//! A moved input looks up the WAITING duties on the facts it can move, one lookup per fact; a duty
+//! added or changed is judged alone; a run delivered nothing reads every WAITING duty once. At its
+//! deadline a duty still open is marked overdue, its topic says OVERDUE, and the operator is
+//! mailed once. A DONE or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed
+//! for the nearest deadline; there is no period.
 //!
 //! | Effect | Class | Does |
 //! |---|---|---|
-//! | `duties.look` | store | reads the items and duties named, the catch-up, or the deadlines passed |
+//! | `duties.look` | store | reads the facts and duties the moved inputs name, the catch-up, or the deadlines passed |
 //! | `duties.mark-due` | store | `spira-lc mark-duty <id> --as due` |
 //! | `duties.mark-overdue` | store | `spira-lc mark-duty <id> --as overdue` |
 //! | `duties.mail` | host | one operator mail for a duty that moved to overdue |
 //!
 //! `watch.publish` (shared) sets or clears the topic. A mark the machine refuses changes nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::engine::{STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
@@ -41,7 +48,10 @@ pub const MARK_DUE: &str = "duties.mark-due";
 pub const MARK_OVERDUE: &str = "duties.mark-overdue";
 pub const MAIL: &str = "duties.mail";
 pub const EFFECTS: &[&str] = &[LOOK, MARK_DUE, MARK_OVERDUE, MAIL, WATCH_PUBLISH];
-pub const READS: &[&str] = &["lifecycle/", "duties/"];
+pub const READS: &[&str] = &["lifecycle/", "duties/", "batches/"];
+pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
+/// The most recent commits of the active release read for the items it names: one `git log`.
+pub const ITEM_WINDOW: usize = 5_000;
 
 const BOOT: &str = "boot";
 const LOOK_DEADLINE_MS: u64 = 30_000;
@@ -49,6 +59,8 @@ const ACT_DEADLINE_MS: u64 = 15_000;
 const PUBLISH_DEADLINE_MS: u64 = 10_000;
 const LIFECYCLE: &str = "lifecycle/";
 const DUTIES: &str = "duties/";
+const BATCHES: &str = "batches/";
+const PAGE: &str = "500";
 /// The most duties one read of the deadlines marks overdue; the rest follow on the next look.
 const OVERDUE_BATCH: usize = 200;
 pub const OPERATOR_FROM: &str = "Duties <duties@spira>";
@@ -78,6 +90,22 @@ impl Duty {
         self.condition.as_deref()?.strip_prefix("item-state=")
     }
 
+    /// The condition of a duty waiting on one of the facts other than an item's state.
+    fn fact(&self) -> Option<Fact<'_>> {
+        if self.state != "WAITING" {
+            return None;
+        }
+        let spec = self.condition.as_deref()?;
+        let (name, arg) = spec.split_once('=').map_or((spec, None), |(n, a)| (n, Some(a)));
+        match (name, arg) {
+            ("round-finished", Some(repo)) => Some(Fact::RoundFinished(repo)),
+            ("fleet-idle", None) => Some(Fact::FleetIdle),
+            ("release-active", Some(release)) => Some(Fact::ReleaseActive(release)),
+            ("item-live", None) => self.item.as_deref().map(Fact::ItemLive),
+            _ => None,
+        }
+    }
+
     fn closed(&self) -> bool {
         self.state == "DONE" || self.state == "WITHDRAWN"
     }
@@ -85,6 +113,13 @@ impl Duty {
     fn topic_value(&self, state: &str) -> Value {
         json!({ "state": state, "item": self.item, "deadline": self.deadline, "text": self.text })
     }
+}
+
+enum Fact<'a> {
+    RoundFinished(&'a str),
+    FleetIdle,
+    ReleaseActive(&'a str),
+    ItemLive(&'a str),
 }
 
 /// What [`LOOK`] is asked for.
@@ -97,8 +132,22 @@ pub struct Look {
     pub duties: Vec<String>,
     /// Read the deadlines: the epoch second the duties overdue are counted at.
     pub now: Option<i64>,
-    /// Read every WAITING `item-state` duty: the restart's catch-up.
+    /// Read every WAITING duty: the restart's catch-up.
     pub catch_up: bool,
+    /// Repositories with a batch row that moved.
+    pub rounds: Vec<String>,
+    /// A lifecycle row moved.
+    pub sessions: bool,
+    /// The `current` link moved.
+    pub link: bool,
+    /// The releases root the link is read in.
+    pub releases: String,
+}
+
+impl Look {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.duties.is_empty() && self.rounds.is_empty() && !self.link && !self.sessions
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +177,15 @@ pub struct Looked {
     pub overdue: Vec<Duty>,
     /// The nearest deadline not yet passed, when the look read the deadlines.
     pub next_deadline: Option<i64>,
+    /// Duties waiting on a fact other than an item's state, as the look judged them.
+    pub judged: Vec<Judged>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Judged {
+    pub duty: Duty,
+    pub holds: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +195,56 @@ pub struct Marked {
     pub duty: Duty,
 }
 
-pub struct Duties;
+/// `releases` is the releases root whose `current` link the row wakes on.
+#[derive(Default)]
+pub struct Duties {
+    pub releases: String,
+}
+
+/// The files the row wakes on: the `current` link.
+pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    s.task_config.get("SPIRA_RELEASES").map(|d| std::path::Path::new(d).join("current")).into_iter().collect()
+}
+
+/// The active release as its link names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Active {
+    pub name: String,
+    pub commit: String,
+}
+
+/// The release facts a look reads; the scheduler's is [`Disk`].
+pub trait Releases {
+    fn active(&self) -> Option<Active>;
+    /// The item ids the commits of `commit` name, the last [`ITEM_WINDOW`] of them.
+    fn items(&self, commit: &str) -> Result<BTreeSet<String>, String>;
+    /// Whether any commit of `commit`'s whole history names `item`.
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String>;
+}
+
+pub struct Disk {
+    pub releases: std::path::PathBuf,
+    pub repo: std::path::PathBuf,
+}
+
+impl Releases for Disk {
+    fn active(&self) -> Option<Active> {
+        let link = self.releases.join("current");
+        let name = std::fs::read_link(&link).ok()?.to_string_lossy().trim_end_matches('/').rsplit('/').next()?.to_string();
+        let commit = release::manifest::Manifest::load(&link).ok()?.commit;
+        Some(Active { name, commit })
+    }
+
+    fn items(&self, commit: &str) -> Result<BTreeSet<String>, String> {
+        let out = crate::wiki_git::git_ok(&self.repo, &["log", &format!("-n{ITEM_WINDOW}"), "--format=%s", commit])?;
+        Ok(String::from_utf8_lossy(&out).split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|t| t.contains('-') && !t.starts_with('-')).map(str::to_string).collect())
+    }
+
+    fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
+        let out = crate::wiki_git::git_ok(&self.repo, &["log", "-1", "--fixed-strings", &format!("--grep={item}"), "--format=%H", commit])?;
+        Ok(!out.is_empty())
+    }
+}
 
 /// The items and duties the delivered keys name; a key of another shape names none.
 pub fn moved_by(delivered: &[String]) -> Look {
@@ -145,10 +252,16 @@ pub fn moved_by(delivered: &[String]) -> Look {
     for k in delivered.iter().filter_map(|d| d.strip_prefix(STORE_KEY_PREFIX)) {
         if let Some(item) = k.strip_prefix(LIFECYCLE).filter(|i| !i.is_empty() && !i.contains('/')) {
             look.items.push(item.to_string());
+            look.sessions = true;
         } else if let Some(id) = k.strip_prefix(DUTIES).filter(|i| !i.is_empty() && !i.contains('/')) {
             look.duties.push(id.to_string());
+        } else if let Some(repo) = k.strip_prefix(BATCHES).filter(|r| !r.ends_with("/progress")).and_then(|r| r.split('/').next()).filter(|r| !r.is_empty()) {
+            if !look.rounds.iter().any(|r| r == repo) {
+                look.rounds.push(repo.to_string());
+            }
         }
     }
+    look.link = delivered.iter().any(|d| d.ends_with("/current") && !d.starts_with(STORE_KEY_PREFIX));
     look
 }
 
@@ -196,6 +309,9 @@ pub fn decide(looked: &Looked, at: u64) -> (Vec<Command>, usize, usize) {
             }
         }
     }
+    for j in &looked.judged {
+        plan.evaluate(&j.duty, j.duty.condition.as_deref().unwrap_or_default(), j.holds);
+    }
     for l in &looked.duties {
         match (l.duty.closed(), l.duty.item_state()) {
             (true, _) => plan.cmds.push(publish(&l.duty, None, at)),
@@ -228,31 +344,36 @@ impl Handler for Duties {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let look = |look: Look| vec![Command::Probe(spec(LOOK, format!("{NAME}/look/{}", ev.id.0), &look, LOOK_DEADLINE_MS))];
+        let look = |look: Look| vec![Command::Probe(spec(LOOK, format!("{NAME}/look/{}", ev.id.0), &Look { releases: self.releases.clone(), ..look }, LOOK_DEADLINE_MS))];
         let now = Some((ev.at / 1000) as i64);
         match ev.kind.tag.as_str() {
             TICK if ev.stream.0 == STREAM => {
-                let heard = ctx.delivered().iter().any(|d| d.starts_with(STORE_KEY_PREFIX));
-                if !heard || ctx.delivered().iter().any(|d| d == STORE_KEYS_OVERFLOW) {
+                if ctx.delivered().is_empty() || ctx.delivered().iter().any(|d| d == STORE_KEYS_OVERFLOW) {
                     return look(Look { now, catch_up: true, ..Look::default() });
                 }
                 let moved = moved_by(ctx.delivered());
-                if moved.items.is_empty() && moved.duties.is_empty() {
+                if moved.is_empty() {
                     return vec![];
                 }
                 look(moved)
             }
             DEADLINE if ev.stream.0 == STREAM => look(Look { now, ..Look::default() }),
             EFFECT_SUCCEEDED => {
-                let Some(asked) = answered_spec(view, ev).filter(|s| s.name == LOOK || s.name == MARK_DUE || s.name == MARK_OVERDUE) else { return vec![] };
+                let Some(asked) = answered_spec(view, ev).filter(|s| s.name == LOOK || s.name == MARK_DUE || s.name == MARK_OVERDUE) else {
+                    return vec![];
+                };
                 if asked.name == LOOK {
-                    let Ok(looked) = serde_json::from_str::<Looked>(&ev.kind.body) else { return vec![] };
+                    let Ok(looked) = serde_json::from_str::<Looked>(&ev.kind.body) else {
+                        return vec![];
+                    };
                     let (cmds, evaluated, pairs) = decide(&looked, ev.at);
                     ctx.event().set("duties.evaluated", evaluated);
                     ctx.event().set("duties.pairs", pairs);
                     return cmds;
                 }
-                let Ok(marked) = serde_json::from_str::<Marked>(&ev.kind.body) else { return vec![] };
+                let Ok(marked) = serde_json::from_str::<Marked>(&ev.kind.body) else {
+                    return vec![];
+                };
                 if !marked.moved {
                     return vec![];
                 }
@@ -297,23 +418,122 @@ fn waiting_on(lc: &LcClient, item: &str) -> Result<ItemLook, String> {
     Ok(ItemLook { item: item.to_string(), state, waiting })
 }
 
-/// The runner of [`LOOK`].
-pub fn look(lc: &LcClient, input: &str) -> Result<String, String> {
+/// What one look has read of the fleet and the release, each at most once.
+struct Facts<'a> {
+    lc: &'a LcClient,
+    rel: &'a dyn Releases,
+    rounds: Option<BTreeMap<String, usize>>,
+    working: Option<bool>,
+    active: Option<Option<Active>>,
+    items: Option<Result<BTreeSet<String>, String>>,
+}
+
+impl Facts<'_> {
+    fn open_rounds(&mut self) -> Result<&BTreeMap<String, usize>, String> {
+        if self.rounds.is_none() {
+            let listed = answer(self.lc, &["list", "--batches", "--window", "1"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            let mut by = BTreeMap::new();
+            for b in listed.as_array().into_iter().flatten() {
+                let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else {
+                    continue;
+                };
+                if matches!(state, "OPEN" | "CI_RUNNING" | "GREEN" | "ATTRIBUTING" | "REBUILDING") {
+                    *by.entry(repo.to_string()).or_default() += 1;
+                }
+            }
+            self.rounds = Some(by);
+        }
+        Ok(self.rounds.get_or_insert_with(Default::default))
+    }
+
+    fn working(&mut self) -> Result<bool, String> {
+        if self.working.is_none() {
+            let rows = answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+            self.working = Some(!rows.as_array().is_none_or(Vec::is_empty));
+        }
+        Ok(self.working.unwrap_or_default())
+    }
+
+    fn active(&mut self) -> Option<Active> {
+        self.active.get_or_insert_with(|| self.rel.active()).clone()
+    }
+
+    /// `deep`: a duty judged alone, whose item may have landed before the window.
+    fn item_live(&mut self, item: &str, deep: bool) -> Result<bool, String> {
+        let Some(active) = self.active() else {
+            return Ok(false);
+        };
+        let items = self.items.get_or_insert_with(|| self.rel.items(&active.commit));
+        if items.as_ref().map_err(Clone::clone)?.contains(item) {
+            return Ok(true);
+        }
+        if deep {
+            self.rel.names(&active.commit, item)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn holds(&mut self, fact: Fact, deep: bool) -> Result<bool, String> {
+        Ok(match fact {
+            Fact::RoundFinished(repo) => !self.open_rounds()?.contains_key(repo),
+            Fact::FleetIdle => self.open_rounds()?.is_empty() && !self.working()?,
+            Fact::ReleaseActive(release) => self.active().is_some_and(|a| a.name == release || a.commit == release),
+            Fact::ItemLive(item) => self.item_live(item, deep)?,
+        })
+    }
+}
+
+/// [`look`] on the scheduler's own store and disk.
+pub fn run_look(e: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    let ask: Look = serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
+    let repo = crate::tasks::e::watch_transitions::repo_root(&e.world.repo_map, &e.world.home_repo).unwrap_or_default();
+    look(&crate::tasks::b::lc(e), &spec.input, &Disk { releases: ask.releases.into(), repo: repo.into() })
+}
+
+/// Every WAITING duty `list-duties` answers for `extra`, page by page.
+fn waiting(lc: &LcClient, extra: &[&str]) -> Result<Vec<Duty>, String> {
+    let mut out = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut argv = vec!["list-duties", "--state", "WAITING", "--limit", PAGE];
+        argv.extend(extra);
+        argv.extend(after.as_deref().into_iter().flat_map(|a| ["--after", a]));
+        let page = answer(lc, &argv)?;
+        out.extend(duties_of(&page));
+        match page["next"].as_str() {
+            Some(next) => after = Some(next.to_string()),
+            None => return Ok(out),
+        }
+    }
+}
+
+/// The runner of [`LOOK`]; `rel` answers the active release.
+pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, String> {
     let ask: Look = serde_json::from_str(input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
     let mut out = Looked::default();
     let mut items: BTreeSet<String> = ask.items.iter().cloned().collect();
+    let mut facts = Facts { lc, rel, rounds: None, working: None, active: None, items: None };
+    let mut judge: BTreeMap<String, Duty> = BTreeMap::new();
+    let mut alone: BTreeSet<String> = BTreeSet::new();
     if ask.catch_up {
-        let mut after: Option<String> = None;
-        loop {
-            let mut argv = vec!["list-duties", "--state", "WAITING", "--limit", "500"];
-            if let Some(a) = after.as_deref() {
-                argv.extend(["--after", a]);
+        for d in waiting(lc, &[])? {
+            if d.item_state().is_some() {
+                items.extend(d.item.clone());
+            } else if d.fact().is_some() {
+                judge.insert(d.duty_id.clone(), d);
             }
-            let page = answer(lc, &argv)?;
-            items.extend(duties_of(&page).into_iter().filter(|d| d.item_state().is_some()).filter_map(|d| d.item));
-            match page["next"].as_str() {
-                Some(next) => after = Some(next.to_string()),
-                None => break,
+        }
+    } else {
+        for repo in &ask.rounds {
+            judge.extend(waiting(lc, &["--condition", &format!("round-finished={repo}")])?.into_iter().map(|d| (d.duty_id.clone(), d)));
+        }
+        if ask.sessions || !ask.rounds.is_empty() {
+            judge.extend(waiting(lc, &["--condition", "fleet-idle"])?.into_iter().map(|d| (d.duty_id.clone(), d)));
+        }
+        if ask.link {
+            for name in ["release-active", "item-live"] {
+                judge.extend(waiting(lc, &["--condition", name])?.into_iter().map(|d| (d.duty_id.clone(), d)));
             }
         }
     }
@@ -326,12 +546,24 @@ pub fn look(lc: &LcClient, input: &str) -> Result<String, String> {
     for id in ask.duties.iter().collect::<BTreeSet<_>>() {
         let shown = answer(lc, &["show-duty", id]);
         let Ok(shown) = shown else { continue };
-        let Ok(duty) = serde_json::from_value::<Duty>(shown) else { continue };
+        let Ok(duty) = serde_json::from_value::<Duty>(shown) else {
+            continue;
+        };
+        if duty.fact().is_some() {
+            alone.insert(duty.duty_id.clone());
+            judge.insert(duty.duty_id.clone(), duty);
+            continue;
+        }
         let item_state = match (duty.item_state(), duty.item.as_deref()) {
             (Some(_), Some(item)) => lifecycle_state(lc, item)?,
             _ => None,
         };
         out.duties.push(DutyLook { duty, item_state });
+    }
+    for duty in judge.into_values() {
+        let Some(fact) = duty.fact() else { continue };
+        let holds = facts.holds(fact, alone.contains(&duty.duty_id))?;
+        out.judged.push(Judged { duty, holds });
     }
     if let Some(now) = ask.now {
         let listed = answer(lc, &["duty-deadlines", "--limit", &(OVERDUE_BATCH + 1).to_string()])?;

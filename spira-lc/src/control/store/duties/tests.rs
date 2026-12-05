@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use lifecycle::duty::{DutyState, DutyRow};
+use lifecycle::duty::{DutyRow, DutyState};
 use runtime::ports::VirtualClock;
 use serde_json::Value;
 use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
@@ -254,4 +254,20 @@ fn mark_duty_sets_due_and_overdue_once_and_the_deadline_read_skips_an_overdue_du
     assert_eq!(ids(None), [c, b, a], "a moved deadline clears the mark and re-enters the index");
     assert_eq!(r.lc(&["mark-duty", "du-99999999", "--as", "due"]).0, 1);
     assert_eq!(r.lc(&["mark-duty", "x", "--as", "sooner"]).0, 2);
+}
+
+#[test_id(txqiseh)]
+#[test]
+fn list_filters_by_condition_name_with_any_argument_or_by_the_whole_spec() {
+    let r = Rig::new();
+    let add = |when: Option<&str>| {
+        let mut argv = vec!["create-duty", "--owner", "concierge", "--item", "sp-a", "--deadline", "9", "--text", "x"];
+        argv.extend(when.into_iter().flat_map(|w| ["--when", w]));
+        r.json(&argv)["duty_id"].as_str().unwrap().to_string()
+    };
+    let (spira, harness, idle, none) = (add(Some("round-finished=spira")), add(Some("round-finished=harness")), add(Some("fleet-idle")), add(None));
+    assert_eq!(r.ids(&["--condition", "round-finished"]), [spira.clone(), harness]);
+    assert_eq!(r.ids(&["--condition", "round-finished=spira"]), [spira]);
+    assert_eq!(r.ids(&["--condition", "fleet-idle"]), [idle]);
+    assert_eq!(r.ids(&[]).len(), 4, "{none} has no condition and is listed only without the filter");
 }
