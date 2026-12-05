@@ -510,6 +510,11 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     out.restarted = units::restart_order(STORE_SERVER, &up);
     let waited_on = units::depended_on(&up);
+    let _waiting = if out.restarted.is_empty() {
+        None
+    } else {
+        cfg.state_dir().and_then(|state| crate::waiting::begin(&state, sha, &out.restarted)).map_err(|e| eprintln!("release: WARN: the reconciler is not told this activation waits on its units: {e}")).ok()
+    };
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();

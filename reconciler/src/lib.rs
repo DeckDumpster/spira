@@ -130,6 +130,7 @@ pub struct Seams {
     pub store_gc_unit: String,
     pub lint: String,
     pub guard: String,
+    pub release: String,
 }
 
 impl Seams {
@@ -170,6 +171,7 @@ impl Seams {
             store_gc_unit: name("dolt-store-gc.service")?,
             lint: name("spira-lint")?,
             guard: name("lifecycle-guard")?,
+            release: name("release")?,
         })
     }
 
@@ -317,6 +319,25 @@ pub trait Host: Send + Sync {
     /// The tmux server: `Some(Some(identity))` when one answers, `Some(None)` when it is certainly down, `None` when only tmux can say.
     fn tmux_server(&self) -> Option<Option<String>> {
         None
+    }
+    /// The release activation running now and the units it waits on; `Err` when the release component cannot say.
+    fn activation(&self) -> Result<Option<Activation>, String> {
+        Err("this host cannot ask the release component".into())
+    }
+}
+
+/// A running release activation: its release sha and the units it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Activation {
+    pub sha: String,
+    pub units: Vec<String>,
+}
+
+/// `release activating`'s answer: `none`, or the activation as JSON.
+pub fn parse_activation(out: &str) -> Result<Option<Activation>, String> {
+    match out.trim() {
+        "none" => Ok(None),
+        json => serde_json::from_str(json).map(Some).map_err(|e| format!("release activating gave no readable answer ({e}): {json:?}")),
     }
 }
 
@@ -485,6 +506,13 @@ impl Config {
         match &self.host {
             Some(h) => h.unit_listing(),
             None => Ok(()),
+        }
+    }
+
+    fn activation(&self) -> Result<Option<Activation>, String> {
+        match &self.host {
+            Some(h) => h.activation(),
+            None => run_cmd_stdout(&self.seams.release, &["activating"]).and_then(|out| parse_activation(&out)),
         }
     }
 
@@ -1135,6 +1163,7 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         }
         Ok(()) => checks.push(Check { key: "units:listing".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate }),
     }
+    let mut activation = None;
     for unit in to_read {
         let enabled = cfg.unit_state("is-enabled", unit);
         let active = cfg.unit_state("is-active", unit);
@@ -1168,6 +1197,19 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         }
 
         let (want_enabled, want_active) = desired_unit_state(cfg, unit);
+
+        if want_active && active == "activating" && !unit.ends_with(".timer") {
+            let waiting = activation.get_or_insert_with(|| cfg.activation());
+            let raw = match waiting {
+                Err(e) => Some(RawStatus::Unobservable { reason: format!("{unit} is activating and whether a release activation waits on it is unknown: {e}") }),
+                Ok(Some(a)) if a.units.iter().any(|u| u == unit) => Some(RawStatus::Deliberate { reason: format!("waiting on activation {}", a.sha) }),
+                Ok(_) => None,
+            };
+            if let Some(raw) = raw {
+                checks.push(Check { key: unit_key(cfg, unit), raw, remedy: Remedy::Escalate });
+                continue;
+            }
+        }
 
         if unit.ends_with(".timer") {
             let raw = if is_enabled == want_enabled && is_active == want_active {
@@ -4178,6 +4220,103 @@ mod tests {
         assert_eq!(mails.len(), 1);
     }
 
+    struct Starting {
+        answer: Result<Option<Activation>, String>,
+        asked: std::sync::Mutex<u32>,
+    }
+
+    impl Host for Starting {
+        fn unit_state(&self, verb: &str, _: &str) -> Result<String, String> {
+            Ok(if verb == "is-enabled" { "enabled" } else { "activating" }.into())
+        }
+        fn list_enable(&self) -> String {
+            "spira-metrics-vm-prod.service\n".into()
+        }
+        fn free_pct(&self, _: &str) -> Option<i64> {
+            Some(90)
+        }
+        fn lc(&self, _: &[&str]) -> Result<String, String> {
+            Err("unexpected".into())
+        }
+        fn certified_list(&self, _: &Path) -> String {
+            String::new()
+        }
+        fn config(&self, _: &[&str]) -> String {
+            String::new()
+        }
+        fn stranded_runners(&self, _: &Path) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn send_mail(&self, _: &Mail) -> Result<(), String> {
+            Ok(())
+        }
+        fn activation(&self) -> Result<Option<Activation>, String> {
+            *self.asked.lock().unwrap() += 1;
+            self.answer.clone()
+        }
+    }
+
+    const STARTING_UNIT: &str = "spira-metrics-vm-prod.service";
+
+    fn starting_pass(answer: Result<Option<Activation>, String>) -> (Vec<Check>, Vec<Act>, u32) {
+        let host = Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) });
+        let mut cfg = test_config();
+        cfg.host = Some(host.clone());
+        let checks = observe_units(&cfg);
+        let (mut state, mut alerted, mut pending) = (StateMap::new(), AlertedSinceMap::new(), PendingMap::new());
+        let mut acts = Vec::new();
+        for now in [1000, 1100, 1200] {
+            let rules = Rules { now_secs: now, grace_secs: 60, effect_passes: 2, shadow_kinds: Vec::new() };
+            for c in checks.iter().filter(|c| c.key.contains(STARTING_UNIT)) {
+                acts.extend(decide(&rules, &mut state, &mut pending, &mut alerted, c.clone()));
+            }
+        }
+        let asked = *host.asked.lock().unwrap();
+        (checks, acts, asked)
+    }
+
+    fn live_activation() -> Activation {
+        Activation { sha: "17965beb22".into(), units: vec![STARTING_UNIT.into()] }
+    }
+
+    #[test_id(ttczcl5)]
+    #[test]
+    fn a_unit_a_live_activation_waits_on_reads_deliberate_with_no_remedy_and_no_mail_past_grace() {
+        let (checks, acts, _) = starting_pass(Ok(Some(live_activation())));
+        let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
+        assert_eq!(check.raw, RawStatus::Deliberate { reason: "waiting on activation 17965beb22".into() });
+        assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. } | Act::Mail { .. })), "{acts:?}");
+    }
+
+    #[test_id(tzznm9a)]
+    #[test]
+    fn an_activating_unit_no_activation_waits_on_still_gets_the_restart_remedy() {
+        for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
+            let (checks, _, _) = starting_pass(answer);
+            let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
+            assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
+            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "restart", STARTING_UNIT]), "{check:?}");
+        }
+    }
+
+    #[test_id(tc8m3a1)]
+    #[test]
+    fn an_activation_query_that_cannot_be_answered_reads_unobservable_and_restarts_nothing() {
+        let (checks, acts, _) = starting_pass(Err("release activating exited 1".into()));
+        let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
+        assert!(matches!(&check.raw, RawStatus::Unobservable { reason } if reason.contains("release activating exited 1")), "{check:?}");
+        assert!(!matches!(check.remedy, Remedy::Command { .. }));
+        assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. })), "{acts:?}");
+    }
+
+    #[test_id(tlfv294)]
+    #[test]
+    fn the_release_answer_parses_none_and_an_activation_and_refuses_anything_else() {
+        assert_eq!(parse_activation("none\n"), Ok(None));
+        assert_eq!(parse_activation(r#"{"sha":"abc","units":["u.service"]}"#), Ok(Some(Activation { sha: "abc".into(), units: vec!["u.service".into()] })));
+        assert!(parse_activation("").is_err() && parse_activation("{}").is_err());
+    }
+
     #[test_id(tdlmg0p)]
     #[test]
     fn one_failing_listing_pass_from_default_state_sends_no_mail() {
@@ -4671,7 +4810,7 @@ mod lane_tests {
         let mut edits = spira_config::process::fixture_world_env(d.path(), &run, &["spira", "other"]);
         let release = d.path().join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard"] {
+        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "release"] {
             testkit::write_exe(release.join("bin").join(tool), "#!/bin/sh\n");
         }
         edits.retain(|(k, _)| *k != "SPIRA_RELEASE");

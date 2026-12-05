@@ -1782,6 +1782,40 @@ fn a_scheduler_that_keeps_going_back_to_activating_is_rolled_back_and_never_reco
     assert!(!fs::read_to_string(w.cfg.state_dir().unwrap().join("history")).unwrap_or_default().contains(A));
 }
 
+#[test_id(thdq77o)]
+#[test]
+fn the_waiting_query_names_the_restarted_unit_and_sha_during_the_wait_and_answers_none_once_rolled_back() {
+    let w = world_activating_a_changed_unit();
+    published(&w);
+    let state = w.cfg.state_dir().unwrap();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), usize::MAX);
+    let asked = state.clone();
+    sc.on_restart = Some(Box::new(move || format!("{:?}", crate::waiting::query(&asked))));
+    let e = activate_reading_within(&w, &sc, &FakeReads::serving(), Duration::from_millis(50), Duration::from_millis(50)).unwrap_err();
+    assert!(e.contains("did not come up") && e.contains("rolled back"), "{e}");
+    assert_eq!(sc.states.borrow()["spira-tool-prod.service"].active, "activating");
+    let during = sc.at_restart.borrow().first().cloned().unwrap();
+    assert_eq!(during, format!("{:?}", Ok::<_, String>(Some(crate::waiting::Waiting { sha: A.into(), units: vec!["spira-tool-prod.service".into()] }))));
+    assert_eq!(crate::waiting::query(&state), Ok(None));
+}
+
+#[test_id(t7o7umc)]
+#[test]
+fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is_an_error() {
+    let d = TempDir::new("waiting");
+    assert_eq!(crate::waiting::query(d.path()), Ok(None));
+    fs::write(d.path().join("activating"), r#"{"sha":"x","units":["u.service"]}"#).unwrap();
+    assert_eq!(crate::waiting::query(d.path()), Ok(None), "nobody holds it");
+    let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
+    assert!(crate::waiting::begin(d.path(), "other", &[]).is_err(), "one activation at a time");
+    assert_eq!(crate::waiting::query(d.path()).unwrap().unwrap().units, ["u.service"]);
+    fs::write(d.path().join("activating"), "garbage").unwrap();
+    assert!(crate::waiting::query(d.path()).is_err());
+    drop(held);
+    assert_eq!(crate::waiting::query(d.path()), Ok(None));
+}
+
 #[test_id(tv8kat3)]
 #[test]
 fn an_activator_stopped_right_after_the_last_restart_leaves_no_activated_entry() {

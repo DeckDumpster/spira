@@ -1,0 +1,70 @@
+//! Whether an activation is running and which units it waits on.
+//!
+//! The running activation holds an exclusive `flock` on its record, so a crashed or killed one
+//! releases it with the process and answers "none" with no staleness rule.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const RECORD: &str = "activating";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub sha: String,
+    pub units: Vec<String>,
+}
+
+/// Held for the life of an activation's wait; dropping it empties the record and unlocks it.
+pub struct Held(File);
+
+fn lock(file: &File, op: libc::c_int) -> std::io::Result<()> {
+    match unsafe { libc::flock(file.as_raw_fd(), op | libc::LOCK_NB) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn record_path(state: &Path) -> PathBuf {
+    state.join(RECORD)
+}
+
+/// Records that `sha`'s activation waits on `units`. `Err` when another activation holds the
+/// record or it cannot be written.
+pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> {
+    let path = record_path(state);
+    let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(|e| said(&e))?;
+    lock(&file, libc::LOCK_EX).map_err(|e| said(&format!("another activation holds the record ({e})")))?;
+    let body = serde_json::to_string(&Waiting { sha: sha.to_string(), units: units.to_vec() }).map_err(|e| said(&e))?;
+    file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(body.as_bytes())).and_then(|()| file.sync_data()).map_err(|e| said(&e))?;
+    Ok(Held(file))
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.set_len(0);
+    }
+}
+
+/// The activation running now and the units it waits on; `None` when none runs. `Err` when
+/// one holds the record and it cannot be read: that is not "none".
+pub fn query(state: &Path) -> Result<Option<Waiting>, String> {
+    let path = record_path(state);
+    let file = match File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    match lock(&file, libc::LOCK_SH) {
+        Ok(()) => Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => {
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}

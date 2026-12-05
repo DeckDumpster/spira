@@ -62,6 +62,7 @@ state-store = { path = "../state-store" }
 runtime = { path = "../runtime" }
 spira-pub = { path = "../spira-pub" }
 spira-lint = { path = "../spira-lint" }
+libc = "0.2"
 
 [dev-dependencies]
 bead = { path = "../bead" }
