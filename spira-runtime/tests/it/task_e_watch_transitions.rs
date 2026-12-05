@@ -2764,12 +2764,19 @@ fn passes_over(s: &mut Snapshot, now: u64, cfg: &Config, steps: &[(u64, Option<G
         .collect()
 }
 
+fn gate_of_queued_job(host_round_open: bool) -> Option<Gating> {
+    use landing_pass::gateq::{Job, Where};
+    let jobs = vec![(Where::Inbox, Job::new("spira", "spira/sp-0m57dx", "sp-0m57dx", "t", false))];
+    gates_of(&jobs, &[], host_round_open).remove("sp-0m57dx")
+}
+
 #[test_id(tyt6vv6)]
 #[test]
 fn a_queued_gate_held_behind_a_host_round_is_a_named_wait_not_an_over_or_a_stall() {
-    let (mut s, now) = gating_fixture(8, Some(Gating::HeldByHostRound), "SUBMITTED");
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
     let cfg = gate_cfg();
-    let held = Some(Gating::HeldByHostRound);
+    let held = gate_of_queued_job(true);
+    assert_eq!(held, Some(Gating::HeldByHostRound));
     let said = passes_over(&mut s, now, &cfg, &[(0, held.clone()), (5 * MIN, held.clone()), (10 * MIN, held.clone())]);
     assert!(said.iter().flatten().all(|l| !l.contains("OVER SUBMITTED") && !l.contains("STALL")), "{said:?}");
     assert!(said[0].iter().any(|l| l.contains("gate held behind host round: sp-0m57dx")), "{:?}", said[0]);
@@ -2780,9 +2787,10 @@ fn a_queued_gate_held_behind_a_host_round_is_a_named_wait_not_an_over_or_a_stall
 #[test_id(t8id6xk)]
 #[test]
 fn a_gate_released_by_the_host_round_counts_its_wait_from_the_first_uncovered_pass() {
-    let (mut s, now) = gating_fixture(8, Some(Gating::HeldByHostRound), "SUBMITTED");
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
     let cfg = gate_cfg();
-    let (held, queued) = (Some(Gating::HeldByHostRound), Some(Gating::Queued));
+    let (held, queued) = (gate_of_queued_job(true), gate_of_queued_job(false));
+    assert_eq!((held.clone(), queued.clone()), (Some(Gating::HeldByHostRound), Some(Gating::Queued)));
     let said = passes_over(&mut s, now, &cfg, &[(0, held.clone()), (4 * MIN, held), (6 * MIN, queued.clone()), (10 * MIN, queued.clone()), (11 * MIN, queued)]);
     let over: Vec<usize> = said.iter().enumerate().filter(|(_, l)| l.iter().any(|l| l.contains("OVER SUBMITTED"))).map(|(i, _)| i).collect();
     assert_eq!(over, vec![4], "{said:?}");
@@ -2819,4 +2827,11 @@ fn the_gate_marking_carries_the_host_round_and_each_jobs_express_flag() {
     drop(slot);
     let free = gates_of(&jobs, &[], open(dir.path()));
     assert!(free.values().all(|g| *g == Gating::Queued), "{free:?}");
+}
+
+#[test_id(top41d6)]
+#[test]
+fn the_world_reads_the_host_round_slot_directory_from_the_round_vm_state_key() {
+    let settings = spira_runtime::fixture::fixture();
+    assert_eq!(settings.world.host_slot_dir, Some(std::path::PathBuf::from("q")));
 }
