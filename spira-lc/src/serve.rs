@@ -541,6 +541,11 @@ pub fn run(args: &[String]) -> i32 {
     startup.mark("content-check");
     record_writer_grants();
     startup.mark("writer-grants");
+    // A content write's guard gives the policy one step of its deadline: a cold load does not fit.
+    if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
+        eprintln!("spira-lc serve: the filing policy is unloaded until a content write loads it: {e}");
+    }
+    startup.mark("policy");
     // A request may spawn a child (`work blocked` runs `mail`) that calls back into this
     // socket; serving one connection at a time deadlocks on that.
     if crate::control::served::configured().is_none() {

@@ -1391,6 +1391,18 @@ fn a_fully_provisioned_writer_says_nothing_and_pages_nobody_at_start() {
     assert_eq!(store.sql_said("SHOW GRANTS FOR 'spira_lc'@'%'"), before);
 }
 
+#[test_id(tp7wq2k)]
+#[test]
+fn serve_loads_the_filing_policy_before_it_says_ready() {
+    let Some(store) = Store::up() else { return };
+    let mut lc = Lc::new(&store, "pl", &store.dir.join("pl.writer").display().to_string());
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    let said = lc.serve_said();
+    assert!(said.lines().any(|l| l.contains(" start-up policy ")), "{said}");
+    assert!(!said.contains("filing policy is unloaded"), "{said}");
+}
+
 const DEP_TITLE: &str = "the follow-up a review rewrites";
 const OPEN_LINE: &str = "Open: should the follow-up wait for the migration?";
 
