@@ -716,7 +716,8 @@ pub(super) fn call_mender(
         "base": kv.get("base").unwrap_or(""),
         "output": output,
         "tree": kv.get("worktree").filter(|t| !t.is_empty()),
-        "members": kv.members().iter().map(|m| serde_json::json!({"bead": m.id, "tip": m.tip})).collect::<Vec<_>>(),
+        "probes": rounds_dir(c).join(format!("{batch}.probes")).display().to_string(),
+        "members": kv.members().iter().map(|m| serde_json::json!({"bead": m.id, "tip": m.tip, "stack": w.lc.bead_row(&m.id).map(|r| r.stack.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()})).collect::<Vec<_>>(),
     });
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
         w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not be written: {e}"));

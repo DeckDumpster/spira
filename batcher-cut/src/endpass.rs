@@ -223,6 +223,8 @@ pub struct LcMenders<'a> {
     pub env: &'a crate::io::Env,
     pub batch: &'a str,
     pub pass: u32,
+    /// Called between polls: the round answering what the menders asked of it.
+    pub serve: Option<&'a mut dyn FnMut()>,
 }
 
 impl Menders for LcMenders<'_> {
@@ -232,6 +234,9 @@ impl Menders for LcMenders<'_> {
             .map_or(0, |d| d.as_secs() as i64)
     }
     fn sleep(&mut self, secs: i64) {
+        if let Some(serve) = self.serve.as_mut() {
+            serve();
+        }
         std::thread::sleep(std::time::Duration::from_secs(secs.max(0) as u64));
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {

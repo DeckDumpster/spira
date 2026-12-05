@@ -7,9 +7,10 @@ extern crate spira_test_id;
 use std::io::Read;
 use std::process::Command;
 
+use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -38,6 +39,30 @@ impl World for Real {
 
     fn deadline_secs(&self) -> Result<u64, String> {
         spira_config::process::cfg_parse("SPIRA_MENDER_DEADLINE_SECS")
+    }
+
+    fn now(&self) -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    }
+
+    fn sleep(&self, secs: u64) {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+
+    fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String> {
+        let text = req.to_json();
+        std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+        let (tmp, to) = (format!("{dir}/{id}.req.tmp"), format!("{dir}/{id}.req"));
+        std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{to}: {e}"))
+    }
+
+    fn probe_answer(&self, dir: &str, id: &str) -> Result<Option<ProbeAnswer>, String> {
+        let path = format!("{dir}/{id}.ans");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => ProbeAnswer::from_json(&text).map(Some).map_err(|e| format!("{path}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
     }
 
     fn wiki(&self) -> Result<String, String> {
@@ -82,6 +107,8 @@ fn run(args: &[String]) -> Result<String, String> {
         ["pack", spec] => verbs::pack(&w, spec),
         ["diff", spec, bead] => verbs::diff(&w, spec, bead),
         ["bead", id] => verbs::bead(&w, id),
+        ["paths", spec] => verbs::paths(&w, spec),
+        ["rerun", spec, "--without", ids] => verbs::rerun(&w, spec, &ids.split(',').filter(|i| !i.is_empty()).collect::<Vec<_>>()),
         ["members", spec] => verbs::round_members(&w, spec),
         ["failures", spec] => verbs::failures(&w, spec),
         ["passes", spec] => verbs::passes(&w, spec),

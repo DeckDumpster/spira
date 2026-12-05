@@ -131,6 +131,12 @@ fn names(token: &str, path: &str) -> bool {
     !token.contains('/') && token == base && !GENERIC.contains(&token)
 }
 
+/// The paths among `paths` that `evidence` names, as the attributor matches them.
+pub fn named_among<'a>(evidence: &str, paths: &'a [String]) -> Vec<&'a String> {
+    let tokens = named_paths(evidence);
+    paths.iter().filter(|p| tokens.iter().any(|t| names(t, p))).collect()
+}
+
 const CRATE_SUBDIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
 
 /// The crate directory a token inside a crate names: the component before its first `src/` or `tests/`.

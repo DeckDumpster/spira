@@ -3,7 +3,7 @@
 use spira_otel::metrics::{self, MetricsSink};
 
 pub const COMPONENT: &str = "mender";
-pub const OPERATIONS: &[&str] = &["start", "pack", "diff", "bead", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome"];
+pub const OPERATIONS: &[&str] = &["start", "pack", "diff", "bead", "paths", "rerun", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome"];
 
 pub fn sink() -> MetricsSink {
     metrics::sink_for(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), COMPONENT)

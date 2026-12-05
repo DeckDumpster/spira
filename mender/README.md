@@ -19,6 +19,8 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | `diff <spec> <bead>` | Prints one member's diff against the base. |
 | `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
 | `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |
+| `paths <spec>` | Per member, the changed paths the failure's output names, marking a match that is only the failing test's own file or the panic location. Recorded on the failure. |
+| `rerun <spec> --without <id>[,<id>…]` | Asks the round to run the failing tests without those members (and members stacked on them): green, red or no verdict, with the kept output. Waits for the answer or the mender's deadline; a rerun already made in the pass answers from it. Recorded on the failure. |
 | `triaged <spec>` | Stamps the end of triage. |
 | `diagnose <spec>` | Stores a diagnosis from stdin, kept in case the deadline returns the row. |
 | `outcome <spec> <kind> [--checks …] [--ask …] [--member <id>]…` | Records the verdict; the diagnosis is read from stdin. |
@@ -46,6 +48,10 @@ commit it merges as second parent, the other side's beads and the conflicted hun
 hunks, the member's diff against the merge base, the other side's diff and both beads. `environment` and
 `flaky` are refused, a bare `return` names the member, and `mended` is returned unless the branch head is a
 merge of the other side that drops no line either side added.
+
+`rerun` leaves a request file in the failure's probe directory (`probes` in the spec) and waits for the round's batcher to
+write the answer beside it; the batcher answers while it waits on its menders, through the same runner its own probes use.
+The call and its answer are an event on the mending row, and an identical rerun later in the pass is answered from it.
 
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
 `triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky` and `unsure` are terminal events
