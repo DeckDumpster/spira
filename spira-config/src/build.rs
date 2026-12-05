@@ -192,12 +192,6 @@ fn ensure_server_unit(fx: &dyn ServerEffectors, sccache_bin: &Path, store: &Stor
     ServerUnit::NotActive
 }
 
-fn ensure_server_unit_on_host(sccache_bin: &Path, store: &Store) {
-    if let Err(e) = server_tmp_dir().map(|tmp| ensure_server_unit(&SystemEffectors, sccache_bin, store, &tmp)) {
-        eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}");
-    }
-}
-
 impl Wrapper {
     /// The environment a cargo invocation gets. `RUSTC_WRAPPER=""` (off) also overrides a
     /// wrapper an operator's cargo config names. Never a `CARGO_*` variable: sccache hashes
@@ -211,6 +205,10 @@ impl Wrapper {
     /// so a store to point it at is moot — and, before the vars are added, starts
     /// [`SERVER_UNIT`] on it. Setup runs no sccache command, so no server starts in the caller.
     pub fn env(&self, store: Option<&Store>) -> Vec<(String, String)> {
+        self.env_with(&SystemEffectors, store.map(|_| server_tmp_dir()), store)
+    }
+
+    fn env_with(&self, fx: &dyn ServerEffectors, tmp: Option<Result<PathBuf, String>>, store: Option<&Store>) -> Vec<(String, String)> {
         match self {
             Wrapper::Sccache(p) => {
                 let mut v = vec![
@@ -219,7 +217,12 @@ impl Wrapper {
                     ("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into()),
                 ];
                 if let Some(s) = store {
-                    ensure_server_unit_on_host(p, s);
+                    match tmp.unwrap_or_else(|| Err("no scratch directory".into())) {
+                        Ok(tmp) => {
+                            ensure_server_unit(fx, p, s, &tmp);
+                        }
+                        Err(e) => eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}"),
+                    }
                     v.extend(s.env_pairs());
                 }
                 v
@@ -564,6 +567,17 @@ codegen-units = 4
         let (r, calls) = ensure_with(false);
         assert_eq!(calls, ["start", "is-active"]);
         assert_eq!(r, ServerUnit::NotActive);
+    }
+
+    #[test_id(t8v2k1m)]
+    #[test]
+    fn env_with_an_inactive_unit_runs_only_the_start_and_still_carries_the_store() {
+        let run = testkit::TempDir::new("spira-config-env-run");
+        let fx = Recorder { calls: Default::default(), active: false };
+        let store = Store { endpoint: "http://box:9431".into(), key_prefix: "/".into() };
+        let env = Wrapper::Sccache("opt/bin/sccache".into()).env_with(&fx, Some(Ok(run.to_path_buf())), Some(&store));
+        assert_eq!(fx.calls.into_inner(), ["start", "is-active"]);
+        assert!(env.contains(&("SCCACHE_WEBDAV_ENDPOINT".to_string(), "http://box:9431".to_string())), "{env:?}");
     }
 
     #[test_id(tuiycp7)]
