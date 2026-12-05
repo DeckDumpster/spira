@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use runtime::event::{EffectSpec, EventKindTag};
 use serde::{Deserialize, Serialize};
 
-use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use crate::tasks::b::kit::{self, Act, Cadence, Cfg, Decision, Input, Spec, Stub};
 
 pub const NAME: &str = "hel.sweep";
 pub const STREAM: &str = "task.hel.sweep";
@@ -141,17 +141,15 @@ pub const ORPHAN_WORKTREE: &str = "hel.sweep.orphan_worktree";
 pub const PRUNE: &str = "hel.sweep.prune";
 pub const EFFECTS: &[&str] = &[OBSERVE, PR_TIP, SEND, CONTENT_ON_BASE, CLOSE_ON_LAND, ARCHIVE, FREE_WORKTREE, ORPHAN_WORKTREE, PRUNE];
 
-/// `OnCalendar=*-*-* *:35:00`.
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_HEL_SWEEP_CALENDAR";
-/// `RandomizedDelaySec=300`, drawn from `Ctx::rand_u64`.
-pub const JITTER_KEY: &str = "SPIRA_RUNTIME_HEL_SWEEP_JITTER_SECS";
+/// The shortest time between two of its ticks.
+pub const MIN_GAP_MS: u64 = 90_000;
 /// The pass deadline in carried state (900 s); a new key.
 pub const BUDGET_KEY: &str = "SPIRA_RUNTIME_HEL_SWEEP_BUDGET_SECS";
 /// Milliseconds of rest after each send leg starts.
 pub const PACE_KEY: &str = "SPIRA_HEL_PACE_MS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, JITTER_KEY, BUDGET_KEY, "SPIRA_RUN", "SPIRA_REAPLOG", "SPIRA_SUBMITTED_LABEL", "SPIRA_GH", "SPIRA_GH_TIMEOUT", "SPIRA_RELEASE", PACE_KEY];
+pub const KEYS: &[&str] = &[BUDGET_KEY, "SPIRA_RUN", "SPIRA_REAPLOG", "SPIRA_SUBMITTED_LABEL", "SPIRA_GH", "SPIRA_GH_TIMEOUT", "SPIRA_RELEASE", PACE_KEY];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 120_000, cadence_key: CADENCE_KEY, calendar: true, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: Some(JITTER_KEY) };
+pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 120_000, cadence_key: "", calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
 
 /// How long one observe may keep asking git for facts: half its deadline, so the snapshot is
 /// built and answered inside it. Branches not reached are judged first on the next observe.
@@ -737,11 +735,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// A restart loses the `Due` its last observe armed and the walk of a pass between repositories: the boot observes the first repository.
-pub fn catch_up(carry: &Carry, now_ms: u64, cadence: &Cadence) -> Option<String> {
-    crate::tasks::b::kit::catch_up_always(carry, now_ms, cadence)
-}
-
 /// What the observe reads off the disk: the halt stamp, each repository's land refs and its worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
@@ -752,20 +745,14 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// When the tick must run again: the open pass's budget end, and a cadence on while a submitted
-/// branch waits on its merge, which only the forge says.
-pub fn due(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<u64> {
-    let budget_end = carry.pass.as_ref().zip(budget_ms(cfg).ok()).map(|(p, budget)| p.started + budget);
-    let label = cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str);
-    let waiting = !snap.halted
-        && snap.branches.iter().any(|b| {
-            let held = b.id.starts_with("round-") || snap.holders.contains_key(&b.id);
-            let terminal = snap.rows.get(&b.id).is_some_and(|r| spira_store::lc_state::is_terminal(r));
-            let fact = Snap { s: snap, b, submitted_label: label };
-            !held && !terminal && hel::sweep::Facts::submitted(&fact) && matches!(hel::sweep::judge(&fact), hel::sweep::Disp::KeepUnlanded)
-        });
-    let recheck = waiting.then(|| crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap)).flatten();
-    budget_end.into_iter().chain(recheck).min()
+/// When the tick must run again: the open pass's budget end.
+pub fn due(cfg: &Cfg, carry: &Carry, _snap: &Snapshot, _now_ms: u64) -> Option<u64> {
+    carry.pass.as_ref().zip(budget_ms(cfg).ok()).map(|(p, budget)| p.started + budget)
+}
+
+/// A pass the budget stopped is resumed at once by the tick this arms, so the branches it left are judged by a fresh pass.
+pub fn due_on(carry: &Carry, now_ms: u64) -> Option<u64> {
+    (carry.phase == Phase::BudgetSpent).then_some(now_ms)
 }
 
 /// What of a carry a restart keeps: a change outside it is noted in memory and writes nothing.
@@ -1095,7 +1082,69 @@ fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> 
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("pass"), runtime::rows::Part::Field("tally"), runtime::rows::Part::Map { name: "jobs", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }];
 
-crate::tasks::b::hosted!(HelSweep, catch_up = catch_up, failure = name_job, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } fn due_after(cfg: &Cfg, carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> { due(cfg, carry, snapshot, now_ms) } });
+impl Stub for HelSweep {
+    type Snapshot = Snapshot;
+    type Carry = Carry;
+    const SPEC: Spec = SPEC;
+    const ROWS: &'static [runtime::rows::Part] = ROW_PARTS;
+
+    fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+        Ok(HelSweep { cadence: Cadence::Every(MIN_GAP_MS), cfg: kit::configure(KEYS, get)? })
+    }
+
+    fn cadence(&self) -> &Cadence {
+        &self.cadence
+    }
+
+    fn cfg(&self) -> &Cfg {
+        &self.cfg
+    }
+
+    fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
+        decide(cfg, carry, input, now_ms)
+    }
+
+    fn catch_up(_: &Carry, _: u64, _: &Cadence) -> Option<String> {
+        None
+    }
+
+    fn failure_body(request: &EffectSpec, body: &str) -> String {
+        name_job(request, body)
+    }
+
+    fn persisted(carry: &Carry) -> Carry {
+        persisted(carry)
+    }
+
+    fn due_after(cfg: &Cfg, carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+        due(cfg, carry, snapshot, now_ms)
+    }
+
+    fn due_on(_: &Cfg, carry: &Carry, _: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+        due_on(carry, now_ms)
+    }
+}
+
+impl HelSweep {
+    pub fn boot() -> (&'static str, &'static str, runtime::event::EventKind) {
+        kit::boot::<HelSweep>()
+    }
+
+    pub fn registration(self) -> runtime::event::Registration {
+        <Self as Stub>::registration(self)
+    }
+}
+
+impl runtime::event::Handler for HelSweep {
+    fn interests(&self) -> &[EventKindTag] {
+        static INTERESTS: [EventKindTag; 5] = kit::interests(TICK);
+        &INTERESTS
+    }
+
+    fn handle(&self, ctx: &runtime::event::Ctx, view: &runtime::event::Projection, ev: &runtime::event::Event) -> Vec<runtime::event::Command> {
+        kit::handle(self, ctx, view, ev)
+    }
+}
 
 #[cfg(test)]
 mod tests {
