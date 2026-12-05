@@ -106,7 +106,15 @@
         let gone = if kill_tree {
             testkit::gone(id)
         } else {
-            !testkit::alive(id)
+            let mut died = false;
+            for _ in 0..2000 {
+                if !testkit::alive(id) {
+                    died = true;
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            died
         };
         if !gone {
             unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };

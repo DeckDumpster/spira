@@ -1937,6 +1937,18 @@ impl HeldRead {
     }
 }
 
+/// Polls `named_state`; the cap only reports a hang.
+fn wait_for(what: &str, named_state: impl Fn() -> bool) {
+    for _ in 0..60_000 {
+        if named_state() {
+            return;
+        }
+        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: a poll interval under a 60 s hang cap
+    }
+    panic!("timed out waiting for {what}");
+}
+
 #[test_id(t0bbulp)]
 #[test]
 fn a_restart_past_the_wal_line_waits_out_a_read_in_flight() {
@@ -1944,9 +1956,7 @@ fn a_restart_past_the_wal_line_waits_out_a_read_in_flight() {
     let mut h = HeldRead::open(&dir, u64::from(HELD_LINE_FRAMES) * 4096);
     h.grow_wal_past(HELD_LINE_FRAMES);
     let pass = h.start_pass();
-    while !state_store::phases::wal_forcing() && !pass.is_finished() {
-        std::thread::yield_now();
-    }
+    wait_for("the restart to hold the read gate", || state_store::phases::wal_forcing() || pass.is_finished());
     h.release_reader();
     assert!(pass.join().unwrap().unwrap(), "the restart gave up on a read in flight past the line");
     assert_eq!(std::fs::metadata(&h.wal).unwrap().len(), 0);
@@ -1967,13 +1977,9 @@ fn a_read_queued_on_a_reader_does_not_start_while_a_restart_holds_the_gate() {
             let _ = b.range("", None, 10, head);
         })
     };
-    while waiting.snapshot().open != Some("reader_wait") {
-        std::thread::yield_now();
-    }
+    wait_for("the queued read to wait for a reader", || waiting.snapshot().open == Some("reader_wait"));
     let pass = h.start_pass();
-    while !state_store::phases::wal_forcing() && !pass.is_finished() {
-        std::thread::yield_now();
-    }
+    wait_for("the restart to hold the read gate", || state_store::phases::wal_forcing() || pass.is_finished());
     h.release_reader();
     assert!(pass.join().unwrap().unwrap());
     queued.join().unwrap();

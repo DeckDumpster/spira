@@ -181,9 +181,7 @@ async fn a_scripted_source_on_its_own_thread_sends_when_its_clock_arrives() {
     let source = ScriptedSource::new("script", Arc::new(ReadsCounted(clock.clone(), reads.clone())), vec![(5, sub("a", "ping", "")), (9, sub("b", "ping", ""))]);
     sources.register(Box::new(source)).unwrap();
     let handles = sources.start(tx);
-    while reads.load(Ordering::SeqCst) < 3 {
-        tokio::task::yield_now().await;
-    }
+    crate::queued_deadline::until("the source to recheck its clock", || reads.load(Ordering::SeqCst) >= 3).await;
     assert!(rx.try_recv().is_err());
     clock.advance_to(5);
     assert_eq!(rx.recv().await.unwrap().id, "a");

@@ -122,9 +122,7 @@ async fn a_polled_source_on_its_own_thread_submits_each_end_once() {
     assert_eq!((s.id.as_str(), s.stream.as_str()), ("unit.ran/spira-run-alpha-k.service/10", UNITS_STREAM));
     assert_eq!(UnitRan::from_event_kind(&s.kind).and_then(|r| r.key_for("alpha")).as_deref(), Some("k"));
     let seen = drains.1.load(std::sync::atomic::Ordering::SeqCst);
-    while drains.1.load(std::sync::atomic::Ordering::SeqCst) < seen + 2 {
-        tokio::task::yield_now().await;
-    }
+    crate::queued_deadline::until("the source to drain twice more", || drains.1.load(std::sync::atomic::Ordering::SeqCst) >= seen + 2).await;
     assert!(rx.try_recv().is_err(), "an end is submitted once");
     drop(rx);
     for h in handles {

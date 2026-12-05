@@ -404,8 +404,21 @@ async fn a_backlog_of_events_does_not_hold_back_an_effect_the_first_asked_for() 
     assert!(j.commits.load(SeqCst) >= 20, "each event still commits once");
 }
 
+/// Advances a paused tokio clock in small steps until `f` holds, so a timer registered late is
+/// still reached; never idles the runtime, so nothing else auto-advances it.
+async fn until_advancing(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..30_000 {
+        if f() {
+            return;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+        std::thread::sleep(Duration::from_millis(1)); // clock-safe: a 30 s hang cap on a wait for a named state
+    }
+    panic!("timed out waiting for {what}");
+}
+
 #[test_id(tdht952)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_effect_that_never_answers_still_times_out() {
     let (j, clock) = slow(0);
     let (let_go, never) = std::sync::mpsc::channel();
@@ -414,7 +427,8 @@ async fn an_effect_that_never_answers_still_times_out() {
     let (tx, rx) = mpsc::channel::<Submit>(4);
     let serving = tokio::spawn(serve_with(slow_engine(&j, &clock), Arc::new(clock.clone()), runner.clone(), host_cap_one(), rx, opts(4)));
     tx.send(Submit::new("g-never", "s-never", EventKind::new("go", "never:200"))).await.unwrap();
-    until("the effect to time out", || outcomes(&*j.inner).contains(&format!("{EFFECT_TIMED_OUT}:never"))).await;
+    until_advancing("the effect to time out", || outcomes(&*j.inner).contains(&format!("{EFFECT_TIMED_OUT}:never"))).await;
+    tokio::time::resume();
     let _ = let_go.send(());
     drop(tx);
     tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
