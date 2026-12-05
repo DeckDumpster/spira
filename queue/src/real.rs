@@ -1452,7 +1452,7 @@ impl Scripts for RealScripts {
         }
         if let Some(tree) = built_tree {
             // A tree the repository no longer holds cannot be diffed: cargo then sees every file as new.
-            if let Err(e) = gate::warm::normalize_mtimes(wt, &tree) {
+            if let Err(e) = gate::warm::normalize(wt, &tree) {
                 eprintln!("build directory {} — not aged ({e}); every crate rebuilds", dir.display());
             }
         }
