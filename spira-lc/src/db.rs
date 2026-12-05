@@ -631,7 +631,10 @@ mod session_pool_tests {
     }
 
     fn run_tracked(rig: &Rig, script: &str) -> state_store::phases::Snapshot {
-        let rec = Arc::new(state_store::phases::Recorder::default());
+        run_tracked_by(rig, script, Arc::new(state_store::phases::Recorder::default()))
+    }
+
+    fn run_tracked_by(rig: &Rig, script: &str, rec: Arc<state_store::phases::Recorder>) -> state_store::phases::Snapshot {
         state_store::phases::track(rec.clone());
         let (tx, release) = (rig.entered_tx.clone(), rig.release.clone());
         let _ = rig.pool.run(|| Ok(Double { limit: None, entered: tx.clone(), release: release.clone() }), script);
@@ -660,15 +663,20 @@ mod session_pool_tests {
         let rig = Rig::new(1);
         let held = rig.read("block");
         rig.entered.recv_timeout(BOUND).unwrap();
+        let rec = Arc::new(state_store::phases::Recorder::default());
         let releaser = {
-            let release = rig.release.clone();
+            let (release, rec) = (rig.release.clone(), rec.clone());
             std::thread::spawn(move || {
+                // The hold is timed from the open wait, so the recorded wait must cover all of it.
+                while rec.snapshot().open != Some("content_wait") {
+                    std::thread::yield_now();
+                }
                 std::thread::sleep(Duration::from_millis(50)); // clock-safe: the session is held for a fixed span the recorded wait must cover
                 *release.0.lock().unwrap() += 1;
                 release.1.notify_all();
             })
         };
-        let snap = run_tracked(&rig, "fast");
+        let snap = run_tracked_by(&rig, "fast", rec);
         releaser.join().unwrap();
         held.recv_timeout(BOUND).unwrap();
         let waited = snap.phases.iter().find(|p| p.0 == "content_wait").map(|p| p.1).unwrap_or(0);
