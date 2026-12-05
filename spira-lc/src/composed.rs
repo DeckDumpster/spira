@@ -350,12 +350,12 @@ impl GuardSteps {
             return skipped;
         }
         let began = self.clock.now_ms();
-        if self.limit.is_some_and(|l| began - self.began_ms > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64) {
+        if self.limit.is_some_and(|l| began.saturating_sub(self.began_ms) > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64) {
             self.tripped.set(Some(name));
             return skipped;
         }
         let out = f();
-        if self.limit.is_some_and(|l| self.clock.now_ms() - began > l.as_millis() as u64) {
+        if self.limit.is_some_and(|l| self.clock.now_ms().saturating_sub(began) > l.as_millis() as u64) {
             self.tripped.set(Some(name));
         }
         out
