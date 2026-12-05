@@ -178,7 +178,7 @@ pub fn roster(cfg: &Config, want: Option<&str>) -> Result<Vec<PartitionSpec>, St
 // Liveness and the fleet
 // ------------------------------------------------------------------------------------------
 
-pub use hel::reap::{holder_names, lease_file, lease_live};
+pub use hel::reap::{holder_names, lease_file, lease_live, parse_stop_request, stop_request_file, write_stop_request};
 
 /// Write an identity lease: the deadline, in epoch seconds, before which the dwarf is alive.
 pub fn write_lease(pidfile: &Path, deadline: i64) {

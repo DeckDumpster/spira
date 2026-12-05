@@ -381,6 +381,11 @@ impl Heartbeat {
         self.run.join(format!("dwarf-{}-{}.pid", self.rune, self.bead))
     }
 
+    fn is_another_session(&self, owner: Option<&str>) -> bool {
+        let mine = std::fs::read_to_string(self.identity_pidfile()).unwrap_or_default();
+        matches!(owner, Some(o) if !mine.trim().is_empty() && o != mine.trim())
+    }
+
     fn renew_identity(&self, now: i64) {
         if self.identity_pidfile().is_file() {
             strand::probe::write_lease(&self.identity_pidfile(), now + IDENTITY_TTL_FLOOR.max(3 * self.every.as_secs() as i64));
@@ -426,12 +431,16 @@ impl Heartbeat {
                 feed.beat(now);
             }
             if crate::stop::requested(&self.run, &self.bead) {
-                let why = crate::stop::reason(&self.run, &self.bead);
+                let (owner, why) = crate::stop::parsed(&self.run, &self.bead);
                 crate::stop::clear(&self.run, &self.bead);
-                b.disposition("slain", &why);
-                b.log(&format!("{}: {} stop requested — stopping the session", self.rune, self.bead));
-                stop.trip(libc::SIGTERM);
-                return None;
+                if self.is_another_session(owner.as_deref()) {
+                    b.log(&format!("{}: {} dropped a stop request made for an earlier session", self.rune, self.bead));
+                } else {
+                    b.disposition("slain", &why);
+                    b.log(&format!("{}: {} stop requested — stopping the session", self.rune, self.bead));
+                    stop.trip(libc::SIGTERM);
+                    return None;
+                }
             }
             match hb_tick(prev, cur, now, deadline, stop.harness_wait.load(Ordering::SeqCst) != 0, if fuse.is_empty() { "?" } else { &fuse }, self.wall_min, session_start) {
                 HbTick::Renew => {
@@ -775,6 +784,49 @@ mod tests {
         assert!(!crate::stop::requested(&d, "sp-a"), "the request is consumed");
         assert!(b.logs.lock().unwrap()[0].contains("stop requested"));
         assert_eq!(b.dispositions.lock().unwrap().clone(), vec![("slain".to_string(), "why".to_string())]);
+    }
+
+    fn session_pidfile(d: &Path, pid: u32) -> PathBuf {
+        let pf = d.join("dwarf-builder-sp-a.pid");
+        std::fs::write(&pf, format!("{pid}\n")).unwrap();
+        strand::probe::write_lease(&pf, i64::MAX / 2);
+        pf
+    }
+
+    fn beats(d: &Path, beats: usize) -> (Option<HbTick>, Stop, FakeBeat) {
+        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
+        let b = FakeBeat { mtimes: Mutex::new((1..=40).collect()), fuse: "?".into(), stop_after: beats, ..Default::default() };
+        let stop = Stop::default();
+        let r = hb.run(&b, &stop, &AtomicBool::new(false));
+        (r, stop, b)
+    }
+
+    
+    #[test_id(txx4uap)]
+    #[test]
+    fn a_request_made_for_an_ended_session_does_not_stop_the_next_one_and_is_dropped() {
+        let d = tmp("stopstale");
+        session_pidfile(&d, 111);
+        crate::stop::request(&d, "sp-a", "old tip red", 0).unwrap();
+        let pf = session_pidfile(&d, 222);
+        let (r, stop, b) = beats(&d, 4);
+        assert_eq!(r, None);
+        assert_eq!(stop.signalled(), None);
+        assert!(b.dispositions.lock().unwrap().is_empty(), "no slain disposition");
+        assert!(!crate::stop::requested(&d, "sp-a"), "the stale request is not left behind");
+        let _ = pf;
+    }
+
+    
+    #[test_id(tavbfq7)]
+    #[test]
+    fn a_request_made_while_the_session_is_live_stops_it_with_that_reason() {
+        let d = tmp("stoplive");
+        session_pidfile(&d, 222);
+        crate::stop::request(&d, "sp-a", "this tip red", 0).unwrap();
+        let (_, stop, b) = beats(&d, 4);
+        assert_eq!(stop.signalled(), Some(libc::SIGTERM));
+        assert_eq!(b.dispositions.lock().unwrap().clone(), vec![("slain".to_string(), "this tip red".to_string())]);
     }
 
     #[test_id(tbkwnxq)]

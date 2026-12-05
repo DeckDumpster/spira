@@ -168,14 +168,10 @@ pub fn stop_holder_in(
                 && hel::reap::lease_live(p, now())
         })
     };
-    if live().is_none() {
+    let Some(holder) = live() else {
         return Ok(());
-    }
-    let req = run.join("dwarf").join(format!("{id}.stop"));
-    if let Some(d) = req.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    std::fs::write(&req, format!("released by the harness: {why}\n")).map_err(|e| format!("cannot record the stop: {e}"))?;
+    };
+    hel::reap::write_stop_request(run, id, &holder, &format!("released by the harness: {why}")).map_err(|e| format!("cannot record the stop: {e}"))?;
     let deadline = now() + wait_s as i64;
     while live().is_some() {
         if now() >= deadline {

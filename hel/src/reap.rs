@@ -151,6 +151,31 @@ pub fn lease_live(pidfile: &Path, now: i64) -> bool {
     std::fs::read_to_string(lease_file(pidfile)).ok().and_then(|t| t.trim().parse::<i64>().ok()).is_some_and(|d| d > now)
 }
 
+/// The stop request for `bead`'s dwarf: bound to the session whose pidfile it was made against.
+pub fn stop_request_file(run: &Path, bead: &str) -> PathBuf {
+    run.join("dwarf").join(format!("{bead}.stop"))
+}
+
+/// Record a stop request bound to the session named by `pidfile`'s pid.
+pub fn write_stop_request(run: &Path, bead: &str, pidfile: &Path, why: &str) -> std::io::Result<()> {
+    let f = stop_request_file(run, bead);
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let session = std::fs::read_to_string(pidfile).unwrap_or_default();
+    std::fs::write(f, format!("{SESSION_PREFIX}{}\n{why}\n", session.trim()))
+}
+
+const SESSION_PREFIX: &str = "session: ";
+
+/// A request's bound session (none for an unbound one) and its reason.
+pub fn parse_stop_request(text: &str) -> (Option<String>, String) {
+    match text.strip_prefix(SESSION_PREFIX).and_then(|r| r.split_once('\n')) {
+        Some((s, why)) => (Some(s.trim().to_string()).filter(|s| !s.is_empty()), why.trim().to_string()),
+        None => (None, text.trim().to_string()),
+    }
+}
+
 pub fn dwarf_alive(pf: &Path) -> bool {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     lease_live(pf, now)
