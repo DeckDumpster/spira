@@ -218,6 +218,7 @@ pub struct CallPlan {
     pub log: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Planner<'a> {
     w: &'a CallWorld,
     live: BTreeMap<String, i64>,
@@ -440,6 +441,34 @@ impl CallWorld {
     }
 }
 
+/// The restriction and pool the planned runes are called under this pass.
+fn task_pool(w: &CallWorld, pool: Option<i64>) -> (bool, Option<i64>) {
+    if w.throttled {
+        let express = w.express_ready == Some(true);
+        (express, Some(check7_pool_decision(true, pool.unwrap_or(0), express)))
+    } else {
+        (false, pool)
+    }
+}
+
+/// Calls every planned rune that may be called; returns how many calls it made.
+fn call_planned(p: &mut Planner, refusals: &BTreeMap<&str, String>, mut pool: Option<i64>, require_express: bool) -> i64 {
+    let w = p.w;
+    let mut made = 0;
+    for t in w.task.iter().filter(|t| !refusals.contains_key(t.name.as_str())) {
+        let mut fill = 0;
+        while p.call(&t.name, pool, require_express) {
+            made += 1;
+            pool = pool.map(|n| (n - 1).max(0));
+            fill += 1;
+            if ck7_fill_cap(fill, pool, w.max_live_dwarves.unwrap_or(4)) {
+                break;
+            }
+        }
+    }
+    made
+}
+
 /// The calls one CHECK 7 pass makes over `w`, and at most one preemption.
 pub fn plan(w: &CallWorld) -> CallPlan {
     let mut p = Planner { w, live: BTreeMap::new(), ready: BTreeMap::new(), plan: CallPlan::default() };
@@ -484,7 +513,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
             }
         }
     }
-    let mut pool: Option<i64> = None;
+    let pool: Option<i64> = None;
     let limit = if w.throttled {
         Some(p.fleet_limit("throttle", 0))
     } else {
@@ -494,6 +523,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
     };
     p.set_task_limit(limit);
     let mut hold: Option<String> = None;
+    let mut reserve: Option<(i64, String)> = None;
     if !w.reactive.is_empty() {
         match &w.urgent {
             Some(u) if u.iter().any(|b| b.p0 || b.express) => {
@@ -502,6 +532,16 @@ pub fn plan(w: &CallWorld) -> CallPlan {
                 }
                 let ids: Vec<&str> = u.iter().filter(|b| b.p0 || b.express).map(|b| b.id.as_str()).collect();
                 hold = Some(format!("urgent bead(s) unclaimed: {}", ids.join(" ")));
+                let p0s: Vec<&str> = u.iter().filter(|b| b.p0).map(|b| b.id.as_str()).collect();
+                if !p0s.is_empty() && w.max_live_dwarves.is_some() {
+                    let mut dry = p.clone();
+                    let (require_express, dry_pool) = task_pool(w, pool);
+                    let takeable = call_planned(&mut dry, &refusals, dry_pool, require_express);
+                    let held = takeable.min(i64::try_from(p0s.len()).unwrap_or(i64::MAX));
+                    if held > 0 {
+                        reserve = Some((held, p0s.join(" ")));
+                    }
+                }
             }
             Some(_) => {}
             None => hold = Some("the urgent read did not answer".into()),
@@ -513,25 +553,18 @@ pub fn plan(w: &CallWorld) -> CallPlan {
                 p.refuse(&r.name, format!("yielding — {why}"));
             }
             _ => {
+                if let (Some((held, ids)), Some(max)) = (&reserve, w.max_live_dwarves) {
+                    if max - p.live_total() <= *held {
+                        p.refuse(&r.name, format!("fleet slot held for waiting P0 bead(s): {ids}"));
+                        continue;
+                    }
+                }
                 p.call(&r.name, None, false);
             }
         }
     }
-    let mut require_express = false;
-    if w.throttled {
-        require_express = w.express_ready == Some(true);
-        pool = Some(check7_pool_decision(true, pool.unwrap_or(0), require_express));
-    }
-    for t in w.task.iter().filter(|t| !refusals.contains_key(t.name.as_str())) {
-        let mut fill = 0;
-        while p.call(&t.name, pool, require_express) {
-            pool = pool.map(|n| (n - 1).max(0));
-            fill += 1;
-            if ck7_fill_cap(fill, pool, w.max_live_dwarves.unwrap_or(4)) {
-                break;
-            }
-        }
-    }
+    let (require_express, pool) = task_pool(w, pool);
+    call_planned(&mut p, &refusals, pool, require_express);
     p.plan.bound = p.bound();
     let called: Vec<&str> = p.plan.calls.iter().map(|c| c.rune.as_str()).collect();
     p.plan.uncalled.retain(|r, _| !called.contains(&r.as_str()));
@@ -955,5 +988,81 @@ mod tests {
         w.live_dwarves = ["sp-new", "sp-ended"].map(|b| LiveDwarf { rune: "builder".into(), bead: b.into() }).into();
         let limit = plan(&w).task_limit.unwrap();
         assert_eq!((limit.held, limit.holders), (3, vec!["sp-new".to_string()]));
+    }
+
+    fn reactive_ops(ready: i64) -> Rune {
+        Rune { reactive: true, ..rune("ops", ready) }
+    }
+
+    fn p0_world(live: i64, max: i64, p0s: &[&str], builder_ready: i64) -> CallWorld {
+        CallWorld {
+            task: vec![Rune { live, ..rune("builder", builder_ready) }],
+            reactive: vec![reactive_ops(1)],
+            max_live_dwarves: Some(max),
+            urgent: Some(p0s.iter().map(|id| Urgent { id: (*id).into(), p0: true, express: false }).collect()),
+            ..CallWorld::default()
+        }
+    }
+
+    #[test_id(timsv57)]
+    #[test]
+    fn a_slot_freed_at_the_ceiling_goes_to_a_waiting_p0_before_a_reactive_rune() {
+        let p = plan(&p0_world(3, 4, &["sp-p0"], 1));
+        assert_eq!(called(&p), ["builder"], "{:?}", p.log);
+        assert!(p.uncalled["ops"].contains("sp-p0"), "{:?}", p.uncalled);
+        assert!(p.preempt.is_none());
+    }
+
+    #[test_id(tyst6pn)]
+    #[test]
+    fn at_the_ceiling_with_a_p0_waiting_nobody_is_called_and_nobody_stopped() {
+        let p = plan(&p0_world(4, 4, &["sp-p0"], 1));
+        assert!(p.calls.is_empty() && p.preempt.is_none(), "{:?}", p.log);
+    }
+
+    #[test_id(tksx8d2)]
+    #[test]
+    fn with_room_for_the_reserved_slot_and_more_both_are_called() {
+        let p = plan(&p0_world(1, 4, &["sp-p0"], 1));
+        assert_eq!(called(&p), ["ops", "builder"], "{:?}", p.log);
+    }
+
+    #[test_id(td0zhbf)]
+    #[test]
+    fn two_waiting_p0s_hold_two_slots_against_a_reactive_rune() {
+        let p = plan(&p0_world(2, 4, &["sp-a", "sp-b"], 2));
+        assert_eq!(called(&p), ["builder", "builder"], "{:?}", p.log);
+        assert!(p.uncalled["ops"].contains("sp-a") && p.uncalled["ops"].contains("sp-b"), "{:?}", p.uncalled);
+    }
+
+    #[test_id(t9gy6qr)]
+    #[test]
+    fn a_slot_no_planned_rune_can_fill_is_not_held_from_a_reactive_rune() {
+        let p = plan(&p0_world(3, 4, &["sp-p0"], 0));
+        assert_eq!(called(&p), ["ops"], "{:?}", p.log);
+    }
+
+    #[test_id(tegdv3l)]
+    #[test]
+    fn a_slot_the_planned_rune_is_refused_is_not_held_from_a_reactive_rune() {
+        let base = p0_world(3, 4, &["sp-p0"], 1);
+        let throttled = CallWorld { throttled: true, express_ready: Some(false), ..base.clone() };
+        let held = CallWorld { holds: vec![SlotHold { id: "h".into(), bead: "sp-x".into() }], ..base.clone() };
+        let paused = CallWorld { capacity_by_rune: BTreeMap::from([("builder".to_string(), Capacity::Paused)]), ..base };
+        for w in [throttled, held, paused] {
+            let p = plan(&w);
+            assert_eq!(called(&p), ["ops"], "{:?}", p.log);
+        }
+    }
+
+    #[test_id(t3ned8x)]
+    #[test]
+    fn a_waiting_p0_express_still_preempts_and_the_reserve_does_not_hide_it() {
+        let mut w = p0_world(4, 4, &["sp-p0"], 1);
+        w.urgent.as_mut().unwrap().push(Urgent { id: "sp-x".into(), p0: true, express: true });
+        w.reactive_dwarves = vec![ReactiveDwarf { rune: "ops".into(), bead: "sp-o".into(), started_ms: 1 }];
+        w.reactive[0].live = 1;
+        let p = plan(&w);
+        assert_eq!(p.preempt.map(|x| x.express), Some("sp-x".to_string()));
     }
 }
