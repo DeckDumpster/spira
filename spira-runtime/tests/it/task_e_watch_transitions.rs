@@ -2724,6 +2724,16 @@ fn a_timed_out_observe_pages_naming_the_part_that_was_open() {
     assert!(page.contains("answered but its answer was not delivered"), "{page}");
 }
 
+#[test_id(tdw7k2n)]
+#[test]
+fn a_timed_out_observe_pages_with_its_open_seconds_its_wait_and_its_dwell_parts() {
+    let page = timed_out_page(Some(format!("{} dwell  since={} call_from={}", (T0 + 5) * 1000, (T0 - 7) * 1000, (T0 - 6) * 1000)));
+    assert!(page.contains("store read: dwell") && page.contains("lifecycle control store cannot be read"), "{page}");
+    assert!(page.contains("request waited 5.00 s") && page.contains("was open for") && page.contains("was open for 7.00 s") && page.contains("run-volume reads 1.00 s, waiting on the answer 6.00 s"), "{page}");
+    let page = timed_out_page(Some(format!("{} dwell  since={}", (T0 + 5) * 1000, (T0 - 7) * 1000)));
+    assert!(page.contains("run-volume reads") && !page.contains("lifecycle control store cannot be read"), "a stall before the store call is not a store read: {page}");
+}
+
 #[test_id(tw8ullv)]
 #[test]
 fn a_timed_out_observe_with_no_phase_of_its_own_pages_as_not_yet_started() {
