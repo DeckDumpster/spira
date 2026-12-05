@@ -115,7 +115,7 @@ fn err_suffix(e: &str) -> String {
 /// Whether `dir` holds any file or link at any depth. A directory of nothing but directories is
 /// what a process that outlived its worktree leaves behind, and `git worktree add` refuses it.
 fn holds_a_file(dir: &Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else { return !matches!(std::fs::symlink_metadata(dir), Err(_)) };
+    let Ok(rd) = std::fs::read_dir(dir) else { return dir.symlink_metadata().is_ok() };
     rd.flatten().any(|e| match e.file_type() {
         Ok(t) if t.is_dir() => holds_a_file(&e.path()),
         _ => true,
@@ -133,7 +133,7 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     if let Some(p) = e.work.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    if !holds_a_file(&e.work) {
+    if !holds_a_file(e.work) {
         let _ = std::fs::remove_dir_all(e.work);
     }
     prune();
