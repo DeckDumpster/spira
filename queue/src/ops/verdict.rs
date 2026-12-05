@@ -2301,13 +2301,7 @@ fn eject_red_members(
                 failed = true;
             }
         }
-        failed |= super::batch::lc_return(w, &m.id, true).is_err();
-        w.lib.comment(&m.id, &format!("Ejected from batch PR {pr}: its own files failed CI.\n\n{}\n\nFix the failing issue and re-certify before rejoining the queue.", lines.join("\n")));
-        w.out(format!(
-            "verdict {name}: PR {pr} red — {bo}{} ejected: {}",
-            m.id,
-            lines.join(" | ")
-        ));
+        let _ = super::batch::lc_return(w, &m.id, true);
     }
     // After the ejects: its Failed event leaves a forge row running, where Eject is refused.
     call_forge_mender(w, c, b, faulty, step);
@@ -2324,6 +2318,20 @@ fn eject_red_members(
                 .join(",")
         ),
     );
+    // The abandon requeues a member still IN_DELIVERY, so a refused return is made again here.
+    for (m, lines) in faulty {
+        if super::batch::lc_return(w, &m.id, true).is_err() {
+            w.err(format!("verdict {name}: {} is not in REWORK, so it is not ejected", m.id));
+            failed = true;
+            continue;
+        }
+        w.lib.comment(&m.id, &format!("Ejected from batch PR {pr}: its own files failed CI.\n\n{}\n\nFix the failing issue and re-certify before rejoining the queue.", lines.join("\n")));
+        w.out(format!(
+            "verdict {name}: PR {pr} red — {bo}{} ejected: {}",
+            m.id,
+            lines.join(" | ")
+        ));
+    }
     w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
     w.forge.pr_close(&c.s.forge, b.path, pr);
     drop_record(w, c, b);

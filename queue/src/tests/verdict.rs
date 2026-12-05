@@ -3658,3 +3658,20 @@ fn a_single_member_setup_red_ends_the_pass_in_rework_with_its_ejected_tip_on_spi
         assert_eq!(rc, 0, "refused={return_refused}: {}", t.err());
     }
 }
+
+#[test_id(tx0k4hv)]
+#[test]
+fn a_member_spira_lc_will_not_return_to_rework_is_named_with_the_refusal_and_not_reported_ejected() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    t.git.stat("b0", "ta", &[("mtg_collector/other.py", 1, 0)]);
+    t.git.stat("b0", "tb", &[("mtg_collector/cli/data_cmd.py", 3, 1)]);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    t.lc.event_refused.set(Some("the store is locked"));
+    let red = "red\nfailed-step: gate / Lint\nstep-log: mtg_collector/cli/data_cmd.py:3:1: I001 [*] Import block is un-sorted or un-formatted\n";
+    assert_eq!(pass_on(&t, red), 1);
+    let err = t.err();
+    assert!(err.contains("sp-b") && err.contains("the store is locked") && err.contains("not in REWORK"), "{err}");
+    assert!(!t.out().contains("sp-b ejected"), "{}", t.out());
+    assert!(!t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-b")), "{:?}", t.lib.calls.borrow());
+}
