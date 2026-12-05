@@ -2698,6 +2698,7 @@ pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&R
     if let Some(p) = prune {
         p.retention.prune_rounds("batcher", &run.join("rounds"), &p.scope, spira_config::vtime::now_epoch());
     }
+    spira_config::red_pass::keep(&round_results_dir(run, batch), &spira_config::red_pass::dir(&run.join("rounds"), batch));
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
 }

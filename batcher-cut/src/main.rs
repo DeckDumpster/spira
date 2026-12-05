@@ -3468,26 +3468,33 @@ mod cut_tests {
     fn a_flip_after_the_red_results_are_replaced_quotes_the_red_passes_failing_lines_and_the_round_keeps_them() {
         for step_only in [false, true] {
             let d = testkit::TempDir::new("batcher-cut-flip-red-kept");
-            let (env, results, bin) = flip_fixture(&d);
+            let (env, scratch, bin) = flip_fixture(&d);
             let repo = io::Repo { name: "fx".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: io::Land::Local };
             let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
             let release = d.path().join("release").display().to_string();
             let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
+            let results = io::round_results_dir(&env.run, "fx-1");
+            std::fs::create_dir_all(&results).unwrap();
+            std::fs::copy(scratch.join("deny-list"), results.join("deny-list")).unwrap();
             std::fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::bad::t0aaaaa"]}"#).unwrap();
             std::fs::write(results.join("unit-tests-failures.out"), "        FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa\n    thread 't::bad::t0aaaaa' panicked at fx/src/t.rs:9:5:\n    assertion failed: left == right\n").unwrap();
             std::fs::write(results.join("integration-tests.result"), "ok\n").unwrap();
-            let ops_red = io::keep_red_pass(&env.run, Some("fx-1"), &results, &results);
+            let green = r#"{"stage":"unit-tests","verdict":"green"}"#;
             if step_only {
+                // The queue keeps the red pass before replace_step_results drops the step's files.
+                spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&env.run.join("rounds"), "fx-1"));
                 for f in ["unit.json", "unit-tests-failures.out"] {
                     std::fs::remove_file(results.join(f)).unwrap();
                 }
+                std::fs::write(results.join("unit.json"), green).unwrap();
             } else {
-                let deny = std::fs::read_to_string(results.join("deny-list")).unwrap();
-                std::fs::remove_dir_all(&results).unwrap();
-                std::fs::create_dir_all(&results).unwrap();
-                std::fs::write(results.join("deny-list"), deny).unwrap();
+                let pass = d.join("green-pass");
+                std::fs::create_dir_all(&pass).unwrap();
+                std::fs::write(pass.join("unit.json"), green).unwrap();
+                io::keep_round_results(&env.run, "fx-1", &pass, None);
+                std::fs::copy(scratch.join("deny-list"), results.join("deny-list")).unwrap();
             }
-            std::fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
+            let ops_red = io::keep_red_pass(&env.run, Some("fx-1"), &results, &results);
             let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let seen = bodies.clone();
             let _port = Fake::install(move |c| match c.program.as_str() {
