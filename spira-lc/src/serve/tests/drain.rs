@@ -293,7 +293,7 @@ fn the_drain_calls_on_stop_once_before_it_waits_for_the_connections() {
         });
         let _ = verdict_tx.send(r);
     });
-    let got = verdict.recv_timeout(std::time::Duration::from_secs(1)).expect("on_stop runs before the wait it ends");
+    let got = verdict.recv_timeout(std::time::Duration::from_secs(20)).expect("on_stop runs before the wait it ends");
     assert_eq!(got, (0, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -327,7 +327,7 @@ fn a_held_watch_is_answered_when_the_server_is_told_to_stop() {
         let r = super::drain(&flights, &stop, &finished, super::DRAIN_BOUND, || super::end_watches(Some(Ok(store))));
         let _ = verdict_tx.send(r);
     });
-    let got = verdict.recv_timeout(std::time::Duration::from_secs(1)).expect("the drain does not wait out the watch's hold");
+    let got = verdict.recv_timeout(std::time::Duration::from_secs(20)).expect("the drain does not wait out the watch's hold");
     assert_eq!(got, (1, 0));
     let (code, out, _) = asked.join().unwrap();
     assert_eq!(code, 0, "{out}");

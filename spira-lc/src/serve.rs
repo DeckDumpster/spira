@@ -100,6 +100,14 @@ pub(crate) const MAX_CONFIGURED_MS: u64 = 3000;
 #[derive(Clone, Debug)]
 pub(crate) struct Deadlines {
     pub(crate) default: Duration,
+    /// What a `watch` is given beyond its hold before the request is cut.
+    pub(crate) watch_margin: Duration,
+}
+
+impl Deadlines {
+    pub(crate) fn of(default: Duration) -> Self {
+        Deadlines { default, watch_margin: WATCH_MARGIN }
+    }
 }
 
 pub(crate) fn deadlines_from(read: impl Fn(&str) -> Result<String, String>) -> Result<Deadlines, String> {
@@ -108,7 +116,7 @@ pub(crate) fn deadlines_from(read: impl Fn(&str) -> Result<String, String>) -> R
     if default == 0 || default > MAX_CONFIGURED_MS {
         return Err(format!("spira.lc_request_deadline_ms: {default} is outside 1..=3000 ms"));
     }
-    Ok(Deadlines { default: Duration::from_millis(default) })
+    Ok(Deadlines::of(Duration::from_millis(default)))
 }
 
 /// The deadlines serve pinned at start. A process that runs a composed verb itself pinned none
@@ -1728,7 +1736,7 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         // batch-job: a watch holds as long as its caller asked, so the cutoff is that hold plus a margin, not the request default.
         Some("watch") => {
             let hold = crate::flag(argv, "--wait-ms").and_then(|v| v.parse::<u64>().ok()).map_or(state_store::MAX_WATCH_WAIT_MS, |ms| ms.min(state_store::MAX_WATCH_WAIT_MS));
-            Duration::from_millis(hold) + WATCH_MARGIN
+            Duration::from_millis(hold) + deadlines.watch_margin
         }
         // batch-job: a repair sweep over every row, bounded at the query deadline like census's.
         Some(v) if crate::composed::SWEEPS.contains(&v) => crate::db::QUERY_DEADLINE,

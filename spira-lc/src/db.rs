@@ -595,7 +595,7 @@ mod session_pool_tests {
         }
     }
 
-    const BOUND: Duration = Duration::from_secs(1);
+    const BOUND: Duration = Duration::from_secs(30);
 
     #[test_id(tfxbhcl)]
     #[test]

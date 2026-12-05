@@ -952,7 +952,16 @@ mod tests {
         assert!(panel.is_some(), "no panel queries all three duty gauges");
     }
 
-    struct Counting(Mutex<Vec<String>>);
+    /// The requests it was asked; its sender is never dropped, so a long watch is held open for the process.
+    struct Counting(Mutex<Vec<String>>, Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl Counting {
+        fn new() -> Self {
+            let (end, ended) = std::sync::mpsc::channel();
+            std::mem::forget(end);
+            Counting(Mutex::new(Vec::new()), Mutex::new(ended))
+        }
+    }
 
     impl Transport for Counting {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
@@ -960,8 +969,9 @@ mod tests {
             let out = match argv[0].as_str() {
                 "rc" => r#"{"ok":{"items":[],"list_rev":5}}"#.to_string(),
                 "watch" => {
-                    // clock-safe: the double's long-poll, ending after a pause
-                    std::thread::sleep(Duration::from_millis(5));
+                    if argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] != "0") {
+                        let _ = self.1.lock().unwrap().recv();
+                    }
                     r#"{"progress_rev":5}"#.to_string()
                 }
                 _ => "[]".to_string(),
@@ -973,7 +983,7 @@ mod tests {
     #[test_id(tpnit22)]
     #[test]
     fn a_second_gather_with_no_store_change_sends_no_live_or_round_list() {
-        let store = Arc::new(Counting(Mutex::new(Vec::new())));
+        let store = Arc::new(Counting::new());
         let views = store_view::install(Arc::new(store_view::Projection::new(LcClient::over(store.clone(), true), Duration::from_secs(30), Arc::new(std::time::Instant::now))));
         views.load().unwrap();
         let watcher = views.clone();

@@ -55,16 +55,8 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
     }
 }
 
-fn watch_door(held: Duration) -> Arc<super::Door> {
-    let work: super::Work = Arc::new(move |_| {
-        std::thread::sleep(held); // clock-safe: the deadline under test is a real recv_timeout; the sleep only outlasts it
-        crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default(), rejudge: false }
-    });
-    door_of(work)
-}
-
 fn door_of(work: super::Work) -> Arc<super::Door> {
-    let deadlines = super::Deadlines { default: Duration::from_millis(1000) };
+    let deadlines = super::Deadlines::of(Duration::from_millis(1000));
     Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None })
 }
 
@@ -78,20 +70,29 @@ fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
         crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default(), rejudge: false }
     });
     let door = door_of(work);
-    let before = std::time::Instant::now();
-    let (code, out) = send(&door, &["watch", "p/", "--from-rev", "0", "--wait-ms", "2000"], None);
-    assert_eq!((code, out.as_str()), (0, "idle"));
+    let received = std::time::Instant::now();
+    let req = super::Request { argv: ["watch", "p/", "--from-rev", "0", "--wait-ms", "2000"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+    let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, received, received);
+    assert_eq!((called.ans.code, called.ans.stdout.as_str()), (0, "idle"));
     let bound = bound_rx.recv().unwrap().expect("the work runs under a bound deadline");
-    assert!(bound >= before + Duration::from_millis(2500), "the watch is cut at its hold plus margin, not the default: {:?}", bound - before); // clock-safe: no wait; received is read after before, so bound >= before + limit on a monotonic clock
+    assert_eq!(bound, received + Duration::from_millis(2500), "the watch is cut at its hold plus margin, not the default");
 }
 
 #[test_id(tqvecu8)]
 #[test]
 fn a_zero_wait_watch_is_cut_at_the_margin() {
     let _env = testkit::env_read();
-    let door = watch_door(Duration::from_millis(1500));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, "idle".into())
+    });
+    let deadlines = super::Deadlines { watch_margin: Duration::from_millis(20), ..test_deadlines() };
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None });
     let got = send(&door, &["watch", "p/", "--from-rev", "0", "--wait-ms", "0"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    drop(release);
 }
 
 #[test_id(t5bw0o8)]
@@ -341,7 +342,7 @@ fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>, Arc<c
 }
 
 fn door_cut_at(work: super::Work, default: Duration) -> Arc<super::Door> {
-    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines { default }, task_reads: None })
+    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines::of(default), task_reads: None })
 }
 
 fn stalling_plan_work() -> (super::Work, std::sync::mpsc::Sender<()>, Arc<crate::db::Sessions<Stalling>>) {

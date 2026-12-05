@@ -179,6 +179,12 @@ impl<T> Push<T> {
         &self.shared.lost
     }
 
+    /// Items the writer's sends have delivered.
+    #[cfg(test)]
+    pub fn delivered(&self) -> u64 {
+        self.shared.lock().delivered
+    }
+
     /// Items and bytes waiting for the writer.
     #[cfg(test)]
     pub fn queued(&self) -> (usize, usize) {
@@ -299,8 +305,12 @@ mod tests {
         let (push, script) = scripted(Bounds { tick: Some(Duration::from_secs(3600)), ..ANY }, None);
         script.occupy(&push);
         script.answer.send(true).unwrap();
+        while push.delivered() < 1 {
+            // clock-safe: a poll interval; the wait ends when the writer has counted the first send, and the test runner caps it
+            std::thread::sleep(Duration::from_millis(1));
+        }
         push.emit(1, 1);
-        assert!(script.arrived.recv_timeout(Duration::from_millis(10)).is_err(), "the tick holds it");
+        assert_eq!((push.queued(), script.arrived.try_recv()), ((1, 1), Err(std::sync::mpsc::TryRecvError::Empty)), "the tick holds it");
         script.answer.send(true).unwrap();
         push.flush(CAP);
         assert_eq!(script.arrived.try_recv(), Ok(vec![1]));

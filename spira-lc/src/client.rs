@@ -82,9 +82,18 @@ pub(crate) fn forward_with(socket_path: &str, args: &[String], stdin: Option<&st
 }
 
 pub(crate) fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration) -> (i32, String, String) {
+    forward_observed(socket_path, args, stdin, limit, not_running_wait, |_| {})
+}
+
+/// [`forward_within`], telling `after_attempt` how each attempt on the socket ended.
+pub(crate) fn forward_observed(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration, mut after_attempt: impl FnMut(&Result<spira_store::lc_call::Reply, spira_store::lc_call::Fail>)) -> (i32, String, String) {
     use spira_store::lc_call::{connect_within, retrying_resent};
     let path = std::path::Path::new(socket_path);
-    let answer = retrying_resent(args, path, limit, not_running_wait, |left| spira_store::lc_call::exchange_once(connect_within(path, left)?, args, stdin));
+    let answer = retrying_resent(args, path, limit, not_running_wait, |left| {
+        let attempt = connect_within(path, left).and_then(|stream| spira_store::lc_call::exchange_once(stream, args, stdin));
+        after_attempt(&attempt);
+        attempt
+    });
     match answer {
         Ok(r) => (r.code, r.out, r.err),
         Err(f) => (2, String::new(), f.into_text()),

@@ -78,10 +78,11 @@ fn a_filing_whose_policy_cannot_be_read_is_cannot_tell() {
     assert!(state(&w, "sp-new").is_none(), "nothing was filed");
 }
 
-/// [`Filing`] over a store whose `show` reads take `stall` and are counted.
+/// [`Filing`] over a store whose `show` reads take `stall_ms` of `clock` and are counted.
 struct Slow<'w> {
     filing: Filing<'w>,
-    stall: std::time::Duration,
+    clock: ports::VirtualClock,
+    stall_ms: u64,
     shows: std::cell::Cell<usize>,
     registries: std::cell::Cell<usize>,
 }
@@ -90,7 +91,7 @@ impl crate::composed::Content for Slow<'_> {
     fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
         if args.first().map(String::as_str) == Some("show") {
             self.shows.set(self.shows.get() + 1);
-            std::thread::sleep(self.stall); // clock-safe: the step deadline under test is a real elapsed time, the sleep only outlasts it
+            self.clock.advance(self.stall_ms);
         }
         self.filing.read(args)
     }
@@ -113,13 +114,16 @@ impl crate::composed::Content for Slow<'_> {
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_millis(20))
     }
+    fn guard_clock(&self) -> std::sync::Arc<dyn ports::Clock> {
+        std::sync::Arc::new(self.clock.clone())
+    }
 }
 
 #[test_id(tn6n556)]
 #[test]
 fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: std::time::Duration::from_millis(60), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: ports::VirtualClock::new(0), stall_ms: 60, shows: Default::default(), registries: Default::default() };
     let ans = served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-b"], "");
     assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
     assert_eq!(ans.stderr, "spira-lc content: cannot tell: show\n", "{ans:?}");
@@ -130,7 +134,7 @@ fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
 #[test]
 fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: Default::default(), stall_ms: 0, shows: Default::default(), registries: Default::default() };
     served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-a"], "");
     assert_eq!(slow.shows.get(), 1);
 }
@@ -139,7 +143,7 @@ fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
 #[test]
 fn one_request_reads_the_repo_map_once_however_many_guards_ask_for_it() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: Default::default(), stall_ms: 0, shows: Default::default(), registries: Default::default() };
     served_with(&w, &slow, &CREATE, "## Build\nthe artifact, and where\n");
     assert_eq!(slow.registries.get(), 1);
 }
