@@ -1,8 +1,6 @@
 extensions:
   file_storage/logs:
     directory: /state/logs
-  health_check:
-    endpoint: 0.0.0.0:13133
 
 receivers:
   otlp:
@@ -42,7 +40,7 @@ exporters:
     timeout: 30s
 
 service:
-  extensions: [file_storage/logs, health_check]
+  extensions: [file_storage/logs]
   pipelines:
     traces:
       receivers: [otlp]
