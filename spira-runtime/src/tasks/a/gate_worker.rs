@@ -474,7 +474,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let mut acts = vec![];
     let held: Vec<String> = carry.slots.iter().filter_map(|s| s.job.as_ref().map(Job::key)).collect();
     let mut free = snap.free_slots;
-    let startable = |j: &&Job| !held.contains(&j.key()) && (j.express || !snap.host_round_open);
+    let startable = |j: &&Job| !held.contains(&j.key()) && startable_now(j.express, snap.host_round_open);
     let mut queue = Snapshot { inbox: snap.inbox.iter().filter(startable).cloned().collect(), ..snap.clone() };
     for (i, slot) in next.slots.iter_mut().enumerate() {
         if watchdog(slot, snap.now_ms) {
@@ -660,6 +660,11 @@ fn slot_job(input: &str, effect: &str) -> Result<SlotJob, String> {
 fn read_leg(rc_path: &str, out_path: &str) -> (Option<i32>, String) {
     let rc = std::fs::read_to_string(rc_path).ok().and_then(|t| t.trim().parse().ok());
     (rc, std::fs::read_to_string(out_path).unwrap_or_default())
+}
+
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
 }
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.

@@ -74,6 +74,8 @@ pub struct World {
     pub observe_bound: Option<(std::time::Instant, std::time::Duration)>,
     /// Git program for the landing-ref and log reads; `None` is `git` on `PATH`.
     pub git_bin: Option<PathBuf>,
+    /// Where the host round slot file lives; `None` reads as no host round.
+    pub host_slot_dir: Option<PathBuf>,
     /// The observe's run-volume reads, and the last answer to them.
     pub run_volume: RunVolume,
     /// The clock the observe's bound and phase seconds run on, and how its worker is waited for.
@@ -1821,7 +1823,7 @@ impl World {
         let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);
         wt::mark_gated(
             &mut snap,
-            &wt::gates_of(&landing_pass::gateq::GateQueue::new(&self.run_dir).pending(), &pool.holders),
+            &wt::gates_of(&landing_pass::gateq::GateQueue::new(&self.run_dir).pending(), &pool.holders, self.host_slot_dir.as_deref().is_some_and(round_vm::host::HostSlot::is_held)),
             &landing_pass::records::gate_backoffs(&self.run_dir),
         );
         snap.gate_slots_free = p.certify_par.saturating_sub(pool.used());

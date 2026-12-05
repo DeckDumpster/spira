@@ -253,6 +253,7 @@ impl Settings {
             scope_label: get("SPIRA_SCOPE_LABEL")?,
             desired_dir: PathBuf::from(get("SPIRA_DESIRED_DIR")?),
             export_bin: "tsd-lifecycle-export".into(),
+            host_slot_dir: get("SPIRA_ROUND_VM_STATE_DIR").ok().filter(|d| !d.trim().is_empty()).map(PathBuf::from),
             batches_on_store: match get("SPIRA_LC_LIFECYCLE_ON_STORE")?.trim() {
                 "0" => false,
                 "1" => true,

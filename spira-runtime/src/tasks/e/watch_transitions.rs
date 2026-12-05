@@ -20,7 +20,7 @@
 //!   WORKING work for `SPIRA_TRANSITIONS_SUBMIT_BOUND` seconds with no Submit. The wait counts
 //!   only while the scope holds WORKING work, from the later of its last Submit and the start of
 //!   that spell; a bead reclaimed and claimed again does not restart it.
-//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a SUBMITTED or CERTIFIED bead whose unlanded prerequisite (its row's `blocked_by`, or the batcher's refusal) is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait, and the page names it and its state)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
+//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, nor is one whose queued non-express gate job a host round holds back, and a SUBMITTED or CERTIFIED bead whose unlanded prerequisite (its row's `blocked_by`, or the batcher's refusal) is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait, and the page names it and its state)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
 //! - SUBMITTED→LANDED: a SUBMITTED or CERTIFIED bead of a repo whose land mode is `pr` is judged by its pull request (the landing task's read, `landing::PrRead`), not by a gate or a cut. Checks queued or running page nothing while the landing task is observing (inside `SPIRA_TRANSITIONS_TASK_BOUND`); red checks page at once; no pull request, an unread, green or merged one not recorded landed pages after `SPIRA_TRANSITIONS_PR_BOUND`, counted from the read's `since` (from submission without a read). A bead the landing task holds behind another branch's open pull request pages nothing while the landing task is observing and that branch's bead is live; otherwise it pages after the same bound, naming the pull request. Unowned, and not tested against Delivered.
 //! - IN_DELIVERY→LANDED: the oldest IN_DELIVERY work older than `SPIRA_TRANSITIONS_DELIVER_BOUND` and no Delivered inside it;
 //!   a bead seen to leave IN_DELIVERY for good counts as Delivered.
@@ -277,6 +277,8 @@ pub struct PrWait {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Gating {
     Queued,
+    /// Queued, and not startable while a host round holds the host round slot.
+    HeldByHostRound,
     Running { since: u64 },
     /// The landing pass declined to queue this tip again until `until`.
     BackingOff { until: u64 },
@@ -288,6 +290,7 @@ impl Bead {
     pub fn gate_live(&self, now: u64, cap: u64, slots_free: u64) -> bool {
         match self.gate {
             Some(Gating::Queued) => slots_free == 0,
+            Some(Gating::HeldByHostRound) => true,
             Some(Gating::BackingOff { until }) => now < until,
             Some(Gating::Running { since }) => now.saturating_sub(since) < cap,
             None => false,
@@ -570,7 +573,7 @@ pub fn table_line(snap: &Snapshot, now: u64, cfg: &Config) -> String {
         }
         repos.push(format!("{repo}: {}", parts.join(" ")));
     }
-    format!("WAIT {} || since last — {}{}", states.join(" | "), if repos.is_empty() { "no repo has work or events".into() } else { repos.join("; ") }, dependency_clause(snap, ALL).into_iter().chain(pr_wait_clause(snap)).chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}"))).map(|c| format!(" | {c}")).collect::<String>())
+    format!("WAIT {} || since last — {}{}", states.join(" | "), if repos.is_empty() { "no repo has work or events".into() } else { repos.join("; ") }, dependency_clause(snap, ALL).into_iter().chain(pr_wait_clause(snap)).chain(host_hold_clause(snap)).chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}"))).map(|c| format!(" | {c}")).collect::<String>())
 }
 
 /// `waits behind PR #N: sp-a sp-b` per open pull request some bead of the landing task waits behind.
@@ -582,6 +585,13 @@ fn pr_wait_clause(snap: &Snapshot) -> Option<String> {
         }
     }
     (!by_pr.is_empty()).then(|| by_pr.iter().map(|(n, ids)| format!("waits behind PR #{n}: {}", ids.join(" "))).collect::<Vec<_>>().join("; "))
+}
+
+/// `gate held behind host round: sp-a sp-b` while a host round holds back queued gate jobs.
+fn host_hold_clause(snap: &Snapshot) -> Option<String> {
+    let mut ids: Vec<&str> = snap.beads.iter().filter(|b| b.state == "SUBMITTED" && b.gate == Some(Gating::HeldByHostRound)).map(|b| b.id.as_str()).collect();
+    ids.sort_unstable();
+    (!ids.is_empty()).then(|| format!("gate held behind host round: {}", ids.join(" ")))
 }
 
 /// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
@@ -600,7 +610,7 @@ fn newest_events(before: &BTreeMap<String, BTreeMap<String, u64>>, snap: &Snapsh
 /// What a table line tables, with no age in it: a line is due when this differs.
 fn table_facts(snap: &Snapshot, events: &BTreeMap<String, BTreeMap<String, u64>>, over: &[&str], stalls: &BTreeSet<String>) -> String {
     let rows: Vec<BTreeSet<&str>> = ROWS.iter().map(|n| members(snap, ALL, n).map(|(b, _)| b.id.as_str()).collect()).collect();
-    serde_json::json!([rows, events, snap.activated_at, dependency_clause(snap, ALL), pr_wait_clause(snap), undated(snap), over, stalls]).to_string()
+    serde_json::json!([rows, events, snap.activated_at, dependency_clause(snap, ALL), pr_wait_clause(snap), host_hold_clause(snap), undated(snap), over, stalls]).to_string()
 }
 
 /// One stalled edge in one scope, with its evidence.
@@ -692,7 +702,7 @@ fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> Str
     let gate = match (b.state.as_str(), &b.gate) {
         ("CERTIFIED", _) | (_, None) => None,
         (_, Some(Gating::Running { since })) => Some(format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s))),
-        (_, Some(Gating::Queued)) => Some("queued, a gate slot free".to_string()),
+        (_, Some(Gating::Queued | Gating::HeldByHostRound)) => Some("queued, a gate slot free".to_string()),
         (_, Some(Gating::BackingOff { until })) => Some(format!("gate backed off until {}", iso8601(*until))),
     };
     let why = match (gate, blocked) {
@@ -958,14 +968,15 @@ pub fn mark_landed(snap: &mut Snapshot, on_landing_ref: &dyn Fn(&str, &str) -> R
 }
 
 /// The gate each SUBMITTED bead is in, from the queued and claimed jobs and the gate's admission
-/// leases (`who` is the job's branch). A claimed job with no lease is still waiting for a slot.
-pub fn gates_of(jobs: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)], holders: &[spira_config::admission::Lease]) -> BTreeMap<String, Gating> {
+/// leases (`who` is the job's branch); `host_round_open` is the host round slot's state. A claimed job with no lease is still waiting for a slot.
+pub fn gates_of(jobs: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)], holders: &[spira_config::admission::Lease], host_round_open: bool) -> BTreeMap<String, Gating> {
     use landing_pass::gateq::Where;
     jobs.iter()
         .filter(|(w, _)| matches!(w, Where::Inbox | Where::Claimed))
         .map(|(w, j)| {
             let lease = (*w == Where::Claimed).then(|| holders.iter().find(|l| l.who == j.branch)).flatten();
-            (j.bead.clone(), lease.map_or(Gating::Queued, |l| Gating::Running { since: l.since }))
+            let held = *w == Where::Inbox && !crate::tasks::a::gate_worker::startable_now(j.express, host_round_open);
+            (j.bead.clone(), lease.map_or(if held { Gating::HeldByHostRound } else { Gating::Queued }, |l| Gating::Running { since: l.since }))
         })
         .collect()
 }
