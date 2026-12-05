@@ -129,6 +129,75 @@ struct LedgerState {
     ttl: Duration,
     slots: std::sync::Mutex<std::collections::HashMap<String, Entry>>,
     changed: std::sync::Condvar,
+    /// Where each answer is also kept, so a write cut by a restart is answered from the
+    /// record by the next process instead of being applied again.
+    kept: Option<KeptAnswers>,
+}
+
+/// The directory of answers kept across a restart, one file per request id.
+struct KeptAnswers {
+    dir: std::path::PathBuf,
+    swept: std::sync::Mutex<Instant>,
+}
+
+/// Where a served process keeps its answers, under the run directory.
+const KEPT_DIR: &str = "lc-ledger";
+
+impl KeptAnswers {
+    fn file(&self, id: &str) -> std::path::PathBuf {
+        let name: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("_{b:02x}") }).collect();
+        self.dir.join(name)
+    }
+
+    fn begun(&self, id: &str) -> std::path::PathBuf {
+        self.file(id).with_extension("begun")
+    }
+
+    /// Marks `id` as being applied, so a process that dies mid-write leaves a trace the next one finds.
+    fn begin(&self, id: &str) {
+        if let Err(e) = std::fs::write(self.begun(id), b"") {
+            eprintln!("spira-lc serve: request {id} not marked as begun: {e}");
+        }
+    }
+
+    /// Whether an earlier process began `id` and never kept an answer to it.
+    fn began_unanswered(&self, id: &str, ttl: Duration) -> bool {
+        std::fs::metadata(self.begun(id)).ok().and_then(|m| m.modified().ok()).is_some_and(|at| at.elapsed().unwrap_or_default() < ttl)
+    }
+
+    fn read(&self, id: &str, ttl: Duration) -> Option<Answer> {
+        let path = self.file(id);
+        let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+        if age >= ttl {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        Some(Answer { code: v["code"].as_i64()? as i32, stdout: v["stdout"].as_str()?.to_string(), stderr: v["stderr"].as_str()?.to_string(), ..Default::default() })
+    }
+
+    fn write(&self, id: &str, ans: &Answer, ttl: Duration) {
+        let path = self.file(id);
+        let body = serde_json::json!({ "code": ans.code, "stdout": ans.stdout, "stderr": ans.stderr }).to_string();
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
+            eprintln!("spira-lc serve: answer to request {id} not kept for a restart: {e}");
+        }
+        let _ = std::fs::remove_file(self.begun(id));
+        self.sweep(ttl);
+    }
+
+    fn sweep(&self, ttl: Duration) {
+        let mut at = self.swept.lock().unwrap_or_else(|e| e.into_inner());
+        if at.elapsed() < ttl {
+            return;
+        }
+        *at = Instant::now();
+        for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if entry.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().unwrap_or_default() >= ttl) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// The answers to writes that carried a request id, so a second send under one id is answered
@@ -146,6 +215,13 @@ struct Settle {
 
 impl Settle {
     fn record(&mut self, ans: &Answer) {
+        match (&self.ledger.0.kept, ans.rejudge) {
+            (Some(kept), false) => kept.write(&self.id, ans, self.ledger.0.ttl),
+            (Some(kept), true) => {
+                let _ = std::fs::remove_file(kept.begun(&self.id));
+            }
+            (None, _) => {}
+        }
         let mut slots = self.ledger.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots.insert(self.id.clone(), Entry::Done(ans.clone(), Instant::now()));
         self.recorded = true;
@@ -162,13 +238,27 @@ impl Drop for Settle {
     }
 }
 
+/// The answer to a re-send of a write an earlier process began and never answered: it may have
+/// been applied, and sending it again would apply it twice.
+fn unknown_landing(id: &str) -> Answer {
+    Answer::out(2, format!("cannot tell whether the write landed: the server that began request {id} stopped before it answered; it is not applied again"))
+}
+
 pub(crate) fn deadline_answer() -> Answer {
     Answer::out(2, spira_store::lc_call::DEADLINE_ANSWER.to_string())
 }
 
 impl Ledger {
     pub(crate) fn new(ttl: Duration) -> Ledger {
-        Ledger(Arc::new(LedgerState { ttl, slots: Default::default(), changed: Default::default() }))
+        Ledger(Arc::new(LedgerState { ttl, slots: Default::default(), changed: Default::default(), kept: None }))
+    }
+
+    /// A ledger that also keeps its answers in `dir`, and answers from what an earlier process kept there.
+    pub(crate) fn keeping(ttl: Duration, dir: std::path::PathBuf) -> Result<Ledger, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let kept = KeptAnswers { dir, swept: std::sync::Mutex::new(Instant::now() - ttl) };
+        kept.sweep(ttl);
+        Ok(Ledger(Arc::new(LedgerState { ttl, slots: Default::default(), changed: Default::default(), kept: Some(kept) })))
     }
 
     #[cfg(test)]
@@ -210,6 +300,14 @@ impl Ledger {
                 }
                 None => break,
             }
+        }
+        if let Some(kept) = &self.0.kept {
+            let earlier = kept.read(id, self.0.ttl).or_else(|| kept.began_unanswered(id, self.0.ttl).then(|| unknown_landing(id)));
+            if let Some(ans) = earlier {
+                slots.insert(id.to_string(), Entry::Done(ans.clone(), Instant::now()));
+                return Ok(ans);
+            }
+            kept.begin(id);
         }
         slots.insert(id.to_string(), Entry::InFlight);
         drop(slots);
@@ -333,7 +431,12 @@ pub fn run(args: &[String]) -> i32 {
 
     match ledger_ttl() {
         Ok(ttl) => {
-            let _ = LEDGER.set(Ledger::new(ttl));
+            let kept = crate::lifecycle_run_dir().and_then(|run| Ledger::keeping(ttl, run.join(KEPT_DIR)));
+            let ledger = kept.unwrap_or_else(|e| {
+                eprintln!("spira-lc serve: answers are not kept across a restart: {e}");
+                Ledger::new(ttl)
+            });
+            let _ = LEDGER.set(ledger);
         }
         Err(e) => {
             eprintln!("spira-lc serve: {e}");
@@ -645,7 +748,7 @@ impl Startup {
 pub const DRAIN_BOUND: Duration = Duration::from_secs(60);
 
 pub(crate) fn stopped_for_restart() -> String {
-    format!("cannot tell: spira-lc stopped for a restart before this request finished (drain bound {} s); it may have applied", DRAIN_BOUND.as_secs())
+    format!("cannot tell: {} (drain bound {} s); it may have applied", spira_store::lc_call::RESTART_CUT_MESSAGE, DRAIN_BOUND.as_secs())
 }
 
 /// One accepted connection: a clone of its stream for the drain's refusal, and whether any reply

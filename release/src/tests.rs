@@ -520,7 +520,7 @@ fn world_rolling_back_to_a() -> World {
 fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::rollback(&ctx)
 }
 
@@ -611,7 +611,7 @@ fn broker_running(w: &World) -> FakeSystemctl {
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, sha, None)
 }
 
@@ -653,20 +653,8 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     };
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     assert_eq!(activate::activate(&ctx, B, None).unwrap().restarted, [BROKER]);
-}
-
-#[test_id(ty8gcer)]
-#[test]
-fn a_release_whose_broker_config_renders_the_same_leaves_the_broker_running() {
-    let w = world_with_a_broker_on_a("sock/b.sock");
-    let sc = broker_running(&w);
-    activate_sha(&w, &sc, B).unwrap();
-    let out = activate_sha(&w, &sc, C).unwrap();
-    assert_eq!(out.left_running, [BROKER]);
-    assert!(out.restarted.is_empty(), "{:?}", out.restarted);
-    assert_eq!(restarts_of_the_broker(&sc), 1);
 }
 
 #[test_id(tko63ff)]
@@ -732,7 +720,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
     activate::rollback(&ctx)
 }
 
@@ -742,7 +730,7 @@ fn activate_publishing(w: &World, sc: &FakeSystemctl, sha: &str, socket: &Path) 
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
     activate::activate(&ctx, sha, None)
 }
 
@@ -757,6 +745,41 @@ fn a_completed_activation_publishes_release_active_with_its_sha() {
     let said: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
     assert_eq!((said["sha"].as_str(), &said["restarted"]), (Some(B), &serde_json::json!(out.restarted)), "{said}");
     assert!(said["at"].as_u64().is_some_and(|at| at > 0), "{said}");
+}
+
+#[cfg(feature = "integration")]
+#[test_id(t5oq1uo)]
+#[test]
+fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is_present_after_with_its_current_value() {
+    let broker = std::rc::Rc::new(std::cell::RefCell::new(testkit::broker::Broker::up()));
+    let socket = broker.borrow().socket().to_path_buf();
+    let seeded: Vec<_> = [("gate/spira/main", "red"), ("incident/inc-1", "open"), ("release/active", "{\"sha\":\"old\"}")].map(|(t, v)| (t.to_string(), v.to_string())).to_vec();
+    testkit::broker::retain(&socket, &seeded);
+    let listed = |b: &testkit::broker::Broker| {
+        let mut held: Vec<_> = b.retained("#").into_iter().filter(|(t, _)| !t.starts_with("publisher/")).collect();
+        held.sort();
+        held
+    };
+    let before = listed(&broker.borrow());
+    assert_eq!(before.len(), seeded.len(), "{before:?}");
+
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let mut sc = broker_running(&w);
+    let restarter = std::rc::Rc::clone(&broker);
+    sc.on_restart = Some(Box::new(move || {
+        restarter.borrow_mut().restart_clean();
+        String::new()
+    }));
+    let out = activate_publishing(&w, &sc, B, &socket).unwrap();
+    assert_eq!(*sc.restarts.borrow(), [BROKER], "the broker was restarted by the activation");
+    assert!(out.restarted.contains(&BROKER.to_string()));
+
+    let after = listed(&broker.borrow());
+    let (active, others): (Vec<_>, Vec<_>) = after.into_iter().partition(|(t, _)| t == "release/active");
+    let unchanged: Vec<_> = before.into_iter().filter(|(t, _)| t != "release/active").collect();
+    assert_eq!(others, unchanged, "every other retained topic kept its value");
+    let said: serde_json::Value = serde_json::from_str(&active[0].1).unwrap();
+    assert_eq!(said["sha"].as_str(), Some(B), "release/active is the activation's own, published after the broker came back");
 }
 
 #[cfg(feature = "integration")]
@@ -839,7 +862,7 @@ fn world_activating_over_a_landed_hotfix() -> World {
 fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, A, None)
 }
 
@@ -1171,7 +1194,6 @@ fn install_tarball_dry_run_reports_intent_and_changes_nothing() {
     assert_eq!(*sc.reloads.borrow(), 0);
     assert!(sc.restarts.borrow().is_empty());
 }
-
 
 // ---------------------------------------------------------------- config delta
 
@@ -1524,22 +1546,11 @@ fn shipped_unit(name: &str) -> String {
     std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(name)).unwrap()
 }
 
-#[test_id(tdfh3b9)]
-#[test]
-fn a_template_that_restarts_when_idle_gives_a_reason_and_a_bare_boolean_gives_none() {
-    let t = |v: &str| format!("[Unit]\nX-Spira-RestartWhenIdle={v}\n");
-    assert_eq!(units::restart_when_idle(&t("it ends its own pass when idle")).as_deref(), Some("it ends its own pass when idle"));
-    assert_eq!(units::restart_when_idle(&t("true")), None);
-    assert_eq!(units::restart_when_idle("[Unit]\n"), None);
-}
-
 #[test_id(tclwmck)]
 #[test]
 fn the_unit_run_watcher_is_restarted_by_activation_like_any_service() {
     let unit = shipped_unit("spira-unit-run-dbus.service");
-    assert_eq!(units::restart_when_idle(&unit), None);
     assert!(unit.lines().any(|l| l.trim() == "RestartSec=1"));
-    assert_eq!(units::never_restart(&shipped_unit("spira-unit-run-dbus.service")), None);
 }
 
 const OLD_UNIT: &str = "[Service]\nType=simple\nExecStart=/bin/true old\n";
@@ -1610,7 +1621,7 @@ fn activate_reading_within(w: &World, sc: &FakeSystemctl, reads: &FakeReads, ste
 
 fn activate_reporting(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration, report: &dyn Fn(&str)) -> Result<activate::Switched, String> {
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, A, None)
 }
 
@@ -1854,19 +1865,6 @@ fn run_cache_units(sc: &FakeSystemctl) {
 
 const SERVER: &str = "spira-sccache-server.service";
 
-#[test_id(tifkkpp)]
-#[test]
-fn an_activation_that_changes_neither_the_cache_backends_unit_nor_its_binary_leaves_it_and_the_sccache_server_alone() {
-    let w = world_activating_over_a_running_cache(false);
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    run_cache_units(&sc);
-    let out = activate_with(&w, &sc).unwrap();
-    assert_eq!(out.retired, Vec::<String>::new(), "the unit must be live for this to show anything");
-    assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
-    assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()], "the activation names what it left running");
-    assert!(!sc.restarts.borrow().iter().any(|u| u == "sccache-dav.service" || u == SERVER), "{:?}", sc.restarts.borrow());
-}
-
 #[test_id(trn0ehd)]
 #[test]
 fn an_activation_that_changes_the_cache_backends_binary_restarts_it_and_stops_the_sccache_server() {
@@ -1874,9 +1872,8 @@ fn an_activation_that_changes_the_cache_backends_binary_restarts_it_and_stops_th
     change_new_release_file(&w, "Cargo.lock", "# lock v2\n");
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_cache_units(&sc);
-    let out = activate_with(&w, &sc).unwrap();
+    activate_with(&w, &sc).unwrap();
     assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-    assert!(out.left_running.is_empty(), "{:?}", out.left_running);
 }
 
 #[test_id(tbkuk4i)]
@@ -1924,85 +1921,6 @@ fn change_new_release_file(w: &World, path: &str, content: &str) {
     file(&rel.join(path), content);
     let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-}
-
-fn activate_over_running_cache(w: &World) -> (activate::Switched, FakeSystemctl) {
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    run_cache_units(&sc);
-    let out = activate_with(w, &sc).unwrap();
-    (out, sc)
-}
-
-#[test_id(thc0s02)]
-#[test]
-fn a_rebuild_that_changes_the_cache_backends_bytes_but_not_its_source_leaves_it_running() {
-    let w = world_activating_over_a_running_cache(true);
-    let (out, sc) = activate_over_running_cache(&w);
-    assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
-    assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()]);
-    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
-}
-
-#[test_id(to8jlx4)]
-#[test]
-fn a_changed_binary_and_a_changed_dependency_source_restarts_the_cache_backend() {
-    let w = world_activating_over_a_running_cache(true);
-    change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() { 1; }\n");
-    let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-}
-
-#[test_id(tjvpvc4)]
-#[test]
-fn a_changed_binary_and_a_changed_dev_dependency_source_leaves_the_cache_backend_running() {
-    let w = world_activating_over_a_running_cache(true);
-    change_new_release_file(&w, "devdep/src/lib.rs", "pub fn g() { 1; }\n");
-    let (out, sc) = activate_over_running_cache(&w);
-    assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
-    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
-}
-
-#[test_id(tbww3d2)]
-#[test]
-fn a_changed_launcher_restarts_the_cache_backend_though_its_binary_is_identical() {
-    let w = world_activating_over_a_running_cache(false);
-    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
-    let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-}
-
-#[test_id(twn6z1h)]
-#[test]
-fn a_changed_binary_with_no_source_tree_to_compare_restarts_the_cache_backend() {
-    let w = world_activating_over_a_running_cache(true);
-    fs::remove_file(w.cfg.releases.join(A).join("Cargo.lock")).unwrap();
-    change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() {}\n");
-    let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-}
-
-#[test_id(t3nj26q)]
-#[test]
-fn a_changed_binary_and_a_changed_transitive_dependency_restarts_the_cache_backend() {
-    let w = world_activating_over_a_running_cache(true);
-    let prev = w.cfg.releases.join("p".repeat(40));
-    for rel in [prev, w.cfg.releases.join(A)] {
-        file(&rel.join("dep/Cargo.toml"), "[dependencies]\ndeep = { path = \"../deep\" }\n");
-        file(&rel.join("deep/src/lib.rs"), "pub fn d() {}\n");
-        file(&rel.join("deep/Cargo.toml"), "[package]\nname = \"deep\"\n");
-    }
-    change_new_release_file(&w, "deep/src/lib.rs", "pub fn d() { 1; }\n");
-    let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-}
-
-#[test_id(tuf12nn)]
-#[test]
-fn a_changed_binary_and_a_changed_toolchain_pin_restarts_the_cache_backend() {
-    let w = world_activating_over_a_running_cache(true);
-    change_new_release_file(&w, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.99\"\n");
-    let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 const LC_UNIT: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
@@ -2061,36 +1979,6 @@ fn an_activation_that_cannot_move_lc_serve_off_the_superseded_binary_is_rolled_b
 fn a_running_process_is_found_executing_the_binary_it_was_started_from() {
     let seen = crate::systemctl::exes_of(&[std::process::id(), u32::MAX]);
     assert_eq!(seen, vec![fs::canonicalize(std::env::current_exe().unwrap()).unwrap()], "a pid that is gone is left out");
-}
-
-#[test_id(takr9p4)]
-#[test]
-fn an_activation_names_a_stale_lc_serve_that_declares_it_is_never_restarted() {
-    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
-    let text = format!("{LC_UNIT}X-Spira-NoRestart=the operator's panes\n");
-    for name in [A.to_string(), "p".repeat(40)] {
-        file(&w.cfg.releases.join(name).join("systemd/lc-serve.service"), &text);
-    }
-    let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &text.replace("@SPIRA_PROD_ROOT@", &rel.display().to_string()));
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    lc_serve_running(&sc, &old_bin);
-    let out = activate_with(&w, &sc).unwrap();
-    assert!(sc.restarts.borrow().is_empty());
-    assert!(out.stale.iter().any(|s| s.starts_with("lc-serve.service") && s.contains("spira-lc")), "{:?}", out.stale);
-}
-
-#[test_id(t4j3dzl)]
-#[test]
-fn an_activation_leaves_a_service_alone_whose_old_release_binary_has_the_same_bytes() {
-    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
-    exe(&old_bin, "spira-lc v2 with holds");
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    lc_serve_running(&sc, &old_bin);
-    activate_with(&w, &sc).unwrap();
-    assert!(sc.restarts.borrow().is_empty(), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(te1wve6)]
@@ -2243,17 +2131,6 @@ fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_roll
     assert!(said[0].starts_with("release: WARN: the store did not answer inside ") && said[0].ends_with(" s of its restart"), "{said:?}");
 }
 
-#[test_id(tf6wqfl)]
-#[test]
-fn an_activation_that_leaves_the_store_running_states_nothing_about_it() {
-    let w = world_activating_a_changed_unit();
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let said = RefCell::new(Vec::new());
-    activate_reporting(&w, &sc, &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
-    let said = said.into_inner();
-    assert!(!said.iter().any(|l| l.contains("the store")), "{said:?}");
-}
-
 #[test_id(t6va949)]
 #[test]
 fn a_release_whose_content_read_is_refused_is_rolled_back_and_the_error_names_the_read() {
@@ -2362,50 +2239,6 @@ fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     assert!(read.starts_with("timeout 20 "), "{read}");
 }
 
-fn lc_serve_running_old_binary_under(installed: &str, shipped: &str) -> (activate::Switched, Vec<String>) {
-    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
-    file(&w.cfg.releases.join(A).join("systemd/lc-serve.service"), shipped);
-    let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &installed.replace("@SPIRA_PROD_ROOT@", &rel.display().to_string()));
-    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.restart_lands = Some(rel.join("bin/spira-lc"));
-    lc_serve_running(&sc, &old_bin);
-    let out = activate_with(&w, &sc).unwrap();
-    let restarts = sc.restarts.borrow().clone();
-    (out, restarts)
-}
-
-#[test_id(tomyrjb)]
-#[test]
-fn an_activation_restarts_a_watcher_whose_running_release_predates_the_idle_restart_key() {
-    let with_key = format!("{LC_UNIT}X-Spira-RestartWhenIdle=ends its own pass\n");
-    let (out, restarts) = lc_serve_running_old_binary_under(LC_UNIT, &with_key);
-    assert_eq!(restarts, vec!["lc-serve.service".to_string()]);
-    assert!(out.restarted.contains(&"lc-serve.service".to_string()), "{:?}", out.restarted);
-    assert!(out.when_idle.is_empty(), "{:?}", out.when_idle);
-}
-
-#[test_id(tb3bm85)]
-#[test]
-fn an_activation_leaves_a_watcher_to_restart_itself_when_its_installed_unit_already_carried_the_key() {
-    let with_key = format!("{LC_UNIT}X-Spira-RestartWhenIdle=ends its own pass\n");
-    let (out, restarts) = lc_serve_running_old_binary_under(&with_key, &with_key);
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert!(out.restarted.is_empty() && out.stale.iter().chain(&out.when_idle).any(|s| s.starts_with("lc-serve.service")), "{out:?}");
-}
-
-#[test_id(t8g5kjr)]
-#[test]
-fn an_activation_restarts_a_watcher_whose_installed_idle_restart_reason_differs_from_the_shipped_one() {
-    let old = format!("{LC_UNIT}X-Spira-RestartWhenIdle=ends its own pass\n");
-    let new = format!("{LC_UNIT}X-Spira-RestartWhenIdle=ends its own pass once its rows are stored\n");
-    let (out, restarts) = lc_serve_running_old_binary_under(&old, &new);
-    assert_eq!(restarts, vec!["lc-serve.service".to_string()]);
-    assert!(out.restarted.contains(&"lc-serve.service".to_string()) && out.when_idle.is_empty(), "{out:?}");
-}
-
 /// `current` on the previous release `P`, whose installed `lc-serve` unit names it; release `A`
 /// ships `spira-lc` with `new_bytes`, `P` with the bytes `spira-lc v1`.
 fn world_switching_lc_serve_from_the_previous_release(new_bytes: &str) -> World {
@@ -2433,22 +2266,6 @@ fn an_activation_that_changes_spira_lc_records_that_it_restarted_lc_serve() {
     assert_eq!(*sc.restarts.borrow(), vec!["lc-serve.service".to_string()]);
     assert_eq!(recorded_restarts(&w), vec!["lc-serve.service".to_string()]);
 }
-
-#[test_id(ttfr7i4)]
-#[test]
-fn an_activation_that_leaves_spira_lc_identical_records_no_lc_serve_restart() {
-    let w = world_switching_lc_serve_from_the_previous_release("spira-lc v1");
-    let sc = running_lc_serve(&w);
-    activate_with(&w, &sc).unwrap();
-    assert!(sc.restarts.borrow().is_empty());
-    assert!(!recorded_restarts(&w).contains(&"lc-serve.service".to_string()));
-}
-
-const SCRIPT_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD@/x.sh\n";
-
-const LC_ENV_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
-
-const PINNED_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_HOME=@SPIRA_HOME@\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
 
 /// `template`'s render against `root`, for the three keys the unchanged-unit templates use.
 fn rendered_at(template: &str, root: &Path) -> String {
@@ -2482,536 +2299,6 @@ fn world_activating_over_unchanged(template: &str, installed_root: &str, incomin
     };
     file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(template, &root));
     w
-}
-
-fn activate_unchanged(w: &World) -> (activate::Switched, Vec<String>) {
-    let sc = running_lc_serve(w);
-    let out = activate_with(w, &sc).unwrap();
-    let restarts = sc.restarts.borrow().clone();
-    (out, restarts)
-}
-
-/// Why activation would restart the unit, read from the STALE line of the same world with a
-/// template that forbids the restart.
-fn reason_for_restart(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> String {
-    reason_in(template, |exempt| world_activating_over_unchanged(exempt, installed_root, incoming))
-}
-
-fn reason_in(template: &str, world: impl Fn(&str) -> World) -> String {
-    let exempt = format!("{template}X-Spira-NoRestart=to read the reason\n");
-    let (out, restarts) = activate_unchanged(&world(&exempt));
-    assert!(restarts.is_empty(), "{restarts:?}");
-    out.stale.join("\n")
-}
-
-/// [`world_activating_over_unchanged`] where `P` and `A` both also ship `shared`, before
-/// `incoming` overwrites `A`'s.
-fn world_sharing(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) -> World {
-    let w = world_activating_over_unchanged(template, "current", &[]);
-    for name in ["p".repeat(40).as_str(), A] {
-        // Activation refuses a release with a registry unless it can run that release's own
-        // `bin/spira-config`, and has no port to fake the run through.
-        exe(&w.cfg.releases.join(name).join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
-        for (path, body) in shared {
-            file(&w.cfg.releases.join(name).join(path), body);
-        }
-    }
-    for (path, body) in incoming {
-        file(&w.cfg.releases.join(A).join(path), body);
-    }
-    release_gains(&w, A, &[]);
-    w
-}
-
-fn assert_script_unit_restarts_naming(shared: &[(&str, &str)], incoming: &[(&str, &str)], named: &[&str]) {
-    assert_restarts_naming(SCRIPT_UNIT, shared, incoming, named);
-}
-
-fn assert_restarts_naming(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)], named: &[&str]) {
-    let (_, restarts) = activate_unchanged(&world_sharing(template, shared, incoming));
-    assert_eq!(restarts, ["lc-serve.service"], "{incoming:?}");
-    let why = reason_in(template, |t| world_sharing(t, shared, incoming));
-    for part in named {
-        assert!(why.contains(part), "{incoming:?}: no {part:?} in {why}");
-    }
-}
-
-fn assert_script_unit_left_running(shared: &[(&str, &str)], incoming: &[(&str, &str)]) {
-    assert_left_running(SCRIPT_UNIT, shared, incoming);
-}
-
-fn assert_left_running(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) {
-    let (out, restarts) = activate_unchanged(&world_sharing(template, shared, incoming));
-    assert!(restarts.is_empty(), "{incoming:?}: {restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"], "{incoming:?}: {out:?}");
-}
-
-fn assert_left_running_on_the_new_unit_file(w: &World, template: &str) {
-    let (out, restarts) = activate_unchanged(w);
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
-    assert_eq!(out.rewritten, ["lc-serve.service"], "{out:?}");
-    let written = fs::read_to_string(w.cfg.unit_dir.join("lc-serve.service")).unwrap();
-    assert_eq!(written.trim_end(), rendered_at(template, &w.cfg.releases.join(A)).trim_end(), "its next start runs the new release");
-}
-
-#[test_id(t448zlr)]
-#[test]
-fn a_script_unit_with_identical_inputs_is_left_running_on_its_new_unit_file() {
-    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[]), SCRIPT_UNIT);
-}
-
-#[test_id(ttoyv1k)]
-#[test]
-fn a_changed_sourced_file_or_script_restarts_the_script_unit_and_names_it() {
-    for (path, body) in [("spira/conf.sh", "A=2\n"), ("spira/x.sh", "#!/bin/sh\nexit 0\n")] {
-        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[(path, body)]));
-        assert_eq!(restarts, ["lc-serve.service"], "{path}");
-        let why = reason_for_restart(SCRIPT_UNIT, "current", &[(path, body)]);
-        assert!(why.contains(path), "{path}: {why}");
-    }
-}
-
-#[test_id(ts9nvqw)]
-#[test]
-fn a_rebuilt_binary_behind_a_compat_alias_leaves_the_script_unit_running() {
-    let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[]);
-    for (name, body) in [("p".repeat(40).as_str(), "dwarves v1"), (A, "dwarves v2")] {
-        let rel = w.cfg.releases.join(name);
-        exe(&rel.join("bin/dwarves"), body);
-        std::os::unix::fs::symlink("../bin/dwarves", rel.join("spira/dwarves.sh")).unwrap();
-    }
-    release_gains(&w, A, &[]);
-    let (out, restarts) = activate_unchanged(&w);
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
-}
-
-#[test_id(t77n1w7)]
-#[test]
-fn a_change_outside_a_scripts_inputs_leaves_the_script_unit_running() {
-    for path in ["spira/sim/Cargo.toml", "spira/new/other.sh"] {
-        assert_script_unit_left_running(&[], &[(path, "#!/bin/sh\n")]);
-    }
-}
-
-#[test_id(tm9oyze)]
-#[test]
-fn a_file_or_directory_a_script_names_beside_itself_is_one_of_its_inputs() {
-    let script = "#!/bin/bash\nHERE=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\npodman run -v \"$HERE/metrics/collector.yaml:/x\" \\\n    -v \"$HERE/metrics/grafana/dashboards\":/d image\n";
-    let shared = [("spira/x.sh", script), ("spira/metrics/collector.yaml", "a: 1\n"), ("spira/metrics/grafana/dashboards/one.json", "{}\n")];
-    assert_script_unit_left_running(&shared, &[]);
-    for path in ["spira/metrics/collector.yaml", "spira/metrics/grafana/dashboards/one.json", "spira/metrics/grafana/dashboards/new/two.json"] {
-        assert_script_unit_restarts_naming(&shared, &[(path, "changed\n")], &[&format!("spira/x.sh is a script and {path} changed")]);
-    }
-}
-
-#[test_id(tsn4hxp)]
-#[test]
-fn inputs_are_followed_through_sourced_files_and_named_scripts() {
-    let shared = [
-        ("spira/x.sh", "#!/bin/sh\n. \"$(dirname \"$0\")/sub/lib.sh\"\n"),
-        ("spira/sub/lib.sh", "_d=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\"$_d/tool.sh\" --go\n"),
-        ("spira/sub/tool.sh", "#!/bin/sh\n. \"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd -P)/deep.sh\"\n"),
-        ("spira/deep.sh", "A=1\n"),
-    ];
-    assert_script_unit_restarts_naming(&shared, &[("spira/deep.sh", "A=2\n")], &["spira/deep.sh changed"]);
-}
-
-#[test_id(t3h8szg)]
-#[test]
-fn a_source_statement_in_a_comment_names_no_input() {
-    let other = ("spira/other.sh", "B=1\n");
-    let changed = [("spira/other.sh", "B=2\n")];
-    let commented = "#!/bin/sh\nHERE=\"$(dirname \"$0\")\"\necho \"don't\" $# ${#HERE} # . \"$HERE/other.sh\"\n# . \"$HERE/other.sh\"\ncat <<'EOF'\nit's text\nEOF\n";
-    assert_script_unit_left_running(&[("spira/x.sh", commented), other], &changed);
-    let live = commented.replace("\n# . ", "\n. ");
-    assert_script_unit_restarts_naming(&[("spira/x.sh", &live), other], &changed, &["spira/other.sh changed"]);
-}
-
-#[test_id(trsl674)]
-#[test]
-fn a_computed_source_compares_the_whole_tree_and_says_why() {
-    let script = "#!/bin/sh\nLIB=named.sh\n. \"$LIB\"\n";
-    let changed = [("spira/foo.sh", "B=2\n")];
-    assert_script_unit_restarts_naming(&[("spira/x.sh", script)], &changed, &["x.sh is a script and cannot resolve what spira/x.sh sources at line 3 (. \"$LIB\"); spira/foo.sh changed"]);
-}
-
-#[test_id(tl712tj)]
-#[test]
-fn a_shellcheck_source_directive_names_the_input_of_a_computed_source() {
-    let script = "#!/bin/sh\nLIB=named.sh\n  # shellcheck source=named.sh\n  . \"$LIB\"\n";
-    let shared = [("spira/x.sh", script), ("spira/named.sh", "B=1\n")];
-    assert_script_unit_left_running(&shared, &[("spira/foo.sh", "B=2\n")]);
-    assert_script_unit_restarts_naming(&shared, &[("spira/named.sh", "B=2\n")], &["spira/named.sh changed"]);
-    let detached = script.replace("  . \"$LIB\"", ":\n  . \"$LIB\"");
-    assert_script_unit_restarts_naming(&[("spira/x.sh", &detached)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 5"]);
-}
-
-#[test_id(t2j8z9j)]
-#[test]
-fn a_sourced_file_generated_from_the_registry_is_judged_by_the_registry_alone() {
-    let path = "spira/conf.d.keys.generated.sh";
-    let script = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n";
-    assert_script_unit_left_running(&[("spira/x.sh", script), (path, "A=1\n")], &[(path, "A=2\n")]);
-}
-
-#[test_id(tyb8caf)]
-#[test]
-fn the_shipped_metrics_script_reads_its_config_and_mounts_and_nothing_under_sim_or_an_alias() {
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let inputs = crate::script_inputs::script_inputs(&root, Path::new("spira/metrics-stack.sh")).unwrap().paths;
-    for want in ["metrics-stack.sh", "conf.sh", "conf.d.keys.generated.sh", "metrics/stack.env", "metrics/collector.yaml", "metrics/grafana/provisioning", "metrics/grafana/dashboards"] {
-        assert!(inputs.contains(&Path::new("spira").join(want)), "{want}: {inputs:?}");
-    }
-    assert_names_no_sim_path_or_alias(&root, &inputs);
-}
-
-#[test_id(tdyjan1)]
-#[test]
-fn every_script_a_shipped_service_runs_has_inputs_that_resolve() {
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    for script in ["spira/loom.sh", "spira/lc-backup.sh", "concierge.sh"] {
-        let inputs = crate::script_inputs::script_inputs(&root, Path::new(script)).unwrap_or_else(|e| panic!("{script}: {e}")).paths;
-        assert!(inputs.contains(Path::new("spira/conf.sh")), "{script}: {inputs:?}");
-        assert_names_no_sim_path_or_alias(&root, &inputs);
-    }
-}
-
-fn assert_names_no_sim_path_or_alias(root: &Path, inputs: &BTreeSet<PathBuf>) {
-    let deps: toml::Table = fs::read_to_string(root.join("spira/deps.toml")).unwrap().parse().unwrap();
-    let aliases: Vec<&str> = deps["compat"].as_array().unwrap().iter().map(|c| c["alias"].as_str().unwrap()).collect();
-    assert!(aliases.contains(&"dwarves.sh"), "{aliases:?}");
-    for input in inputs {
-        let held = |p: &str| Path::new(p).starts_with(input) || input.starts_with(p);
-        assert!(!held("spira/sim"), "{input:?} takes in spira/sim");
-        for alias in &aliases {
-            assert!(!held(&format!("spira/{alias}")), "{input:?} takes in the alias {alias}");
-        }
-    }
-}
-
-#[test_id(t7fnp9h)]
-#[test]
-fn a_file_named_through_the_harness_directory_is_an_input_wherever_the_script_sits() {
-    let shared = [("spira/x.sh", "#!/bin/sh\n. \"$(dirname \"$0\")/sub/lib.sh\"\n"), ("spira/sub/lib.sh", "cat \"$SPIRA_HOME/a.map\" \"${SPIRA_HOME}/b.map\"\n")];
-    for path in ["spira/a.map", "spira/b.map"] {
-        assert_script_unit_restarts_naming(&shared, &[(path, "changed\n")], &[&format!("{path} changed")]);
-    }
-    assert_script_unit_left_running(&shared, &[("spira/sub/a.map", "changed\n")]);
-}
-
-#[test_id(tlozvro)]
-#[test]
-fn a_script_that_cannot_be_read_to_its_end_compares_the_whole_tree_and_says_where() {
-    for open in ["echo 'never closed\n", "echo \"never closed\n", "x=$(never closed\n", "x=${never closed\n", "cat <<EOF\nnever closed\n"] {
-        let script = format!("#!/bin/sh\n{open}");
-        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh reads at line", "spira/foo.sh changed"]);
-    }
-}
-
-#[test_id(t23zw79)]
-#[test]
-fn a_source_after_a_case_inside_a_substitution_is_still_an_input() {
-    let script = "#!/bin/sh\nx=$(if true; then case $1 in a) echo \"it\";; esac; . \"$LIB\"; fi)\n";
-    assert_script_unit_restarts_naming(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 2 (. \"$LIB\")", "spira/foo.sh changed"]);
-}
-
-#[test_id(t8br5jh)]
-#[test]
-fn a_source_through_a_variable_assigned_two_ways_is_unresolved() {
-    for again in ["D=\"$OTHER\"", "D=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"", "D+=/sub", "local D=elsewhere"] {
-        let script = format!("#!/bin/sh\nD=\"$(dirname \"$0\")\"\n{again}\n. \"$D/named.sh\"\n");
-        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 4"]);
-    }
-}
-
-#[test_id(t8mvrac)]
-#[test]
-fn a_path_computed_directly_under_the_anchor_names_no_input() {
-    let script = "#!/bin/sh\nHERE=\"$(dirname \"$0\")\"\n\"$HERE/$tool\"\nls \"$HERE\"/*.sh\ncd \"$HERE/..\"\n";
-    assert_script_unit_left_running(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")]);
-}
-
-#[test_id(txl9dgb)]
-#[test]
-fn a_registry_index_differing_only_in_its_build_stamp_leaves_the_script_unit_running() {
-    let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("spira/conf.d.index", "stamp 2a0b003eec156e56\n")]);
-    let (out, restarts) = activate_unchanged(&w);
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"]);
-}
-
-#[test_id(ttdwc4i)]
-#[test]
-fn a_unit_whose_environment_differs_only_in_how_it_names_the_root_is_left_running() {
-    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[]), LC_ENV_UNIT);
-}
-
-#[test_id(tllhcri)]
-#[test]
-fn an_environment_naming_a_release_by_sha_restarts_only_when_its_spira_tree_changed() {
-    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(PINNED_UNIT, "prev", &[]), PINNED_UNIT);
-    let changed = [("spira/conf.sh", "A=2\n")];
-    let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(PINNED_UNIT, "prev", &changed));
-    assert_eq!(restarts, ["lc-serve.service"]);
-    let why = reason_for_restart(PINNED_UNIT, "prev", &changed);
-    assert!(why.contains("Environment=SPIRA_HOME=") && why.contains("spira/conf.sh"), "{why}");
-}
-
-#[test_id(tcx0ryl)]
-#[test]
-fn a_binary_service_is_left_running_when_only_a_non_registry_file_under_spira_changed() {
-    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[("spira/conf.sh", "A=2\n")]));
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"]);
-}
-
-#[test_id(t6rlcpo)]
-#[test]
-fn a_script_unit_with_identical_inputs_restarts_only_when_the_binary_it_execd_differs() {
-    for (new_loom, want) in [("loom v1", vec![]), ("loom v2", vec!["lc-serve.service".to_string()])] {
-        let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("bin/loom", new_loom)]);
-        let old_loom = w.cfg.releases.join("p".repeat(40)).join("bin/loom");
-        file(&old_loom, "loom v1");
-        let mut sc = running_lc_serve(&w);
-        sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/loom"));
-        sc.exes.borrow_mut().insert("lc-serve.service".into(), old_loom);
-        activate_with(&w, &sc).unwrap();
-        assert_eq!(*sc.restarts.borrow(), want, "{new_loom}");
-    }
-}
-
-#[test_id(tqzhzbk)]
-#[test]
-fn a_registry_change_restarts_a_service_whose_binary_is_identical() {
-    for dir in ["spira/conf.d", "spira/conf.toml.d"] {
-        let path = format!("{dir}/SPIRA_READ");
-        let (before, after) = (key("SPIRA_READ", "one"), key("SPIRA_READ", "two"));
-        let shared = [(path.as_str(), before.as_str())];
-        let added = format!("{dir}/SPIRA_NEW_KEY");
-        let (new_key, changed) = (key("SPIRA_NEW_KEY", "one"), [(path.as_str(), after.as_str())]);
-        assert_left_running(LC_UNIT, &shared, &[(added.as_str(), new_key.as_str())]);
-        assert_restarts_naming(LC_UNIT, &shared, &changed, &[&format!("{path}'s default changed")]);
-    }
-}
-
-/// A registry file declaring `name` with the default `value`.
-fn key(name: &str, value: &str) -> String {
-    format!("TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n: \"${{{name}:={value}}}\"\nSPIRA_CONF_DEFAULT_EOF\n")
-}
-
-/// The keys `P` and `A` both declare. `SPIRA_DERIVED`'s default names `SPIRA_BASE`.
-fn base_registry() -> Vec<(&'static str, String)> {
-    vec![
-        ("spira/conf.d/SPIRA_BASE", key("SPIRA_BASE", "one")),
-        ("spira/conf.d/SPIRA_DERIVED", key("SPIRA_DERIVED", "$SPIRA_BASE/sub")),
-        ("spira/conf.d/SPIRA_READ", key("SPIRA_READ", "one")),
-        ("spira/conf.toml.d/SPIRA_UNREAD", key("SPIRA_UNREAD", "one")),
-    ]
-}
-
-/// `P` and `A` share the base registry and the script `x`; `A` then takes `incoming`.
-fn reading_script<'a>(registry: &'a [(&'static str, String)], x: &'a str) -> Vec<(&'a str, &'a str)> {
-    let mut shared: Vec<(&str, &str)> = registry.iter().map(|(p, b)| (*p, b.as_str())).collect();
-    shared.push(("spira/x.sh", x));
-    shared
-}
-
-const SOURCES_CONF: &str = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n";
-
-#[test_id(tei05vo)]
-#[test]
-fn a_registry_edit_to_keys_a_script_unit_does_not_read_leaves_it_running() {
-    let registry = base_registry();
-    let shared = reading_script(&registry, SOURCES_CONF);
-    let added = key("SPIRA_ROUNDS_KEEP", "5");
-    let redocumented = key("SPIRA_READ", "one").replace("DOC=d", "DOC=longer").replace("GROUP=g", "GROUP=h").replace("TYPE=string", "TYPE=u32\nMAX=9");
-    let unread = key("SPIRA_UNREAD", "two");
-    for incoming in [
-        ("spira/conf.d/SPIRA_ROUNDS_KEEP", added.as_str()),
-        ("spira/conf.d/SPIRA_READ", redocumented.as_str()),
-        ("spira/conf.toml.d/SPIRA_UNREAD", unread.as_str()),
-    ] {
-        assert_script_unit_left_running(&shared, &[incoming]);
-    }
-}
-
-#[test_id(t4o90xc)]
-#[test]
-fn a_removed_registry_key_leaves_a_unit_that_reads_every_key_running() {
-    let w = world_sharing(LC_UNIT, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[]);
-    fs::remove_file(w.cfg.releases.join(A).join("spira/conf.d/SPIRA_READ")).unwrap();
-    release_gains(&w, A, &[]);
-    assert!(activate_unchanged(&w).1.is_empty());
-}
-
-#[test_id(tullobj)]
-#[test]
-fn a_changed_default_of_a_key_a_script_unit_names_restarts_it_and_names_the_key() {
-    let registry = base_registry();
-    let x = format!("{SOURCES_CONF}echo \"$SPIRA_READ\" \"${{SPIRA_DERIVED}}\"\n");
-    let shared = reading_script(&registry, &x);
-    let (read, base) = (key("SPIRA_READ", "two"), key("SPIRA_BASE", "two"));
-    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/SPIRA_READ", &read)], &["spira/conf.d/SPIRA_READ's default changed"]);
-    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/SPIRA_BASE", &base)], &["spira/conf.d/SPIRA_DERIVED's default changed"]);
-}
-
-#[test_id(tdxusnm)]
-#[test]
-fn a_key_that_gains_or_loses_its_default_restarts_the_unit() {
-    let (defaulted, bare) = (key("SPIRA_READ", "one"), "TYPE=string\n".to_string());
-    for (before, after) in [(&bare, &defaulted), (&defaulted, &bare)] {
-        assert_restarts_naming(LC_UNIT, &[("spira/conf.d/SPIRA_READ", before)], &[("spira/conf.d/SPIRA_READ", after)], &["spira/conf.d/SPIRA_READ's default changed"]);
-    }
-}
-
-#[test_id(tgrlp8b)]
-#[test]
-fn a_changed_default_is_followed_through_the_defaults_that_name_it_as_a_whole_key() {
-    let mut registry = base_registry();
-    registry.push(("spira/conf.d/SPIRA_TWICE", key("SPIRA_TWICE", "${SPIRA_DERIVED}/leaf")));
-    registry.push(("spira/conf.d/SPIRA_LONGER", key("SPIRA_LONGER", "$SPIRA_BASE_DIR/sub")));
-    let base = key("SPIRA_BASE", "two");
-    let changed = [("spira/conf.d/SPIRA_BASE", base.as_str())];
-    let twice = format!("{SOURCES_CONF}echo $SPIRA_TWICE\n");
-    assert_script_unit_restarts_naming(&reading_script(&registry, &twice), &changed, &["spira/conf.d/SPIRA_TWICE's default changed"]);
-    let longer = format!("{SOURCES_CONF}echo $SPIRA_LONGER\n");
-    assert_script_unit_left_running(&reading_script(&registry, &longer), &changed);
-}
-
-#[test_id(tiz427c)]
-#[test]
-fn a_registry_directory_in_only_one_release_restarts_the_unit_and_says_why() {
-    let world = |template: &str| {
-        let w = world_sharing(template, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[]);
-        fs::remove_dir_all(w.cfg.releases.join(A).join("spira/conf.d")).unwrap();
-        release_gains(&w, A, &[]);
-        w
-    };
-    assert_eq!(activate_unchanged(&world(LC_UNIT)).1, ["lc-serve.service"]);
-    let why = reason_in(LC_UNIT, world);
-    assert!(why.contains("spira/conf.d is in only one of the releases"), "{why}");
-}
-
-#[test_id(tga88av)]
-#[test]
-fn an_environment_naming_a_release_by_sha_is_left_running_when_only_a_registry_key_was_added() {
-    let w = world_sharing(PINNED_UNIT, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[("spira/conf.d/SPIRA_NEW_KEY", &key("SPIRA_NEW_KEY", "one"))]);
-    let prev = w.cfg.releases.join("p".repeat(40));
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(PINNED_UNIT, &prev));
-    let (out, restarts) = activate_unchanged(&w);
-    assert!(restarts.is_empty(), "{restarts:?}");
-    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
-}
-
-#[test_id(ty9mng5)]
-#[test]
-fn a_key_named_by_a_sourced_file_is_read_whatever_its_prefix() {
-    let before = key("COCKPIT_PANE", "one");
-    let shared = [("spira/conf.d/COCKPIT_PANE", before.as_str()), ("spira/conf.sh", "echo \"$COCKPIT_PANE\"\n")];
-    let after = key("COCKPIT_PANE", "two");
-    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/COCKPIT_PANE", &after)], &["spira/conf.d/COCKPIT_PANE's default changed"]);
-}
-
-#[test_id(t6zae3d)]
-#[test]
-fn a_key_a_script_names_only_in_a_comment_or_as_part_of_a_longer_name_is_not_read() {
-    let registry = base_registry();
-    for line in ["# $SPIRA_READ", "true # SPIRA_READ", "echo \"$SPIRA_READ_DIR\" \"$MY_SPIRA_READ\""] {
-        let x = format!("{SOURCES_CONF}{line}\n");
-        let read = key("SPIRA_READ", "two");
-        assert_script_unit_left_running(&reading_script(&registry, &x), &[("spira/conf.d/SPIRA_READ", &read)]);
-    }
-}
-
-#[test_id(t293n3u)]
-#[test]
-fn a_script_unit_that_execs_a_release_binary_restarts_on_any_changed_default() {
-    let registry = base_registry();
-    let unread = key("SPIRA_UNREAD", "two");
-    for line in ["exec loom \"$@\"", "exec -a name loom", "exec env A=1 loom", "exec \"$SPIRA_HOME/../bin/loom\"", "exec flock \"$lock\" loom", "exec ./next.sh", "exec /opt/tool/run", "T=./next.sh\nexec $T", "exec \"$(command -v loom)\"", "exec \"$@\"", "L=loom; L=\"$1\"; exec $L"] {
-        let x = format!("{SOURCES_CONF}{line}\n");
-        let mut shared = reading_script(&registry, &x);
-        shared.push(("bin/loom", "loom v1"));
-        assert_script_unit_restarts_naming(&shared, &[("spira/conf.toml.d/SPIRA_UNREAD", &unread)], &["spira/conf.toml.d/SPIRA_UNREAD's default changed"]);
-    }
-}
-
-#[test_id(tt84mke)]
-#[test]
-fn an_exec_that_runs_no_release_binary_does_not_make_a_script_unit_read_every_key() {
-    let registry = base_registry();
-    let unread = key("SPIRA_UNREAD", "two");
-    for line in ["exec 8>\"$lock\" && flock -n 8", "exec podman run --name box image", "TM=\"tmux -L $SOCKET\"\nexec $TM attach", "exec \"$(dirname \"$0\")/next.sh\""] {
-        let x = format!("{SOURCES_CONF}{line}\n");
-        let mut shared = reading_script(&registry, &x);
-        shared.extend([("bin/loom", "loom v1"), ("spira/next.sh", "#!/bin/sh\n")]);
-        assert_script_unit_left_running(&shared, &[("spira/conf.toml.d/SPIRA_UNREAD", &unread)]);
-    }
-}
-
-#[test_id(txt85q8)]
-#[test]
-fn a_registry_that_cannot_be_loaded_restarts_the_unit_and_says_why() {
-    let registry = base_registry();
-    let shared = reading_script(&registry, SOURCES_CONF);
-    // With a config named, activation refuses such a release before any restart is judged.
-    let world = |template: &str| {
-        let mut w = world_sharing(template, &shared, &[("spira/conf.d/SPIRA_READ", "TYPE=nonsense\n")]);
-        without_a_named_config(&mut w);
-        w
-    };
-    assert_eq!(activate_unchanged(&world(SCRIPT_UNIT)).1, ["lc-serve.service"]);
-    let why = reason_in(SCRIPT_UNIT, world);
-    assert!(why.contains("cannot load the config registry: SPIRA_READ: TYPE="), "{why}");
-}
-
-fn without_a_named_config(w: &mut World) {
-    let p = w._sb.p();
-    let mut env = Env::new();
-    env.insert("HOME".into(), p.join("home").display().to_string());
-    env.insert("SPIRA_UNIT_DIR".into(), p.join("units").display().to_string());
-    let reg = Registered { instance: "prod".into(), ..Registered::default() };
-    let flags = Flags { releases: Some(p.join("rel")), run: Some(p.join("run")), keep: Some(2) };
-    w.cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
-}
-
-#[test_id(tlih6k3)]
-#[test]
-fn an_unresolved_scripts_whole_tree_comparison_leaves_the_registry_to_its_own_check() {
-    let added = key("SPIRA_NEW_KEY", "one");
-    let script = "#!/bin/sh\nLIB=named.sh\n. \"$LIB\"\n";
-    assert_script_unit_left_running(&[("spira/x.sh", script), ("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[("spira/conf.d/SPIRA_NEW_KEY", &added)]);
-}
-
-/// The shipped scripts in a release whose `bin/` holds every binary the workspace declares.
-fn shipped_release() -> testkit::TempDir {
-    let checkout = spira_config::resolve::checkout_root_for_process().unwrap();
-    let t = testkit::TempDir::new("release-shipped-scripts");
-    for path in ["spira", "cockpit", "concierge.sh"] {
-        std::os::unix::fs::symlink(checkout.join(path), t.path().join(path)).unwrap();
-    }
-    for bin in crate::workspace::expected_bins(&checkout).unwrap() {
-        file(&t.path().join("bin").join(bin), "ELF");
-    }
-    t
-}
-
-#[test_id(tyl2n4z)]
-#[test]
-fn the_shipped_metrics_backup_and_concierge_scripts_read_only_the_keys_they_name() {
-    let t = shipped_release();
-    let read = |script: &str| crate::script_inputs::script_inputs(t.path(), Path::new(script)).unwrap();
-    for script in ["spira/metrics-stack.sh", "spira/lc-backup.sh", "concierge.sh"] {
-        let r = read(script);
-        assert!(!r.execs_binary, "{script}");
-        for unread in ["SPIRA_ROUNDS_KEEP", "SPIRA_TASK_MODES", "SPIRA_SEED"] {
-            assert!(!r.names.contains(unread), "{script}: {unread}");
-        }
-    }
-    assert!(read("spira/metrics-stack.sh").names.contains("SPIRA_METRICS_FLUSH_MINUTES"));
-    assert!(read("spira/loom.sh").execs_binary);
 }
 
 const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh state-store-sqlite/src/durability/\n[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/lc-backup.sh drill\n";
@@ -3100,7 +2387,7 @@ fn a_drill_that_cannot_be_started_is_reported_and_the_activation_stands() {
 #[test]
 fn start_when_changed_lists_the_paths_of_the_key_and_nothing_else() {
     assert_eq!(units::start_when_changed(DRILL_UNIT), ["spira/lc-backup.sh", "state-store-sqlite/src/durability/"]);
-    assert!(units::start_when_changed("[Unit]\nX-Spira-NoDrain=true\n").is_empty());
+    assert!(units::start_when_changed("[Unit]\nX-Spira-Other=x\n").is_empty());
 }
 
 #[test_id(t8dtw9i)]
@@ -3720,7 +3007,7 @@ fn world_activating_a_flake_release() -> World {
 }
 
 fn ctx_with_nix<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads) -> activate::Ctx<'a> {
-    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None }
+    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None }
 }
 
 fn activate_with_nix(w: &World, sc: &FakeSystemctl, nix: &FakeNix) -> Result<activate::Switched, String> {
@@ -4277,7 +3564,6 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
     }
 }
 
-
 #[test_id(tcq4npr)]
 #[test]
 fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it() {
@@ -4300,7 +3586,6 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
     assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
 }
 
-
 #[test_id(tw8ltdk)]
 #[test]
 fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
@@ -4313,7 +3598,6 @@ fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
     activate::activate(&ctx, A, Some("hotfix reason")).unwrap();
     assert!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "spira-tool-prod.service").is_some());
 }
-
 
 #[test_id(tpxwo13)]
 #[test]
@@ -4331,4 +3615,125 @@ fn the_store_servers_downtime_ends_when_its_first_read_answers() {
     activate::activate(&ctx, A, None).unwrap();
     let took = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
     assert!(took >= 0.04, "twenty refused first reads 2 ms apart: {took} s");
+}
+
+// ---------------------------------------------------------------- every activation restarts every service
+
+const FLEET: [(&str, &str); 5] = [
+    ("lc-serve.service", "[Service]\nType=simple\nExecStart=/bin/true store\n"),
+    ("spira-runtime.service", "[Unit]\nAfter=lc-serve.service\n[Service]\nType=simple\nExecStart=/bin/true runtime\n"),
+    ("a-early.service", "[Unit]\nAfter=spira-runtime-prod.service\nWants=lc-serve.service\n[Service]\nType=simple\nExecStart=/bin/true early\n"),
+    ("dolt-beads.service", "[Service]\nType=simple\nExecStart=/bin/true dolt\n"),
+    ("spira-tool.service", "[Service]\nType=simple\nExecStart=/bin/true tool\n"),
+];
+const FLEET_INSTALLED: [&str; 5] = ["lc-serve.service", "spira-runtime-prod.service", "a-early.service", "dolt-beads.service", "spira-tool-prod.service"];
+
+/// Release `A` and the installed units carry the same text for every unit in [`FLEET`], and a running
+/// oneshot `spira-job-prod.service` whose template differs from its installed text.
+fn world_activating_over_an_unchanged_fleet() -> (World, FakeSystemctl) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    for ((template, text), installed) in FLEET.iter().zip(FLEET_INSTALLED) {
+        file(&rel.join("systemd").join(template), text);
+        file(&w.cfg.unit_dir.join(installed), text);
+    }
+    file(&rel.join("systemd/spira-job.service"), "[Service]\nType=oneshot\nExecStart=/bin/true new\n");
+    file(&w.cfg.unit_dir.join("spira-job-prod.service"), "[Service]\nType=oneshot\nExecStart=/bin/true old\n");
+    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    for u in FLEET_INSTALLED {
+        sc.states.borrow_mut().insert(u.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    }
+    (w, sc)
+}
+
+fn activate_as(w: &World, sc: &FakeSystemctl, hotfix: Option<&str>) -> Result<activate::Switched, String> {
+    let reads = FakeReads::serving();
+    let nix = FakeNix::default();
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    activate::activate(&ctx, A, hotfix)
+}
+
+fn assert_every_service_was_cycled(sc: &FakeSystemctl) {
+    let mut cycled: Vec<String> = sc.restarts.borrow().iter().chain(sc.kills.borrow().iter()).cloned().collect();
+    cycled.sort();
+    let mut want: Vec<String> = FLEET_INSTALLED.iter().map(|u| u.to_string()).collect();
+    want.sort();
+    assert_eq!(cycled, want);
+    assert_eq!(*sc.kills.borrow(), ["dolt-beads.service"], "dolt-beads refuses a restart job");
+}
+
+#[test_id(tatxqyh)]
+#[test]
+fn an_activation_that_changes_nothing_restarts_every_up_long_lived_service() {
+    let (w, sc) = world_activating_over_an_unchanged_fleet();
+    let out = activate_as(&w, &sc, None).unwrap();
+    assert_every_service_was_cycled(&sc);
+    assert_eq!(out.restarted.len(), FLEET_INSTALLED.len());
+}
+
+#[test_id(tknyvc3)]
+#[test]
+fn a_hotfix_activation_that_changes_nothing_restarts_every_up_long_lived_service() {
+    let (w, sc) = world_activating_over_an_unchanged_fleet();
+    activate_as(&w, &sc, Some("stop the bleeding")).unwrap();
+    assert_every_service_was_cycled(&sc);
+}
+
+#[test_id(tjhfs25)]
+#[test]
+fn a_rollback_to_a_release_that_changes_nothing_restarts_every_up_long_lived_service() {
+    let (w, sc) = world_activating_over_an_unchanged_fleet();
+    fs::create_dir_all(w.cfg.releases.join(B)).unwrap();
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("history"), format!("{A} landed\n{B} landed\n")).unwrap();
+    assert_eq!(rollback_with(&w, &sc), Ok(A.to_string()));
+    assert_every_service_was_cycled(&sc);
+}
+
+#[test_id(tn7vlr4)]
+#[test]
+fn the_store_restarts_first_and_each_unit_after_every_restarted_unit_it_names() {
+    let (w, sc) = world_activating_over_an_unchanged_fleet();
+    activate_as(&w, &sc, None).unwrap();
+    let at = |u: &str| sc.restarts.borrow().iter().position(|r| r == u).unwrap();
+    assert_eq!(at("lc-serve.service"), 0);
+    assert!(at("spira-runtime-prod.service") < at("a-early.service"), "After= names it");
+    assert!(at("lc-serve.service") < at("a-early.service"), "Wants= names it");
+}
+
+#[test_id(tdf3pk0)]
+#[test]
+fn restart_order_follows_after_requires_and_wants_through_a_chain_and_survives_a_cycle() {
+    let set = |v: &[(&str, &str)]| v.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
+    let chain = set(&[("c.service", "[Unit]\nRequires=b.service\n"), ("b.service", "[Unit]\nAfter=store.service a.service\n"), ("a.service", ""), ("store.service", "")]);
+    assert_eq!(units::restart_order("store.service", &chain), ["store.service", "a.service", "b.service", "c.service"]);
+    let cycle = set(&[("x.service", "After=y.service\n"), ("y.service", "After=x.service\n")]);
+    assert_eq!(units::restart_order("store.service", &cycle), ["x.service", "y.service"]);
+    let outside = set(&[("x.service", "After=network.target\n")]);
+    assert_eq!(units::restart_order("store.service", &outside), ["x.service"]);
+}
+
+/// How many times the fake was asked the state of the running oneshot during an activation.
+fn polls_of_the_running_oneshot(oneshot_changes: bool) -> usize {
+    let (w, sc) = world_activating_over_an_unchanged_fleet();
+    if !oneshot_changes {
+        file(&w.cfg.unit_dir.join("spira-job-prod.service"), "[Service]\nType=oneshot\nExecStart=/bin/true new\n");
+    }
+    sc.exits_after.borrow_mut().insert("spira-job-prod.service".into(), 1_000_000);
+    let out = activate_as(&w, &sc, None).unwrap();
+    assert!(!sc.restarts.borrow().iter().chain(sc.kills.borrow().iter()).any(|u| u == "spira-job-prod.service"));
+    assert_eq!(out.deferred.contains(&"spira-job-prod.service".to_string()), oneshot_changes, "{out:?}");
+    assert_eq!(sc.states.borrow()["spira-job-prod.service"].active, "active");
+    let left = *sc.exits_after.borrow().get("spira-job-prod.service").unwrap();
+    1_000_000 - left
+}
+
+#[test_id(t1cyqe2)]
+#[test]
+fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
+    assert_eq!(polls_of_the_running_oneshot(true), polls_of_the_running_oneshot(false), "a changed oneshot is read as often as an unchanged one: nothing waits on it");
 }

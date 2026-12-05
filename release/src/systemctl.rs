@@ -66,11 +66,6 @@ pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Du
     out.into_iter().flatten().collect()
 }
 
-/// The `SPIRA_RELEASE` value in a NUL-separated process environment.
-pub fn release_of_environ(environ: &[u8]) -> Option<String> {
-    environ.split(|b| *b == 0).find_map(|kv| kv.strip_prefix(b"SPIRA_RELEASE=")).map(|v| String::from_utf8_lossy(v).into_owned())
-}
-
 /// Where each of `pids` is executing from, as `/proc/<pid>/exe` resolves; a pid that is gone
 /// or unreadable is left out.
 pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
@@ -100,12 +95,6 @@ pub trait Systemctl {
     /// `/proc/<pid>/exe` resolves: empty when it has none or the fake does not model one.
     fn executables(&self, _unit: &str) -> Vec<std::path::PathBuf> {
         Vec::new()
-    }
-    /// The `SPIRA_RELEASE` the unit's main process started with (`/proc/<MainPID>/environ`),
-    /// which the unit file no longer shows once an activation rewrote it without restarting
-    /// the process (sp-sv2lw2). `None` when unreadable or the fake does not model one.
-    fn running_release(&self, _unit: &str) -> Option<String> {
-        None
     }
     /// `systemctl --user kill`: bypasses job control, for a unit that refuses a restart job.
     fn kill(&self, unit: &str) -> Result<(), String>;
@@ -268,13 +257,6 @@ impl Systemctl for RealSystemctl {
             pids = show("MainPID").and_then(|p| p.parse().ok()).into_iter().filter(|p| *p > 0).collect();
         }
         exes_of(&pids)
-    }
-    fn running_release(&self, unit: &str) -> Option<String> {
-        let pid: u32 = self.run(&["show", unit, "-p", "MainPID", "--value"]).ok()?.trim().parse().ok()?;
-        if pid == 0 {
-            return None;
-        }
-        release_of_environ(&std::fs::read(format!("{}/{pid}/environ", system_paths::PROC)).ok()?)
     }
     fn start_no_block(&self, unit: &str) -> Result<(), String> {
         self.run(&["start", "--no-block", unit]).map(|_| ())

@@ -21,8 +21,8 @@ const USAGE: &str = "usage:
   release build <commit> [--repo R] [--target-dir T | --bin-dir D]
   release verify <sha> [--no-pre-activate]
   release config-stage <tree>   (prints SPIRA_TOML with <tree>'s config delta applied; the layers stay in a scratch dir)
-  release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--drain-wait SECS] [--read-limit-ms MS] [--warm-wait SECS]
-  release rollback [--repo R] [--settle SECS] [--drain-wait SECS]
+  release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
+  release rollback [--repo R] [--settle SECS]
   release prune [--keep N]
   release status [--json]
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
@@ -42,7 +42,6 @@ struct Args {
     hotfix: Option<String>,
     landed_ref: String,
     settle: Duration,
-    drain: Duration,
     steady: Duration,
     warm_wait: Duration,
     pre_activate: bool,
@@ -66,7 +65,6 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         settle: Duration::from_secs(3),
         steady: Duration::from_millis(3000),
         warm_wait: Duration::from_secs(60), // batch-job: bounded wait for the store server to answer its first reads
-        drain: Duration::from_secs(2700), // batch-job: bounded wait for a running gate to finish, defaults to the gate cap
         pre_activate: true,
         dry_run: false,
         stage: None,
@@ -88,7 +86,6 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--bin-dir" => a.bin_dir = Some(val(x)?.into()),
             "--hotfix" => a.hotfix = Some(val(x)?),
             "--landed-ref" => a.landed_ref = val(x)?,
-            "--drain-wait" => a.drain = Duration::from_secs(val(x)?.parse().map_err(|_| "--drain-wait needs whole seconds".to_string())?),
             "--read-limit-ms" => a.steady = Duration::from_millis(val(x)?.parse().map_err(|_| "--read-limit-ms needs whole milliseconds".to_string())?),
             "--warm-wait" => a.warm_wait = Duration::from_secs(val(x)?.parse().map_err(|_| "--warm-wait needs whole seconds".to_string())?),
             "--settle" => a.settle = Duration::from_secs(val(x)?.parse().map_err(|_| "--settle needs whole seconds".to_string())?),
@@ -448,19 +445,16 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             });
             let gc = gc.map_err(|e| eprintln!("release: WARN: nix garbage will not be collected: {e}")).ok();
             let downtime = release::telemetry::endpoint().map(|e| release::downtime::Downtime::resolve(spira_otel::metrics::MetricsSink::for_component(Some(&e), "spira-release")));
-            let ctx = Ctx { cfg: &cfg, reads: &activate::RealReads(&cfg), sc: &sc, nix: &release::spira_env::RealNix, git: &RealGit, repo: repo(), landed_ref: a.landed_ref.clone(), settle: a.settle, drain: a.drain, steady: a.steady, warm_wait: a.warm_wait, warm_pause: Duration::from_secs(1), unit_ensure: &activate::ensure_new_units, channel_plugin: &activate::install_channel_plugin, report: &|l| eprintln!("{l}"), gc, publisher: &|| spira_pub::Publisher::new("release"), downtime: downtime.as_ref() };
+            let ctx = Ctx { cfg: &cfg, reads: &activate::RealReads(&cfg), sc: &sc, nix: &release::spira_env::RealNix, git: &RealGit, repo: repo(), landed_ref: a.landed_ref.clone(), settle: a.settle, steady: a.steady, warm_wait: a.warm_wait, warm_pause: Duration::from_secs(1), unit_ensure: &activate::ensure_new_units, channel_plugin: &activate::install_channel_plugin, report: &|l| eprintln!("{l}"), gc, publisher: &|| spira_pub::Publisher::new("release"), downtime: downtime.as_ref() };
             if cmd == "activate" {
                 want(1)?;
                 if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {
                     record(&cfg, &rest[0], ReleaseState::Published, "activation started").map_err(fail)?;
                 }
                 let (s, p) = release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref()).map_err(fail)?;
-                println!("release: {} active; {} unit file(s) rewritten, restarted [{}], left running [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.left_running.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
+                println!("release: {} active; {} unit file(s) rewritten, restarted [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
                 if !p.failed.is_empty() {
                     eprintln!("release: WARN: prune could not remove: {}", p.failed.join("; "));
-                }
-                if !s.stale.is_empty() {
-                    eprintln!("release: STALE: {} running unit(s) still on the previous release's code, not restarted by this activation:\n  {}", s.stale.len(), s.stale.join("\n  "));
                 }
             } else {
                 want(0)?;

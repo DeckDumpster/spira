@@ -203,9 +203,9 @@ mod tests {
         assert!(!out.contains("@SPIRA_LC_STORE_PATH@"), "{out}");
     }
 
-    #[test_id(t74h6zj)]
+    #[test_id(txputbj)]
     #[test]
-    fn the_broker_listens_on_the_configured_unix_socket_only_and_keeps_nothing() {
+    fn the_broker_listens_on_the_configured_unix_socket_only_and_keeps_what_it_retains() {
         let dir = testkit::TempDir::new("broker-conf");
         let socket = dir.join("fixture-broker.sock").display().to_string();
         let host = HostValues { run: dir.path().display().to_string(), broker_socket: socket.clone(), ..hv() };
@@ -216,7 +216,7 @@ mod tests {
         let listeners: Vec<&&str> = lines.iter().filter(|l| l.starts_with("listener ")).collect();
         assert_eq!(listeners, [&format!("listener 0 {socket}").as_str()], "one listener, port 0 (a Unix socket, no TCP port): {conf}");
         assert!(!lines.iter().any(|l| l.starts_with("port ")), "{conf}");
-        for want in ["persistence false", "sys_interval 0", "max_keepalive 0", "allow_anonymous true", "connection_messages false"] {
+        for want in ["persistence true", "sys_interval 0", "max_keepalive 0", "allow_anonymous true", "connection_messages false"] {
             assert!(lines.contains(&want), "{want}: {conf}");
         }
         let logs: Vec<&&str> = lines.iter().filter(|l| l.starts_with("log_")).collect();

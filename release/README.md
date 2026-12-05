@@ -157,15 +157,11 @@ The switch itself is one atomic replacement of the `current` symlink. After it:
 7. Units gated off are disabled, stopped and their files removed.
 8. systemd is reloaded, the broker's configuration file is brought to the new release's, and the new
    release's own `unit-ensure` installs units that did not exist before.
-9. Each rendered service gets a restart decision. A reason to restart is: its start lines changed, its
-   program's bytes differ between the two releases, a registry key it reads changed, a script it runs or
-   reads changed, or the process is still running an executable from a superseded release. A running
-   long-lived service with a reason is restarted, unless its unit says `X-Spira-NoRestart=<reason>`
-   (reported as `STALE` and left) or `X-Spira-RestartWhenIdle=<how>` (reported as `WHEN IDLE`). A service
-   with no reason is left running. Inactive units and one-shot units are deferred: they run the new release
-   at their next start.
-10. Restarts happen with the store server (`lc-serve.service`) first. A restart that fails stops the
-    sequence.
+9. Every rendered service that is up and not a one-shot is restarted, whether or not anything about it
+   changed. Inactive units, one-shots and timers are not restarted: they run the new release at their next
+   start, and a running one-shot finishes its pass undisturbed.
+10. Restarts happen with the store server (`lc-serve.service`) first, then each unit after every restarted
+    unit its `After=`, `Requires=` and `Wants=` lines name. A restart that fails stops the sequence.
 11. Checks, each only if the previous passed: every restarted unit reaches `active` within `--settle`
     seconds; each stays up; processes still on a superseded executable are restarted once more; the
     lifecycle store answers a `list --state READY` and a content read through the new release. Then two

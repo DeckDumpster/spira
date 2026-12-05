@@ -96,8 +96,8 @@ another crate's binary, and a stale one fails a test later with a misleading cau
 
 **Broker.** `Broker::up` renders the shipped `systemd/mosquitto.conf` template with its socket placeholder
 pointing into a `TempDir`, starts `mosquitto` under a `ChildGuard` with `NOTIFY_SOCKET` set, and returns when
-the broker sends `READY=1`. `stop` kills it (it persists nothing), `restart` starts a new process on the same
-socket. `retained(filter)` subscribes, then publishes and subscribes to a marker topic; because the broker
+the broker sends `READY=1`. `stop` kills it (a killed broker persists nothing), `restart` starts a new process on the same
+socket, and `restart_clean` stops it with SIGTERM first, as systemd does, so what it persists comes back. `retained(filter)` subscribes, then publishes and subscribes to a marker topic; because the broker
 serves one connection in order, everything retained under the filter arrives before the marker. A broker
 whose queue for the client is full drops the marker like any other message, so `retained` asks for the marker
 again whenever the stream goes quiet. `Subscriber` uses its own client so that a test of the harness's

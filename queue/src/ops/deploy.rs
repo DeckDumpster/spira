@@ -12,11 +12,6 @@ use std::path::{Path, PathBuf};
 use super::World;
 use crate::ports::Detached;
 
-/// Bound on `release activate`'s wait for running units to finish their pass. Far below a
-/// round's cap: the merge has already landed, so this is bookkeeping a caller must not have to
-/// guess a timeout for. The bound covers all changed units together.
-pub const LAND_DRAIN_WAIT_SECS: u64 = 120;
-
 /// Cap on waiting for a unit that timed out or did not come up to leave a transitional
 /// `ActiveState` before activation is re-attempted.
 pub const UNIT_SETTLE_WAIT_SECS: u64 = 180;
@@ -299,8 +294,6 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
             &plan.repo.display().to_string(),
             "--landed-ref",
             &plan.landref,
-            "--drain-wait",
-            &LAND_DRAIN_WAIT_SECS.to_string(),
         ]),
         detached,
     );

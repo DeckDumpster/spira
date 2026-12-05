@@ -4671,11 +4671,6 @@ fn release_argv(t: &T) -> Vec<String> {
         .collect()
 }
 
-const _: () = assert!(
-    crate::ops::deploy::LAND_DRAIN_WAIT_SECS > 0
-        && crate::ops::deploy::LAND_DRAIN_WAIT_SECS < 15 * 60
-);
-
 // ----------------------------------------------------------------------------- publish
 
 fn full_suite_passed(t: &T, sha: &str) {

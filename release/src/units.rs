@@ -327,19 +327,6 @@ pub fn outlived(exe: &Path, prog: &Path) -> Option<String> {
     (have != want).then(|| format!("its running process's executable is not {}", prog.display()))
 }
 
-/// A unit that opts out of the activation drain: it touches no state an activation swaps, so
-/// waiting for it to exit buys nothing.
-pub fn undrained(text: &str) -> bool {
-    text.lines().any(|l| l.trim().replace(' ', "").eq_ignore_ascii_case("X-Spira-NoDrain=true"))
-}
-
-/// Why activation must leave this service running (`X-Spira-NoRestart=<reason>`, sp-sv2lw2):
-/// restarting it disturbs what the operator is using. A line with no reason, or only a
-/// boolean, is no exemption: the unit is restarted like any other.
-pub fn never_restart(text: &str) -> Option<String> {
-    reason_of(text, "X-Spira-NoRestart")
-}
-
 /// The release-relative files and directories whose change in an activation starts this unit
 /// once (`X-Spira-StartWhenChanged=<path> <path> ...`).
 pub fn start_when_changed(text: &str) -> Vec<String> {
@@ -350,28 +337,36 @@ pub fn start_when_changed(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// How a service restarts itself (`X-Spira-RestartWhenIdle=<how>`): a restart now would cut
-/// what it holds, and the process exits once the reason names is met and its release is no
-/// longer current, so `Restart=` brings it up on the new one. Activation reports it and
-/// does not restart it.
-pub fn restart_when_idle(text: &str) -> Option<String> {
-    reason_of(text, "X-Spira-RestartWhenIdle")
-}
-
-/// The reason a running watcher restarts itself: only a watcher whose installed unit carried
-/// the same reason runs code that implements it. A changed reason means the running code
-/// implements an older one, so activation restarts it.
-pub fn restarts_itself_when_idle(installed: &str, shipped: &str) -> Option<String> {
-    restart_when_idle(shipped).filter(|r| restart_when_idle(installed).as_ref() == Some(r))
-}
-
-fn reason_of(text: &str, key: &str) -> Option<String> {
+/// The units `text` orders itself after or pulls in (`After=`, `Requires=`, `Wants=`).
+fn dependencies(text: &str) -> BTreeSet<String> {
     text.lines()
         .filter_map(|l| l.trim().split_once('='))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
-        .map(|(_, v)| v.trim())
-        .filter(|v| !v.is_empty() && !["true", "yes", "on", "1", "false", "no", "off", "0"].contains(&v.to_ascii_lowercase().as_str()))
-        .map(str::to_string)
+        .filter(|(k, _)| matches!(k.trim(), "After" | "Requires" | "Wants"))
+        .flat_map(|(_, v)| v.split_whitespace().map(str::to_string))
+        .collect()
+}
+
+/// The units some other unit in `set` depends on.
+pub fn depended_on(set: &[(String, String)]) -> BTreeSet<String> {
+    let names: BTreeSet<&str> = set.iter().map(|(n, _)| n.as_str()).collect();
+    let mut out = BTreeSet::new();
+    for (n, t) in set {
+        out.extend(dependencies(t).into_iter().filter(|d| d != n && names.contains(d.as_str())));
+    }
+    out
+}
+
+/// `set`'s units in the order to restart them: `first`, then each unit after every unit of
+/// `set` its text depends on. A dependency cycle falls back to the order given.
+pub fn restart_order(first: &str, set: &[(String, String)]) -> Vec<String> {
+    let mut pending: Vec<&(String, String)> = set.iter().filter(|(n, _)| n == first).chain(set.iter().filter(|(n, _)| n != first)).collect();
+    let names: BTreeSet<&str> = set.iter().map(|(n, _)| n.as_str()).collect();
+    let mut order: Vec<String> = Vec::new();
+    while !pending.is_empty() {
+        let ready = pending.iter().position(|(n, t)| dependencies(t).iter().all(|d| d == n || !names.contains(d.as_str()) || order.contains(d))).unwrap_or(0);
+        order.push(pending.remove(ready).0.clone());
+    }
+    order
 }
 
 /// The file a service's own output is appended to: `StandardError=append:` else
