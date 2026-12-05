@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn request_file(run: &Path, bead: &str) -> PathBuf {
-    run.join("dwarf").join(format!("{bead}.stop"))
+    strand::probe::stop_request_file(run, bead)
 }
 
 pub fn requested(run: &Path, bead: &str) -> bool {
@@ -13,7 +13,12 @@ pub fn requested(run: &Path, bead: &str) -> bool {
 }
 
 pub fn reason(run: &Path, bead: &str) -> String {
-    std::fs::read_to_string(request_file(run, bead)).unwrap_or_default().trim().to_string()
+    parsed(run, bead).1
+}
+
+/// The session a request was made for (none when unbound) and its reason.
+pub fn parsed(run: &Path, bead: &str) -> (Option<String>, String) {
+    strand::probe::parse_stop_request(&std::fs::read_to_string(request_file(run, bead)).unwrap_or_default())
 }
 
 pub fn clear(run: &Path, bead: &str) {
@@ -37,11 +42,7 @@ pub fn request(run: &Path, bead: &str, why: &str, now: i64) -> Result<String, St
     let name = std::fs::read_to_string(pf.with_extension("name")).unwrap_or_default();
     let name = if name.trim().is_empty() { "?" } else { name.trim() };
     let why = if why.is_empty() { "stopped by the operator" } else { why };
-    let f = request_file(run, bead);
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    std::fs::write(&f, format!("{why}\n")).map_err(|e| format!("cannot record the stop: {e}"))?;
+    strand::probe::write_stop_request(run, bead, &pf, why).map_err(|e| format!("cannot record the stop: {e}"))?;
     Ok(format!("dwarf {name} on {bead} will stop at its next heartbeat"))
 }
 
@@ -121,6 +122,26 @@ mod tests {
         dwarf_on(&t, "sp-ab", 1000);
         request(&t, "sp-a", "", 500).unwrap();
         assert!(!requested(&t, "sp-ab"));
+    }
+
+    
+    #[test_id(to906zo)]
+    #[test]
+    fn a_request_after_the_target_session_ended_is_refused_and_leaves_nothing_for_a_later_one() {
+        let t = testkit::TempDir::new("dwarf-stop-after-end");
+        dwarf_on(&t, "sp-a", 400);
+        assert!(request(&t, "sp-a", "stale", 500).is_err());
+        assert!(!requested(&t, "sp-a"));
+    }
+
+    
+    #[test_id(tdjt0ua)]
+    #[test]
+    fn a_request_names_the_session_it_was_made_for() {
+        let t = testkit::TempDir::new("dwarf-stop-bound");
+        dwarf_on(&t, "sp-a", 1000);
+        request(&t, "sp-a", "because", 500).unwrap();
+        assert_eq!(parsed(&t, "sp-a"), (Some("1".to_string()), "because".to_string()));
     }
 
     #[test_id(tbf9wym)]
