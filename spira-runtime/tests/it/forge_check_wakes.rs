@@ -46,7 +46,11 @@ impl EffectRunner for Forge {
 }
 
 fn delivery(id: &str, kind: ForgeKind) -> runtime::host::Submit {
-    let c = ForgeChanged { repository: REPO.into(), kind, number: Some(88) };
+    delivery_for(id, REPO, kind)
+}
+
+fn delivery_for(id: &str, repository: &str, kind: ForgeKind) -> runtime::host::Submit {
+    let c = ForgeChanged { repository: repository.into(), kind, number: Some(88) };
     runtime::host::Submit::new(&ForgeChanged::submit_id(id), runtime::FORGE_STREAM, c.kind())
 }
 
@@ -103,4 +107,20 @@ fn a_red_leg_is_not_followed_by_a_spacing_look_before_its_judgement_cap() {
 fn a_pull_request_delivery_wakes_batcher_forge_once() {
     let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, delivery("pr", ForgeKind::PullRequest))], NOW + DAY_MS);
     assert_eq!(forge.times(batcher_forge::OBSERVE).len(), 2, "the boot tick and the delivery");
+}
+
+#[test_id(t1lh2po)]
+#[test]
+fn a_check_delivery_leaves_batcher_forge_asleep() {
+    let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, delivery("check", ForgeKind::Check))], NOW + DAY_MS);
+    assert_eq!(forge.times(batcher_forge::OBSERVE).len(), 1, "only the boot tick");
+    assert_eq!(forge.times(queue_step::OBSERVE).len(), 2, "queue.step's boot tick and the delivery");
+}
+
+#[test_id(tcx1cpv)]
+#[test]
+fn a_delivery_for_another_repository_wakes_neither_task() {
+    let other = delivery_for("other", "acme/elsewhere", ForgeKind::PullRequest);
+    let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, other)], NOW + DAY_MS);
+    assert_eq!((forge.times(batcher_forge::OBSERVE).len(), forge.times(queue_step::OBSERVE).len()), (1, 1));
 }
