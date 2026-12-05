@@ -333,14 +333,15 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     let declared = Task { reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/", "history/"] }, ..*planted };
     assert_eq!(undeclared(&settings, &after, &[declared]), [], "control: the same read declared as a look is not named");
 
-    let planted_act: &'static Task = Box::leak(Box::new(Task { runners: &[("trigger.groom.file", plant)], ..groom }));
+    let planted_act: &'static Task = Box::leak(Box::new(Task { name: "planted-act", runners: &[("trigger.groom.file", plant)], ..groom }));
     let act_inputs: &[(&str, ActInput)] = &[("trigger.groom.file", |_| serde_json::json!({}))];
     let mut ran = Drove::default();
     drive(planted_act, declaring().count() + 1, &settings, &effects, &sock, act_inputs, &mut ran);
     assert!(ran.acts_ran.contains("trigger.groom.file"), "control: the planted act is run, not answered by a double: {:?}", ran.acts_ran);
+    assert!(!after.contains_key("planted-act"), "control: the planted act's task had recorded nothing before it ran");
     let after = door.task_reads().unwrap();
     let named = undeclared(&settings, &after, &[*planted_act]);
-    assert!(named.contains(&("trigger.groom".to_string(), "history/".to_string())), "control: an act that reads an undeclared prefix is run, recorded and named: {named:?}");
+    assert!(named.contains(&("planted-act".to_string(), "history/".to_string())), "control: an act that reads an undeclared prefix is run, recorded and named: {named:?}");
     let declared = Task { reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/", "history/"] }, ..*planted_act };
     assert_eq!(undeclared(&settings, &after, &[declared]), [], "control: the same act's read declared as a look is not named");
 
