@@ -64,21 +64,81 @@ check_config() {
     fi
 }
 
+# The environment spira-runtime.service gives the service: the caller's AWS_* are dropped and
+# the unit's EnvironmentFile= (named by the unit this release installs) is loaded in their
+# place, parsed as data. Sets unit_env and envfile in the caller; fails the registry check
+# itself when the file cannot be settled.
+unit_environment() {
+    local unit="$REL/systemd/spira-runtime.service" line f k v
+    unit_env=()
+    envfile=""
+    if [ ! -r "$unit" ]; then
+        fail registry "cannot read $unit to learn spira-runtime's EnvironmentFile="
+        return 1
+    fi
+    while IFS= read -r line; do
+        case "$line" in EnvironmentFile=*) f="${line#EnvironmentFile=}"; break ;; esac
+    done < "$unit"
+    while IFS='=' read -r k _; do
+        case "$k" in AWS_*) unit_env+=(-u "$k") ;; esac
+    done < <(env)
+    [ -n "${f:-}" ] || return 0
+    local optional=0
+    case "$f" in -*) optional=1; f="${f#-}" ;; esac
+    f="${f//%h/$HOME}"
+    envfile="$f"
+    if [ ! -e "$f" ]; then
+        [ "$optional" -eq 1 ] && return 0
+        fail registry "$unit names EnvironmentFile $f, which does not exist"
+        return 1
+    fi
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+        fail registry "spira-runtime's EnvironmentFile $f cannot be read"
+        return 1
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*|';'*) continue ;; esac
+        k="${line%%=*}"
+        [ "$k" != "$line" ] || continue
+        v="${line#*=}"
+        case "$v" in
+            \"*\") v="${v#\"}"; v="${v%\"}" ;;
+            \'*\') v="${v#\'}"; v="${v%\'}" ;;
+        esac
+        unit_env+=("$k=$v")
+    done < "$f"
+}
+
 # --- registry: every key a binary reads is registered in the conf.d it will resolve against ---
 check_registry() {
-    local toml bin out rc
+    local toml out rc failed_before="$FAIL"
+    FAIL=0
     toml="$(toml_in_force)"
     if [ -z "$toml" ]; then
+        FAIL="$failed_before"
         ok "registry (no spira.toml in force — nothing to resolve)"
         return
     fi
-    for bin in queue spira-runtime; do
-        [ -x "$REL/bin/$bin" ] || continue
-        out="$(SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/$bin" check-config 2>&1)"
+    if [ -x "$REL/bin/queue" ]; then
+        out="$(SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/queue" check-config 2>&1)"
         rc=$?
-        [ "$rc" -eq 0 ] || fail registry "$bin reads a key $REL/spira/conf.d does not register: $out"
-    done
-    [ "$FAIL" -ne 0 ] || ok registry
+        [ "$rc" -eq 0 ] || fail registry "queue reads a key $REL/spira/conf.d does not register: $out"
+    fi
+    if [ -x "$REL/bin/spira-runtime" ]; then
+        local -a unit_env
+        local envfile
+        if unit_environment; then
+            out="$(env "${unit_env[@]}" SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/spira-runtime" check-config 2>&1)"
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+                fail registry "spira-runtime reads a key $REL/spira/conf.d does not register (environment from $envfile): $out"
+            fi
+        fi
+    fi
+    if [ "$FAIL" -eq 0 ]; then
+        ok registry
+        FAIL="$failed_before"
+    fi
 }
 
 # --- store: the bead store is reachable and has every column the release reads and writes ---

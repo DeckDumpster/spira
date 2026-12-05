@@ -158,7 +158,7 @@ pub(crate) fn staged_config(cfg: &Config, rel: &Path) -> Result<Option<(PathBuf,
 /// caller. A bare command inside `pre-activate.sh` would otherwise resolve against the
 /// caller's `PATH`, and the registry check against the caller's `SPIRA_HOME`: `locate_home`
 /// prefers `SPIRA_HOME` over `SPIRA_RELEASE`, so a service's inherited home would judge the
-/// new binary against the active release's `conf.d`. Other inherited variables are harmless.
+/// new binary against the active release's `conf.d`. The script itself replaces the AWS_* a caller exports with the runtime unit's `EnvironmentFile=`.
 pub(crate) fn pre_activate_env(cfg: &Config, rel: &Path) -> Result<[(String, String); 3], String> {
     let rel_str = rel.display().to_string();
     let tail = cfg.path_tail()?;

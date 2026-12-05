@@ -29,6 +29,11 @@ path = "tests/pre_activate_store.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "pre_activate_unit_env"
+path = "tests/pre_activate_unit_env.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "activate_registry"
 path = "tests/activate_registry.rs"
 required-features = ["integration"]
@@ -44,7 +49,7 @@ path = "tests/git_errors.rs"
 required-features = ["integration"]
 
 [package.metadata.spira]
-test-bins = ["spira-config"]
+test-bins = ["spira-config", "spira-runtime"]
 
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration", "spira-lint/integration"]
