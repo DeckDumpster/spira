@@ -13,9 +13,9 @@
 //!
 //! ## Tick
 //!
-//! - Cadence 2 min (`spira-verdict-prod.timer` OnUnitActiveSec=2min, OnBootSec=60). Also woken by
-//!   `forge.check_concluded{repo,pr}` (unverified: no such event exists yet; today CI conclusion is
-//!   only seen by polling) and by `round.closed{repo}`.
+//! - No period. Woken by `forge.changed` of the check and pull-request kinds for its repository,
+//!   by `batches/` and `lifecycle/` changes, and by `round.closed{repo}`. Its own clocks are the
+//!   judgement cap and a harness fault's re-run spacing.
 //! - One machine **per repo** in `queue`/`queue.local` mode (`ops/simple.rs:477`); single-flight per
 //!   repo replaces the step lock (`lock.rs:210`, `ops/simple.rs:409`). A busy repo is skipped, not
 //!   failed (`ops/simple.rs:491`).
@@ -1007,7 +1007,7 @@ fn held_line(repo: &str, b: &OpenBatch, check: Check) -> String {
 }
 
 /// When a clock the carry holds next runs out: the judgement cap past its leg's start, and the spacing after the
-/// last leg or harness fault of the batch still waiting.
+/// last harness fault of the batch still waiting. A leg's spacing arms no look: a delivery wakes the batch.
 pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
     carry
         .repos
@@ -1015,7 +1015,7 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
         .flat_map(|rc| {
             let judging = (rc.state == State::Judging).then_some(rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
             let spaced = |last: &Option<String>, at: u64| (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS);
-            [judging, spaced(&rc.leg_batch, rc.leg_at_ms), spaced(&rc.fault_batch, rc.fault_at_ms)]
+            [judging, spaced(&rc.fault_batch, rc.fault_at_ms)]
         })
         .flatten()
         .filter(|at| *at > now_ms)
@@ -1411,12 +1411,12 @@ mod due_tests {
         assert_eq!(next_due(&judging(NOW - 1_000), NOW), Some(NOW - 1_000 + JUDGEMENT_CAP_MS + 1));
     }
 
-    #[test_id(tkuche7)]
+    #[test_id(tc57wiy)]
     #[test]
-    fn the_same_batch_is_looked_at_when_the_spacing_after_its_last_leg_ends() {
+    fn the_spacing_after_a_leg_arms_no_look() {
         let rc = RepoCarry { batch: Some("b:1".into()), leg_batch: Some("b:1".into()), leg_at_ms: NOW - 1_000, ..RepoCarry::default() };
         let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
-        assert_eq!(next_due(&carry, NOW), Some(NOW - 1_000 + CADENCE_MS));
+        assert_eq!(next_due(&carry, NOW), None);
     }
 
     #[test_id(tx9au56)]
