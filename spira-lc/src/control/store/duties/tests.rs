@@ -260,7 +260,7 @@ fn mark_duty_sets_due_and_overdue_once_and_the_deadline_read_skips_an_overdue_du
 #[test]
 fn list_filters_by_condition_name_with_any_argument_or_by_the_whole_spec() {
     let r = Rig::new();
-    let mut add = |when: Option<&str>| {
+    let add = |when: Option<&str>| {
         let mut argv = vec!["create-duty", "--owner", "concierge", "--item", "sp-a", "--deadline", "9", "--text", "x"];
         argv.extend(when.into_iter().flat_map(|w| ["--when", w]));
         r.json(&argv)["duty_id"].as_str().unwrap().to_string()

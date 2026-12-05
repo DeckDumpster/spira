@@ -428,7 +428,7 @@ struct Facts<'a> {
 impl Facts<'_> {
     fn open_rounds(&mut self) -> Result<&BTreeMap<String, usize>, String> {
         if self.rounds.is_none() {
-            let listed = answer(self.lc, &["list", "--batches"])?;
+            let listed = answer(self.lc, &["list", "--batches"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
             let mut by = BTreeMap::new();
             for b in listed.as_array().into_iter().flatten() {
                 let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else {
@@ -445,7 +445,7 @@ impl Facts<'_> {
 
     fn working(&mut self) -> Result<bool, String> {
         if self.working.is_none() {
-            self.working = Some(!answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?.as_array().is_none_or(Vec::is_empty));
+            self.working = Some(!answer(self.lc, &["list", "--state", "WORKING", "--limit", "1"])?.as_array().is_none_or(Vec::is_empty)); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         }
         Ok(self.working.unwrap_or_default())
     }
