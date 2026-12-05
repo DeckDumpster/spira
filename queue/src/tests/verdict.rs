@@ -3643,19 +3643,38 @@ fn a_member_a_batch_red_names_ends_the_pass_in_rework_with_its_ejected_tip_on_sp
         let rc = pass_on(&t, red);
         the_ejected_member_is_in_rework_and_the_other_requeued(&t, "app/a.py:3:1: I001", true);
         assert_eq!(rc, 0, "refused={return_refused}: {}", t.err());
+        assert!(!t.err().contains("not returned to REWORK"), "a return made good is not reported: {}", t.err());
     }
 }
 
 #[test_id(tm3wq8d)]
 #[test]
 fn a_single_member_setup_red_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules() {
-    for return_refused in [false, true] {
-        let t = rules_world(&BOTH[..1]);
-        t.lc.return_refused_once.set(return_refused);
-        refused_setup_red(&t);
-        let rc = t.run(&["verdict", "spira"]);
-        the_ejected_member_is_in_rework_and_the_other_requeued(&t, "failed step: gate / Run bash tests/x.sh", false);
-        assert_eq!(rc, 0, "refused={return_refused}: {}", t.err());
+    for scenario in ["refused rerun", "spent rerun", "unread log past its bound"] {
+        for return_refused in [false, true] {
+            let t = rules_world(&BOTH[..1]);
+            t.lc.return_refused_once.set(return_refused);
+            refused_setup_red(&t);
+            match scenario {
+                "spent rerun" => {
+                    *t.forge.rerun_decided.borrow_mut() = None;
+                    let rec = record(&t);
+                    t.open_record(&format!("{rec}setup_rerun=1\nsetup_step=gate / Run bash tests/x.sh\n"));
+                    past_the_unread_bound(&t);
+                }
+                "unread log past its bound" => {
+                    t.forge.status.borrow_mut().clear();
+                    pass_with(&t, UNREAD_RED);
+                    past_the_unread_bound(&t);
+                    t.forge.status.borrow_mut().push(Some(UNREAD_RED.into()));
+                }
+                _ => {}
+            }
+            let rc = t.run(&["verdict", "spira"]);
+            let line = if scenario == "unread log past its bound" { "failed step: gate / Run CI" } else { "failed step: gate / Run bash tests/x.sh" };
+            the_ejected_member_is_in_rework_and_the_other_requeued(&t, line, false);
+            assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
+        }
     }
 }
 

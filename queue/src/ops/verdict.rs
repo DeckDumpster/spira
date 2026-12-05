@@ -2301,7 +2301,7 @@ fn eject_red_members(
                 failed = true;
             }
         }
-        let _ = super::batch::lc_return(w, &m.id, true);
+        let _ = super::batch::try_return(w, &m.id, true);
     }
     // After the ejects: its Failed event leaves a forge row running, where Eject is refused.
     call_forge_mender(w, c, b, faulty, step);
