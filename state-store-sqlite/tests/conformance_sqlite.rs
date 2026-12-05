@@ -1717,12 +1717,24 @@ fn child_work_when_asked() {
             std::process::exit(0);
         }
         "fail" => {
-            let b = SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: 4, ..Options::default() }).unwrap();
+            // The checkpointer pushes its gauge after every attempt, so a push is a retry seen from outside.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (pushed_tx, pushed) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                for c in listener.incoming().flatten() {
+                    let _ = pushed_tx.send(());
+                    drop(c);
+                }
+            });
+            let metrics = spira_otel::metrics::MetricsSink::new(Some(&addr), "checkpoint-retries", std::time::Duration::from_secs(2));
+            let b = SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: 4, metrics: Some(metrics), ..Options::default() }).unwrap();
             for _ in 0..8 {
                 put_next(&b);
             }
-            // clock-safe: lets the checkpointer's 1 s retries run, to count the lines they write
-            std::thread::sleep(std::time::Duration::from_millis(3500));
+            for _ in 0..5 {
+                pushed.recv().expect("the checkpointer keeps retrying the failed checkpoint");
+            }
             std::process::exit(0);
         }
         other => panic!("{other}"),
@@ -1932,7 +1944,9 @@ fn a_restart_past_the_wal_line_waits_out_a_read_in_flight() {
     let mut h = HeldRead::open(&dir, u64::from(HELD_LINE_FRAMES) * 4096);
     h.grow_wal_past(HELD_LINE_FRAMES);
     let pass = h.start_pass();
-    std::thread::sleep(std::time::Duration::from_millis(200)); // clock-safe: only orders the release after GATE_HOLD; the verdict holds however late it comes
+    while !state_store::phases::wal_forcing() && !pass.is_finished() {
+        std::thread::yield_now();
+    }
     h.release_reader();
     assert!(pass.join().unwrap().unwrap(), "the restart gave up on a read in flight past the line");
     assert_eq!(std::fs::metadata(&h.wal).unwrap().len(), 0);
@@ -1944,16 +1958,22 @@ fn a_read_queued_on_a_reader_does_not_start_while_a_restart_holds_the_gate() {
     let dir = TempDir::new("sqlite-restart-queued-read");
     let mut h = HeldRead::open(&dir, u64::from(HELD_LINE_FRAMES) * 4096);
     h.grow_wal_past(HELD_LINE_FRAMES);
+    let waiting = Arc::new(state_store::phases::Recorder::default());
     let queued = {
-        let b = h.b.clone();
+        let (b, waiting) = (h.b.clone(), waiting.clone());
         std::thread::spawn(move || {
+            state_store::phases::track(waiting);
             let head = b.head().unwrap();
             let _ = b.range("", None, 10, head);
         })
     };
-    std::thread::sleep(std::time::Duration::from_millis(100)); // clock-safe: only orders the queued caller before the restart
+    while waiting.snapshot().open != Some("reader_wait") {
+        std::thread::yield_now();
+    }
     let pass = h.start_pass();
-    std::thread::sleep(std::time::Duration::from_millis(100)); // clock-safe: only orders the restart's gate before the release
+    while !state_store::phases::wal_forcing() && !pass.is_finished() {
+        std::thread::yield_now();
+    }
     h.release_reader();
     assert!(pass.join().unwrap().unwrap());
     queued.join().unwrap();

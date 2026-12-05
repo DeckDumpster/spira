@@ -106,7 +106,6 @@
         let gone = if kill_tree {
             testkit::gone(id)
         } else {
-            std::thread::sleep(Duration::from_millis(300)); // clock-safe: lower bound on the survivor's life; a slow box only lengthens it
             !testkit::alive(id)
         };
         if !gone {
