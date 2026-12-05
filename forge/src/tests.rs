@@ -2594,7 +2594,7 @@ fn check_status_red_evidence_for_a_failed_curl_step_excludes_earlier_steps_outpu
 2026-12-05T17:58:02.2100000Z   /nix/store/abc-libassert-1.0
 2026-12-05T17:58:02.2200000Z   /nix/store/def-hello-2.12
 2026-12-05T18:01:30.0000000Z ##[group]Run gh api statuses | curl -f -X POST
-2026-12-05T18:01:30.0100000Z shell: /usr/bin/bash -e {0}
+2026-12-05T18:01:30.0100000Z shell: bash -e {0}
 2026-12-05T18:01:30.0200000Z ##[endgroup]
 2026-12-05T18:01:31.5000000Z   % Total    % Received % Xferd  Average Speed   Time
 2026-12-05T18:01:31.9000000Z curl: (22) The requested URL returned error: 502
