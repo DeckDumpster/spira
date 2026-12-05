@@ -39,7 +39,8 @@ The topic is checked before the broker is looked for, so a malformed topic is re
 and `Undelivered`. `is_refusal()` is true for the first four.
 
 **Config keys.** `SPIRA_RUN` and `SPIRA_BROKER_SOCKET` (the socket path, relative to the run directory),
-`SPIRA_SEED` (seed for the client id's random part; empty means the operating system's), and
+`SPIRA_SEED` (seed for the client id's random part; empty means the operating system's),
+`SPIRA_PUB_CONNECT_DEADLINE_MS` (how long a publish waits for the broker to accept its connection), and
 `SPIRA_METRICS_ENDPOINT`.
 
 **Topics.** Every publisher owns `publisher/<name>`. All other topics belong to the callers; the table of

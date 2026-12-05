@@ -362,13 +362,17 @@ fn publishes_failures_and_queue_depth_reach_the_metrics_store() {
     sink.expect(&["spira_pub_publishes", "spira_pub_failures", "spira_pub_queue_depth", "bad_topic"], FAILSAFE);
 }
 
-/// The built CLI, configured only by a fixture declaring `socket` as the broker's.
+/// The built CLI, configured only by a fixture declaring `socket` as the broker's and a
+/// [`FAILSAFE`] connect deadline.
 fn cli(dir: &Path, socket: &Path, args: &[&str], stdin: &str) -> (Option<i32>, String) {
     cli_pushing_to("", dir, socket, args, stdin)
 }
 
 fn cli_pushing_to(endpoint: &str, dir: &Path, socket: &Path, args: &[&str], stdin: &str) -> (Option<i32>, String) {
-    let env = spira_config::process::fixture_metrics_env(dir, endpoint, &[("SPIRA_BROKER_SOCKET", socket.to_str().unwrap())]);
+    // A loaded host outlasts the shipped deadline; a test expecting delivery waits out the failsafe.
+    let patient = FAILSAFE.as_millis().to_string();
+    let declare = [("SPIRA_BROKER_SOCKET", socket.to_str().unwrap()), ("SPIRA_PUB_CONNECT_DEADLINE_MS", patient.as_str())];
+    let env = spira_config::process::fixture_metrics_env(dir, endpoint, &declare);
     let mut child = Command::new(testkit::bin_exe("spira-pub"))
         .args(args)
         .env_clear()
@@ -407,6 +411,19 @@ fn the_cli_publishes_stdin_to_the_configured_broker_and_exits_by_what_happened()
     // Judged before the broker is looked for.
     let (code, err) = cli(&dir, broker.socket(), &["--as", "queue", "--topic", "nosuch/#", "--class", "state"], "{}");
     assert!(code == Some(2) && err.contains("nosuch/#"), "{code:?} {err}");
+}
+
+#[test_id(ta33m5g)]
+#[test]
+fn the_cli_waits_for_a_broker_as_long_as_its_configured_connect_deadline() {
+    let broker = Broker::up();
+    let dir = testkit::TempDir::new("cli-slow");
+    let socket = dir.join("s");
+    slow_path(broker.socket(), &socket, CONNECT_DEADLINE + Duration::from_millis(300));
+
+    let (code, err) = cli(&dir, &socket, &["--as", "queue", "--topic", "release/active", "--class", "state"], r#"{"release":"r9"}"#);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(retained(broker.socket(), "release/active"), json!({"release": "r9"}));
 }
 
 #[test_id(tg3a81j)]

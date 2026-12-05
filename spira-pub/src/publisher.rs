@@ -162,6 +162,16 @@ pub fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result
     socket_path(&run, cfg).map_err(refuse)
 }
 
+/// `SPIRA_PUB_CONNECT_DEADLINE_MS` as `cfg` declares it; refused, naming the key, when it does not.
+pub fn configured_connect_deadline(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Duration, PubError> {
+    const KEY: &str = "SPIRA_PUB_CONNECT_DEADLINE_MS";
+    let value = cfg(KEY).map_err(|why| PubError::Config(format!("cannot read {KEY}: {why}")))?;
+    match value.trim().parse::<u64>() {
+        Ok(ms) if ms > 0 => Ok(Duration::from_millis(ms)),
+        _ => Err(PubError::Config(format!("{KEY} is not a positive number of milliseconds: {value:?}"))),
+    }
+}
+
 /// `SPIRA_SEED` as `cfg` declares it; declared empty asks `os`.
 pub fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, PubError> {
     let value = cfg("SPIRA_SEED").map_err(|why| PubError::Config(format!("cannot read SPIRA_SEED: {why}")))?;
@@ -184,6 +194,7 @@ impl Publisher {
         };
         let seed = configured_seed(cfg, &ports::os_seed)?;
         let mut options = Options::new(socket, clock, Box::new(SeededRng::new(seed)));
+        options.connect_deadline = configured_connect_deadline(cfg)?;
         // Metrics are not worth refusing a publish over: an unreadable endpoint is logged.
         let endpoint = cfg("SPIRA_METRICS_ENDPOINT")
             .inspect_err(|why| (options.log)(&format!("spira-pub[{name}]: no metrics: {why}")))
@@ -557,6 +568,19 @@ mod tests {
         assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
         let refused = configured_seed(&|k| Err(format!("{k} is not declared")), &|| Ok(4242)).unwrap_err().to_string();
         assert!(refused.contains("SPIRA_SEED is not declared"), "{refused}");
+    }
+
+    #[test_id(titzs6b)]
+    #[test]
+    fn the_configured_connect_deadline_is_read_in_milliseconds_and_a_bad_one_is_refused_by_name() {
+        let deadline = |v: &'static str| configured_connect_deadline(&|_| Ok(v.to_string()));
+        assert_eq!(deadline("2500").unwrap(), Duration::from_millis(2500));
+        for bad in ["", "0", "1s", "-5"] {
+            let why = deadline(bad).unwrap_err();
+            assert!(matches!(why, PubError::Config(_)) && why.to_string().contains("SPIRA_PUB_CONNECT_DEADLINE_MS"), "{bad:?}: {why}");
+        }
+        let refused = configured_connect_deadline(&|k| Err(format!("{k} is not declared"))).unwrap_err().to_string();
+        assert!(refused.contains("SPIRA_PUB_CONNECT_DEADLINE_MS is not declared"), "{refused}");
     }
 
     #[test_id(txvn0d0)]

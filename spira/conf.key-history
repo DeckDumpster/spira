@@ -872,3 +872,4 @@ forge_hook_max_conns
 forge_hook_funnel_port
 tailscale_socket
 batcher_round_slack_secs
+pub_connect_deadline_ms
