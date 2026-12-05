@@ -122,7 +122,7 @@ const SILENT: &[&str] = &[
     "pr-notify", "asks", "design-asks", "readiness-dependents", "reconciler",
     "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
-    "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "watch.throughput", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
+    "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
     "intake.filings", "intake.kit_bump", "duties", "cockpit-tier-60s", "cockpit-tier-600s",
 ];
 
@@ -169,6 +169,8 @@ fn seed(sock: &std::path::Path, row: usize) {
     lc(&["create-bead", &a, "--repo", "spira", "--ready"]);
     lc(&["event", "bead", &a, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
     lc(&["event", "bead", &a, "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", r#"{"Submit":{"tip":"0123456789abcdef0123456789abcdef01234567"}}"#]);
+    lc(&["event", "bead", &a, "--expect", "SUBMITTED", "--version", "2", "--actor", "t", "--kind", r#"{"Hold":{"kind":"Wait","cause":"unlanded-blocker","detail":""}}"#]);
+    lc(&["event", "bead", &a, "--expect", "SUBMITTED", "--version", "3", "--actor", "t", "--kind", r#"{"Unhold":{"kind":"Wait"}}"#]);
     lc(&["create-bead", &b, "--repo", "spira", "--ready"]);
     lc(&["event", "bead", &b, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-2","lease_until":1767229200}}"#]);
     lc(&["create-bead", &c, "--repo", "spira"]);
@@ -279,18 +281,42 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     let sock = dir.path().join("lc.sock");
     let run = dir.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
-    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_SOCKET", sock.to_str().unwrap()), ("SPIRA_RUN", run.to_str().unwrap())]);
+    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_SOCKET", sock.to_str().unwrap()), ("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_THROUGHPUT_STALL_SECS", "1")]);
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("XDG_RUNTIME_DIR", run.to_str())]);
     let door = spira_lc::door::MemoryDoor::serve(&sock).unwrap();
     let mut settings = spira_runtime::fixture::fixture();
     settings.world.lc_socket = sock.clone();
     settings.world.run_dir = run.clone();
+    let landing = dir.path().join("landing");
+    std::fs::create_dir_all(&landing).unwrap();
+    testkit::git(&landing, &["init", "-q", "-b", "local/main"]);
+    #[allow(clippy::disallowed_methods, reason = "test scaffolding: no scheduler task starts it; the commit is dated by the environment")]
+    let committed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&landing)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "spira: land sp-old"])
+        .env("GIT_AUTHOR_DATE", "@2 +0000")
+        .env("GIT_COMMITTER_DATE", "@2 +0000")
+        .output()
+        .unwrap();
+    assert!(committed.status.success(), "{}", String::from_utf8_lossy(&committed.stderr));
+    let map = dir.path().join("repos");
+    std::fs::write(&map, format!("spira|{}|queue.local|local/main\n", landing.display())).unwrap();
+    settings.world.repo_map = map;
+    settings.world.home_repo = "spira".into();
     let units = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
     let effects = Arc::new(Effects { world: settings.world.clone(), units: Some(units), ..Effects::default() });
     let mut out = Drove::default();
     for (index, row) in declaring().enumerate() {
         drive(row, index, &settings, &effects, &sock, ACT_INPUTS, &mut out);
     }
+    let throughput = *tasks::all().find(|t| t.name == "watch.throughput").unwrap();
+    let observe = throughput.runners.iter().find(|r| r.0 == spira_runtime::tasks::e::watch_throughput::OBSERVE).unwrap().1;
+    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let input = serde_json::json!({"now": wall_s + 3_600, "abandon_window_s": 3_600, "stall_s": 1}).to_string();
+    let spec = runtime::EffectSpec::keyed("watch.throughput.observe", "watch.throughput.observe", input, 5_000);
+    let aged = spira_store::lc_call::as_task(throughput.name, || observe(&effects, "watch.throughput.observe", &spec)).unwrap();
+    assert!(aged.contains("\"readable\":true"), "watch.throughput read the store an hour on: {aged}");
     let read = door.task_reads().unwrap();
     let all: Vec<Task> = tasks::all().copied().collect();
     let silent: Vec<&str> = declaring().map(|t| t.name).filter(|n| !read.contains_key(*n)).collect();
