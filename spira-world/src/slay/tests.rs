@@ -123,6 +123,10 @@ struct Fake {
     holder: Option<String>,
     procs: RefCell<Vec<(u32, u64)>>,
     survives_term: bool,
+    kill_needed: bool,
+    /// Every container on the host: its name and the bead whose session started it, if any.
+    host: RefCell<Vec<(String, Option<String>)>>,
+    cannot_remove: Vec<String>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -152,6 +156,9 @@ impl Fake {
             holder: None,
             procs: RefCell::new(vec![]),
             survives_term: false,
+            kill_needed: false,
+            host: RefCell::new(vec![]),
+            cannot_remove: vec![],
             calls: RefCell::new(vec![]),
         }
     }
@@ -281,6 +288,9 @@ impl Dwarf for Fake {
                 return self.stopped.clone();
             }
         }
+        if self.kill_needed {
+            say.push("dwarf: still alive after 60s — KILL".into());
+        }
         say.push("dwarf: stopped (1s)".into());
         self.stopped.clone()
     }
@@ -289,6 +299,26 @@ impl Dwarf for Fake {
     }
     fn pidfile_remains(&self, _id: &str) -> bool {
         self.pidfile
+    }
+}
+
+impl Containers for Fake {
+    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String> {
+        self.log(format!("reap_containers {bead}"));
+        let mut host = self.host.borrow_mut();
+        let mut out = Vec::new();
+        for (name, owner) in host.clone() {
+            if owner.as_deref() != Some(bead) {
+                continue;
+            }
+            if self.cannot_remove.contains(&name) {
+                out.push(Reaped::Failed(name));
+            } else {
+                host.retain(|(n, _)| *n != name);
+                out.push(Reaped::Removed(name));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -311,7 +341,7 @@ fn holder_only(procs: &[(u32, u64)]) -> Fake {
 }
 
 fn run(f: &Fake, a: &[&str]) -> Report {
-    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, procs: f };
+    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, containers: f, procs: f };
     let ctx = Ctx { run: Path::new("run"), submitted_label: "custom-submitted", store: "the-store" };
     let mut v = vec!["--bead", "sp-s1"];
     v.extend_from_slice(a);
@@ -767,7 +797,7 @@ fn placed() -> Placed {
 }
 
 fn run_with(f: &Fake, holds: &Placed, a: &[&str]) -> Report {
-    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, procs: f };
+    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, containers: f, procs: f };
     let ctx = Ctx { run: Path::new("run"), submitted_label: "custom-submitted", store: "the-store" };
     let mut v = vec!["--bead", "sp-s1"];
     v.extend_from_slice(a);
@@ -804,7 +834,7 @@ fn the_hold_is_placed_before_the_dwarf_is_stopped() {
         }
     }
     let f = Fake::new();
-    let ports = Ports { git: &f, beads: &f, lc: &f, dwarf: &f, procs: &f };
+    let ports = Ports { git: &f, beads: &f, lc: &f, dwarf: &f, containers: &f, procs: &f };
     let ctx = Ctx { run: Path::new("run"), submitted_label: "x", store: "s" };
     let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s1", "--overload"])) else { panic!() };
     assert_eq!(slay_with(&ctx, &ports, &Order(&f), &a, true).code, 0);
@@ -832,4 +862,90 @@ fn overload_is_a_documented_flag_that_parses_beside_the_others() {
     assert!(usage_text().contains("--overload"));
     let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s2", "--overload", "--why", "io over", "--keep-work"])) else { panic!("not an overload run") };
     assert_eq!(a, Args { id: "sp-s2".into(), mode: Mode::Reopen, keep: true, why: "io over".into() });
+}
+
+// ---- the session's containers end with it -----------------------------------------------------
+
+const PRODUCT: &str = "testenv-foreign-abc123def456-1-0-unit";
+const BATCH: &str = "spira-batch-4f2a";
+
+/// A host running the slain session's product and batch containers beside a gate's batch
+/// container, a warm slot, and a live session's container.
+fn host_with_session_containers(f: &Fake) {
+    *f.host.borrow_mut() = vec![
+        (PRODUCT.into(), Some("sp-s1".into())),
+        (BATCH.into(), Some("sp-s1".into())),
+        ("spira-batch-gate".into(), None),
+        ("spira-warm-0-1-1".into(), None),
+        ("spira-batch-live".into(), Some("sp-other".into())),
+    ];
+}
+
+fn left_running(f: &Fake) -> Vec<String> {
+    f.host.borrow().iter().map(|(n, _)| n.clone()).collect()
+}
+
+#[test_id(tit096n)]
+#[test]
+fn slaying_removes_the_sessions_product_and_batch_containers_and_names_them() {
+    let f = Fake::new();
+    host_with_session_containers(&f);
+    let r = run(&f, &[]);
+    assert_eq!(r.code, 0, "{:?}", r.out);
+    assert!(said(&r, &format!("containers: removed {PRODUCT}")) && said(&r, &format!("containers: removed {BATCH}")), "{:?}", r.out);
+}
+
+#[test_id(tdundw4)]
+#[test]
+fn a_dwarf_that_outlives_sixty_seconds_and_is_killed_still_has_its_containers_removed() {
+    let mut f = Fake::new();
+    f.kill_needed = true;
+    host_with_session_containers(&f);
+    let r = run(&f, &[]);
+    assert!(said(&r, "KILL"), "{:?}", r.out);
+    assert_eq!(left_running(&f), ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]);
+}
+
+#[test_id(tk6penu)]
+#[test]
+fn what_no_builder_session_started_and_what_another_live_session_started_survives_a_slay() {
+    let f = Fake::new();
+    host_with_session_containers(&f);
+    run(&f, &["--keep-work"]);
+    run(&f, &["--close", "r"]);
+    assert_eq!(left_running(&f), ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]);
+}
+
+#[test_id(tk8y1vz)]
+#[test]
+fn the_containers_are_stopped_before_the_worktree_is_removed() {
+    let f = Fake::new();
+    host_with_session_containers(&f);
+    run(&f, &[]);
+    let calls = f.calls();
+    let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("no {p}: {calls:?}"));
+    assert!(at("stop ") < at("reap_containers") && at("reap_containers") < at("destroy_worktree"), "{calls:?}");
+}
+
+#[test_id(tqcoa5n)]
+#[test]
+fn a_container_that_will_not_go_is_named_and_the_slay_is_incomplete() {
+    let mut f = Fake::new();
+    f.cannot_remove = vec![BATCH.into()];
+    host_with_session_containers(&f);
+    let r = run(&f, &[]);
+    assert_eq!(r.code, 1, "{:?}", r.out);
+    assert!(said(&r, &format!("containers: could not remove {BATCH}")) && said(&r, &format!("containers: removed {PRODUCT}")), "{:?}", r.out);
+    assert!(said(&r, "slay: INCOMPLETE"), "{:?}", r.out);
+}
+
+#[test_id(tokfzdv)]
+#[test]
+fn a_dwarf_that_survived_the_kill_leaves_its_containers_alone() {
+    let mut f = Fake::new();
+    f.stopped.fail = true;
+    host_with_session_containers(&f);
+    let r = run(&f, &[]);
+    assert_eq!(left_running(&f).len(), 5, "{:?}", r.out);
+    assert!(said(&r, "containers: left in place"), "{:?}", r.out);
 }

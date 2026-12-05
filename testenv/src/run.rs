@@ -544,6 +544,7 @@ fn run_foreign(
     let t0 = Instant::now();
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
+    let owner = spira_config::session_containers::Owner::from_env(&|k| (deps.env)(k));
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
@@ -562,6 +563,7 @@ fn run_foreign(
         concurrent: if args.share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),
+        session: owner.as_ref().map(|o| (s.run.as_path(), o)),
     };
     let outcomes = runner.run_all(&tiers);
     for m in pending.lock().unwrap().drain(..) {
@@ -763,13 +765,20 @@ struct ContainerGuard<'a> {
     deps: &'a Deps<'a>,
     /// Set where the run has its verdict: only then may the removal be detached.
     settled: std::cell::Cell<bool>,
+    /// The run directory recording this container for a builder session, when it is recorded.
+    recorded_in: Option<PathBuf>,
     _held: cap::Holding,
 }
 
 impl<'a> ContainerGuard<'a> {
     fn new(session: &'a Session<'a>, owner_file: PathBuf, key_owner: Option<PathBuf>, home: PathBuf, deps: &'a Deps<'a>) -> Self {
         let _held = cap::holding(&session.name);
-        ContainerGuard { session, owner_file, key_owner, home, deps, settled: std::cell::Cell::new(false), _held }
+        ContainerGuard { session, owner_file, key_owner, home, deps, settled: std::cell::Cell::new(false), recorded_in: None, _held }
+    }
+
+    fn recorded_in(mut self, run: Option<PathBuf>) -> Self {
+        self.recorded_in = run;
+        self
     }
 
     fn settle(self) {
@@ -809,6 +818,9 @@ impl Drop for ContainerGuard<'_> {
         let _ = fs::remove_dir_all(&self.home);
         if gone {
             let _ = fs::remove_file(&self.owner_file);
+            if let Some(run) = &self.recorded_in {
+                spira_config::session_containers::release(run, name);
+            }
         }
         if let Some(k) = self.key_owner.as_ref().filter(|k| **k != self.owner_file) {
             let ours = fs::read_to_string(k)
@@ -1967,7 +1979,16 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     }
     let home = deps.owner_dir.join(format!("spira-batch-{instance}"));
     let _ = fs::create_dir_all(&home);
-    let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps);
+    let recorded_in = spira_config::session_containers::Owner::from_env(&|k| (deps.env)(k))
+        .filter(|_| !session.name.starts_with(warm::PREFIX))
+        .and_then(|owner| match spira_config::session_containers::register(&s.run, &owner, &session.name) {
+            Ok(()) => Some(s.run.clone()),
+            Err(e) => {
+                deps.log(&format!("{} is not recorded for its session ({e}); the session's end will not find it", session.name));
+                None
+            }
+        });
+    let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps).recorded_in(recorded_in);
 
     // sp-vkmgmx: only a `# requires: testenv` suite uses the instance's systemd user units, so
     // a session whose suites declare none is configured (every suite's SPIRA_TOML) and never

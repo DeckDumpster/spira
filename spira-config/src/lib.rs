@@ -115,6 +115,7 @@ pub mod room;
 pub mod scoped_stop;
 pub mod scratch;
 pub mod session;
+pub mod session_containers;
 pub mod stack_conflict;
 pub mod sub;
 pub mod target;

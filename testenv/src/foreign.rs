@@ -629,6 +629,8 @@ pub struct TierRun<'a> {
     pub pids_limit: u64,
     /// The host file of the deny list the run was handed.
     pub deny_list: Option<&'a Path>,
+    /// The builder session the containers are started for, and the run directory that records them.
+    pub session: Option<(&'a Path, &'a spira_config::session_containers::Owner)>,
 }
 
 impl TierRun<'_> {
@@ -730,9 +732,19 @@ impl TierRun<'_> {
         };
         running.log(&req.output);
         running.step("container");
+        if let Some((run, owner)) = self.session {
+            if let Err(e) = spira_config::session_containers::register(run, owner, &cname) {
+                (self.log)(&format!("{name}: {cname} is not recorded for its session ({e}); the session's end will not find it"));
+            }
+        }
         let rc = self.rt.run_once(&req).rc;
         running.step(&merge_step(rc, t0.elapsed().as_secs()));
         self.rt.purge(&cname);
+        if let Some((run, _)) = self.session {
+            if !self.rt.exists(&cname) {
+                spira_config::session_containers::release(run, &cname);
+            }
+        }
         drop(attached);
         if self.cache.share.is_none() {
             if rc == 0 {
@@ -994,6 +1006,7 @@ mod tests {
             concurrent: 1,
             pids_limit: 12345,
             deny_list: None,
+            session: None,
         };
         run.run("a");
         let calls = rt.once_calls.lock().unwrap();
@@ -1068,7 +1081,7 @@ mod tests {
     }
 
     fn shared_run<'a>(cache: &'a Cache, rt: &'a crate::fixture::fake::FakeRuntime, decl: &'a Decl, tree: &'a Path, results: &'a Path, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
-        TierRun { cache, rt, decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None }
+        TierRun { cache, rt, decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None, session: None }
     }
 
     fn share(key: &str, keep: bool) -> Option<Share> {
@@ -1119,6 +1132,50 @@ mod tests {
         assert!(text.contains("warm cache publish skipped") && text.contains("not a verdict") && !text.contains("waiting"), "{text}");
         assert!(!cache.dir.join("target/built.o").exists());
         assert!(!cache.share_dir("g").exists());
+    }
+
+    #[test_id(tcbvul9)]
+    #[test]
+    fn a_tier_started_for_a_builder_session_is_recorded_while_it_runs_and_forgotten_once_removed() {
+        use spira_config::session_containers::{owned, Owner, Who};
+        let root = testkit::TempDir::new("foreign-session");
+        let run = testkit::TempDir::new("foreign-session-run");
+        let tree = testkit::TempDir::new("foreign-session-tree");
+        let results = testkit::TempDir::new("foreign-session-results");
+        let decl = Decl::parse("image = \"i\"\n[tier.unit]\nargv=[\"x\"]\n").unwrap();
+        let rt = crate::fixture::fake::FakeRuntime::new();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (watch, at) = (seen.clone(), run.path().to_path_buf());
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| watch.lock().unwrap().extend(owned(&at, Who::Bead("sp-b1")))));
+        let cache = Cache::new(root.path(), "r");
+        let owner = Owner { bead: "sp-b1".into(), unit: "u".into() };
+        let log = |_: &str| {};
+        let mut tier_run = shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log);
+        tier_run.session = Some((run.path(), &owner));
+        tier_run.run("unit");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "recorded when it started: {seen:?}");
+        assert!(seen[0].starts_with("testenv-foreign-") && seen[0].ends_with("-unit"), "{seen:?}");
+        assert!(owned(run.path(), Who::Bead("sp-b1")).is_empty(), "removed, so no longer recorded");
+    }
+
+    #[test_id(t5zykp1)]
+    #[test]
+    fn a_tier_run_outside_any_session_records_nothing() {
+        let root = testkit::TempDir::new("foreign-nosession");
+        let run = testkit::TempDir::new("foreign-nosession-run");
+        let tree = testkit::TempDir::new("foreign-nosession-tree");
+        let results = testkit::TempDir::new("foreign-nosession-results");
+        let decl = Decl::parse("image = \"i\"\n[tier.unit]\nargv=[\"x\"]\n").unwrap();
+        let rt = crate::fixture::fake::FakeRuntime::new();
+        let at = run.path().to_path_buf();
+        let wrote = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = wrote.clone();
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| w.store(at.join(spira_config::session_containers::DIR).exists(), std::sync::atomic::Ordering::SeqCst)));
+        let cache = Cache::new(root.path(), "r");
+        let log = |_: &str| {};
+        shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log).run("unit");
+        assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     fn c_path(p: &Path) -> CString {

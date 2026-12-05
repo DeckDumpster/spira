@@ -16,7 +16,8 @@ use hel::ports::World;
 use spira_config::admission::RealProcs;
 use spira_store::lc_call::LcClient;
 use spira_world::slay::gitops;
-use spira_world::slay::{self, BeadView, Beads, Ctx, Dwarf, Git, Lifecycle, Parsed, Ports, SalvageFailed, Stopped};
+use spira_config::session_containers::{self, Reaped};
+use spira_world::slay::{self, BeadView, Beads, Containers, Ctx, Dwarf, Git, Lifecycle, Parsed, Ports, SalvageFailed, Stopped};
 use spira_world::{proc, sysctl};
 
 fn fatal(msg: &str) -> ! {
@@ -192,6 +193,16 @@ impl Git for RealGit {
     }
 }
 
+struct RealContainers;
+
+impl Containers for RealContainers {
+    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String> {
+        let testenv = spira_config::release_env::tool("testenv")?;
+        let o = spira_config::bounded::bounded(&testenv).args(["session-reap", "--bead", bead]).output().map_err(|e| format!("{testenv}: {e}"))?;
+        session_containers::read_output(&String::from_utf8_lossy(&o.stdout), o.status.success(), &String::from_utf8_lossy(&o.stderr))
+    }
+}
+
 struct RealDwarf {
     run: PathBuf,
     lc: RealLc,
@@ -326,7 +337,7 @@ fn main() {
     let beads = RealBeads { lc: LcClient::configured(), registry };
     let lc = RealLc(LcClient::configured());
     let dwarf = RealDwarf { run: run.clone(), lc: RealLc(LcClient::configured()) };
-    let ports = Ports { git: &git, beads: &beads, lc: &lc, dwarf: &dwarf, procs: &RealProcs };
+    let ports = Ports { git: &git, beads: &beads, lc: &lc, dwarf: &dwarf, containers: &RealContainers, procs: &RealProcs };
     let ctx = Ctx { run: &run, submitted_label: &submitted_label, store: &store };
 
     let report = slay::slay_with(&ctx, &ports, &RealHolds { run: &run }, &args, overload);

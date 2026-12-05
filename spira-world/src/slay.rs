@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use spira_config::admission::Procs;
 use spira_config::session;
+use spira_config::session_containers::{self, Reaped};
 
 pub const DEFAULT_WHY: &str = "slain by the operator";
 
@@ -199,11 +200,18 @@ pub trait Dwarf {
     fn pidfile_remains(&self, id: &str) -> bool;
 }
 
+/// The containers `testenv` started for the bead's session.
+pub trait Containers {
+    /// Removes each and says which went and which could not; `Err` when the removal could not be run at all.
+    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String>;
+}
+
 pub struct Ports<'a> {
     pub git: &'a dyn Git,
     pub beads: &'a dyn Beads,
     pub lc: &'a dyn Lifecycle,
     pub dwarf: &'a dyn Dwarf,
+    pub containers: &'a dyn Containers,
     pub procs: &'a dyn Procs,
 }
 
@@ -270,6 +278,7 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
     let holder = p.lc.holder(id);
     let stopped = p.dwarf.stop(id, holder.as_deref(), &mut r.out);
     let mut fail = stopped.fail;
+    fail |= reap_containers(p, id, stopped.fail, &mut r.out);
     fail |= finish(ctx, p, a, &stopped, holder.as_deref(), &mut r.out);
 
     if !stopped.pid.is_empty() && p.dwarf.alive(&stopped.pid) {
@@ -287,6 +296,26 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
         r.out.push(format!("slain: {id}"));
     }
     r
+}
+
+/// The containers go before the work does: a container left running holds the worktree's files and
+/// recreates what its removal took.
+fn reap_containers(p: &Ports, id: &str, dwarf_survived: bool, out: &mut Vec<String>) -> bool {
+    if dwarf_survived {
+        out.push("containers: left in place — the dwarf is still running".into());
+        return false;
+    }
+    match p.containers.reap(id) {
+        Ok(reaped) => {
+            let (lines, failed) = session_containers::say(&reaped);
+            out.extend(lines);
+            failed
+        }
+        Err(e) => {
+            out.push(format!("containers: could not be removed ({e}) — `podman ps -a` and remove this session's by hand"));
+            true
+        }
+    }
 }
 
 /// Release the claim, retire the work, write the note. Returns whether anything failed.
