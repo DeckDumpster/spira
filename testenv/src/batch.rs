@@ -629,7 +629,7 @@ mod tests {
     use super::*;
     use crate::fixture::fake::FakeRuntime;
     use crate::runtime::ExecOutcome;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     fn tmpdir(tag: &str) -> testkit::TempDir {
@@ -825,7 +825,9 @@ mod tests {
         let live = Arc::new(AtomicUsize::new(0));
         let excl_saw = Arc::new(AtomicUsize::new(99));
         let together = Arc::new(std::sync::Barrier::new(2));
-        let (l2, e2) = (live.clone(), excl_saw.clone());
+        let x_live = Arc::new(AtomicBool::new(false));
+        let started_during_x = Arc::new(AtomicBool::new(false));
+        let (l2, e2, xl, sx) = (live.clone(), excl_saw.clone(), x_live.clone(), started_during_x.clone());
         rt.on(
             |r| {
                 r.argv
@@ -836,9 +838,13 @@ mod tests {
                 let now = l2.fetch_add(1, Ordering::SeqCst) + 1;
                 if r.argv[1].ends_with("test-x.sh") {
                     e2.store(now, Ordering::SeqCst);
+                    xl.store(true, Ordering::SeqCst);
+                } else if xl.load(Ordering::SeqCst) {
+                    sx.store(true, Ordering::SeqCst);
                 } else if r.argv[1].ends_with("test-a.sh") || r.argv[1].ends_with("test-b.sh") {
                     together.wait();
                 }
+                xl.store(false, Ordering::SeqCst);
                 l2.fetch_sub(1, Ordering::SeqCst);
                 ExecOutcome {
                     rc: 0,
@@ -848,7 +854,8 @@ mod tests {
         );
         let dir = tmpdir("excl");
         let s = session(&rt);
-        let c = cfg(Mode::Parallel, &dir, 0);
+        let mut c = cfg(Mode::Parallel, &dir, 0);
+        c.pids_budget = 0;
         let mut js = jobs(&["test-a.sh", "test-b.sh", "test-x.sh", "test-c.sh"]);
         js[2].exclusive = Some("heavy".into());
         let out = with_hooks(|h, seen| {
@@ -863,6 +870,7 @@ mod tests {
         });
         assert_eq!(out.records.len(), 4);
         assert_eq!(excl_saw.load(Ordering::SeqCst), 1);
+        assert!(!started_during_x.load(Ordering::SeqCst), "a suite started while the exclusive one ran");
     }
 
     #[test_id(tt5nwap)]

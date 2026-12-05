@@ -732,7 +732,7 @@ mod tests {
 
     #[test_id(t1vhwc3)]
     #[test]
-    fn an_unchanged_pool_waits_out_the_retry_interval_cap() {
+    fn an_unchanged_pool_wakes_on_the_retry_interval_cap_not_as_a_change() {
         let d = TempDir::new();
         let mut pl = pool(&d, 1);
         pl.retry_interval = Duration::from_millis(1);

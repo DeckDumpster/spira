@@ -6223,6 +6223,21 @@ mod tests {
         CHANGED.1.notify_all();
     }
 
+    /// Blocks until every `names` file is in `dir`, woken by the directory's own change events.
+    fn wait_for_files(dir: &Path, names: &[&str]) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        fs::create_dir_all(dir).unwrap();
+        // SAFETY: a fresh inotify descriptor owned by the OwnedFd; the path is NUL-terminated and owned by this frame.
+        let fd = unsafe { OwnedFd::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC)) };
+        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        assert!(unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) } >= 0);
+        let mut events = [0u8; 4096];
+        while !names.iter().all(|f| dir.join(f).is_file()) {
+            // SAFETY: reads into a buffer this frame owns.
+            assert!(unsafe { libc::read(fd.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0);
+        }
+    }
+
     fn wait_until(cond: impl Fn() -> bool) {
         let _held = CHANGED.1.wait_while(CHANGED.0.lock().unwrap_or_else(|e| e.into_inner()), |_| !cond());
     }
@@ -6980,11 +6995,9 @@ mod tests {
         fn clear_results(&self, a: &str) -> Result<(), String> { self.0.clear_results(a) }
         fn pull(&self, a: &str, r: &str, l: &Path) -> Result<(), PullError> {
             if r == REMOTE_RESULTS {
-                wait_until(|| [crate::vm_fault::LAUNCHER_OUT_FILE, crate::vm_fault::LAUNCHER_ERR_FILE, PHASE_TIMES].iter().all(|f| self.1.join(f).is_file()));
+                wait_for_files(&self.1, &[crate::vm_fault::LAUNCHER_OUT_FILE, crate::vm_fault::LAUNCHER_ERR_FILE, PHASE_TIMES]);
             }
-            let pulled = self.0.pull(a, r, l);
-            changed();
-            pulled
+            self.0.pull(a, r, l)
         }
     }
 

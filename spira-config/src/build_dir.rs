@@ -1058,6 +1058,7 @@ pub fn lease_dir_noting(bases: &[PathBuf], dir: &Path, who: &str, kind: HolderKi
             named = true;
             eprintln!("waiting up to {}s for {} to release {}", wait.as_secs(), holder_of(dir), dir.display());
             on_wait();
+            continue;
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
     };
