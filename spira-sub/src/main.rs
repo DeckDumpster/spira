@@ -71,7 +71,6 @@ fn dispatch(name: String, command: Command) -> u8 {
         Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => return fail(REFUSED, &spira_sub::core::malformed(&filter)),
         Command::Add { filter, note, once, batch_s } => Request::Add { filter, note, once, batch_s },
         Command::Set { id, batch_s } => Request::Set { id, batch_s },
-        Command::At { at_ms, note } => Request::At { at_ms, note },
         Command::Drop { id } => Request::Drop { id },
         Command::List => Request::List,
     };

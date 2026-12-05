@@ -18,6 +18,10 @@ fn session_start(env: &[(&str, &str)]) -> String {
 /// The same hook given `payload` on stdin; with `sub`, a `spira-sub` of that shell body is on
 /// `PATH` after it records its argv. The second value is what was recorded.
 fn session_start_beside(env: &[(&str, &str)], payload: &str, sub: Option<&str>) -> (String, String) {
+    session_start_beside_with(env, payload, sub, None)
+}
+
+fn session_start_beside_with(env: &[(&str, &str)], payload: &str, sub: Option<&str>, duty: Option<&str>) -> (String, String) {
     let tmp = testkit::TempDir::new("concierge-session-start");
     let d = tmp.path();
     for sub in ["hooks", "bin"] {
@@ -32,6 +36,9 @@ fn session_start_beside(env: &[(&str, &str)], payload: &str, sub: Option<&str>) 
     testkit::write_exe(d.join("bin/archivist"), "#!/bin/sh\nexit 0\n");
     if let Some(body) = sub {
         testkit::write_exe(d.join("bin/spira-sub"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", d.join("sub.argv").display()));
+    }
+    if let Some(body) = duty {
+        testkit::write_exe(d.join("bin/duty"), &format!("#!/bin/sh\n{body}\n"));
     }
     let mut command = Command::new("bash");
     command
@@ -91,7 +98,7 @@ fn a_hello_that_fails_says_why_on_one_line_and_the_session_still_starts() {
 }
 
 /// What the Concierge must hold on its stream.
-const STANDING: [&str; 7] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red"];
+const STANDING: [&str; 8] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red", "duty/concierge/#"];
 
 /// What it must also hold, batched, listed after `STANDING`.
 const BATCHED: [&str; 2] = ["pr/#", "issue/#"];
@@ -127,6 +134,31 @@ fn the_concierge_rune_lists_the_standing_subscriptions_the_hook_demands() {
         assert!(line.contains("--batch 10m"), "{filter}: {line}");
     }
     assert!(section.contains("stay retained until their owner clears them"), "{section}");
+}
+
+#[test_id(t1yx90c)]
+#[test]
+fn the_concierges_session_start_lists_its_open_duties_or_says_why_it_could_not() {
+    let sub = "exit 0";
+    let listing = "printf 'du-00000001\\tconcierge\\tDUE\\toverdue\\titem-live\\t1796490000\\tsp-a\\treply to Ryan\\n'";
+    let (out, said) = session_start_with_duty(listing, sub);
+    assert_eq!(said, "list --owner concierge\n");
+    assert!(out.contains("du-00000001\tconcierge\tDUE\toverdue\titem-live\t1796490000\tsp-a\treply to Ryan"), "{out}");
+    let (out, _) = session_start_with_duty("echo 'store unreachable' >&2; exit 3", sub);
+    let failed: Vec<&str> = out.lines().filter(|l| l.contains("duty list failed")).collect();
+    assert_eq!(failed.len(), 1, "{out}");
+    assert!(failed[0].contains("store unreachable"), "{out}");
+    let (out, _) = session_start_with_duty("exit 0", sub);
+    assert!(out.contains("no open duties"), "{out}");
+}
+
+/// The Concierge's SessionStart with a `duty` of that shell body on `PATH`; the second value is its recorded argv.
+fn session_start_with_duty(body: &str, sub: &str) -> (String, String) {
+    let tmp = testkit::TempDir::new("concierge-duty");
+    let argv = tmp.path().join("duty.argv");
+    let wrapped = format!("echo \"$*\" >> '{}'\n{body}", argv.display());
+    let (out, _) = session_start_beside_with(&[("SPIRA_CONCIERGE", "1")], &started_by("startup"), Some(sub), Some(&wrapped));
+    (out, std::fs::read_to_string(argv).unwrap_or_default())
 }
 
 /// What `concierge.sh`'s `session_settings` gives the session, with `release` as its release.

@@ -1,5 +1,5 @@
 //! `spira-sub run`: the one broker connection, the control socket over it and the set file.
-//! Nothing here wakes on a timer while no `--at` or batch is pending and the broker answers.
+//! Nothing here wakes on a timer while no batch is pending and the broker answers.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
@@ -480,15 +480,6 @@ impl Server {
                     Err(why) => return Reply::Refused(why),
                 }
             }
-            Request::At { at_ms, note } => {
-                let (id, out) = state.core.add_at(at_ms, &note);
-                let failed = self.apply(&mut state, out).unsaved;
-                state.observe(|view| view.add_at(at_ms, &note).1);
-                return match failed {
-                    Some(why) => unsaved(&format!("{id} is set"), &why),
-                    None => Reply::Done { out: id, warning: None },
-                };
-            }
             Request::Drop { id } => match state.core.remove(&id) {
                 Ok(out) => {
                     let owes = !out.unsubscribe.is_empty();
@@ -703,7 +694,7 @@ impl Server {
         Ok(())
     }
 
-    /// Fires `--at` timers, due goings and due batches, and judges a reading deadline: asleep for good
+    /// Fires due goings and due batches, and judges a reading deadline: asleep for good
     /// while there is none pending, or nobody to tell.
     fn timers(&self) {
         let mut state = self.lock();
@@ -713,13 +704,10 @@ impl Server {
             let now = state.core.now_ms();
             state = match due {
                 Some(at) if at <= now => {
-                    for step in [Core::flush_due, Core::fire_due] {
-                        // Asked each time: applying a step can cut off a reader.
-                        let mode = state.mode();
-                        let out = step(&mut state.core, mode);
-                        self.apply(&mut state, out);
-                        state.observe(|view| step(view, Mode::Spending));
-                    }
+                    let mode = state.mode();
+                    let out = state.core.flush_due(mode);
+                    self.apply(&mut state, out);
+                    state.observe(|view| Core::flush_due(view, Mode::Spending));
                     state
                 }
                 Some(at) => {

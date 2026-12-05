@@ -89,7 +89,6 @@ publisher's state at once. Change what is delivered with these commands:
 spira-sub add <filter> [--note <text>] [--once]   watch; the current value arrives at once
 spira-sub add <filter> --batch <interval>         watch; changes arrive as one block per interval
 spira-sub set <id> --now | --batch <interval>     change how one is delivered
-spira-sub add --at <instant> --note <text>        one reminder, at an RFC 3339 instant
 spira-sub drop <id>
 spira-sub list                                    what you watch, when each fired, who is up
 ```
@@ -113,8 +112,20 @@ alarm/#             a firing alert
 round/#             an open landing round's latest event
 session/+/age/#     a builder's session reached 15, 30 or 60 minutes
 test/+/red          a test went red in a gate run (not retained)
+duty/concierge/#    a promise of yours came DUE or OVERDUE (id, state, condition, deadline, item, text)
 pr/#                --batch 10m: a PR opened, red, green, merged, closed or deployed in any registered repo (state, sha, at, fail)
 issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
+```
+
+Your promises are duties, never subscription notes (a note is a label). A conditional promise, "when X, I will do Y", is `duty add --text "<Y>" --when <condition> --by <instant>`, closed with `duty done --id <id> --did "<what was done>"`:
+
+```
+duty add --text "<what>" --by <instant> [--when <cond>] [--item <id>]   record a promise
+duty list                                        your open duties
+duty show --id <id>                              one duty in full
+duty change --id <id> [--by <instant>] [--when <cond>] [--text "<what>"]   a new --when returns it to WAITING
+duty done --id <id> --did "<what was done>"      it is kept
+duty withdraw --id <id> --reason "<why>"         it is no longer owed
 ```
 
 A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`: file its drafts, or decline one with `bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request.

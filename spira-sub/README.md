@@ -19,7 +19,6 @@ except on `run`, where it is required.
 |---|---|
 | `run --as <name>` | the long-lived subscriber: holds the broker connection, the set and the control socket |
 | `add <filter> [--note <text>] [--once \| --batch <interval>]` | add a subscription to an MQTT topic filter |
-| `add --at <RFC 3339 instant> --note <text>` | add a one-shot reminder delivered at that instant |
 | `set <id> (--now \| --batch <interval>)` | change how a subscription is delivered |
 | `drop <id>` | remove a subscription |
 | `list` | the set, the broker state, the reading state and the publishers behind each watched family |
