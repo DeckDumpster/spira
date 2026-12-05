@@ -726,6 +726,7 @@ impl TierRun<'_> {
             output: self.log_path(name),
             cpus: Some(share.to_string()),
             pids_limit: Some(self.pids_limit),
+            ends_itself: true,
         };
         running.log(&req.output);
         running.step("container");
@@ -1000,6 +1001,70 @@ mod tests {
         let args = crate::runtime::podman_run_args(&calls[0]);
         let i = args.iter().position(|a| a == crate::runtime::PIDS_LIMIT_FLAG).unwrap_or_else(|| panic!("{args:?}"));
         assert_eq!(args[i + 1], "12345");
+    }
+
+    fn container_end_of(decl: &str, deadline: Instant, rc: Option<i32>) -> (Outcome, u64, Vec<String>) {
+        let root = testkit::TempDir::new("foreign-end");
+        let tree = testkit::TempDir::new("foreign-end-tree");
+        let results = testkit::TempDir::new("foreign-end-results");
+        let cache = Cache::new(root.path(), "r");
+        let decl = Decl::parse(decl).unwrap();
+        let rt = crate::fixture::fake::FakeRuntime::new();
+        if let Some(rc) = rc {
+            rt.once_rc.lock().unwrap().insert("a".into(), rc);
+        }
+        let log = |_: &str| {};
+        let mut run = shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log);
+        run.deadline = Some(deadline);
+        let (o, _) = run.run("a");
+        let args = crate::runtime::podman_run_args(&rt.once_calls.lock().unwrap()[0]);
+        let i = args.iter().position(|a| a == crate::runtime::TIMEOUT_FLAG).unwrap_or_else(|| panic!("no end in {args:?}"));
+        let end: u64 = args[i + 1].parse().unwrap();
+        let purged = rt.purged.lock().unwrap().clone();
+        (o, end, purged)
+    }
+
+    const GRACE: u64 = crate::runtime::CONTAINER_END_GRACE.as_secs();
+
+    #[test_id(tm5c1kq)]
+    #[test]
+    fn a_tier_container_ends_itself_at_the_run_deadline_when_it_has_no_timeout() {
+        let (_, end, _) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n", Instant::now() + Duration::from_secs(600), None);
+        assert!((590 + GRACE..=600 + GRACE).contains(&end), "{end}");
+    }
+
+    #[test_id(tr8w3np)]
+    #[test]
+    fn a_tier_container_ends_itself_at_the_tiers_timeout_when_that_is_sooner() {
+        let (_, end, _) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\ntimeout = 30\n", Instant::now() + Duration::from_secs(600), None);
+        assert!((20 + GRACE..=30 + GRACE).contains(&end), "{end}");
+    }
+
+    #[test_id(tc2d9vz)]
+    #[test]
+    fn a_tier_that_waited_for_the_cache_has_the_wait_added_to_its_containers_end() {
+        let w = Waiting::new("foreign-end-wait");
+        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
+        let lines = std::sync::Mutex::new(Vec::new());
+        let log = frees_after_a_wait(&lock, &lines);
+        let start = Instant::now();
+        w.run(start + Duration::from_secs(60), &log).run("a");
+        let req = w.rt.once_calls.lock().unwrap()[0].clone();
+        let end = req.container_end(start).unwrap();
+        let (floor, ceiling) = (Duration::from_secs(60) + HELD, Duration::from_secs(60) + start.elapsed());
+        assert!(end >= floor + crate::runtime::CONTAINER_END_GRACE, "{end:?}"); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
+        assert!(end <= ceiling + crate::runtime::CONTAINER_END_GRACE, "the wait counted twice: {end:?}"); // clock-safe: the wait cannot outlast the time elapsed
+        let args = crate::runtime::podman_run_args(&req);
+        assert!(args.iter().any(|a| a == crate::runtime::TIMEOUT_FLAG), "{args:?}");
+    }
+
+    #[test_id(td4h7sj)]
+    #[test]
+    fn a_tier_cut_at_the_deadline_is_still_a_deadline_fault_and_its_container_is_purged() {
+        let (o, _, purged) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n", Instant::now() + Duration::from_secs(600), Some(crate::runtime::RC_DEADLINE));
+        assert_eq!(o, Outcome::Fault("deadline-suites"));
+        assert_eq!(purged.len(), 1, "{purged:?}");
+        assert!(purged[0].starts_with("testenv-foreign-"), "{purged:?}");
     }
 
     fn shared_run<'a>(cache: &'a Cache, rt: &'a crate::fixture::fake::FakeRuntime, decl: &'a Decl, tree: &'a Path, results: &'a Path, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
