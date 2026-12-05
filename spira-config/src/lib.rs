@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 pub mod amendment;
 mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
+pub mod funnel;
 pub mod scheduler_link;
 pub mod admission;
 pub mod bounded;

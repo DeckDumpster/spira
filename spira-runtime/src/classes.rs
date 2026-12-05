@@ -72,6 +72,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("cockpit-tier-60s.observe", Host),
     ("cockpit-tier-60s.publish", Host),
     ("design-asks.observe", Host),
+    ("forge-hook.funnel-returned", Host),
     ("gate.worker.claim", Store),
     ("gate.worker.complete", Store),
     ("gate.worker.discard", Store),

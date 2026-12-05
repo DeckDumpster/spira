@@ -25,6 +25,9 @@ fn run_main() -> ExitCode {
         return ExitCode::from(1);
     }
     let cmd = argv.remove(0);
+    if cmd == "webhook" {
+        return webhook();
+    }
     let repo = if !argv.is_empty() {
         argv.remove(0)
     } else {
@@ -45,4 +48,23 @@ fn stdin_bytes() -> Vec<u8> {
     let mut buf = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut buf);
     buf
+}
+
+/// `forge webhook`: no repository; the secret file and the Funnel port come from the configuration.
+fn webhook() -> ExitCode {
+    let configured = (|| {
+        let cfg = |k: &str| spira_config::process::cfg(k);
+        let settings = forge::webhook::Settings { secret_file: cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().into(), funnel_port: cfg("SPIRA_FORGE_HOOK_FUNNEL_PORT")?.trim().parse().map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())? };
+        Ok::<_, String>((forge::webhook::RealHook::configured()?, settings))
+    })();
+    let (hook, settings) = match configured {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("forge: webhook: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (code, said) = forge::webhook::run(&hook, &settings);
+    forge::webhook::emit(&said, &mut std::io::stdout(), &mut std::io::stderr());
+    ExitCode::from(code.clamp(0, 255) as u8)
 }

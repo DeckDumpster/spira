@@ -13,6 +13,7 @@
 //! | `ctx.status` | inotify on the status line's session records and the archivist's state files; dormant unless this instance writes the cockpit | [`ctx_status`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
 //! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]) | [`forge_hook`] |
+//! | `funnel.state` | `tailscaled`'s LocalAPI notification stream, judged for whether Funnel forwards `/github` to the listener; dormant with the listener; a task holds the condition ([`funnel`]) | [`funnel`] |
 //! | `margin.changed` | a long-poll held open on the Margin reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | [`margin_changed`] |
 
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ use crate::tasks::g::submission::Submission;
 pub mod ctx_status;
 pub mod files;
 pub mod forge_catchup;
+pub mod funnel;
 pub mod forge_hook;
 pub mod mail;
 pub mod margin_changed;
@@ -54,6 +56,8 @@ pub const KEYS: &[&str] = &[
     "SPIRA_FORGE_HOOK_IO_SECS",
     "SPIRA_FORGE_HOOK_MAX_CONNS",
     "SPIRA_FORGE_HOOK_SECRET_FILE",
+    "SPIRA_FORGE_HOOK_FUNNEL_PORT",
+    "SPIRA_TAILSCALE_SOCKET",
     "SPIRA_GH_API",
     "SPIRA_GH_APP_ID",
     "SPIRA_GH_APP_KEY",
@@ -90,6 +94,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![reconciler_engine::paths::stranded_seen(&PathBuf::from(cfg("SPIRA_RUN")?))] })).map_err(|e| e.to_string())?;
     s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge, clock.clone())?)).map_err(|e| e.to_string())?;
+    s.register(Box::new(funnel::Funnel::configured(cfg)?)).map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -101,25 +106,25 @@ mod tests {
 
     #[test_id(tfqz0sr)]
     #[test]
-    fn the_real_set_names_all_seven_with_store_views_and_six_without_and_refuses_virtual_time() {
+    fn the_real_set_names_all_eight_with_store_views_and_seven_without_and_refuses_virtual_time() {
         let clock = Arc::new(VirtualClock::new(0));
         let cfg = |k: &str| -> Result<String, String> {
             Ok(match k {
                 "SPIRA_MAIL_READERS" => "concierge=".into(),
                 "SPIRA_MAIL" => "m".into(),
-                "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" => "1".into(),
+                "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
                 "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
                 _ => String::new(),
             })
         };
         let units = || Arc::new(ScriptedUnits::new(clock.clone()));
         let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), vec![], Default::default()).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed", "forge.changed"]);
+        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed", "forge.changed", "funnel.state"]);
         let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), std::time::Duration::from_secs(1), Arc::new(std::time::Instant::now)));
         let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), vec![], Default::default()).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed"]);
+        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed", "funnel.state"]);
         let err = s.into_scripted().err().expect("real sources are refused under virtual time");
-        assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed"].iter().all(|n| err.0.contains(n)), "{err}");
+        assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "forge.changed", "funnel.state"].iter().all(|n| err.0.contains(n)), "{err}");
     }
 
     #[test_id(t9p33pf)]
