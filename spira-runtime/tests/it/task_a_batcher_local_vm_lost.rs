@@ -78,3 +78,52 @@ fn a_round_whose_vm_produced_no_output_is_certified_once_more_and_a_second_parks
     let rc = parked.repos.get("spira").cloned().unwrap_or_default();
     assert_eq!((rc.state, rc.batch, rc.pace.infra), (State::Idle, None, 1), "an Infra fault, not a red");
 }
+
+fn slot_held(carry: &Carry) -> (Carry, Vec<Act>) {
+    let leg = carry.repos["spira"].leg.clone().expect("a carried leg");
+    let ran = UnitRan { handle: UnitHandle::of(NAME, &leg).unwrap(), exit: Exit::Code(queue::ops::round::HOST_SLOT_HELD), duration_ms: 1 };
+    on_ran_with(carry, &ran, &RanOutput::captured(b"fault=host-slot-held\nhost-slot-holder=pid 2470170\n", b"queue round certify: certify rc=78: INCOMPLETE\n"), NOW).expect("the carried leg's end moves the machine")
+}
+
+#[test_id(tz1bk52)]
+#[test]
+fn a_round_that_never_got_the_host_slot_is_certified_again_then_one_note_names_the_holder() {
+    let mut carry = certifying("spira.r9.certify.1");
+    carry.repos.get_mut("spira").unwrap().head = "h9".into();
+    for n in 0..HOST_SLOT_HELD_RECERTIFIES {
+        let (again, acts) = slot_held(&carry);
+        assert_eq!(names(&acts), [CERTIFY], "recertify {n} on the same round: {acts:?}");
+        assert_eq!(again.repos["spira"].state, State::Certifying);
+        assert_eq!(again.repos["spira"].head, "h9");
+        carry = again;
+    }
+    let (spent, acts) = slot_held(&carry);
+    assert_eq!(names(&acts).iter().filter(|e| **e == PAUSE_ASK).count(), 1, "exactly one operator note: {acts:?}");
+    assert!(!names(&acts).iter().any(|e| [CERTIFY, ABANDON, EJECT, PAUSE].contains(e)), "no further certify, no charge, no pause: {acts:?}");
+    let note = &acts.iter().find(|a| a.effect == PAUSE_ASK).unwrap().input;
+    for want in ["r9", "h9", "pid 2470170"] {
+        assert!(note.contains(want), "{want}: {note}");
+    }
+    let rc = spent.repos.get("spira").cloned().unwrap_or_default();
+    assert_eq!((rc.state, rc.batch, rc.pace.infra), (State::Idle, None, 1), "Done with pace Infra");
+}
+
+#[test_id(t8h6kvj)]
+#[test]
+fn a_certify_refused_because_another_certify_runs_is_held_not_judged_or_paused() {
+    let carry = certifying("spira.r9.certify.1");
+    let leg = carry.repos["spira"].leg.clone().unwrap();
+    let ran = UnitRan { handle: UnitHandle::of(NAME, &leg).unwrap(), exit: Exit::Code(queue::ops::round::CERTIFY_BUSY), duration_ms: 1 };
+    let (held, acts) = on_ran_with(&carry, &ran, &RanOutput::captured(b"", b"queue round certify: round r9 is already being certified (pid=7) \xe2\x80\x94 refused\n"), NOW).unwrap();
+    assert!(acts.iter().all(|a| ![CERTIFY, ABANDON, EJECT, PAUSE, PAUSE_ASK].contains(&a.effect.as_str())), "{acts:?}");
+    let rc = &held.repos["spira"];
+    assert_eq!((rc.state, rc.certify_held), (State::Certifying, true));
+    assert_eq!(rc.pace.infra, 0);
+}
+
+#[test_id(tvw47t7)]
+#[test]
+fn the_host_slot_exit_and_holder_file_are_one_contract_across_round_vm_and_queue() {
+    assert_eq!(round_vm::run::HOST_SLOT_HELD_EXIT, queue::ops::round::HOST_SLOT_HELD);
+    assert!(queue::ops::round::HOST_SLOT_HOLDER_FILE == round_vm::vm_fault::HOST_SLOT_HOLDER_FILE);
+}

@@ -2847,13 +2847,23 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
     let (host_slot, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir) {
         HostPlacement::Host(slot, d) => (Some(slot), Some(d)),
         HostPlacement::NotOffered(d) => (None, d),
-        HostPlacement::Refused(why) => {
+        HostPlacement::Refused { why, held_by } => {
             eprintln!("round-vm run: {why}");
             let history = pool_recent(&env.pool.state_file(), crate::progress::now_secs());
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
             p.placement(&results_dir, placement_record(None, None, &history, Some(&why), None));
-            p.finish(&results_dir, 2);
-            return 2;
+            let code = match held_by {
+                Some(holder) => {
+                    let _ = fs::create_dir_all(&results_dir);
+                    if let Err(e) = fs::write(results_dir.join(crate::vm_fault::HOST_SLOT_HOLDER_FILE), format!("{holder}\n")) {
+                        eprintln!("round-vm run: {}: {e}", crate::vm_fault::HOST_SLOT_HOLDER_FILE);
+                    }
+                    HOST_SLOT_HELD_EXIT
+                }
+                None => 2,
+            };
+            p.finish(&results_dir, code);
+            return code;
         }
     };
     let leased_at = crate::progress::now_secs();
@@ -3122,7 +3132,8 @@ enum HostPlacement {
     Host(crate::host::HostSlot, Decision),
     /// The round goes to a VM; the decision says why when the host itself turned it away.
     NotOffered(Option<Decision>),
-    Refused(String),
+    /// `held_by` names the holder when the refusal is a slot that stayed taken past the wall.
+    Refused { why: String, held_by: Option<String> },
 }
 
 /// Offers a round to this host. A busy slot is waited for and pressure is only recorded; a
@@ -3149,7 +3160,7 @@ fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str, progress: &Mutex<cr
             eprintln!("round-vm run: {why}");
             HostPlacement::Host(slot, Decision { why, load: (plan.load)() })
         }
-        Err(why) => HostPlacement::Refused(format!("{why}; no VM is leased")),
+        Err(r) => HostPlacement::Refused { why: format!("{}; no VM is leased", r.why), held_by: r.held_by },
     }
 }
 
@@ -3158,7 +3169,7 @@ fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str, progress: &Mutex<cr
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// The host slot, waited for within the run's wall, and how long the wait was if there was one.
-fn wait_for_host_slot(env: &RunEnv, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> Result<(crate::host::HostSlot, Option<Duration>), String> {
+fn wait_for_host_slot(env: &RunEnv, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> Result<(crate::host::HostSlot, Option<Duration>), SlotRefused> {
     let started = Instant::now();
     await_slot(
         Duration::from_secs(env.cfg.cap_secs),
@@ -3173,6 +3184,12 @@ fn wait_for_host_slot(env: &RunEnv, progress: &Mutex<crate::progress::Progress>,
     )
 }
 
+/// A slot that could not be had; `held_by` is set only when it stayed taken past the wall.
+struct SlotRefused {
+    why: String,
+    held_by: Option<String>,
+}
+
 struct SlotWait<'a, S> {
     take: &'a mut dyn FnMut() -> Result<Option<S>, String>,
     holder: &'a dyn Fn() -> String,
@@ -3184,18 +3201,18 @@ struct SlotWait<'a, S> {
 
 /// Every poll beats with the holder; the seconds change the detail, so a long wait is not read
 /// as a stalled phase.
-fn await_slot<S>(wall: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), String> {
+fn await_slot<S>(wall: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), SlotRefused> {
     let mut said: Option<Duration> = None;
     loop {
         match (w.take)() {
             Ok(Some(slot)) => return Ok((slot, said.map(|_| (w.elapsed)()))),
             Ok(None) => {}
-            Err(e) => return Err(format!("the host round slot is unreadable: {e}")),
+            Err(e) => return Err(SlotRefused { why: format!("the host round slot is unreadable: {e}"), held_by: None }),
         }
         let holder = (w.holder)();
         let waited = (w.elapsed)();
         if waited >= wall {
-            return Err(format!("the host round slot stayed taken by {holder} for {}s, past the run's {}s wall", waited.as_secs(), wall.as_secs()));
+            return Err(SlotRefused { why: format!("the host round slot stayed taken by {holder} for {}s, past the run's {}s wall", waited.as_secs(), wall.as_secs()), held_by: Some(holder) });
         }
         let detail = format!("waiting for the host round slot held by {holder} ({}s of {}s)", waited.as_secs(), wall.as_secs());
         if said.is_none_or(|at| waited.saturating_sub(at) >= SLOT_SAY_EVERY) {
@@ -3228,7 +3245,7 @@ const PINNED_WHY: &str = "pinned: --place host";
 
 /// `--place host`: the round runs on this host or not at all.
 fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> HostPlacement {
-    let refuse = |why: String| HostPlacement::Refused(format!("{why}; the run was pinned by --place host and never runs on a VM"));
+    let refuse = |why: String| HostPlacement::Refused { why: format!("{why}; the run was pinned by --place host and never runs on a VM"), held_by: None };
     if let Some(tag) = absent {
         return refuse(format!("the host's container store does not hold localhost/spira-testenv:{tag}, and a round never builds an image"));
     }
@@ -3240,7 +3257,10 @@ fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>, p
     };
     match wait_for_host_slot(env, progress, results_dir) {
         Ok((slot, _)) => HostPlacement::Host(slot, Decision { why: PINNED_WHY.into(), load: (plan.load)() }),
-        Err(why) => refuse(why),
+        Err(r) => match r.held_by {
+            Some(_) => HostPlacement::Refused { why: format!("{}; the run was pinned by --place host and never runs on a VM", r.why), held_by: r.held_by },
+            None => refuse(r.why),
+        },
     }
 }
 
@@ -3539,6 +3559,10 @@ fn no_output_pass(env: &RunEnv, args: &RunArgs, vm: &Vm, watch: &NoOutputWatch, 
     progress.finish(results_dir, VM_NO_OUTPUT_EXIT);
     VM_NO_OUTPUT_EXIT
 }
+
+/// `run`'s exit when the host round slot stayed taken past the run's wall: no VM was leased, no
+/// verdict exists, and the holder is in [`crate::vm_fault::HOST_SLOT_HOLDER_FILE`].
+pub const HOST_SLOT_HELD_EXIT: i32 = 78;
 
 /// `run`'s exit when the VM died under the pass: no verdict, nothing to re-pull, retry the pass.
 pub const VM_LOST_EXIT: i32 = 75;
@@ -7253,10 +7277,12 @@ mod tests {
         fx.cfg.cap_secs = 0;
         let _held = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("slot free");
         let plan = host_plan(FakeRemote::green(), CALM);
-        assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)), 2);
+        assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)), HOST_SLOT_HELD_EXIT);
         assert_eq!(fx.fp.count("clone"), 0);
         let why = refusal(&fx);
         assert!(why.contains(&format!("pid {}", std::process::id())) && why.contains("for 0s"), "{why}");
+        let holder = fs::read_to_string(fx.cfg.run_dir.join("results").join(crate::vm_fault::HOST_SLOT_HOLDER_FILE)).unwrap();
+        assert_eq!(holder.trim(), format!("pid {}", std::process::id()), "the holder is kept for the queue to name");
         assert!(!why.contains("--place host"), "an unpinned round does not name the flag: {why}");
     }
 
@@ -7301,7 +7327,7 @@ mod tests {
                 say: &mut |_| said.push(now.load(Ordering::SeqCst)),
             },
         );
-        assert!(refused.is_err_and(|e| e.contains("pid 7") && e.contains("for 900s")));
+        assert!(refused.is_err_and(|e| e.why.contains("pid 7") && e.why.contains("for 900s") && e.held_by.as_deref() == Some("pid 7")));
         assert_eq!(beats.len() as u64, polls, "each poll beats");
         for (at, (updated, detail)) in beats.iter().enumerate() {
             assert_eq!(*updated, at as u64, "the file advances with the wait");
@@ -7680,7 +7706,8 @@ mod tests {
         let vm_remote = FakeRemote::green();
         let plan = host_plan(FakeRemote::green(), CALM);
         let code = go_with_host(&fx, &vm_remote, &plan, &pinned(&fx));
-        assert_eq!(code, 2);
+        assert_eq!(code, HOST_SLOT_HELD_EXIT);
+        assert!(fx.cfg.run_dir.join("results").join(crate::vm_fault::HOST_SLOT_HOLDER_FILE).exists(), "a pinned refusal keeps the holder too");
         assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
         assert!(vm_remote.jobs.lock().unwrap().is_empty());
         let v: Value = serde_json::from_str(&fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();

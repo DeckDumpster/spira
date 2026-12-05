@@ -46,6 +46,14 @@ pub const VM_LOST: i32 = 75;
 /// verdict, no member at fault, and the driver runs the pass once more on a fresh VM.
 pub const VM_NO_OUTPUT: i32 = 77;
 
+/// round-vm's exit, and certify's, when the host round slot stayed taken past the run's wall: no
+/// VM was leased, no verdict, no member at fault, and the pass is run again on the same head.
+pub const HOST_SLOT_HELD: i32 = 78;
+
+/// certify's exit when another certify of the same round is running: nothing was started, and
+/// the caller waits for that pass's verdict instead of judging anything.
+pub const CERTIFY_BUSY: i32 = 80;
+
 /// eject's and rebuild's exit when a pass of the round is still running: nothing changed, and the
 /// caller issues the same verb again once no pass is running.
 pub const PASS_RUNNING: i32 = 79;
@@ -3399,6 +3407,26 @@ fn lost_vm_pass(w: &World, label: &str, batch: &str, err: &str) -> i32 {
     VM_LOST
 }
 
+fn host_slot_held_pass(w: &World, label: &str, batch: &str, holder: &str, err: &str) -> i32 {
+    let why = format!("host-slot-held: the host round slot stayed taken by {holder}");
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
+    );
+    w.err(format!("queue {label}: certify rc={HOST_SLOT_HELD}: INCOMPLETE reason={why}; the round is not judged, no member is implicated\n{}", tail(err, 20)));
+    w.out(format!("fault={HOST_SLOT_HELD_KEY}"));
+    w.out(format!("{HOST_SLOT_HOLDER_PREFIX}{holder}"));
+    HOST_SLOT_HELD
+}
+
+const HOST_SLOT_HELD_KEY: &str = "host-slot-held";
+/// The stdout line that carries the slot's holder to the driver.
+pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
+pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
+
 const NO_OUTPUT_KEY: &str = "vm-no-output";
 
 /// Whether the round's latest pass ended on a VM that never started it: the fault is the VM's, so
@@ -3676,7 +3704,7 @@ pub(super) fn certify(
             w.err(format!(
                 "queue {label}: round {batch} is already being certified ({held}) — refused"
             ));
-            return FAIL;
+            return CERTIFY_BUSY;
         }
         crate::lock::Acquire::Unopenable => {
             w.err(format!(
@@ -4123,6 +4151,10 @@ fn certify_pass(
             host_only,
             rerun.as_ref().map(|(step, _)| step.as_str()),
         );
+        let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
+            let dir = if rerun.is_some() { &only_dir } else { &results };
+            fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE)).ok().map(|t| one_line(t.trim())).filter(|t| !t.is_empty()).unwrap_or_else(|| "a holder that recorded nothing".into())
+        });
         if let Some((step, _)) = &rerun {
             round_rerun::replace_step_results(&results, &only_dir, step);
             let _ = fs::remove_dir_all(&only_dir);
@@ -4174,6 +4206,9 @@ fn certify_pass(
         }
         if out.rc == VM_NO_OUTPUT {
             return no_output_pass(w, label, c, batch, &out.err);
+        }
+        if let Some(holder) = &slot_holder {
+            return host_slot_held_pass(w, label, batch, holder, &out.err);
         }
         // UNIT FIRST (sp-cddf76): each test phase's red is a record, not an exit code. A unit red
         // ends the pass before any suite, so a pass with no suite results is judged red on it,

@@ -301,7 +301,7 @@ fn an_attribution_leg_that_ends_while_its_pass_scope_is_finishing_still_lands_th
             let spec = UnitSpec { task: bl::NAME.into(), key: l.unit.clone(), argv: vec!["queue".into(), "round".into(), "certify".into(), l.batch, REPO.into()], env: vec![], cwd: None };
             let refused = !wc.live_pass_scopes().is_empty();
             let red = !refused && seen.lock().unwrap_or_else(|e| e.into_inner()).len() == 1;
-            wc.units.script(bl::NAME, if refused { 784 } else { MIN }, Exit::Code(i32::from(refused || red)));
+            wc.units.script(bl::NAME, if refused { 784 } else { MIN }, Exit::Code(if refused { queue::ops::round::CERTIFY_BUSY } else { i32::from(red) }));
             let said: &[u8] = if refused { b"queue round certify: round round-1 is already being certified (pid=7) \xe2\x80\x94 refused\n" } else if red { b"red=test-a.sh\n" } else { b"certified\n" };
             wc.units.script_output(bl::NAME, said, b"");
             units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)

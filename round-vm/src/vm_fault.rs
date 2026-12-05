@@ -25,6 +25,8 @@ pub const FAULT_TAIL: usize = 40;
 /// The fault of a VM that answered ssh and showed no sign of the round script: what the round
 /// records, and the word certify and the driver match on.
 pub const NO_OUTPUT: &str = "VM produced no output";
+/// The holder of the host round slot a run was refused behind, one line.
+pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
 /// The VM's cloud-init output and kernel log tail, fetched before the VM is destroyed. Never the
 /// user-data, which carries secrets.
 pub const BOOT_TAIL_FILE: &str = "vm-boot.tail";
