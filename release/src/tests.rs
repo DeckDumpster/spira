@@ -2541,6 +2541,22 @@ fn a_unit_that_did_not_stay_up_is_named_with_the_last_line_it_wrote_to_its_own_l
     assert!(e.contains("did not stay up") && e.contains("its own last line: \"died: out of memory\""), "{e}");
 }
 
+#[test_id(tnolcdn)]
+#[test]
+fn a_restarted_unit_whose_start_job_ends_failed_is_named_with_its_last_line_and_rolled_back() {
+    let d = TempDir::new("own-log");
+    let log = d.path().join("u.log");
+    let w = world_activating_a_logging_unit(&log);
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.poison = Some("new".into());
+    sc.on_restart = Some(append_to(log, "cannot create rule: UID is longer than 40 symbols\n"));
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(e.contains("spira-tool-prod.service") && e.contains("did not come up"), "{e}");
+    assert!(e.contains("its own last line: \"cannot create rule: UID is longer than 40 symbols\"") && e.contains("rolled back"), "{e}");
+    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
+    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
+}
+
 #[test_id(t1tblnu)]
 #[test]
 fn a_failed_unit_whose_log_got_nothing_after_its_restart_says_so() {
