@@ -26,6 +26,8 @@ struct ScriptedLog {
     entries: std::sync::Mutex<Vec<(Entry, Vec<u8>)>>,
     reads: AtomicUsize,
     broken: std::sync::atomic::AtomicBool,
+    /// While held, a read of the log blocks until the sender is dropped.
+    hold: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl ScriptedLog {
@@ -39,6 +41,9 @@ impl ScriptedLog {
 impl DeliveryLog for ScriptedLog {
     fn page(&self, _: Option<&str>) -> Result<Page, String> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(held) = self.hold.lock().unwrap().take() {
+            let _ = held.recv();
+        }
         if self.broken.load(Ordering::SeqCst) {
             return Err("the delivery log answered status code 502".into());
         }
@@ -502,4 +507,24 @@ async fn a_position_older_than_the_log_keeps_is_named_and_the_deliveries_the_log
     r.passes(2).await;
     assert_eq!(r.handles.status.problem(), Some(Problem::GapOlderThanLog));
     r.woke().await;
+}
+
+#[test_id(ttxiizc)]
+#[tokio::test]
+async fn a_log_that_does_not_answer_within_its_deadline_is_named_and_read_once() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+    let (release, held) = std::sync::mpsc::channel();
+    *r.log.hold.lock().unwrap() = Some(held);
+    let _second = r.start().await;
+    r.passes(2).await;
+    assert!(matches!(r.handles.status.problem(), Some(Problem::LogUnreadable(why)) if why.contains("deadline")));
+    r.a_day_passes().await;
+    assert_eq!(r.reads(), 1);
+    drop(release);
 }

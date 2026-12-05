@@ -20,7 +20,6 @@ const SKEW_SECS: u64 = 300;
 /// Pages of the log one catch-up reads before it calls the log unreadable.
 pub const MAX_PAGES: usize = 30;
 const PER_PAGE: usize = 100;
-const EVENTS: &[&str] = &["issues", "pull_request", "check_suite", "push"];
 
 /// One line of GitHub's delivery log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +145,51 @@ fn read_position(run_dir: &Path) -> Result<Option<Position>, String> {
     }
 }
 
+/// A read of the log newest first, up to the saved position: fed one page at a time so each page has its own deadline.
+pub struct Scan {
+    pos: Position,
+    found: Vec<Entry>,
+    pages: usize,
+}
+
+pub enum Step {
+    /// Read the page after this cursor.
+    More(String),
+    /// The deliveries logged after the position, oldest first, and whether the log reaches back to it.
+    Done(Vec<Entry>, bool),
+    Overrun,
+}
+
+impl Scan {
+    pub fn new(pos: Position) -> Self {
+        Scan { pos, found: Vec::new(), pages: 0 }
+    }
+
+    pub fn feed(&mut self, (entries, next): Page) -> Step {
+        self.pages += 1;
+        for e in entries {
+            if e.guid == self.pos.guid || e.at < self.pos.at.saturating_sub(SKEW_SECS) {
+                return self.done(true);
+            }
+            self.found.push(e);
+        }
+        match next {
+            Some(_) if self.pages >= MAX_PAGES => Step::Overrun,
+            Some(c) => Step::More(c),
+            None => {
+                let reaches = self.found.is_empty();
+                self.done(reaches)
+            }
+        }
+    }
+
+    fn done(&mut self, reaches: bool) -> Step {
+        let mut found = std::mem::take(&mut self.found);
+        found.reverse();
+        Step::Done(found, reaches)
+    }
+}
+
 pub struct CatchUp {
     pub log: Arc<dyn DeliveryLog>,
     pub clock: Arc<dyn Clock>,
@@ -183,33 +227,12 @@ impl CatchUp {
         read_position(&self.run_dir)
     }
 
-    /// The deliveries logged after `pos`, oldest first, and whether the log reaches back to it.
-    pub fn newer_than(&self, pos: &Position) -> Result<(Vec<Entry>, bool), String> {
-        let mut found: Vec<Entry> = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let (entries, next) = self.log.page(cursor.as_deref())?;
-            for e in entries {
-                if e.guid == pos.guid || e.at < pos.at.saturating_sub(SKEW_SECS) {
-                    found.reverse();
-                    return Ok((found, true));
-                }
-                found.push(e);
-            }
-            match next {
-                Some(c) => cursor = Some(c),
-                None => {
-                    let reaches = found.is_empty();
-                    found.reverse();
-                    return Ok((found, reaches));
-                }
-            }
-        }
-        Err(format!("the delivery log runs past {MAX_PAGES} pages"))
+    pub fn page(&self, cursor: Option<&str>) -> Result<Page, String> {
+        self.log.page(cursor)
     }
 
     pub fn wanted(e: &Entry) -> bool {
-        EVENTS.contains(&e.event.as_str())
+        super::forge_hook::EVENTS.contains(&e.event.as_str())
     }
 
     pub fn finish(&self, p: Option<Problem>) {
@@ -307,6 +330,55 @@ mod tests {
         let link = r#"<https://api.github.com/app/hook/deliveries?per_page=100&cursor=v1_77>; rel="next", <https://api.github.com/app/hook/deliveries?per_page=100>; rel="first""#;
         assert_eq!(next_cursor(link).as_deref(), Some("v1_77"));
         assert_eq!(next_cursor(r#"<https://x/y?cursor=a>; rel="prev""#), None);
+    }
+
+    fn entry(guid: &str, at: u64) -> Entry {
+        Entry { id: at, guid: guid.into(), at, event: "push".into() }
+    }
+
+    fn scan(pages: Vec<Page>, pos: Position) -> Result<(Vec<String>, bool), &'static str> {
+        let mut scan = Scan::new(pos);
+        for p in pages {
+            match scan.feed(p) {
+                Step::More(_) => {}
+                Step::Done(found, reaches) => return Ok((found.into_iter().map(|e| e.guid).collect(), reaches)),
+                Step::Overrun => return Err("overrun"),
+            }
+        }
+        Err("ran out of pages")
+    }
+
+    #[test_id(telzfjx)]
+    #[test]
+    fn a_scan_across_pages_stops_at_the_saved_delivery_and_returns_the_newer_ones_oldest_first() {
+        let pos = Position { guid: "p".into(), at: 1_000 };
+        let pages = vec![(vec![entry("e", 1_400), entry("d", 1_300)], Some("c1".into())), (vec![entry("c", 1_200), entry("p", 1_000), entry("o", 900)], Some("c2".into()))];
+        assert_eq!(scan(pages, pos), Ok((vec!["c".into(), "d".into(), "e".into()], true)));
+    }
+
+    #[test_id(tz82rwu)]
+    #[test]
+    fn a_scan_stops_past_the_skew_and_rereads_what_falls_inside_it() {
+        let pos = Position { guid: "gone".into(), at: 10_000 };
+        let inside = entry("inside", 10_000 - SKEW_SECS);
+        let outside = entry("outside", 10_000 - SKEW_SECS - 1);
+        assert_eq!(scan(vec![(vec![inside, outside], None)], pos), Ok((vec!["inside".into()], true)));
+    }
+
+    #[test_id(tczz34h)]
+    #[test]
+    fn a_log_that_ends_before_the_position_is_a_gap_and_an_empty_log_is_not() {
+        let pos = Position { guid: "gone".into(), at: 10_000 };
+        assert_eq!(scan(vec![(vec![entry("a", 20_000)], Some("c".into())), (vec![entry("b", 15_000)], None)], pos.clone()), Ok((vec!["b".into(), "a".into()], false)));
+        assert_eq!(scan(vec![(vec![], None)], pos), Ok((vec![], true)));
+    }
+
+    #[test_id(ttso2p6)]
+    #[test]
+    fn a_log_longer_than_the_page_cap_is_an_overrun() {
+        let pos = Position { guid: "gone".into(), at: 10_000 };
+        let pages = (0..MAX_PAGES).map(|i| (vec![entry(&format!("g{i}"), 20_000 + i as u64)], Some("c".to_string()))).collect();
+        assert_eq!(scan(pages, pos), Err("overrun"));
     }
 
     #[test_id(t3gowgo)]

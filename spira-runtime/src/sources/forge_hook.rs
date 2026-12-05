@@ -20,10 +20,12 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem};
+use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX_PAGES};
 
 pub const NAME: &str = "forge.changed";
 pub const ROUTE: &str = "github";
+/// The GitHub events [`reduce`] turns into a change.
+pub const EVENTS: &[&str] = &["issues", "pull_request", "check_suite", "push"];
 pub const KEYS: &[&str] = &["SPIRA_FORGE_HOOK_PORT", "SPIRA_FORGE_HOOK_MAX_BYTES", "SPIRA_FORGE_HOOK_IO_SECS", "SPIRA_FORGE_HOOK_MAX_CONNS", "SPIRA_FORGE_HOOK_SECRET_FILE", "SPIRA_GH_API", "SPIRA_GH_APP_ID", "SPIRA_GH_APP_KEY"];
 
 const HEAD_CAP: usize = 16 << 10;
@@ -476,12 +478,21 @@ async fn read_log(ctx: &Ctx) -> Option<Problem> {
         Ok(Err(why)) => return Some(Problem::PositionUnreadable(why)),
         Err(e) => return Some(Problem::PositionUnreadable(e.to_string())),
     };
-    let listed = timeout(ctx.io, on_pool("forge catch-up log", Arc::new({ let (cu, pos) = (cu.clone(), pos.clone()); move || cu.newer_than(&pos) }))).await;
-    let (entries, reaches) = match listed {
-        Ok(Ok(Ok(found))) => found,
-        Ok(Ok(Err(why))) => return Some(Problem::LogUnreadable(why)),
-        Ok(Err(e)) => return Some(Problem::LogUnreadable(e.to_string())),
-        Err(_) => return Some(Problem::LogUnreadable("the delivery log did not answer within its deadline".into())),
+    let mut scan = Scan::new(pos);
+    let mut cursor: Option<String> = None;
+    let (entries, reaches) = loop {
+        let page = timeout(ctx.io, on_pool("forge catch-up log", Arc::new({ let (cu, cursor) = (cu.clone(), cursor.clone()); move || cu.page(cursor.as_deref()) }))).await;
+        let page = match page {
+            Ok(Ok(Ok(page))) => page,
+            Ok(Ok(Err(why))) => return Some(Problem::LogUnreadable(why)),
+            Ok(Err(e)) => return Some(Problem::LogUnreadable(e.to_string())),
+            Err(_) => return Some(Problem::LogUnreadable("the delivery log did not answer within its deadline".into())),
+        };
+        match scan.feed(page) {
+            Step::More(next) => cursor = Some(next),
+            Step::Done(found, reaches) => break (found, reaches),
+            Step::Overrun => return Some(Problem::LogUnreadable(format!("the delivery log runs past {MAX_PAGES} pages"))),
+        }
     };
     let mut met = HashSet::new();
     for e in entries.into_iter().filter(|e| CatchUp::wanted(e) && met.insert(e.guid.clone())) {
