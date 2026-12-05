@@ -15,7 +15,6 @@ use gh_intake::ports::ExistingIssues;
 use spira_runtime::tasks::f::intake_gh::*;
 use spira_runtime::tasks::{self, f};
 
-const CADENCE_MS: u64 = 15 * 60_000;
 const BOGUS: &str = "intake.gh.bogus";
 const MODULE: &str = include_str!("../../src/tasks/f/intake_gh.rs");
 const LAUNCHERS: &[&str] = &["Command::new", "std::process", "process::Command", "libc::fork", "libc::exec", "posix_spawn", "nix::unistd"];
@@ -25,7 +24,7 @@ fn launcher(code: &str) -> Option<&'static str> {
 }
 
 fn handler() -> IntakeGh {
-    IntakeGh { interval_ms: CADENCE_MS, config: BTreeMap::new() }
+    IntakeGh { config: BTreeMap::new() }
 }
 
 /// Panics with the handler's quarantine message, so an unported `decide` is red in its own words.
@@ -63,16 +62,23 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     r
 }
 
+fn wake(r: &mut TaskRig, times: usize) {
+    for _ in 0..times {
+        r.deliver(STREAM, runtime::event::EventKind::new(TICK, "")).unwrap();
+    }
+}
+
 #[test_id(tp3effl)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
+fn t1_the_task_is_registered_boots_and_arms_no_timer_of_its_own() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
-    assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
+    assert!(row.period.is_none(), "the task runs on a cause, never an interval");
+    assert_eq!(row.forge, [runtime::ForgeKind::Issue]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert_eq!(r.engine().next_timer_at(), None);
 }
 
 #[test_id(tgbgyde)]
@@ -205,7 +211,7 @@ fn kept(carry: &Carry, field: &str) -> serde_json::Value {
 #[test]
 fn a_filing_that_failed_is_asked_for_again_and_its_issue_stays_unseen() {
     let mut r = baselined(a_trusted_issue).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
-    r.advance(2 * CADENCE_MS).unwrap();
+    wake(&mut r, 2);
     running(&r);
     let asked = r.requested().iter().filter(|q| q.name == FILE_WORK && q.input.contains("github:o/r#2")).count();
     let seen = r.journal.state().into_iter().find(|((t, k), _)| t == NAME && k == "seen/o/r").map(|(_, v)| v).unwrap();
@@ -322,11 +328,11 @@ fn writes(r: &TaskRig) -> Vec<&str> {
 #[test]
 fn an_accept_label_added_after_the_untrusted_record_showed_promotes_the_issue() {
     let (mut r, _) = probing(|n| n >= 3);
-    r.advance(2 * CADENCE_MS).unwrap();
+    wake(&mut r, 2);
     running(&r);
     assert_eq!(writes(&r), [FILE_UNTRUSTED, DIGEST]);
 
-    r.advance(CADENCE_MS).unwrap();
+    wake(&mut r, 1);
 
     running(&r);
     let mut promoted = writes(&r).split_off(2);
@@ -338,7 +344,7 @@ fn an_accept_label_added_after_the_untrusted_record_showed_promotes_the_issue() 
 #[test]
 fn an_untrusted_issue_left_unlabelled_costs_no_lookup_and_no_trust_answer_once_its_record_shows() {
     let (mut r, reads) = probing(|_| false);
-    r.advance(4 * CADENCE_MS).unwrap();
+    wake(&mut r, 4);
     running(&r);
     let reads = reads.lock().unwrap();
     assert!(reads[0].0 > 0 && reads[0].1 > 0, "the counters must see a first sighting: {reads:?}");
@@ -419,7 +425,7 @@ fn trusted_once_then_not(call: u64) -> Snapshot {
 #[test]
 fn a_failed_work_filing_retried_as_untrusted_is_digested_once() {
     let mut r = baselined(trusted_once_then_not).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
-    r.advance(3 * CADENCE_MS).unwrap();
+    wake(&mut r, 3);
     running(&r);
     assert!(r.requested().iter().any(|q| q.name == FILE_UNTRUSTED && q.input.contains("github-untrusted:o/r#2")));
     let digests: Vec<Digest> = r.requested().iter().filter(|q| q.name == DIGEST).map(|q| serde_json::from_value(serde_json::from_str::<serde_json::Value>(&q.input).unwrap()["act"].clone()).unwrap()).collect();
@@ -453,7 +459,7 @@ fn a_digest_is_remembered_through_a_work_retry_and_forgotten_once_the_filing_set
 #[test]
 fn the_digest_record_is_kept_as_rows() {
     let mut r = baselined(a_new_issue);
-    r.advance(CADENCE_MS).unwrap();
+    wake(&mut r, 1);
     running(&r);
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
     assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");

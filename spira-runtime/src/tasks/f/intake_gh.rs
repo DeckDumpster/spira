@@ -6,7 +6,10 @@
 //!
 //! # Tick
 //!
-//! Every 60 s (`SPIRA_RUNTIME_INTAKE_GH_SECS`), single-flight; nothing else wakes it. While the
+//! Single-flight; it has no period. An issue delivery for a repository it reads wakes it, as does a
+//! change under `planning/` or `lifecycle/`, and so does a due the pass armed: the reset a
+//! rate-limited answer names, the 3 h deferral alarm, a read a failed call or the lookup cap left
+//! undone, and a refused or failed filing (`RETRY_MS` on). While the
 //! world is halted the snapshot carries `halted` and `decide` returns no effects (a per-task read
 //! standing in for the S14 halt gate).
 //!
@@ -39,7 +42,7 @@
 //! nothing (an unseen one its note), and once every bead is terminal and the reopen is newer than
 //! each, the reopen actor's access decides between a `file_work` naming those beads and an
 //! untrusted record. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
-//! and is asked for again each tick it stays open, with no second digest.
+//! and is asked for again each run it stays open, with no second digest.
 //! A number whose untrusted record shows also joins `untrusted`; while it carries `spira:accept`
 //! it is looked up, asked about and decided again, until promoted. Unlabelled, it costs nothing.
 //! A reopen's untrusted record does not join: the reopen actor decides, and a label carries no
@@ -109,6 +112,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{commands, Cycle, Transition};
+use crate::tasks::a::kit;
 use crate::resident_topics::Topics;
 use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::{answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
@@ -131,8 +135,10 @@ pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CL
 
 pub const PUBLISH: &str = "intake.gh.publish";
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_GH_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
+pub const RETRY_MS: u64 = 60_000;
+/// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.
+pub const WAKE_GAP_MS: u64 = 0;
+pub const KEYS: &[&str] = &["SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
 
 /// The departed issues one probe asks about: a mass close must not run the probe past its
 /// deadline, which would leave the carry, and so all of intake, where it was.
@@ -143,6 +149,7 @@ const CALL_TIMEOUT_S: u64 = 5;
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const STORE_DEADLINE_MS: u64 = 120_000;
 const NOTE_DEADLINE_MS: u64 = 30_000;
+const SHAPE: kit::Shape = kit::Shape { name: NAME, stream: STREAM, tick: TICK, state: STATE, observe: OBSERVE, observe_deadline_ms: OBSERVE_DEADLINE_MS };
 const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: OBSERVE, deadline_ms: OBSERVE_DEADLINE_MS };
 const HOUR_S: u64 = 3_600;
 
@@ -679,15 +686,47 @@ fn keeping_the_end(line: String) -> String {
     format!("{}{GAP}{}", &line[..head], &line[tail..])
 }
 
+/// How long after this pass the next must run for something it left undone, or none: the reset a
+/// rate-limited answer names (a retry spacing when it names none or one already past), the alarm
+/// 3 h after the last good read until it has been raised, a failed read, and a carried-open
+/// number the page lacks and no answer settled.
+fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
+    let mut waits = vec![];
+    for t in &snap.targets {
+        match snap.pages.get(&t.slug) {
+            Some(Pages::RateLimited { reset }) => {
+                waits.push(if *reset > snap.now { (reset - snap.now) * 1_000 } else { RETRY_MS });
+                let last = next.last_ok_hour.map(|h| h * HOUR_S);
+                if let Some(last) = last.filter(|_| !alarmed) {
+                    waits.push((last + gh::RATE_LIMIT_ALARM_SECS as u64 + 1).saturating_sub(snap.now).max(1) * 1_000);
+                }
+            }
+            Some(Pages::Error(_)) => waits.push(RETRY_MS),
+            Some(Pages::Issues(page)) if next.open.get(&t.slug).is_some_and(|open| open.iter().any(|n| !page.iter().any(|i| i.number == *n))) => waits.push(RETRY_MS),
+            Some(Pages::Issues(_)) => {}
+            None => {}
+        }
+    }
+    waits.into_iter().min()
+}
+
+/// `times` wakes of the row, each a tick delivered as a cause would, a second apart.
+#[cfg(test)]
+fn woken(rig: &mut runtime::taskrig::TaskRig, times: usize) {
+    for _ in 0..times {
+        rig.advance(1_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntakeGh {
-    pub interval_ms: u64,
     pub config: BTreeMap<String, String>,
 }
 
 impl IntakeGh {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        Ok(IntakeGh { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
+        Ok(IntakeGh { config: super::pinned(settings, KEYS)? })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -695,7 +734,7 @@ impl IntakeGh {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, RETRY_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     /// A write's input with the pinned config beside the act, so its runner reads no config.
@@ -730,11 +769,13 @@ impl Handler for IntakeGh {
             if let Some((ext_ref, r)) = refused_filing(view, ev) {
                 let mut next = carry.clone();
                 record(&mut next.refused, ext_ref, r);
-                return commands(&carry, &next, STATE, vec![]);
+                let mut out = commands(&carry, &next, STATE, vec![]);
+                out.push(Command::Due { at: ev.at + RETRY_MS });
+                return out;
             }
         }
         let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "untrusted": carry.untrusted, "open": carry.open }), NAME, &carry.watch.published);
-        CYCLE.handle(self.interval_ms, view, ev, input, |body| {
+        CYCLE.on_cause(view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             let (mut next, mut acts, refused) = decide(&carry, &snap);
             let scope = self.config.get("SPIRA_SCOPE_LABEL").map(String::as_str).unwrap_or("");
@@ -742,7 +783,9 @@ impl Handler for IntakeGh {
             let unclaimed = (!left.is_empty()).then(|| refusal(&format!("{} work bead(s) carry no {scope} label and no rune can claim them: {}", left.len(), left.join(", "))));
             let held = standing(&carry.watch, &snap, refused.as_deref(), unclaimed.as_deref().map(|line| (left.as_slice(), line)), &next);
             acts.extend(next.watch.pass(NAME, held, ev.at));
-            commands(&carry, &next, STATE, acts.into_iter().map(|a| self.pinned(a)).collect())
+            let mut out = commands(&carry, &next, STATE, acts.into_iter().map(|a| self.pinned(a)).collect());
+            out.extend(look_after_ms(&next, &snap, refused.is_some()).map(|ms| Command::Due { at: ev.at + ms }));
+            out
         })
     }
 }
@@ -1614,14 +1657,14 @@ mod tests {
     #[test]
     fn a_refused_reopen_filing_is_held_under_the_ref_and_not_the_effect_key() {
         let (_, snap) = reopened_world(vec![bead("sp-a", "LANDED", 400)], true);
-        let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+        let task = IntakeGh { config: BTreeMap::new() };
         let seen_world = serde_json::to_string(&snap).unwrap();
         let baseline = Snapshot { pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }]))]), store: vec![], reopens: vec![], ..snap };
         let mut rig = crate::watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, serde_json::to_string(&baseline).unwrap())
             .double(OBSERVE, move |_| Ok(seen_world.clone()))
             .double(FILE_WORK, |_| Err("refusing: no".into()))
             .double(WATCH_PUBLISH, |_| Ok(String::new()));
-        rig.advance(3_000).unwrap();
+        woken(&mut rig, 3);
         let changes = crate::watch_topics::asked(&rig);
         let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
         let text = &change.set["r"].text;
@@ -2036,7 +2079,7 @@ mod tests {
 
     /// The registered task past a baseline read of #9, whose next probes read `after`.
     fn rig_past_a_baseline(after: Snapshot) -> runtime::taskrig::TaskRig {
-        let task = IntakeGh { interval_ms: 1_000, config: BTreeMap::from([("SPIRA_SCOPE_LABEL".to_string(), "spira".to_string())]) };
+        let task = IntakeGh { config: BTreeMap::from([("SPIRA_SCOPE_LABEL".to_string(), "spira".to_string())]) };
         let baseline = serde_json::to_string(&tick(page_of(&[(9, false)]), vec![])).unwrap();
         let world = std::sync::Mutex::new(std::collections::VecDeque::from([baseline]));
         let after = serde_json::to_string(&after).unwrap();
@@ -2062,7 +2105,7 @@ mod tests {
         let mut rig = rig_past_a_baseline(tick(page_of(&[(9, false), (11, false)]), vec![])).double(PUBLISH, |_| Ok(String::new()));
         start(&mut rig);
 
-        rig.advance(2_000).unwrap();
+        woken(&mut rig, 2);
 
         let asked: ObserveInput = serde_json::from_str(inputs(&rig, OBSERVE)[1]).unwrap();
         assert_eq!(asked.open["acme/widgets"], [9]);
@@ -2076,10 +2119,10 @@ mod tests {
     fn a_publish_lost_with_a_stopping_process_is_asked_for_again() {
         let mut rig = rig_past_a_baseline(tick(page_of(&[(9, false), (11, false)]), vec![])).hanging(PUBLISH);
         start(&mut rig);
-        rig.advance(1_000).unwrap();
+        woken(&mut rig, 1);
         assert_eq!(inputs(&rig, PUBLISH).len(), 1);
 
-        rig.reopen(IntakeGh { interval_ms: 1_000, config: BTreeMap::new() }.registration()).unwrap();
+        rig.reopen(IntakeGh { config: BTreeMap::new() }.registration()).unwrap();
         rig.run_until_idle().unwrap();
 
         let asked = inputs(&rig, PUBLISH);
@@ -2227,7 +2270,7 @@ mod topic_tests {
     #[test_id(tk2uzrp)]
     #[test]
     fn an_unresolved_bead_repo_publishes_the_condition_on_its_topic() {
-        let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+        let task = IntakeGh { config: BTreeMap::new() };
         let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
         let mut rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
@@ -2293,7 +2336,7 @@ mod topic_tests {
 
     impl Refusing {
         fn new(answer: Answer) -> Refusing {
-            let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+            let task = IntakeGh { config: BTreeMap::new() };
             let baseline = trusted(&[], &[]);
             let world = std::sync::Arc::new(std::sync::Mutex::new(baseline.clone()));
             let read = world.clone();
@@ -2311,7 +2354,7 @@ mod topic_tests {
         fn read(&mut self, snap: Snapshot, passes: u64) -> Vec<watch_topics::Change> {
             *self.world.lock().unwrap() = snap;
             let before = watch_topics::asked(&self.rig).len();
-            self.rig.advance(passes * 1000).unwrap();
+            woken(&mut self.rig, passes as usize);
             watch_topics::asked(&self.rig).split_off(before)
         }
 
@@ -2413,7 +2456,7 @@ mod topic_tests {
     fn a_held_refusal_survives_a_restart_without_a_second_publish() {
         for answer in BOTH {
             let mut r = Refusing::held(answer);
-            r.rig.reopen(IntakeGh { interval_ms: 1000, config: BTreeMap::new() }.registration()).unwrap();
+            r.rig.reopen(IntakeGh { config: BTreeMap::new() }.registration()).unwrap();
             r.rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
             assert_eq!(r.read(trusted(&[9], &[]), 3), vec![]);
             assert_eq!(r.read(trusted(&[9], &[9]), 1).len(), 1, "still held, so it can still clear");
@@ -2478,7 +2521,7 @@ mod topic_tests {
     #[test_id(twv7f7k)]
     #[test]
     fn a_first_read_with_no_choice_holds_one_condition_until_the_choice_exists() {
-        let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+        let task = IntakeGh { config: BTreeMap::new() };
         let choosing = |existing_issues| {
             let mut s = trusted(&[9, 10], &[]);
             s.targets[0].existing_issues = existing_issues;
@@ -2495,7 +2538,7 @@ mod topic_tests {
 
         let (_, stream, kind) = IntakeGh::boot();
         r.rig.tick(stream, kind).unwrap();
-        r.rig.advance(2_000).unwrap();
+        woken(&mut r.rig, 2);
         let first = watch_topics::asked(&r.rig);
         let [change] = &first[..] else { panic!("one publish: {first:?}") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
@@ -2537,4 +2580,149 @@ mod topic_tests {
         watch.pass(NAME, held, 1);
         let text = &watch.published["r"].text;
         assert!(text.contains("github:o/r#9") && text.contains("does not meet the landing contract") && text.ends_with(exit), "{text}");
-    }}
+    }
+
+    mod wakes {
+        use super::*;
+        use crate::tasks::f::{asked, swept};
+        use runtime::{ForgeChanged, ForgeKind, FORGE_STREAM};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        const REPO: &str = "o/r";
+
+        /// The registered row on a sweeping rig whose probe answers `worlds` in turn, the last for ever; `calls` counts the probes.
+        fn rig(worlds: Vec<Snapshot>, filing: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> (runtime::taskrig::TaskRig, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let filed = Arc::new(Mutex::new(vec![]));
+            let (n, seen_filings) = (calls.clone(), filed.clone());
+            let worlds: Vec<String> = worlds.iter().map(|w| serde_json::to_string(w).unwrap()).collect();
+            let mut rig = swept(NAME, &crate::settings::fixture()).double(OBSERVE, move |_| Ok(worlds[n.fetch_add(1, Ordering::SeqCst).min(worlds.len() - 1)].clone()));
+            for e in EFFECTS.iter().filter(|e| **e != OBSERVE && **e != FILE_WORK && **e != PUBLISH) {
+                rig = rig.double(e, |_| Ok(String::new()));
+            }
+            rig = rig.double(PUBLISH, |_| Ok(String::new())).double(FILE_WORK, move |input| {
+                seen_filings.lock().unwrap().push(input.to_string());
+                filing(input)
+            });
+            let (_, stream, kind) = IntakeGh::boot();
+            rig.tick(stream, kind).unwrap();
+            (rig, calls, filed)
+        }
+
+        fn issue_delivered(rig: &mut runtime::taskrig::TaskRig, n: u64) {
+            rig.deliver(FORGE_STREAM, ForgeChanged { repository: REPO.into(), kind: ForgeKind::Issue, number: Some(n) }.kind()).unwrap();
+        }
+
+        fn closed_seven() -> Closed {
+            Closed { slug: REPO.into(), number: 7, reason: "completed".into(), commit: String::new(), pr: None, at: 1, gone: false }
+        }
+
+        #[test_id(t6ievcs)]
+        #[test]
+        fn the_deferral_alarm_is_a_due_at_the_last_good_read_plus_three_hours_and_is_armed_once() {
+            let alarm_s = gh::RATE_LIMIT_ALARM_SECS as u64 + 1;
+            let far = 30 * 24 * 3_600;
+            let (mut rig, calls, _) = rig(vec![limited(far, 0), Snapshot { now: alarm_s, ..limited(far, alarm_s) }], |_| Ok(String::new()));
+            rig.advance(alarm_s * 1_000 - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "not before the alarm");
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "the alarm's pass runs at last good plus 3 h");
+            assert!(rig.requested().iter().any(|q| q.name == WATCH_PUBLISH && q.input.contains("rate limit")), "and raises the condition");
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "once raised, only the reset is a cause, and it is days off");
+        }
+
+        #[test_id(tbg8hpz)]
+        #[test]
+        fn a_carried_open_number_no_answer_settled_is_looked_for_again_and_a_settled_one_arms_nothing() {
+            let page_with_7 = trusted(&[1, 7], &[1, 7]);
+            let page = trusted(&[1], &[1]);
+            let answered = Snapshot { closed: vec![closed_seven()], ..trusted(&[1], &[1]) };
+            let (mut rig, calls, _) = rig(vec![page_with_7.clone(), page.clone(), answered], |_| Ok(String::new()));
+            woken(&mut rig, 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "the page lost #7 and nothing answered for it");
+            rig.advance(RETRY_MS - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "the pass armed a due for it");
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "an answered number leaves nothing to look for");
+        }
+
+        fn limited(reset: u64, now: u64) -> Snapshot {
+            Snapshot { now, ..snap(true, Pages::RateLimited { reset }) }
+        }
+
+        #[test_id(t9nsq7b)]
+        #[test]
+        fn an_issue_delivery_for_a_repository_it_reads_files_the_new_issue_with_no_time_passing() {
+            let (mut rig, calls, filed) = rig(vec![trusted(&[1], &[1]), trusted(&[1, 2], &[1])], |_| Ok(String::new()));
+            assert_eq!((calls.load(Ordering::SeqCst), asked(&rig, FILE_WORK)), (1, 0), "the boot read baselines #1");
+            let before = rig.now();
+            issue_delivered(&mut rig, 2);
+            assert_eq!(rig.now(), before, "no virtual time was advanced");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert!(filed.lock().unwrap().iter().any(|i| i.contains("github:o/r#2")), "{filed:?}");
+        }
+
+        #[test_id(t3ygjxb)]
+        #[test]
+        fn a_virtual_day_with_no_delivery_runs_no_probe_and_so_makes_no_github_call() {
+            let (mut rig, calls, _) = rig(vec![trusted(&[1], &[1])], |_| Ok(String::new()));
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "only the boot read");
+        }
+
+        #[test_id(t12fy25)]
+        #[test]
+        fn a_rate_limited_answer_runs_the_task_again_at_its_reset_and_not_before() {
+            let reset = 600;
+            let (mut rig, calls, _) = rig(vec![limited(reset, 0), trusted(&[1], &[1])], |_| Ok(String::new()));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            rig.advance(reset * 1_000 - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "not before the reset");
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "at the reset");
+            rig.advance(24 * 3_600_000).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "and nothing after a good read");
+        }
+
+        #[test_id(thkp86x)]
+        #[test]
+        fn a_rate_limit_that_names_no_reset_is_asked_again_after_the_retry_spacing_and_the_alarm_is_a_deadline_of_its_own() {
+            let (mut rig, calls, _) = rig(vec![limited(0, 0)], |_| Ok(String::new()));
+            rig.advance(RETRY_MS - 1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            rig.advance(1).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+
+        #[test_id(tm8z216)]
+        #[test]
+        fn a_filing_the_content_door_refused_is_asked_for_again_and_files_the_issue_with_no_period() {
+            let refused = Arc::new(AtomicUsize::new(0));
+            let door = refused.clone();
+            let (mut rig, _, filed) = rig(vec![trusted(&[1], &[1]), trusted(&[1, 2], &[1])], move |_| {
+                if door.fetch_add(1, Ordering::SeqCst) == 0 { Ok(r#"{"refused":"landing contract check is running"}"#.into()) } else { Ok(String::new()) }
+            });
+            issue_delivered(&mut rig, 2);
+            assert_eq!(filed.lock().unwrap().len(), 1, "refused once");
+            rig.advance(RETRY_MS - 1).unwrap();
+            assert_eq!(filed.lock().unwrap().len(), 1, "not before the retry spacing");
+            rig.advance(1).unwrap();
+            assert_eq!(filed.lock().unwrap().len(), 2, "filed on the retry");
+        }
+
+        #[test_id(trbjq2z)]
+        #[test]
+        fn a_filing_that_failed_is_retried_after_the_spacing_and_a_number_the_cap_left_is_taken_up_by_a_due() {
+            let failed = Arc::new(AtomicUsize::new(0));
+            let f = failed.clone();
+            let (mut rig, _, filed) = rig(vec![trusted(&[1], &[1]), trusted(&[1, 2], &[1])], move |_| if f.fetch_add(1, Ordering::SeqCst) == 0 { Err("could not create a bead".into()) } else { Ok(String::new()) });
+            issue_delivered(&mut rig, 2);
+            rig.advance(RETRY_MS).unwrap();
+            assert_eq!(filed.lock().unwrap().len(), 2, "the failed filing was retried");
+        }
+    }
+}

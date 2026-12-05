@@ -28,11 +28,10 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh::IntakeGh::boot,
-        cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
+        cadence_ms: |_| intake_gh::WAKE_GAP_MS,
         files: |_| vec![], units: |_| vec![],
-        // forge poll: GitHub pushes nothing this task can wait on
-        forge: &[],
-        period: Some(Period::new(Duty::Poll, "GitHub pushes nothing this task can wait on", |s| cadence(s, intake_gh::CADENCE_KEY))),
+        forge: &[runtime::ForgeKind::Issue],
+        period: None,
         effects: intake_gh::EFFECTS,
         runners: &[
             (intake_gh::OBSERVE, intake_gh::run_observe),
@@ -300,18 +299,29 @@ impl Cycle {
 
     /// [`Cycle::handle`], and a `Command::Due` at the time `due` gives from the probe's answer.
     pub fn handle_due(&self, every_ms: u64, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>, due: impl FnOnce(&str) -> Option<u64>) -> Vec<Command> {
+        let mut out = self.on_cause(view, ev, input, answer);
+        if ev.stream.0 == self.stream && ev.kind.tag == self.tick {
+            out.push(Command::Timer { at: ev.at + every_ms, kind: EventKind::new(self.tick, "") });
+        }
+        if ev.stream.0 == self.stream && ev.kind.tag == EFFECT_SUCCEEDED && answers_observe(view, ev, self.observe) {
+            out.extend(due(&ev.kind.body).map(|at| Command::Due { at }));
+        }
+        out
+    }
+
+    /// The tick of a task with no period: on `tick`, the observe probe with `input` and no timer;
+    /// on the probe's answer, `answer(body)`. The next run comes from a wake or a `Command::Due`.
+    pub fn on_cause(&self, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>) -> Vec<Command> {
         if ev.stream.0 != self.stream {
             return vec![];
         }
         if ev.kind.tag == self.tick {
-            return vec![Command::Probe(EffectSpec::probe(self.observe, input(), self.deadline_ms)), Command::Timer { at: ev.at + every_ms, kind: EventKind::new(self.tick, "") }];
+            return vec![Command::Probe(EffectSpec::probe(self.observe, input(), self.deadline_ms))];
         }
         if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, self.observe) {
             return vec![];
         }
-        let mut out = answer(&ev.kind.body);
-        out.extend(due(&ev.kind.body).map(|at| Command::Due { at }));
-        out
+        answer(&ev.kind.body)
     }
 }
 
@@ -398,7 +408,7 @@ mod tests {
     fn an_idle_hour_of_family_f_runs_none_of_its_observes() {
         let s = crate::settings::fixture();
         let (quiet, polled): (Vec<&Task>, Vec<&Task>) = TASKS.iter().partition(|t| t.period.is_none());
-        assert_eq!(polled.iter().map(|t| t.name).collect::<Vec<_>>(), [intake_gh::NAME, intake_filings::NAME, intake_kit_bump::NAME], "only the forge and remote polls keep a period");
+        assert_eq!(polled.iter().map(|t| t.name).collect::<Vec<_>>(), [intake_filings::NAME, intake_kit_bump::NAME], "only the remote polls keep a period");
         for (rows, ticks) in [(polled, true), (quiet, false)] {
             for t in rows {
                 let mut rig = answering(t, &s);
