@@ -55,10 +55,10 @@ fn record(path: &Path, band: &Band) -> Result<(), String> {
         .map_err(|e| format!("cannot record the band in {}: {e}", path.display()))
 }
 
-/// The pressure file a crossing is attributed on: io when io is over, else cpu when it is over,
-/// else (a fall) the one that was over.
+/// The pressure file of the resource whose side changed (io first), so a fall names who stopped.
 fn resource_of(now: &Band, was: Option<&Band>) -> &'static str {
-    if now.io_over || (!now.cpu_over && was.is_none_or(|w| w.io_over || !w.cpu_over)) {
+    let (was_cpu, was_io) = was.map_or((false, false), |w| (w.cpu_over, w.io_over));
+    if now.io_over != was_io || now.cpu_over == was_cpu {
         "io.pressure"
     } else {
         "cpu.pressure"
@@ -119,12 +119,12 @@ pub fn top_consumers(root: &Path, file: &str) -> (Vec<Consumer>, u32) {
     (read, unread)
 }
 
-/// The cgroup the user's systemd units live under, from this process's own cgroup.
-fn manager_cgroup() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup")).ok()?;
-    let own = text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
-    let mut path = PathBuf::from(system_paths::SYS_FS_CGROUP);
-    for part in own.split('/') {
+/// The `user@<uid>.service` cgroup under `cgroup_root` that the cgroup file `own` (a `/proc/self/cgroup`) sits in.
+pub fn manager_cgroup(own: &Path, cgroup_root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(own).ok()?;
+    let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
+    let mut path = cgroup_root.to_path_buf();
+    for part in rel.split('/') {
         path.push(part);
         if part.starts_with("user@") && part.ends_with(".service") {
             return Some(path);
@@ -167,9 +167,13 @@ impl Pressure {
     /// On the broker the configuration names.
     pub fn configured(run: &Path) -> Result<Pressure, String> {
         let p = Publisher::new("watchtower").map(|p| Pressure::new(p, run)).map_err(|e| e.to_string())?;
-        Ok(match manager_cgroup() {
+        let cgroup_root = std::env::var("SPIRA_CGROUP_ROOT").unwrap_or_else(|_| system_paths::SYS_FS_CGROUP.to_string());
+        Ok(match manager_cgroup(&Path::new(system_paths::PROC_SELF).join("cgroup"), Path::new(&cgroup_root)) {
             Some(root) => p.units_in(root),
-            None => p,
+            None => {
+                crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
+                p
+            }
         })
     }
 

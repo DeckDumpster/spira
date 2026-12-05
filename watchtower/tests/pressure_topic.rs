@@ -202,3 +202,36 @@ fn a_fall_back_under_the_line_carries_the_consumers_too() {
     assert_eq!(held(&broker)[0]["io_over"], false);
     assert_eq!(consumers(&broker).len(), 1);
 }
+
+#[test_id(tii5ond)]
+#[test]
+fn the_user_manager_cgroup_is_found_under_a_configured_cgroup_root() {
+    let d = TempDir::new("self");
+    let own = d.path().join("cgroup");
+    std::fs::write(&own, "0::/user.slice/user-7.slice/user@7.service/app.slice/x.service\n").unwrap();
+    let root = Path::new("cgroot");
+    assert_eq!(watchtower::pressure_topic::manager_cgroup(&own, root), Some(root.join("user.slice/user-7.slice/user@7.service")));
+    std::fs::write(&own, "0::/system.slice/x.service\n").unwrap();
+    assert_eq!(watchtower::pressure_topic::manager_cgroup(&own, root), None);
+}
+
+#[test_id(tto7w43)]
+#[test]
+fn a_rise_in_cpu_while_io_stays_over_names_cpu_and_an_io_fall_while_cpu_stays_over_names_io() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    unit(cg.path(), "a.service", "io.pressure", "1.00", "9.00");
+    unit(cg.path(), "a.service", "cpu.pressure", "1.00", "2.00");
+    unit(cg.path(), "b.service", "io.pressure", "1.00", "1.00");
+    unit(cg.path(), "b.service", "cpu.pressure", "1.00", "8.00");
+    let p = pressure(&broker, d.path()).units_in(cg.path().to_path_buf());
+    let first = |c: &[serde_json::Value]| c[0]["unit"].as_str().unwrap().to_string();
+    psi(d.path(), "1.00", "45.50");
+    p.pass(d.path(), &LINES, 100).unwrap();
+    assert_eq!(first(&consumers(&broker)), "a.service");
+    psi(d.path(), "25.00", "45.50");
+    p.pass(d.path(), &LINES, 200).unwrap();
+    assert_eq!(first(&consumers(&broker)), "b.service", "cpu crossed, so cpu.pressure ranks");
+    psi(d.path(), "25.00", "1.00");
+    p.pass(d.path(), &LINES, 300).unwrap();
+    assert_eq!(first(&consumers(&broker)), "a.service", "io fell, so io.pressure ranks");
+}
