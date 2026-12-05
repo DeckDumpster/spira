@@ -135,7 +135,7 @@ pub static TASKS: &[Task] = &[
     Task { name: mail_tidy::NAME, reads: Reads::Only(&["planning/"]), plane: runtime::Plane::Work, signal: &[], boot: MailTidy::boot, cadence_ms: cadence_ms::<MailTidy>, files: mail_tidy::files, units: |_| vec![], forge: &[], period: None, effects: mail_tidy::EFFECTS, runners: &[(mail_tidy::OBSERVE, |e, _, s| serde_json::to_string(&mail_tidy::observe(&crate::tasks::b::lc(e), &s.input, mail_tidy::wall_secs())).map_err(|e| e.to_string())), (mail_tidy::ARCHIVE, |_, _, s| mail_tidy::archive(&s.input))], keys: &[mail_tidy::KEYS], build: build::<MailTidy> },
     Task {
         name: asks_moot::NAME,
-        reads: Reads::Only(&["planning/"]),
+        reads: Reads::Looks { wakes: &["planning/"], looks: &["lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: AsksMoot::boot,
