@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=forge-hook
+DOC=The longest, in seconds, one webhook request may take to arrive, be journaled and be answered
+SCHEMA=The deadline in seconds on every read, write and journal wait of one webhook request; a request that outlasts it is cut.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FORGE_HOOK_IO_SECS:=10}"
+SPIRA_CONF_DEFAULT_EOF

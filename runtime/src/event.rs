@@ -85,6 +85,56 @@ pub struct FileChanged {
     pub gone: Vec<String>,
 }
 
+/// What a forge delivery reduced to: the one fact a row is woken on. Journaled, so a restart does not lose a wake it was told of.
+pub const FORGE_STREAM: &str = "forge.changed";
+pub const FORGE_CHANGED: EventKindTag = "forge.changed";
+
+/// The kinds of change a forge delivery is reduced to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeKind {
+    Issue,
+    PullRequest,
+    Check,
+    Push,
+}
+
+impl ForgeKind {
+    pub const ALL: [ForgeKind; 4] = [ForgeKind::Issue, ForgeKind::PullRequest, ForgeKind::Check, ForgeKind::Push];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForgeKind::Issue => "issue",
+            ForgeKind::PullRequest => "pull_request",
+            ForgeKind::Check => "check",
+            ForgeKind::Push => "push",
+        }
+    }
+}
+
+/// The body of a [`FORGE_CHANGED`] event, as JSON. A wake, never a message: nothing of the delivery but this survives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeChanged {
+    pub repository: String,
+    pub kind: ForgeKind,
+    /// The issue or pull request the change is on; none for a push, or a check naming no pull request.
+    pub number: Option<u64>,
+}
+
+impl ForgeChanged {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(FORGE_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn submit_id(delivery: &str) -> String {
+        format!("{FORGE_STREAM}/{delivery}")
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+}
+
 thread_local! {
     static DECLARES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -336,6 +386,8 @@ pub struct Wake {
     pub arrivals: Vec<std::path::PathBuf>,
     /// Installed units whose `unit.ran` wakes it, whichever stream the run landed on; a name may be a glob pattern, and `*` is every unit.
     pub units: Vec<String>,
+    /// Forge kinds whose `forge.changed` wakes it.
+    pub forge: Vec<ForgeKind>,
     /// The shortest time between two of its ticks, wake or not.
     pub min_gap_ms: u64,
     /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.

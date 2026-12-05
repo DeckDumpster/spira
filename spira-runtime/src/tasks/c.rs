@@ -38,6 +38,7 @@ pub static TASKS: &[Task] = &[
         boot: HelSweep::boot,
         cadence_ms: cadence_ms::<HelSweep>,
         files: hel_sweep::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: hel_sweep::EFFECTS,
         runners: &[
@@ -62,6 +63,7 @@ pub static TASKS: &[Task] = &[
         boot: HelReapTerminal::boot,
         cadence_ms: cadence_ms::<HelReapTerminal>,
         files: hel_reap_terminal::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: hel_reap_terminal::EFFECTS,
         runners: &[
@@ -81,6 +83,7 @@ pub static TASKS: &[Task] = &[
         boot: HelReapStale::boot,
         cadence_ms: cadence_ms::<HelReapStale>,
         files: hel_reap_stale::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: hel_reap_stale::EFFECTS,
         runners: &[
@@ -99,13 +102,14 @@ pub static TASKS: &[Task] = &[
         boot: RoundvmSection::boot,
         cadence_ms: |_| roundvm_section::CADENCE_MS,
         files: roundvm_section::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: roundvm_section::EFFECTS,
         runners: &[(roundvm_section::OBSERVE, |_, _, _| roundvm_section::observe(mail_tidy::wall_secs())), (roundvm_section::PUBLISH, |e, _, _| roundvm_section::publish(crate::tasks::b::lc(e), mail_tidy::wall_secs()))],
         keys: &[roundvm_section::KEYS],
         build: |_| RoundvmSection::new().registration(),
     },
-    Task { name: lc_ship::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: LcShip::boot, cadence_ms: cadence_ms::<LcShip>, files: lc_ship::files, units: |_| vec![], period: None, effects: lc_ship::EFFECTS, runners: &[(lc_ship::OBSERVE, |e, _, _| lc_ship::observe(&e.world.run_dir, &pinned(lc_ship::URL_KEY)?, &pinned(lc_ship::DIR_KEY)?)), (lc_ship::DRAIN, |_, _, s| lc_ship::drain(&pinned(lc_ship::URL_KEY)?, &s.input, |k| std::env::var(k).ok(), spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?)), (lc_ship::DRAIN_SNAPSHOT, |_, _, s| lc_ship::drain_snapshot(&pinned(lc_ship::URL_KEY)?, &s.input, |k| std::env::var(k).ok(), spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?))], keys: &[lc_ship::KEYS], build: build::<LcShip> },
+    Task { name: lc_ship::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: LcShip::boot, cadence_ms: cadence_ms::<LcShip>, files: lc_ship::files, units: |_| vec![], forge: &[], period: None, effects: lc_ship::EFFECTS, runners: &[(lc_ship::OBSERVE, |e, _, _| lc_ship::observe(&e.world.run_dir, &pinned(lc_ship::URL_KEY)?, &pinned(lc_ship::DIR_KEY)?)), (lc_ship::DRAIN, |_, _, s| lc_ship::drain(&pinned(lc_ship::URL_KEY)?, &s.input, |k| std::env::var(k).ok(), spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?)), (lc_ship::DRAIN_SNAPSHOT, |_, _, s| lc_ship::drain_snapshot(&pinned(lc_ship::URL_KEY)?, &s.input, |k| std::env::var(k).ok(), spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?))], keys: &[lc_ship::KEYS], build: build::<LcShip> },
     Task {
         name: sweep_reclaim::NAME,
         reads: Reads::None,
@@ -114,6 +118,7 @@ pub static TASKS: &[Task] = &[
         boot: SweepReclaim::boot,
         cadence_ms: cadence_ms::<SweepReclaim>,
         files: sweep_reclaim::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: sweep_reclaim::EFFECTS,
         runners: &[
@@ -126,8 +131,8 @@ pub static TASKS: &[Task] = &[
         keys: &[sweep_reclaim::KEYS],
         build: build::<SweepReclaim>,
     },
-    Task { name: sweep_tsd::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: SweepTsd::boot, cadence_ms: cadence_ms::<SweepTsd>, files: sweep_tsd::files, units: |_| vec![], period: None, effects: sweep_tsd::EFFECTS, runners: &[(sweep_tsd::OBSERVE, |e, _, _| sweep_tsd::observe(&e.world.run_dir, &pinned(sweep_tsd::KEEP_DAYS_KEY)?, &pinned(sweep_tsd::BY_FAMILY_KEY)?)), (sweep_tsd::PRUNE, |e, _, s| sweep_tsd::prune(&e.world.run_dir, &s.input))], keys: &[sweep_tsd::KEYS], build: build::<SweepTsd> },
-    Task { name: mail_tidy::NAME, reads: Reads::Only(&["planning/"]), plane: runtime::Plane::Work, signal: &[], boot: MailTidy::boot, cadence_ms: cadence_ms::<MailTidy>, files: mail_tidy::files, units: |_| vec![], period: None, effects: mail_tidy::EFFECTS, runners: &[(mail_tidy::OBSERVE, |e, _, s| serde_json::to_string(&mail_tidy::observe(&crate::tasks::b::lc(e), &s.input, mail_tidy::wall_secs())).map_err(|e| e.to_string())), (mail_tidy::ARCHIVE, |_, _, s| mail_tidy::archive(&s.input))], keys: &[mail_tidy::KEYS], build: build::<MailTidy> },
+    Task { name: sweep_tsd::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: SweepTsd::boot, cadence_ms: cadence_ms::<SweepTsd>, files: sweep_tsd::files, units: |_| vec![], forge: &[], period: None, effects: sweep_tsd::EFFECTS, runners: &[(sweep_tsd::OBSERVE, |e, _, _| sweep_tsd::observe(&e.world.run_dir, &pinned(sweep_tsd::KEEP_DAYS_KEY)?, &pinned(sweep_tsd::BY_FAMILY_KEY)?)), (sweep_tsd::PRUNE, |e, _, s| sweep_tsd::prune(&e.world.run_dir, &s.input))], keys: &[sweep_tsd::KEYS], build: build::<SweepTsd> },
+    Task { name: mail_tidy::NAME, reads: Reads::Only(&["planning/"]), plane: runtime::Plane::Work, signal: &[], boot: MailTidy::boot, cadence_ms: cadence_ms::<MailTidy>, files: mail_tidy::files, units: |_| vec![], forge: &[], period: None, effects: mail_tidy::EFFECTS, runners: &[(mail_tidy::OBSERVE, |e, _, s| serde_json::to_string(&mail_tidy::observe(&crate::tasks::b::lc(e), &s.input, mail_tidy::wall_secs())).map_err(|e| e.to_string())), (mail_tidy::ARCHIVE, |_, _, s| mail_tidy::archive(&s.input))], keys: &[mail_tidy::KEYS], build: build::<MailTidy> },
     Task {
         name: asks_moot::NAME,
         reads: Reads::Only(&["planning/"]),
@@ -136,6 +141,7 @@ pub static TASKS: &[Task] = &[
         boot: AsksMoot::boot,
         cadence_ms: cadence_ms::<AsksMoot>,
         files: |_| vec![], units: |_| vec![],
+        forge: &[],
         period: None,
         effects: asks_moot::EFFECTS,
         runners: &[(asks_moot::OBSERVE, |e, _, _| asks_moot::observe(&crate::tasks::b::lc(e))), (asks_moot::CHECK, |_, _, s| asks_moot::check(&runtime::ports::SysProc, &s.input)), (asks_moot::RESOLVE, |e, _, s| asks_moot::resolve(&crate::tasks::b::lc(e), &s.input)), (asks_moot::WITHDRAW, |e, _, s| asks_moot::withdraw(&crate::tasks::b::lc(e), &s.input))],
@@ -150,6 +156,7 @@ pub static TASKS: &[Task] = &[
         boot: SweepArchive::boot,
         cadence_ms: cadence_ms::<SweepArchive>,
         files: sweep_archive::files, units: |_| vec![],
+        forge: &[],
         period: None,
         effects: sweep_archive::EFFECTS,
         runners: &[

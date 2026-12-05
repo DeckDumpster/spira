@@ -40,6 +40,7 @@ mod restart_wakes;
 mod serve_units;
 mod state_rows;
 mod firings;
+mod forge_hook;
 mod status;
 mod supersede_duty_parity;
 mod task_a_batcher_forge;

@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=forge-hook
+DOC=The largest webhook request body, in bytes, the forge.changed source reads; above it the request is refused
+SCHEMA=The largest request body in bytes the forge.changed source accepts. GitHub caps a payload at 25 MiB, so the default admits every delivery.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FORGE_HOOK_MAX_BYTES:=27262976}"
+SPIRA_CONF_DEFAULT_EOF
