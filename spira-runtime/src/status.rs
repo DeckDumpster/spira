@@ -72,16 +72,22 @@ pub struct Control {
     pub submit: SubmitFn,
     pub clock: Arc<dyn Clock>,
     repin: Option<Arc<crate::repin::Repin>>,
+    forge_catchup: Option<Arc<crate::sources::forge_catchup::CatchUpStatus>>,
     seq: AtomicU64,
 }
 
 impl Control {
     pub fn new(board: Arc<StatusBoard>, submit: SubmitFn, clock: Arc<dyn Clock>) -> Self {
-        Control { board, submit, clock, repin: None, seq: AtomicU64::new(0) }
+        Control { board, submit, clock, repin: None, forge_catchup: None, seq: AtomicU64::new(0) }
     }
 
     pub fn with_repin(mut self, repin: Arc<crate::repin::Repin>) -> Self {
         self.repin = Some(repin);
+        self
+    }
+
+    pub fn with_forge_catchup(mut self, status: Arc<crate::sources::forge_catchup::CatchUpStatus>) -> Self {
+        self.forge_catchup = Some(status);
         self
     }
 
@@ -93,6 +99,9 @@ impl Control {
                 let mut doc = document(&s);
                 if let Some(r) = &self.repin {
                     doc["repin"] = r.document();
+                }
+                if let Some(c) = &self.forge_catchup {
+                    doc["forge_catchup"] = c.document();
                 }
                 Ok(doc.to_string())
             }

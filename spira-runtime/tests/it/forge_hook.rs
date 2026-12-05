@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use runtime::host::Submit;
 use runtime::{Command, Ctx, Delivery, Engine, Event, EventKind, EventKindTag, ForgeKind, Handler, MemJournal, Projection, Registration, Wake};
+use spira_runtime::sources::forge_catchup::{CatchUp, DeliveryLog, Entry, Handles, Page, Problem};
 use spira_runtime::sources::forge_hook::{Counts, ForgeHook, Reason};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -17,6 +18,37 @@ use tokio::time::timeout;
 const SECRET: &[u8] = b"hook-secret";
 const REPO: &str = "acme/widgets";
 const WAIT: Duration = Duration::from_secs(30);
+const CLOCK_START_MS: u64 = 1_000_000_000_000;
+
+/// A delivery log the test writes: what it lists, what each delivery carries, how often it was read, and whether it answers.
+#[derive(Default)]
+struct ScriptedLog {
+    entries: std::sync::Mutex<Vec<(Entry, Vec<u8>)>>,
+    reads: AtomicUsize,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl ScriptedLog {
+    fn log(&self, guid: &str, at: u64) {
+        let mut all = self.entries.lock().unwrap();
+        let id = all.len() as u64 + 1;
+        all.push((Entry { id, guid: guid.into(), at, event: "pull_request".into() }, pr_body(REPO)));
+    }
+}
+
+impl DeliveryLog for ScriptedLog {
+    fn page(&self, _: Option<&str>) -> Result<Page, String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.broken.load(Ordering::SeqCst) {
+            return Err("the delivery log answered status code 502".into());
+        }
+        Ok((self.entries.lock().unwrap().iter().rev().map(|(e, _)| e.clone()).collect(), None))
+    }
+
+    fn payload(&self, id: u64) -> Result<Vec<u8>, String> {
+        self.entries.lock().unwrap().iter().find(|(e, _)| e.id == id).map(|(_, b)| b.clone()).ok_or_else(|| "no such delivery".into())
+    }
+}
 
 struct Row(mpsc::UnboundedSender<()>);
 
@@ -75,8 +107,12 @@ struct Rig {
 }
 
 fn hook(dir: &std::path::Path, max_bytes: usize) -> ForgeHook {
+    hook_over(dir, max_bytes, Arc::new(ScriptedLog::default()), Handles::default(), Arc::new(runtime::ports::VirtualClock::new(CLOCK_START_MS)))
+}
+
+fn hook_over(dir: &std::path::Path, max_bytes: usize, log: Arc<ScriptedLog>, handles: Handles, clock: Arc<runtime::ports::VirtualClock>) -> ForgeHook {
     std::fs::write(dir.join("secret"), format!("{}\n", std::str::from_utf8(SECRET).unwrap())).unwrap();
-    ForgeHook { port: None, secret_file: dir.join("secret"), run_dir: dir.join("run"), repos: [REPO.to_string()].into(), kinds: BTreeSet::from([ForgeKind::PullRequest]), max_bytes, io: Duration::from_millis(300), max_conns: 4, counts: Arc::default() }
+    ForgeHook { port: None, secret_file: dir.join("secret"), run_dir: dir.join("run"), repos: [REPO.to_string()].into(), kinds: BTreeSet::from([ForgeKind::PullRequest]), max_bytes, io: Duration::from_millis(300), max_conns: 4, counts: Arc::default(), catchup: Arc::new(CatchUp::new(log, clock, dir.join("run"), handles, Duration::from_millis(300))) }
 }
 
 /// Serves `hook` on a fresh loopback port, its submissions going to `into` through a forwarder that counts them.
@@ -243,4 +279,227 @@ fn under_virtual_time_a_scripted_forge_change_wakes_the_declaring_row_once_and_t
     let mut real = Sources::default();
     real.register(Box::new(hook(testkit::TempDir::new("forge-hook-virtual").path(), 1))).unwrap();
     assert!(real.into_scripted().err().expect("refused").0.contains("forge.changed"));
+}
+
+/// A scheduler whose forge source can be stopped and started over the same run directory, journal and log.
+struct Restartable {
+    dir: testkit::TempDir,
+    host: mpsc::Sender<Submit>,
+    woke: mpsc::UnboundedReceiver<()>,
+    log: Arc<ScriptedLog>,
+    clock: Arc<runtime::ports::VirtualClock>,
+    handles: Handles,
+    forwarded: Arc<AtomicUsize>,
+}
+
+struct Listening {
+    addr: std::net::SocketAddr,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Listening {
+    async fn stopped(self) {
+        let _ = self.stop.send(());
+        self.task.await.unwrap();
+    }
+}
+
+async fn restartable() -> Restartable {
+    use runtime::ports::VirtualClock;
+    let dir = testkit::TempDir::new("forge-catchup");
+    let (woke_tx, mut woke) = mpsc::unbounded_channel();
+    let wake = Wake { forge: vec![ForgeKind::PullRequest], delivery: Delivery::AtOnce, ..Default::default() };
+    let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(runtime::ports::WallClock), vec![Registration::new("pr-row", Row(woke_tx)).with_wake(wake)], 1).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
+    engine.start("pr-row", EventKind::new("pr-row", ""));
+    let (host, host_rx) = mpsc::channel(8);
+    tokio::spawn(runtime::host::serve_with(engine, Arc::new(runtime::ports::WallClock), Arc::new(NoEffects), runtime::pools::PoolCaps::default(), host_rx, Default::default()));
+    timeout(WAIT, woke.recv()).await.expect("the boot tick ran").unwrap();
+    Restartable { dir, host, woke, log: Arc::default(), clock: Arc::new(VirtualClock::new(CLOCK_START_MS)), handles: Handles::default(), forwarded: Arc::default() }
+}
+
+impl Restartable {
+    async fn start(&self) -> Listening {
+        let hook = hook_over(self.dir.path(), 1 << 20, self.log.clone(), self.handles.clone(), self.clock.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = mpsc::channel::<Submit>(8);
+        let (into, forwarded) = (self.host.clone(), self.forwarded.clone());
+        tokio::spawn(async move {
+            while let Some(s) = rx.recv().await {
+                forwarded.fetch_add(1, Ordering::SeqCst);
+                if into.send(s).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move { hook.serve(listener, tx, async { let _ = stopped.await; }).await });
+        Listening { addr, stop, task }
+    }
+
+    async fn direct(&self, at: &Listening, guid: &str) {
+        assert_eq!(status(at.addr, &signed(guid, "pull_request", &pr_body(REPO))).await, "HTTP/1.1 200 OK");
+    }
+
+    async fn woke(&mut self) {
+        timeout(WAIT, self.woke.recv()).await.expect("the row woke").unwrap();
+    }
+
+    async fn passes(&self, n: u64) {
+        timeout(WAIT, self.handles.status.passes().wait_for(|p| *p >= n)).await.expect("the catch-up finished").unwrap();
+    }
+
+    /// Time passing with no cause: the virtual clock moves a day and the loop gets every chance to read.
+    async fn a_day_passes(&self) {
+        self.clock.advance(86_400_000);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn reads(&self) -> usize {
+        self.log.reads.load(Ordering::SeqCst)
+    }
+}
+
+const T: u64 = CLOCK_START_MS / 1000;
+
+#[test_id(tylmr6q)]
+#[tokio::test]
+async fn a_delivery_logged_while_the_listener_was_stopped_wakes_its_row_once_after_start_and_nothing_logged_wakes_none() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+
+    let second = r.start().await;
+    r.passes(2).await;
+    assert_eq!((r.reads(), r.forwarded.load(Ordering::SeqCst)), (1, 1), "a start with nothing newly logged submits nothing");
+    second.stopped().await;
+
+    r.log.log("d-2", T + 60);
+    let third = r.start().await;
+    r.woke().await;
+    r.passes(3).await;
+    r.direct(&third, "d-3").await;
+    r.woke().await;
+    assert!(r.woke.try_recv().is_err(), "the missed delivery woke the row once, not again");
+    assert_eq!(r.forwarded.load(Ordering::SeqCst), 3);
+}
+
+#[test_id(tnyhio3)]
+#[tokio::test]
+async fn a_delivery_both_logged_and_posted_after_start_wakes_its_row_once() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+    r.log.log("d-2", T + 60);
+    let second = r.start().await;
+    r.direct(&second, "d-2").await;
+    r.passes(2).await;
+    r.woke().await;
+    r.direct(&second, "d-4").await;
+    r.woke().await;
+    assert!(r.woke.try_recv().is_err());
+    assert_eq!(r.forwarded.load(Ordering::SeqCst), 3, "d-1, d-2 once, d-4");
+}
+
+#[test_id(ttijaxh)]
+#[tokio::test]
+async fn a_funnel_returned_cause_makes_one_read_and_a_day_of_virtual_time_makes_none() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+    let _second = r.start().await;
+    r.passes(2).await;
+    assert_eq!(r.reads(), 1);
+    r.a_day_passes().await;
+    assert_eq!((r.reads(), *r.handles.status.passes().borrow()), (1, 2), "no timer reads the log");
+    r.log.log("d-2", T + 60);
+    r.handles.funnel_returned();
+    r.passes(3).await;
+    assert_eq!(r.reads(), 2, "the cause made one read");
+    r.woke().await;
+}
+
+#[test_id(tpsnput)]
+#[tokio::test]
+async fn a_missing_position_is_named_wakes_nothing_and_reads_nothing_until_the_next_cause() {
+    let mut r = restartable().await;
+    r.log.log("d-9", T);
+    let _only = r.start().await;
+    r.passes(1).await;
+    assert_eq!(r.handles.status.problem(), Some(Problem::PositionMissing));
+    assert_eq!(r.handles.status.document()["problem"]["kind"], "position-missing");
+    r.a_day_passes().await;
+    assert_eq!((r.reads(), r.forwarded.load(Ordering::SeqCst)), (0, 0));
+    assert!(r.woke.try_recv().is_err());
+}
+
+#[test_id(txfw7jb)]
+#[tokio::test]
+async fn an_unreadable_position_is_named_apart_from_a_missing_one() {
+    let r = restartable().await;
+    std::fs::create_dir_all(r.dir.path().join("run").join("forge-hook")).unwrap();
+    std::fs::write(r.dir.path().join("run").join("forge-hook").join("position"), "not json").unwrap();
+    let _only = r.start().await;
+    r.passes(1).await;
+    assert!(matches!(r.handles.status.problem(), Some(Problem::PositionUnreadable(_))));
+    assert_eq!(r.reads(), 0);
+}
+
+#[test_id(taqj5yg)]
+#[tokio::test]
+async fn a_log_that_answers_an_error_is_named_makes_no_second_read_and_is_read_again_on_the_next_cause() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+    r.log.log("d-2", T + 60);
+    r.log.broken.store(true, Ordering::SeqCst);
+    let _second = r.start().await;
+    r.passes(2).await;
+    assert!(matches!(r.handles.status.problem(), Some(Problem::LogUnreadable(why)) if why.contains("502")));
+    r.a_day_passes().await;
+    assert_eq!((r.reads(), r.forwarded.load(Ordering::SeqCst)), (1, 1));
+    assert!(r.woke.try_recv().is_err());
+
+    r.log.broken.store(false, Ordering::SeqCst);
+    r.handles.funnel_returned();
+    r.passes(3).await;
+    assert_eq!(r.handles.status.problem(), None);
+    r.woke().await;
+}
+
+#[test_id(tw9wuz9)]
+#[tokio::test]
+async fn a_position_older_than_the_log_keeps_is_named_and_the_deliveries_the_log_holds_are_still_journaled() {
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-5", T + 100_000);
+    let _second = r.start().await;
+    r.passes(2).await;
+    assert_eq!(r.handles.status.problem(), Some(Problem::GapOlderThanLog));
+    r.woke().await;
 }
