@@ -312,8 +312,8 @@ impl WatchCiSpill {
         WatchCiSpill { config: Config::pinned() }
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.ci_spill/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.ci_spill/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -393,7 +393,7 @@ mod tests {
     fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
         let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
         let task = WatchCiSpill::new(Config { repo_map: String::new() });
-        let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::tick(), OBSERVE, serde_json::to_string(&snap).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["d"]));
         assert_eq!(change.set["d"].text, noref_line("d"));
@@ -420,7 +420,7 @@ mod tests {
     fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
         let task = WatchCiSpill::new(Config { repo_map: String::new() });
         let unread = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
-        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&unread).unwrap());
+        let rig = watch_topics::fired(task.registration(), WatchCiSpill::tick(), OBSERVE, serde_json::to_string(&unread).unwrap());
         let seeded = rig.journaled().iter().rev().find(|e| e.kind.tag == STATE).is_some_and(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap().watch.seeded);
         assert!(!seeded);
     }

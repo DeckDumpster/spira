@@ -183,7 +183,7 @@ mod tests {
         changes.set(1);
         let mut engine = runtime::Engine::open(runtime::MemJournal::new(), clock.clone(), regs, 1).unwrap().with_sweep(60_000, changes);
         for t in &tiers {
-            let (_, stream, kind) = (t.boot)();
+            let (_, stream, kind) = (t.tick)();
             engine.start(stream, kind);
         }
         let answer = |engine: &mut runtime::Engine| {

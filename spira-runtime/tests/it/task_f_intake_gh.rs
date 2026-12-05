@@ -57,7 +57,7 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     for e in EFFECTS.iter().filter(|e| **e != OBSERVE) {
         r = r.double(e, |i| Ok(i.into()));
     }
-    let (_, stream, kind) = IntakeGh::boot();
+    let (_, stream, kind) = IntakeGh::tick();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -76,7 +76,7 @@ fn t1_the_task_is_registered_boots_and_arms_no_timer_of_its_own() {
     assert!(row.period.is_none(), "the task runs on a cause, never an interval");
     assert_eq!(row.forge, [runtime::ForgeKind::Issue]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.boot)();
+    let (_, stream, kind) = (row.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), None);
 }

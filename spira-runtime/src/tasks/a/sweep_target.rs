@@ -367,8 +367,8 @@ impl SweepTarget {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("sweep.target/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("sweep.target/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 

@@ -18,9 +18,9 @@ impl Heartbeat {
         Registration::new(NAME, self)
     }
 
-    /// The first beat, handed to `Engine::start` each time the process starts.
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("heartbeat/boot", STREAM, EventKind::new(HEARTBEAT, "0"))
+    /// The tick the engine wakes the heartbeat on.
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("heartbeat/tick", STREAM, EventKind::new(HEARTBEAT, "0"))
     }
 }
 

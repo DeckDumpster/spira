@@ -153,8 +153,8 @@ impl WatchStoreUnit {
         WatchStoreUnit
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.store_unit/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.store_unit/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_down_unit_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&unit("inactive", false)).unwrap();
-        let mut rig = watch_topics::fired(WatchStoreUnit.registration(), WatchStoreUnit::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(WatchStoreUnit.registration(), WatchStoreUnit::tick(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("dolt-beads.service is 'inactive': the bead store is down"), "{change:?}");
@@ -289,7 +289,7 @@ mod tests {
             rig = rig.double(effect, |_| Ok(String::new()));
         }
         rig = rig.double(OBSERVE, move |_| Ok(serde_json::to_string(&observe_with(&config, Some(&*seen))).unwrap()));
-        let (_, stream, kind) = (t.boot)();
+        let (_, stream, kind) = (t.tick)();
         rig.tick(stream, kind).unwrap();
         (units, rig, name)
     }

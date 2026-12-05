@@ -70,7 +70,7 @@ fn tick(rig: &mut TaskRig) {
 }
 
 fn start(rig: &mut TaskRig) {
-    let (_, stream, boot) = ClaimCount::boot();
+    let (_, stream, boot) = ClaimCount::tick();
     rig.tick(stream, boot).unwrap();
 }
 

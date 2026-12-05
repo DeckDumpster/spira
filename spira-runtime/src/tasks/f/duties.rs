@@ -351,8 +351,8 @@ impl Duties {
         Registration::new(NAME, self)
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("duties/boot", STREAM, EventKind::new(TICK, BOOT))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("duties/tick", STREAM, EventKind::new(TICK, BOOT))
     }
 }
 

@@ -37,7 +37,7 @@ The main `Sim` methods:
 | `add_workflow(registration)` | Adds a runtime handler registration; must happen before the first workflow event. |
 | `set_effects(runner)` | Sets the runner that answers in-process effects; must happen before the first workflow event. |
 | `schedule_due(at, actor)`, `schedule_step(at, name)`, `schedule(at, kind)` | Queues an event at a virtual time (milliseconds). |
-| `boot_workflow(at, stream, tag, body)` | Hands an event to a stream's handlers without journaling it, as the service boots its timers. |
+| `start_workflow(at, stream, tag, body)` | Hands an event to a stream's handlers without journaling it, as the service boots its timers. |
 | `submit(at, id, stream, tag, body)` | Submits a journaled event to a stream. |
 | `step()`, `run()`, `run_until(limit)` | Runs one event, all events, or all events up to a time. |
 | `is_running(actor)` | Whether the actor's pass is still running. |
@@ -72,7 +72,7 @@ handles it, and appends a `Traced` row (`time`, `kind`, `coalesced`) to `Sim::tr
 | `Due(actor)` | `schedule_due`, or a workflow effect named after an actor | Runs the actor unless it is still running; see below. |
 | `Complete(actor)` | the loop, at `now + duration` | Marks the actor idle and completes any workflow effect it ran for. |
 | `Step(name)` | `schedule_step` | Calls the registered closure with the simulator itself. |
-| `Start(payload)` | `boot_workflow` | Starts an unjournaled event on a workflow stream. |
+| `Start(payload)` | `start_workflow` | Starts an unjournaled event on a workflow stream. |
 | `Submit(payload)` | `submit` | Submits a journaled event to a workflow stream. |
 | `Tick` | the loop, at the engine's next timer time | Nothing itself; it gives the engine a turn. |
 
@@ -146,7 +146,7 @@ stack stands.
 |---|---|---|
 | `schedule` with a time before `now` | panic `event scheduled in the past` | schedule at or after `sim.now` |
 | a `Due` or `Step` naming an unregistered actor or scenario | panic `unknown actor <name>` / `unknown scenario <name>` | register it before running |
-| `add_workflow` or `set_effects` after the first workflow event | panic naming the late call | set up workflows before the first `boot_workflow` or `submit` runs |
+| `add_workflow` or `set_effects` after the first workflow event | panic naming the late call | set up workflows before the first `start_workflow` or `submit` runs |
 | an effect with no double | the effect fails with `no runner for effect <name>`; the handler sees a failed effect | add a double, or start from `doubles::service()` |
 | a task gains an effect not listed in `TASK_EFFECTS` | the comparing test in `spira-runtime` fails and prints the list to paste | update the list |
 | `replay::load` on a line that does not fit its record type or stamp | `Err("<file>:<line>: <reason>")` | re-capture the fixture; fixtures are not edited by hand |

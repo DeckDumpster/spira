@@ -79,7 +79,7 @@ fn judging() -> runtime::taskrig::TaskRig {
         .double(task::OBSERVE, move |_| Ok(halted.clone()))
         .double(task::LOCK, |_| Ok(r#"{"token":"tok"}"#.into()))
         .double(task::JUDGE, |_| Ok("not a judgement".into()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     rig
 }
@@ -110,7 +110,7 @@ fn hanging_on(effect: &str) -> runtime::taskrig::TaskRig {
         .hanging(effect)
         .double(task::OBSERVE, move |_| Ok(halted.clone()))
         .double(task::LOCK, |_| Ok(r#"{"token":"tok"}"#.into()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     rig.reopen(registration()).unwrap();
     rig.run_until_idle().unwrap();

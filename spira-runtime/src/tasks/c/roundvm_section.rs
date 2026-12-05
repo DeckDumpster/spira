@@ -4,7 +4,7 @@
 //! rows, the pool state file and the store over the scheduler's own `LcClient`, through the
 //! `round_vm::section` library. It starts no program.
 //!
-//! The first tick is [`BOOT_DELAY_MS`] after start, then every [`CADENCE_MS`]. A tick measures
+//! A tick, every [`CADENCE_MS`] once one has run, measures
 //! the reading (the observe probe, memory only) and publishes it. A reading that differs from
 //! the last one published is a journaled effect; an unchanged one is published memory-only, so
 //! the store hears the pool is still observed and commits nothing. The share and slot judgement
@@ -140,7 +140,7 @@ pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
 }
 
 impl RoundvmSection {
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
         (NAME, STREAM, EventKind::new(TICK, kit::BOOT))
     }
 
@@ -207,7 +207,7 @@ mod tests {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(published_answer.clone())
         });
-        let (_, stream, kind) = RoundvmSection::boot();
+        let (_, stream, kind) = RoundvmSection::tick();
         rig.tick(stream, kind).unwrap();
         let warm = rig.journal.commits().len();
         assert!(warm > 0 && seen.load(std::sync::atomic::Ordering::SeqCst) > 0, "the first publish is journaled, so the quiet below proves something");
@@ -235,7 +235,7 @@ mod tests {
     fn the_boot_tick_observes_at_once_and_arms_no_timer_of_its_own_period() {
         use runtime::taskrig::TaskRig;
         let mut rig = TaskRig::new(1, RoundvmSection::new().registration()).unwrap();
-        let (_, stream, kind) = RoundvmSection::boot();
+        let (_, stream, kind) = RoundvmSection::tick();
         rig.tick(stream, kind).unwrap();
         assert!(rig.requested().iter().any(|q| q.name == OBSERVE), "the boot tick observes: {:?}", rig.requested());
     }
@@ -248,7 +248,7 @@ mod tests {
         let answer = serde_json::to_string(&leaving).unwrap();
         let registration = RoundvmSection::new().registration().with_wake(runtime::Wake { period_ms: None, min_gap_ms: CADENCE_MS, ..Default::default() });
         let mut rig = TaskRig::new(1, registration).unwrap().with_sweep().double(OBSERVE, move |_| Ok(answer.clone())).double(PUBLISH, |_| Ok(serde_json::to_string(&reading(2)).unwrap()));
-        let (_, stream, kind) = RoundvmSection::boot();
+        let (_, stream, kind) = RoundvmSection::tick();
         rig.tick(stream, kind).unwrap();
         let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == OBSERVE).count();
         assert_eq!(observes(&rig), 1);

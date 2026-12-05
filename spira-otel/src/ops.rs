@@ -111,4 +111,14 @@ mod tests {
         assert_eq!(panel["targets"][0]["expr"], ops_query());
         assert_eq!(panel["datasource"]["uid"], "${DS_VL}");
     }
+
+    #[test_id(t30agek)]
+    #[test]
+    fn the_task_runs_panel_counts_task_run_records_by_cause() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+        let panel = dash["panels"].as_array().unwrap().iter().find(|p| p["title"] == "task runs by cause").expect("the panel");
+        let expr = panel["targets"][0]["expr"].as_str().unwrap();
+        assert!(expr.contains("task.run") && expr.contains("by (cause)"), "{expr}");
+        assert_eq!((panel["datasource"]["uid"].as_str(), panel["targets"][0]["queryType"].as_str()), (Some("${DS_VL}"), Some("statsRange")));
+    }
 }

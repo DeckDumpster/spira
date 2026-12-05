@@ -1477,8 +1477,8 @@ impl WatchTransitions {
         WatchTransitions { config: Config::pinned() }
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.transitions/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.transitions/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

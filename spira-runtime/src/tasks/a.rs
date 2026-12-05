@@ -93,7 +93,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: sentinel_call::SentinelCall::boot,
+        tick: sentinel_call::SentinelCall::tick,
         cadence_ms: |_| sentinel_call::CADENCE_MS,
         files: sentinel_call_files, units: |_| vec![],
         forge: &[],
@@ -108,7 +108,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: sentinel_pass::SentinelPass::boot,
+        tick: sentinel_pass::SentinelPass::tick,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
         files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s)].concat(), units: |_| vec![],
         forge: &[],
@@ -143,7 +143,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: sift::Sift::boot,
+        tick: sift::Sift::tick,
         cadence_ms: |_| sift::CADENCE_MS,
         files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()], identity_files(s)].concat(), units: |_| vec![],
         forge: &[],
@@ -158,7 +158,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["batch-ids/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: batcher_local::BatcherLocal::boot,
+        tick: batcher_local::BatcherLocal::tick,
         cadence_ms: |_| batcher_local::CADENCE_MS,
         files: |s| [super::land_ref_files(s), super::spira_branch_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
         forge: &[],
@@ -176,7 +176,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: batcher_forge::BatcherForge::boot,
+        tick: batcher_forge::BatcherForge::tick,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
@@ -194,7 +194,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["batches/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: queue_step::QueueStep::boot,
+        tick: queue_step::QueueStep::tick,
         cadence_ms: |_| queue_step::CADENCE_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
         forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
@@ -212,7 +212,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["batches/", "lifecycle/", "planning/", "readiness/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: publish::Publish::boot,
+        tick: publish::Publish::tick,
         cadence_ms: |_| publish::MIN_GAP_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
@@ -230,7 +230,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: sweep_target::SweepTarget::boot,
+        tick: sweep_target::SweepTarget::tick,
         cadence_ms: |_| sweep_target::CADENCE_MS,
         files: sweep_target_files, units: |_| vec![],
         forge: &[],
@@ -245,7 +245,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: gate_worker::GateWorker::boot,
+        tick: gate_worker::GateWorker::tick,
         cadence_ms: |_| gate_worker::CADENCE_MS,
         files: gate_worker_files, units: |_| vec![],
         forge: &[],
@@ -263,7 +263,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["lifecycle/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: landing::Landing::boot,
+        tick: landing::Landing::tick,
         cadence_ms: |_| landing::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
@@ -296,7 +296,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: submission_provision::SubmissionProvision::boot,
+        tick: submission_provision::SubmissionProvision::tick,
         cadence_ms: |_| submission_provision::MIN_GAP_MS,
         files: |s| submission_files(s), units: |_| vec![],
         forge: &[],
@@ -377,7 +377,7 @@ mod tests {
             changes.set(1);
             let idle = observes().into_iter().filter(|(n, _, _)| names.contains(n)).map(|(_, o, a)| (o, a)).collect();
             for name in names {
-                let (_, stream, kind) = (TASKS.iter().find(|t| t.name == *name).unwrap().boot)();
+                let (_, stream, kind) = (TASKS.iter().find(|t| t.name == *name).unwrap().tick)();
                 engine.start(stream, kind);
             }
             let mut rig = Rig { engine, clock, changes, idle, observed: Default::default(), first };
@@ -470,7 +470,7 @@ mod tests {
         let mut causes = 0;
         for row in TASKS {
             let observe = observes().into_iter().find(|(n, _, _)| *n == row.name).unwrap().1;
-            let (_, stream, _) = (row.boot)();
+            let (_, stream, _) = (row.tick)();
             let gap = (row.cadence_ms)(&s).max(60_000);
             let mut expect_one = |rig: &mut Rig, what: String, cause: &dyn Fn(&mut Rig)| {
                 rig.advance(gap);

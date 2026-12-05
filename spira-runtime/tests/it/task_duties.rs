@@ -17,7 +17,8 @@ use spira_runtime::settings::fixture;
 use spira_runtime::tasks::f::duties::{self, Active, Releases};
 use spira_runtime::watch_topics::Change;
 use spira_runtime::watchers::WATCH_PUBLISH;
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 use spira_store::lc_call::{LcClient, Reply, Transport, REFUSED};
 
 const SETTLE_MS: u64 = 600_000;
@@ -242,12 +243,12 @@ impl World {
         let engine = if alone {
             let regs = spira_runtime::registrations(&s).into_iter().filter(|r| r.name == duties::NAME).collect();
             let mut engine = Engine::open(journal, c, regs, 0).unwrap().with_sink(sink.clone()).with_marker(Arc::new(NullMarker)).unwrap();
-            let (_, stream, kind) = spira_runtime::tasks::all().zip(spira_runtime::tasks::boots()).find(|(t, _)| t.name == duties::NAME).unwrap().1;
+            let (_, stream, kind) = (spira_runtime::tasks::all().find(|t| t.name == duties::NAME).unwrap().tick)();
             engine.start(stream, kind);
             engine
         } else {
             let mut engine = open_engine(&s, journal, c, Arc::new(NullMarker), sink.clone(), vec![], Duration::from_secs(10)).unwrap();
-            start_tasks(&mut engine);
+            look_all(&mut engine);
             engine
         };
         let changes = Arc::new(ScriptedChanges::default());

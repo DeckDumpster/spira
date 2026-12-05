@@ -558,8 +558,8 @@ impl SentinelCall {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("sentinel-call/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("sentinel-call/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     fn observe(&self, carry: &Carry) -> Vec<Command> {
@@ -1314,7 +1314,7 @@ mod tests {
         use runtime::{Engine, Executor, MemJournal, Outcome};
         let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
         let mut e = Engine::open(journal.clone(), std::sync::Arc::new(clock.clone()), vec![SentinelCall::new(BTreeMap::new()).registration()], 1).unwrap();
-        let (_, stream, tick) = SentinelCall::boot();
+        let (_, stream, tick) = SentinelCall::tick();
         let mut judged = vec![];
         let mut pass = |e: &mut Engine| {
             let before = journal.commits().len();

@@ -510,7 +510,7 @@ pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, o
     for _ in 0..2000 {
         match rig.engine().next_timer_at() {
             Some(at) => rig.advance(at.saturating_sub(rig.now())).unwrap(),
-            None => rig.boot_again().unwrap(),
+            None => rig.tick_again().unwrap(),
         }
         if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
             let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn the_next_observe_of_a_row_with_no_own_tick_timer_is_reached_by_its_boot_tick_again() {
         let reg = runtime::event::Registration::new("notimer", NoTimer);
-        let mut rig = fired(reg, ("notimer/boot", "notimer", runtime::event::EventKind::new("notimer.tick", "")), "notimer.look", String::new());
+        let mut rig = fired(reg, ("notimer/tick", "notimer", runtime::event::EventKind::new("notimer.tick", "")), "notimer.look", String::new());
         assert_eq!(rig.engine().next_timer_at(), None);
         assert_next_observe_carries(&mut rig, "notimer.look", &Change { prefix: "p".into(), set: Published::new(), clear: vec![], seq: 0, event: None });
     }

@@ -270,8 +270,8 @@ impl SupersedeDuty {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("supersede-duty/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("supersede-duty/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
@@ -575,7 +575,7 @@ mod tests {
     fn a_failed_act_is_tried_again_at_the_failure_plus_the_interval_and_not_before() {
         let world = serde_json::to_string(&Snapshot { held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")] }).unwrap();
         let mut rig = crate::watchers::due_rig(SupersedeDuty { interval_ms: 60_000 }.registration(), 60_000).double(OBSERVE, move |_| Ok(world.clone())).double(ACT, |_| Err("store down".into()));
-        let (_, stream, kind) = SupersedeDuty::boot();
+        let (_, stream, kind) = SupersedeDuty::tick();
         rig.tick(stream, kind).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, ACT), 1);
         rig.advance(59_999).unwrap();

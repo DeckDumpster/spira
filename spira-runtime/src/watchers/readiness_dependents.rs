@@ -50,8 +50,8 @@ impl ReadinessDependents {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("readiness-dependents/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("readiness-dependents/tick", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -140,7 +140,7 @@ mod tests {
     fn engine() -> (Engine, VirtualClock) {
         let clock = VirtualClock::new(1_800_000_000_000);
         let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![ReadinessDependents { interval_ms: 1000 }.registration()], 0).unwrap();
-        let (id, stream, kind) = ReadinessDependents::boot();
+        let (id, stream, kind) = ReadinessDependents::tick();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
         (e, clock)

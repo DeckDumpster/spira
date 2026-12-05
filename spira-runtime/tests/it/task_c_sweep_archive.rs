@@ -268,7 +268,7 @@ fn index_stale_after_a_failed_rewrite() -> TaskRig {
             }
         })
         .double(task::INDEX, |_| Err("index locked".into()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     r.tick(stream, kind).unwrap();
     r
 }

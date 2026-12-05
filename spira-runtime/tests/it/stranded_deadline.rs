@@ -83,7 +83,7 @@ impl Scheduler {
         let row = tasks::all().find(|t| t.name == NAME).unwrap();
         let c: Arc<dyn Clock> = Arc::new(self.clock.clone());
         let mut engine = Engine::open(self.journal.clone(), c, vec![spira_runtime::registration(row, &s)], 1).unwrap().with_sweep(s.sweep_secs * 1000, Arc::new(ScriptedChanges::default()));
-        let (_, stream, kind) = (row.boot)();
+        let (_, stream, kind) = (row.tick)();
         engine.start(stream, kind);
         let mut sources = Sources::default();
         sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(self.clock.clone()), script))).unwrap();

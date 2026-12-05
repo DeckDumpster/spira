@@ -30,7 +30,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: cockpit_ensure::CockpitEnsure::boot,
+        tick: cockpit_ensure::CockpitEnsure::tick,
         cadence_ms: |_| cockpit_ensure::CADENCE_MS,
         files: cockpit_ensure::files, units: |_| vec![cockpit_ensure::UNIT.to_string()],
         forge: &[],
@@ -45,7 +45,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: cockpit_tier_5s::CockpitTier5s::boot,
+        tick: cockpit_tier_5s::CockpitTier5s::tick,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_5s::CADENCE_KEY),
         files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
@@ -60,7 +60,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: cockpit_tier_60s::CockpitTier60s::boot,
+        tick: cockpit_tier_60s::CockpitTier60s::tick,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_60s::CADENCE_KEY),
         files: |s| cockpit::tier_files(cockpit_tier_60s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
@@ -75,7 +75,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: cockpit_tier_600s::CockpitTier600s::boot,
+        tick: cockpit_tier_600s::CockpitTier600s::tick,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_600s::CADENCE_KEY),
         files: |s| cockpit::tier_files(cockpit_tier_600s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
@@ -895,7 +895,7 @@ pub mod cockpit {
             };
             let settings = crate::fixture::fixture();
             let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(task, &settings, (task.build)(&settings))).unwrap().with_sweep().double(cockpit_tier_5s::OBSERVE, double(cockpit_tier_5s::OBSERVE)).double(cockpit_tier_5s::PUBLISH, double(cockpit_tier_5s::PUBLISH));
-            let (_, stream, kind) = (task.boot)();
+            let (_, stream, kind) = (task.tick)();
             let before = spira_config::bounded::started();
             rig.tick(stream, kind).unwrap();
             let count = |rig: &runtime::taskrig::TaskRig, name: &str| rig.requested().iter().filter(|r| r.name == name).count();
@@ -966,7 +966,7 @@ mod tests {
 
     fn booted(row: &Task, reg: runtime::Registration, answer: impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static) -> TaskRig {
         let mut r = row.effects.iter().fold(TaskRig::new(1, reg).unwrap().with_sweep(), |r, e| r.double(e, answer.clone()));
-        let (_, stream, kind) = (row.boot)();
+        let (_, stream, kind) = (row.tick)();
         r.tick(stream, kind).unwrap();
         r
     }
@@ -987,7 +987,7 @@ mod tests {
         changes.set(1);
         for row in TASKS {
             assert!(row.period.is_none(), "{} still has a period", row.name);
-            let (_, stream, kind) = (row.boot)();
+            let (_, stream, kind) = (row.tick)();
             e.start(stream, kind);
         }
         let answer = |e: &mut runtime::Engine, asked: &mut u64| {
@@ -1141,17 +1141,13 @@ mod tests {
         serde_json::to_string(&obs).unwrap()
     }
 
-    #[test_id(tj4hv83)]
+    #[test_id(teukgbn)]
     #[test]
-    fn cockpit_ensure_looks_first_at_boot_plus_its_delay_and_not_before() {
+    fn cockpit_ensure_looks_when_handed_its_tick_and_never_because_time_passed() {
         let w = planted();
         let r = row(cockpit_ensure::NAME);
         let mut rig = rig_with(r, &w.s, |_| Ok(observation_with_idle(0)));
-        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0, "nothing at boot");
-        rig.advance(cockpit_ensure::BOOT_DELAY_MS - 1).unwrap();
-        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0);
-        rig.advance(1).unwrap();
-        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 1);
+        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 1, "the tick looks at once");
         rig.advance(3_600_000).unwrap();
         assert_eq!((asked(&rig, cockpit_ensure::OBSERVE), asked(&rig, runtime::units::UNIT_START_INSTALLED)), (1, 1), "an hour with nothing moved asks for nothing more");
     }
@@ -1163,7 +1159,6 @@ mod tests {
         let r = row(cockpit_ensure::NAME);
         let idle_secs = 7_200;
         let mut rig = rig_with(r, &w.s, move |_| Ok(observation_with_idle(idle_secs)));
-        rig.advance(cockpit_ensure::BOOT_DELAY_MS).unwrap();
         assert_eq!(asked(&rig, runtime::units::UNIT_START_INSTALLED), 1, "the first look starts the unit");
         let started = rig.now();
         rig.advance(idle_secs as u64 * 1000 - 1).unwrap();
@@ -1195,15 +1190,12 @@ mod tests {
         }
     }
 
-    #[test_id(tzp6h1q)]
+    #[test_id(tzzinuv)]
     #[test]
-    fn concierge_ensure_looks_first_at_boot_plus_its_first_tick_and_not_before() {
+    fn concierge_ensure_looks_when_handed_its_tick_and_never_because_time_passed() {
         let w = planted();
         let mut rig = rig_with(row(concierge_ensure::NAME), &w.s, concierge_answer(spira_sub::protocol::ReadingState::Reading));
-        rig.advance(concierge_ensure::FIRST_TICK_MS - 1).unwrap();
-        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 0);
-        rig.advance(1).unwrap();
-        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1);
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1, "the tick looks at once");
         rig.advance(3_600_000).unwrap();
         assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1, "a session that reads is not asked about again");
     }
@@ -1216,7 +1208,6 @@ mod tests {
         let state = Arc::new(std::sync::Mutex::new(ReadingState::Unconfirmed));
         let seen = state.clone();
         let mut rig = rig_with(row(concierge_ensure::NAME), &w.s, move |input| concierge_answer(*seen.lock().unwrap())(input));
-        rig.advance(concierge_ensure::FIRST_TICK_MS).unwrap();
         assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1);
         rig.advance(concierge_ensure::CADENCE_MS - 1).unwrap();
         assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1, "not before the cadence");

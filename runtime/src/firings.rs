@@ -7,7 +7,6 @@ pub const KEEP_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CauseKind {
-    Boot,
     Period,
     Timer,
     Store,
@@ -22,7 +21,6 @@ pub enum CauseKind {
 impl CauseKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            CauseKind::Boot => "boot",
             CauseKind::Period => "period",
             CauseKind::Timer => "timer",
             CauseKind::Store => "store",

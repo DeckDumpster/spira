@@ -18,7 +18,7 @@ fn rate(passes: u64, landed: u64) -> Snapshot {
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = WatchPassRate::boot();
+    let (_, stream, kind) = WatchPassRate::tick();
     let mut r = TaskRig::new(seed, WatchPassRate::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(MAIL, |_| Ok("msg-1".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -42,7 +42,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_fifteen_minute_tick() {
     assert_eq!((t.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.boot)();
+    let (_, stream, kind) = (t.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);

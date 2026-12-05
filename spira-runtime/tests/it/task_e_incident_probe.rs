@@ -15,7 +15,7 @@ fn config() -> Config {
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>, primary: fn(&str) -> Result<String, String>) -> TaskRig {
-    let (_, stream, kind) = IncidentProbe::boot();
+    let (_, stream, kind) = IncidentProbe::tick();
     let mut r = TaskRig::new(seed, IncidentProbe::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(SEND, primary);
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -43,7 +43,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_hourly_tick() {
     assert_eq!((t.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.boot)();
+    let (_, stream, kind) = (t.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -112,7 +112,7 @@ fn t6_seven_days_with_a_three_hour_outage_replay_identically_at_one_send_an_hour
     let make = |seed| {
         let n = Arc::new(Mutex::new(0u64));
         let world = none();
-        let (_, stream, kind) = IncidentProbe::boot();
+        let (_, stream, kind) = IncidentProbe::tick();
         let mut r = TaskRig::new(seed, IncidentProbe::new(config()).registration())
             .unwrap()
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))

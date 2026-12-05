@@ -14,7 +14,7 @@ use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::e::watch_unit_usage::*;
 
 fn rig(seed: u64) -> TaskRig {
-    let (_, stream, kind) = WatchUnitUsage::boot();
+    let (_, stream, kind) = WatchUnitUsage::tick();
     let mut r = TaskRig::new(seed, WatchUnitUsage.registration()).unwrap().double(SAMPLE, |_| Ok("3 unit(s): 9 series pushed".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -67,7 +67,7 @@ fn the_row_is_registered_with_its_class_its_mode_and_a_minute_cadence() {
     assert_eq!((t.cadence_ms)(&s), 60_000);
     assert_eq!(s.task_modes.get(NAME), Some(&runtime::Mode::Act), "SPIRA_TASK_MODES names the task");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.boot)();
+    let (_, stream, kind) = (t.tick)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(60_000));
     assert_eq!(r.requested().iter().map(|q| (q.name.as_str(), q.journaled)).collect::<Vec<_>>(), [(SAMPLE, false)], "a tick is one unjournaled probe");

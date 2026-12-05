@@ -49,7 +49,7 @@ runs as a task is always simulated through its real registration with doubles.
    the scripted manager by `sim::units::with_units`, and doubles for the call, screening, batching and
    publishing tasks that answer from the store.
 3. It opens the runtime `Engine` over an in-memory journal with `spira_runtime::registrations` and the seed,
-   boots every task as the service does, registers the service's own source of unit-ended events over the
+   declares every task's tick as the service does and starts each, as a look at all of them, registers the service's own source of unit-ended events over the
    scripted manager, and runs a `VirtualDriver` to the scenario's `until`.
 4. The handlers ask for effects; the driver hands each to the doubles. A double that stands for a store write
    applies the event through `lifecycle::bead::apply`, so a write the real store would refuse is refused.
@@ -157,7 +157,7 @@ What the simulator needs:
 | From | What |
 |---|---|
 | [Runtime](runtime.md) | The scheduler, engine, journal, virtual driver, scripted unit manager and the `EffectRunner` trait. The simulator is a second host for the same engine the service runs. |
-| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `tasks::all()`, `tasks::boots()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
+| [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `tasks::all()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
 | [Foundations](foundations.md) | The `ports` crate's virtual clock and counting process port; `testkit` and the test-id macros in tests. |
 | [Lifecycle](lifecycle.md) | `lifecycle::bead::apply` as the only way a simulated row moves; `spira-lc`'s section verbs for the replay. |
 | [Stores](stores.md) | The state-store contract's in-memory backend for the replay. |

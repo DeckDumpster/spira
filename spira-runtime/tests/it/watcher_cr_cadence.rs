@@ -36,7 +36,7 @@ fn rig() -> Rig {
     let reviews = Arc::new(Mutex::new(vec![review(1, Kind::Scheduled, State::Open, None)]));
     let seen = reviews.clone();
     let opened = reviews.clone();
-    let (_, stream, kind) = CrCadence::boot();
+    let (_, stream, kind) = CrCadence::tick();
     let mut rig = TaskRig::new(1, config().registration())
         .unwrap()
         .double(OBSERVE, move |_| {
@@ -115,7 +115,7 @@ fn on_demand_reviews_opened_in_between_change_nothing() {
 fn a_failed_open_is_published_with_cr_stderr_and_tried_again_at_the_next_tick() {
     let reviews = Arc::new(Mutex::new(vec![review(1, Kind::Scheduled, State::Closed, Some(0))]));
     let seen = reviews.clone();
-    let (_, stream, kind) = CrCadence::boot();
+    let (_, stream, kind) = CrCadence::tick();
     let mut rig = TaskRig::new(1, config().registration())
         .unwrap()
         .double(OBSERVE, move |_| {
@@ -144,7 +144,7 @@ fn the_row_is_registered_with_its_cadence_and_effects() {
 #[test_id(ticxngl)]
 #[test]
 fn an_observe_that_fails_changes_nothing() {
-    let (_, stream, kind) = CrCadence::boot();
+    let (_, stream, kind) = CrCadence::tick();
     let mut rig = TaskRig::new(1, config().registration())
         .unwrap()
         .double(OBSERVE, |_| Err("SPIRA_CR_TZ is not set; the review cadence has no zone".into()))

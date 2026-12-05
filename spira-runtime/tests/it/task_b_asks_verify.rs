@@ -100,7 +100,7 @@ fn a_close_lost_at_a_restart_is_asked_for_again() {
         .hanging(task::CLOSE)
         .double(task::OBSERVE, move |_| Ok(observed.clone()))
         .double(task::CHECK, |_| Ok(serde_json::to_string(&CheckOutcome { id: "sp-a".into(), rc: 0, output: "ok".into() }).unwrap()));
-    let (_, stream, kind) = H::boot();
+    let (_, stream, kind) = H::tick();
     rig.tick(stream, kind).unwrap();
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();
     rig = rig.double(task::CLOSE, |_| Ok("sp-a".into()));

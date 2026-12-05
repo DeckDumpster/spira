@@ -264,8 +264,8 @@ impl WatchOffBox {
         WatchOffBox { config: Config::pinned() }
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.off_box/boot", STREAM, EventKind::new(TICK, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("watch.off_box/tick", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -332,7 +332,7 @@ mod tests {
         let world = serde_json::to_string(&snap).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
         rig.clock.advance_to(100_000);
-        let (_, stream, kind) = WatchOffBox::boot();
+        let (_, stream, kind) = WatchOffBox::tick();
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["all"]));
@@ -360,7 +360,7 @@ mod tests {
             let oldest_unshipped = Some(Unshipped { rev: head, since_ms });
             serde_json::to_string(&Snapshot::Seen { head, oldest_unshipped, shipped: head - 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: None }).map_err(|e| e.to_string())
         });
-        let (_, stream, kind) = WatchOffBox::boot();
+        let (_, stream, kind) = WatchOffBox::tick();
         rig.tick(stream, kind).unwrap();
         for _ in 0..100 {
             let mut moved = world.lock().unwrap();
@@ -382,7 +382,7 @@ mod tests {
     fn rig_of(answer: impl Fn() -> Result<String, String> + Send + Sync + 'static) -> runtime::taskrig::TaskRig {
         let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 });
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| answer());
-        let (_, stream, kind) = WatchOffBox::boot();
+        let (_, stream, kind) = WatchOffBox::tick();
         rig.tick(stream, kind).unwrap();
         rig
     }
@@ -445,7 +445,7 @@ mod tests {
         let snap = Snapshot::Seen { head: 5, oldest_unshipped: None, shipped: 5, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
         let world = serde_json::to_string(&snap).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
-        let (_, stream, kind) = WatchOffBox::boot();
+        let (_, stream, kind) = WatchOffBox::tick();
         rig.tick(stream, kind).unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(looks(&rig), [0, 30_000, 45_000, 60_000]);
@@ -456,7 +456,7 @@ mod tests {
     fn a_config_refusal_looks_again_at_the_cadence() {
         let task = WatchOffBox { config: Err("refused".to_string()) };
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&idle()).unwrap()));
-        let (_, stream, kind) = WatchOffBox::boot();
+        let (_, stream, kind) = WatchOffBox::tick();
         rig.tick(stream, kind).unwrap();
         rig.advance(30_000).unwrap();
         assert_eq!(looks(&rig), [0, CADENCE_MS, 2 * CADENCE_MS]);

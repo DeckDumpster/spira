@@ -9,7 +9,8 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, EventId, MemJournal, NullMarker, NullSink, StreamKey};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::*;
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 
 const NOW: u64 = 1_794_294_300_000;
 const BATCH: &str = "spira-20261110T055337Z";
@@ -60,7 +61,7 @@ fn tick_on_stored_row(poisoned: bool) {
     let clock = VirtualClock::new(NOW);
     let runner = Arc::new(Runner { clock: clock.clone(), ran: Mutex::new(vec![]) });
     let mut engine = open_engine(&fixture(), journal.clone(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-    start_tasks(&mut engine);
+    look_all(&mut engine);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + 60_000).unwrap();
 

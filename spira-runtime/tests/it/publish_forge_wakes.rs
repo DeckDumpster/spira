@@ -10,7 +10,8 @@ use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink, StoreChanged};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::publish;
-use spira_runtime::{open_engine, start_tasks};
+use crate::look_all;
+use spira_runtime::open_engine;
 
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
@@ -103,7 +104,7 @@ fn run_failing(scene: Scene, fails: &'static str, deliveries: Vec<(u64, Submit)>
     let mut settings = fixture();
     settings.task_config.insert("SPIRA_PUBLISH_NO_RUN_SECS".into(), NO_RUN_SECS.to_string());
     let mut engine = open_engine(&settings, MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
-    start_tasks(&mut engine);
+    look_all(&mut engine);
     let mut sources = Sources::default();
     sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
     let mut d = VirtualDriver::new(engine, clock, forge.clone()).with_sources(sources).unwrap();

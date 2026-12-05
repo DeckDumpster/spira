@@ -38,8 +38,8 @@ impl ForgeHook {
         Registration::new(NAME, self)
     }
 
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("forge-hook/boot", STREAM, EventKind::new(BOOT, ""))
+    pub fn tick() -> (&'static str, &'static str, EventKind) {
+        ("forge-hook/tick", STREAM, EventKind::new(BOOT, ""))
     }
 }
 

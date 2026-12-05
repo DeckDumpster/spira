@@ -96,7 +96,7 @@ fn claim_world(rows: &[(&str, u32)]) -> String {
 
 fn claim_row(fx: Arc<Effects>) -> Row {
     let task = claims::ClaimCount { interval_ms: 60_000, every: 4 };
-    Row::boot(claims::NAME, claims::OBSERVE, 60_000, task.registration(), claims::ClaimCount::boot(), claim_world(&[]), fx)
+    Row::boot(claims::NAME, claims::OBSERVE, 60_000, task.registration(), claims::ClaimCount::tick(), claim_world(&[]), fx)
 }
 
 fn sweep_world(rows: &[&str]) -> String {
@@ -109,7 +109,7 @@ fn sweep_task() -> sweep::BeadSweep {
 }
 
 fn sweep_row(fx: Arc<Effects>) -> Row {
-    Row::boot(sweep::NAME, sweep::OBSERVE, 60_000, sweep_task().registration(), sweep::BeadSweep::boot(), sweep_world(&[]), fx)
+    Row::boot(sweep::NAME, sweep::OBSERVE, 60_000, sweep_task().registration(), sweep::BeadSweep::tick(), sweep_world(&[]), fx)
 }
 
 fn perf_world(lc_list_ms: u64) -> String {
@@ -122,7 +122,7 @@ fn perf_task() -> perf::WatchPerf {
 }
 
 fn perf_row(fx: Arc<Effects>) -> Row {
-    Row::boot(perf::ROW, perf::OBSERVE, perf::CADENCE_MS, perf_task().registration(), perf::WatchPerf::boot(), perf_world(40), fx)
+    Row::boot(perf::ROW, perf::OBSERVE, perf::CADENCE_MS, perf_task().registration(), perf::WatchPerf::tick(), perf_world(40), fx)
 }
 
 fn supersede_world(requested: bool) -> String {
@@ -136,7 +136,7 @@ fn supersede_task() -> supersede::SupersedeDuty {
 }
 
 fn supersede_row(fx: Arc<Effects>) -> Row {
-    Row::boot(supersede::NAME, supersede::OBSERVE, 60_000, supersede_task().registration(), supersede::SupersedeDuty::boot(), supersede_world(false), fx)
+    Row::boot(supersede::NAME, supersede::OBSERVE, 60_000, supersede_task().registration(), supersede::SupersedeDuty::tick(), supersede_world(false), fx)
 }
 
 fn skuld_drafts_world(unfiled: usize) -> String {
@@ -145,7 +145,7 @@ fn skuld_drafts_world(unfiled: usize) -> String {
 }
 
 fn skuld_drafts_row(fx: Arc<Effects>) -> Row {
-    Row::boot(skuld_drafts::NAME, skuld_drafts::OBSERVE, skuld_drafts::CADENCE_MS, skuld_drafts::SkuldDrafts.registration(), skuld_drafts::SkuldDrafts::boot(), skuld_drafts_world(0), fx)
+    Row::boot(skuld_drafts::NAME, skuld_drafts::OBSERVE, skuld_drafts::CADENCE_MS, skuld_drafts::SkuldDrafts.registration(), skuld_drafts::SkuldDrafts::tick(), skuld_drafts_world(0), fx)
 }
 
 fn payload(held: &str) -> Value {
@@ -171,7 +171,7 @@ fn transitions_config() -> transitions::Config {
 }
 
 fn transitions_row(fx: Arc<Effects>) -> Row {
-    Row::boot("transitions", transitions::OBSERVE, 300_000, transitions::WatchTransitions::new(transitions_config()).registration(), transitions::WatchTransitions::boot(), transitions_world(None), fx)
+    Row::boot("transitions", transitions::OBSERVE, 300_000, transitions::WatchTransitions::new(transitions_config()).registration(), transitions::WatchTransitions::tick(), transitions_world(None), fx)
 }
 
 fn throughput_world(stalled: bool) -> String {
@@ -185,7 +185,7 @@ fn throughput_config() -> throughput::Config {
 }
 
 fn throughput_row(fx: Arc<Effects>) -> Row {
-    Row::boot("throughput", throughput::OBSERVE, throughput::CADENCE_MS, throughput::WatchThroughput::new(throughput_config()).registration(), throughput::WatchThroughput::boot(), throughput_world(false), fx)
+    Row::boot("throughput", throughput::OBSERVE, throughput::CADENCE_MS, throughput::WatchThroughput::new(throughput_config()).registration(), throughput::WatchThroughput::tick(), throughput_world(false), fx)
 }
 
 /// What the one retained value of a holding condition reads as.
@@ -352,7 +352,7 @@ fn a_missing_writer_grant_is_one_retained_value_while_it_holds_and_none_once_gra
     let broker = Broker::up();
     let watching = Subscriber::to(broker.socket(), &["watch/#"]);
     let task = grants::WriterGrants { interval_ms: 60_000 };
-    let row = Row::boot(grants::NAME, grants::OBSERVE, 60_000, task.registration(), grants::WriterGrants::boot(), grants_world(&[]), service(&broker));
+    let row = Row::boot(grants::NAME, grants::OBSERVE, 60_000, task.registration(), grants::WriterGrants::tick(), grants_world(&[]), service(&broker));
     holds_once_then_clears(row, &broker, watching, &grants_world(&["beads"]), &grants_world(&[]), Said { topic: "watch/writer-grants/all", level: "P2", text_has: "lacks write grants on beads" });
 }
 
@@ -367,7 +367,7 @@ fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
     let mut rig = TaskRig::new(1, wake_audit::WakeAudit { interval_ms: 60_000 }.registration())
         .unwrap()
         .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)));
-    let (_, stream, boot) = wake_audit::WakeAudit::boot();
+    let (_, stream, boot) = wake_audit::WakeAudit::tick();
     rig.tick(stream, boot).unwrap();
     let found = runtime::event::SweepFound { task: "a".into(), count: 1, rev: 5, reads: vec![], lost: true, changed: vec![] };
     rig.deliver(stream, EventKind::new(runtime::event::WAKE_SWEEP_FOUND, &serde_json::to_string(&found).unwrap())).unwrap();
@@ -513,7 +513,7 @@ fn a_restarted_runtime_says_its_carried_claims_again_to_a_broker_that_kept_nothi
     let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
     row.rig.reopen(claims::ClaimCount { interval_ms: 60_000, every: 4 }.registration()).unwrap();
     let mark = row.rig.requested().len();
-    let (_, stream, kind) = claims::ClaimCount::boot();
+    let (_, stream, kind) = claims::ClaimCount::tick();
     row.rig.tick(stream, kind).unwrap();
     let asked = row.rig.requested()[mark..].iter().find(|q| q.name == claims::OBSERVE).expect("the boot observes").input.clone();
     // The observe's own answer needs a store; what it was asked with is published either way.
@@ -556,7 +556,7 @@ fn a_restarted_runtime_says_its_carried_flow_stall_again_to_a_broker_that_kept_n
     let mut row = transitions_row(service(&broker));
     row.pass(&transitions_world(Some(START_S - 4_900)));
     let registration = transitions::WatchTransitions::new(transitions_config()).registration();
-    let _ = says_its_carried_value_again(row, &mut broker, &transitions_world(Some(START_S - 600)), transitions::OBSERVE, registration, transitions::WatchTransitions::boot(), World::default());
+    let _ = says_its_carried_value_again(row, &mut broker, &transitions_world(Some(START_S - 600)), transitions::OBSERVE, registration, transitions::WatchTransitions::tick(), World::default());
 }
 
 #[test_id(t9089zn)]
@@ -566,7 +566,7 @@ fn a_restarted_runtime_says_its_carried_landing_stall_again_to_a_broker_that_kep
     let mut broker = Broker::up();
     let row = throughput_row(service(&broker));
     let registration = throughput::WatchThroughput::new(throughput_config()).registration();
-    let _ = says_its_carried_value_again(row, &mut broker, &throughput_world(true), throughput::OBSERVE, registration, throughput::WatchThroughput::boot(), World::default());
+    let _ = says_its_carried_value_again(row, &mut broker, &throughput_world(true), throughput::OBSERVE, registration, throughput::WatchThroughput::tick(), World::default());
 }
 
 #[test_id(tpwet1a)]
@@ -575,7 +575,7 @@ fn a_restarted_runtime_says_its_carried_suspect_again_to_a_broker_that_kept_noth
     let _env = testkit::env_read();
     let mut broker = Broker::up();
     let row = sweep_row(service(&broker));
-    let _ = says_its_carried_value_again(row, &mut broker, &sweep_world(&["sp-a"]), sweep::OBSERVE, sweep_task().registration(), sweep::BeadSweep::boot(), World::default());
+    let _ = says_its_carried_value_again(row, &mut broker, &sweep_world(&["sp-a"]), sweep::OBSERVE, sweep_task().registration(), sweep::BeadSweep::tick(), World::default());
 }
 
 #[test_id(tyyufkc)]
@@ -586,7 +586,7 @@ fn a_restarted_runtime_says_its_carried_slow_probe_again_to_a_broker_that_kept_n
     let _env = testkit::env(&[("SPIRA_HOME", home.to_str())]);
     let mut broker = Broker::up();
     let row = perf_row(service(&broker));
-    let answered = says_its_carried_value_again(row, &mut broker, &perf_world(900), perf::OBSERVE, perf_task().registration(), perf::WatchPerf::boot(), World::default());
+    let answered = says_its_carried_value_again(row, &mut broker, &perf_world(900), perf::OBSERVE, perf_task().registration(), perf::WatchPerf::tick(), World::default());
     assert!(answered.is_err(), "{answered:?}");
 }
 
@@ -607,7 +607,7 @@ fn a_restarted_runtime_says_its_carried_request_again_and_reads_no_known_hold_tw
     std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(json!([{"bead_id": "sp-other", "version": "7", "state": "READY"}]).to_string())));
     row.pass(&serde_json::to_string(&held).unwrap());
     let world = World { lc_socket: socket, ..World::default() };
-    let answered = says_its_carried_value_again(row, &mut broker, &serde_json::to_string(&held).unwrap(), supersede::OBSERVE, supersede_task().registration(), supersede::SupersedeDuty::boot(), world).expect("the observe answers");
+    let answered = says_its_carried_value_again(row, &mut broker, &serde_json::to_string(&held).unwrap(), supersede::OBSERVE, supersede_task().registration(), supersede::SupersedeDuty::tick(), world).expect("the observe answers");
     let snap: supersede::Snapshot = serde_json::from_str(&answered).unwrap();
     assert_eq!(snap.held.iter().map(|h| &h.reading).collect::<Vec<_>>(), [&supersede::Reading::Skipped]);
 }
@@ -648,21 +648,21 @@ fn asks_for_a_lost_clear_again(row: &str, subject: &str, registration: impl Fn()
 #[test]
 fn a_bead_sweep_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let _env = testkit::env_read();
-    asks_for_a_lost_clear_again(sweep::NAME, "sp-a", || sweep_task().registration(), sweep::BeadSweep::boot(), sweep::OBSERVE, sweep_world(&["sp-a"]), sweep_world(&[]), 60_000);
+    asks_for_a_lost_clear_again(sweep::NAME, "sp-a", || sweep_task().registration(), sweep::BeadSweep::tick(), sweep::OBSERVE, sweep_world(&["sp-a"]), sweep_world(&[]), 60_000);
 }
 
 #[test_id(tpnk3g9)]
 #[test]
 fn a_perf_watch_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let _env = testkit::env_read();
-    asks_for_a_lost_clear_again(perf::ROW, "lc-list", || perf_task().registration(), perf::WatchPerf::boot(), perf::OBSERVE, perf_world(900), perf_world(40), perf::CADENCE_MS);
+    asks_for_a_lost_clear_again(perf::ROW, "lc-list", || perf_task().registration(), perf::WatchPerf::tick(), perf::OBSERVE, perf_world(900), perf_world(40), perf::CADENCE_MS);
 }
 
 #[test_id(tp99ins)]
 #[test]
 fn a_supersede_duty_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let _env = testkit::env_read();
-    asks_for_a_lost_clear_again(supersede::NAME, "sp-old", || supersede_task().registration(), supersede::SupersedeDuty::boot(), supersede::OBSERVE, supersede_world(true), supersede_world(false), 60_000);
+    asks_for_a_lost_clear_again(supersede::NAME, "sp-old", || supersede_task().registration(), supersede::SupersedeDuty::tick(), supersede::OBSERVE, supersede_world(true), supersede_world(false), 60_000);
 }
 
 /// A broker that keeps a value while this publisher cannot reach it: the publisher's path to it
@@ -710,7 +710,7 @@ fn a_clear_lost_with_a_stopping_runtime_is_asked_for_again_after_the_restart() {
         .double(claims::OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
         .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)))
         .hanging(WATCH_PUBLISH);
-    let (_, stream, boot) = claims::ClaimCount::boot();
+    let (_, stream, boot) = claims::ClaimCount::tick();
     rig.tick(stream, boot).unwrap();
     *world.lock().unwrap() = claim_world(&[]);
     rig.advance(60_000).unwrap();

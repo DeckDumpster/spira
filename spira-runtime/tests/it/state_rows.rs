@@ -32,7 +32,7 @@ mod bead_sweep {
     }
 
     fn start(r: &mut TaskRig) {
-        let (_, stream, kind) = BeadSweep::boot();
+        let (_, stream, kind) = BeadSweep::tick();
         r.tick(stream, kind).unwrap();
     }
 
