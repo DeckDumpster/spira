@@ -189,7 +189,8 @@ the diagnosis.
     grep -E 'SP_UNSENT_OLDEST_H|SP_UNADOPTED|SP_QUEUE_STALL' "$SPIRA_RUN/cockpit.env" 2>/dev/null
 
 `SP_UNSENT_OLDEST_H` holds the epoch second its age counts from (`0`: none); the age in hours
-is `($(date +%s) - value) / 3600`.
+is `($(date +%s) - value) / 3600`. `SP_UNSENT_OLDEST_BRANCH` and `SP_UNSENT_OLDEST_REPO` name
+the branch that time belongs to and its repository (`?`: the probe could not name it).
 
 Quote the current reading in the close reason. If the condition still holds:
 

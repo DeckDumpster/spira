@@ -99,8 +99,13 @@ fn hel_oldest_unsent(d: &SweepData, cfg: &Cfg, raise: Raise) {
     if oldest < cfg.unsent_warn_h {
         return;
     }
+    let (branch, repo) = (d.env.g("SP_UNSENT_OLDEST_BRANCH"), d.env.g("SP_UNSENT_OLDEST_REPO"));
+    let counts_from = match num(d.env.g("SP_UNSENT_OLDEST_AT")) {
+        Some(at) => crate::log::fmt_iso(at),
+        None => crate::log::fmt_iso(d.now - oldest * 3600),
+    };
     let body = format!(
-        "Oldest unsent branch: {oldest}h — threshold is {}h\n\nA branch this old without a landing means the Hel rite has not run or cannot delete it.\nBranches owned by live in_progress beads are work in flight; confirm the branch has no holder before acting.\n\nCheck the hel binary (`hel --dry-run`) and the rite logs. Reap manually if the owning bead is already closed.\n",
+        "Oldest unsent branch: {branch} in {repo}, {oldest}h old (counted from its tip's commit time, {counts_from}) — threshold is {}h\n\nA branch this old without a landing means the Hel rite has not run or cannot delete it.\nBranches owned by live in_progress beads are work in flight; confirm the branch has no holder before acting.\n\nCheck the hel binary (`hel --dry-run`) and the rite logs. Reap manually if the owning bead is already closed.\n",
         cfg.unsent_warn_h
     );
     let f = Finding::new(&cfg.db, &cfg.home_repo, "HEL: oldest unsent branch above threshold", &body)
@@ -566,6 +571,24 @@ mod tests {
         assert_eq!(at("24", 24)[0].reference, filed[0].reference, "the same ref on every pass");
         assert_eq!(at("5", 4).len(), 1, "the threshold is the configured one, not a literal");
         assert!(at("0", 24).is_empty() && at("?", 0).is_empty());
+    }
+
+    #[test_id(tqx1k73)]
+    #[test]
+    fn the_hel_escalation_names_the_branch_its_repository_and_the_time_its_age_counts_from() {
+        let at = 1_700_000_000 - 30 * 3600 - 17;
+        let filed = raised("wt-esc-hel-names", hel_oldest_unsent, &|d, _| {
+            d.env.set("SP_UNSENT_OLDEST_H", "30");
+            d.env.set("SP_UNSENT_OLDEST_BRANCH", "spira/sp-old");
+            d.env.set("SP_UNSENT_OLDEST_REPO", "gamma");
+            d.env.set("SP_UNSENT_OLDEST_AT", at.to_string());
+        });
+        let body = &filed[0].body;
+        for want in ["spira/sp-old", "gamma", "30h", crate::log::fmt_iso(at).as_str()] {
+            assert!(body.contains(want), "{want}: {body}");
+        }
+        let unnamed = raised("wt-esc-hel-unnamed", hel_oldest_unsent, &|d, _| d.env.set("SP_UNSENT_OLDEST_H", "30"));
+        assert!(unnamed[0].body.contains("Oldest unsent branch: ? in ?, 30h old"), "{}", unnamed[0].body);
     }
 
     // covers: UC-ops-detection-remediation-27

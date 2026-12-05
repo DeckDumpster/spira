@@ -56,7 +56,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
         match io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short) %(committerdate:unix)", "refs/heads/spira/*"]) {
             Some(brs) => {
                 let on_base = |b: &str| base.as_deref().is_some_and(|base| io::git_held(rp_path, &["merge-base", "--is-ancestor", b, base]).is_some());
-                let ctx = Ctx { now, batch_wait, grace, land: &land, in_delivery: &in_delivery, round_members: &round_members, forge_batch };
+                let ctx = Ctx { now, repo: &rname, batch_wait, grace, land: &land, in_delivery: &in_delivery, round_members: &round_members, forge_batch };
                 t.tally(&brs, &ctx, &|id| bead_status(id, lc_index.as_ref()), &on_base);
             }
             None => fail = true,
@@ -77,16 +77,26 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     if fail {
         push(out, "SP_UNSENT", "?");
         push(out, "SP_UNSENT_OLDEST_H", "?");
+        push_oldest_name(out, None);
     } else {
         push(out, "SP_UNSENT", t.n.to_string());
         if t.n > 0 {
             if let Some(o) = t.oldest {
                 push(out, "SP_UNSENT_OLDEST_H", o.to_string());
+                push(out, "SP_UNSENT_OLDEST_AT", o.to_string());
+                push_oldest_name(out, t.oldest_branch.as_ref());
                 return;
             }
         }
         push(out, "SP_UNSENT_OLDEST_H", "0");
+        push_oldest_name(out, None);
     }
+}
+
+fn push_oldest_name(out: &mut Kv, named: Option<&(String, String)>) {
+    let (branch, repo) = named.map_or(("?", "?"), |(b, r)| (b.as_str(), r.as_str()));
+    push(out, "SP_UNSENT_OLDEST_BRANCH", branch);
+    push(out, "SP_UNSENT_OLDEST_REPO", repo);
 }
 
 fn push_closed_stranded(out: &mut Kv, t: &Tally) {
@@ -97,6 +107,7 @@ fn push_closed_stranded(out: &mut Kv, t: &Tally) {
 
 struct Ctx<'a> {
     now: i64,
+    repo: &'a str,
     batch_wait: i64,
     grace: i64,
     land: &'a str,
@@ -110,6 +121,7 @@ struct Ctx<'a> {
 struct Tally {
     n: usize,
     oldest: Option<i64>,
+    oldest_branch: Option<(String, String)>,
     done: usize,
     unadopted: usize,
     unadopted_names: Vec<String>,
@@ -129,7 +141,7 @@ impl Tally {
     /// Classifies one repo's `<branch> <committer-epoch>` lines. `status_of` is the bead's
     /// state by id; `on_base` is whether a branch's tip is already on the land ref.
     fn tally(&mut self, brs: &str, ctx: &Ctx, status_of: &dyn Fn(&str) -> BeadStatus, on_base: &dyn Fn(&str) -> bool) {
-        let Ctx { now, batch_wait, grace, land, in_delivery, round_members, forge_batch } = ctx;
+        let Ctx { now, repo, batch_wait, grace, land, in_delivery, round_members, forge_batch } = ctx;
         let (now, batch_wait, grace) = (*now, *batch_wait, *grace);
         for line in brs.lines() {
             let Some((b, ts_s)) = line.rsplit_once(' ') else { continue };
@@ -177,6 +189,7 @@ impl Tally {
                 if let Some(ts) = ts {
                     if self.oldest.map(|o| ts < o).unwrap_or(true) {
                         self.oldest = Some(ts);
+                        self.oldest_branch = Some((b.to_string(), repo.to_string()));
                     }
                 }
             }
@@ -761,7 +774,7 @@ mod tests {
             .iter()
             .map(|(id, at)| (id.to_string(), super::super::lc::LcRow { id: id.to_string(), state: "IN_DELIVERY".into(), reason: String::new(), updated_at: Some(*at) }))
             .collect();
-        let ctx = Ctx { now: 100_000, batch_wait: wait, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: rounds, forge_batch: batch };
+        let ctx = Ctx { now: 100_000, repo: "r", batch_wait: wait, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: rounds, forge_batch: batch };
         let status = |id: &str| match id {
             "sp-open" | "sp-bat" => BeadStatus::Open,
             "sp-done" => BeadStatus::Closed { submitted: false, since: Some(100_000 - 60) },
@@ -772,6 +785,27 @@ mod tests {
         let mut t = Tally::default();
         t.tally(lines, &ctx, &status, &|b| b.ends_with("true-stray"));
         t
+    }
+
+    #[test_id(tqx1k72)]
+    #[test]
+    fn the_oldest_unsent_time_comes_with_the_branch_and_repository_it_belongs_to() {
+        let mut out = Kv::new();
+        let in_delivery = HashMap::new();
+        let rounds = Some(HashSet::new());
+        let mut t = Tally::default();
+        for (repo, line) in [("alpha", "spira/sp-new 196400\n"), ("beta", "spira/sp-old 92000\n")] {
+            let ctx = Ctx { now: 200_000, repo, batch_wait: 1, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: &rounds, forge_batch: None };
+            t.tally(line, &ctx, &|_| BeadStatus::Open, &|_| false);
+        }
+        push(&mut out, "SP_UNSENT_OLDEST_H", t.oldest.unwrap().to_string());
+        push_oldest_name(&mut out, t.oldest_branch.as_ref());
+        let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("SP_UNSENT_OLDEST_H"), Some("92000"));
+        assert_eq!((get("SP_UNSENT_OLDEST_BRANCH"), get("SP_UNSENT_OLDEST_REPO")), (Some("spira/sp-old"), Some("beta")));
+        let mut none = Kv::new();
+        push_oldest_name(&mut none, None);
+        assert_eq!(none, [("SP_UNSENT_OLDEST_BRANCH".to_string(), "?".to_string()), ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())]);
     }
 
     // covers: UC-cockpit-observability-12
