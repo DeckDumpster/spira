@@ -417,6 +417,14 @@ pub fn forge_kinds() -> std::collections::BTreeSet<runtime::ForgeKind> {
     self::all().flat_map(|t| t.forge.iter().copied()).collect()
 }
 
+/// Every unit name or pattern any row declares under `s`, each once: what the `unit.ran` source compares at start.
+pub fn declared_units(s: &Settings) -> Vec<String> {
+    let mut all: Vec<String> = self::all().flat_map(|t| (t.units)(s)).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
 fn files_of<'a>(rows: impl Iterator<Item = &'a Task>, s: &Settings) -> Vec<std::path::PathBuf> {
     let mut all: Vec<std::path::PathBuf> = rows.flat_map(|t| (t.files)(s)).collect();
     all.sort_unstable();

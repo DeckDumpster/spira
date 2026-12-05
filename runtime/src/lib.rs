@@ -26,6 +26,7 @@ pub mod sources;
 pub mod status_board;
 pub mod systemctl;
 pub mod taskrig;
+pub mod unit_catch_up;
 pub mod units;
 pub mod usage;
 pub mod wide;
