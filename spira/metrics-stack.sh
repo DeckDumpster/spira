@@ -58,17 +58,17 @@ await_healthy() {
     local name="$1" url="$2" running
     # waits-on: the health URL answering; the unit's TimeoutStartSec ends the wait, and a container that exited ends it at once
     while ! curl -fsS -m 2 -o /dev/null "$url" >/dev/null 2>&1; do
-        running="$(podman "${pm[@]}" inspect --format '{{.State.Running}}' "$name" 2>/dev/null)"
+        running="$(timeout 5 podman "${pm[@]}" inspect --format '{{.State.Running}}' "$name" 2>/dev/null)"
         [ "$running" = true ] || { printf 'metrics-stack: %s exited before answering %s\n' "$name" "$url" >&2; exit 1; }
         sleep 1
     done
-    conmon="$(podman "${pm[@]}" inspect --format '{{.State.ConmonPid}}' "$name")"
+    conmon="$(timeout 5 podman "${pm[@]}" inspect --format '{{.State.ConmonPid}}' "$name")"
     case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
     systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
 }
 start_container() {
     local name="$1" url="$2"; shift 2
-    podman "${pm[@]}" "$@" || exit $?
+    podman "${pm[@]}" "$@" || exit $?  # batch-job: returns once the container is started, pulling its image first if need be
     await_healthy "$name" "$url"
     exit 0
 }
