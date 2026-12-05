@@ -129,6 +129,7 @@ pub fn decide(
     let mut leaving: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     let mut unattributed = Vec::new();
     let mut unsure = BTreeMap::new();
+    let mut repeated = Vec::new();
     for f in failures {
         match f.outcome {
             Outcome::Returned if f.members.is_empty() => unattributed.push(f.suite.clone()),
@@ -141,21 +142,39 @@ pub fn decide(
                 }
             }
             Outcome::Unsure => match prior.unsure.get(&f.suite) {
-                Some(earlier) if !f.members.is_empty() => {
-                    for id in &f.members {
-                        leaving
-                            .entry(id.clone())
-                            .or_default()
-                            .extend([earlier.clone(), f.diagnosis.clone()]);
+                Some(earlier) => repeated.push(format!(
+                    "suite {}: unsure twice running.\nfirst pass: {earlier}\nthis pass: {}\nsuspected members: {}",
+                    f.suite,
+                    f.diagnosis,
+                    if f.members.is_empty() {
+                        "none named".to_string()
+                    } else {
+                        f.members.join(", ")
                     }
-                }
-                Some(_) => unattributed.push(f.suite.clone()),
+                )),
                 None => {
                     unsure.insert(f.suite.clone(), f.diagnosis.clone());
                 }
             },
             Outcome::Mended | Outcome::Environment | Outcome::Flaky => {}
         }
+    }
+    if !repeated.is_empty() {
+        let mut page = format!(
+            "the menders found no tie on two consecutive passes; nobody was ejected. suspect: the harness, the round or main\n{}",
+            repeated.join("\n")
+        );
+        for (id, diagnoses) in &leaving {
+            page.push_str(&format!(
+                "\nreturned by a mender and not ejected: {id}: {}",
+                diagnoses.join("\n---\n")
+            ));
+        }
+        return Decision {
+            next: Next::Stop { page },
+            prior: Prior::default(),
+            unattributed,
+        };
     }
     // A member stacked on one that leaves leaves with it.
     loop {
@@ -526,30 +545,51 @@ mod tests {
         );
     }
 
-    #[test_id(tjpfp7p)]
-    #[test]
-    fn a_suite_unsure_on_two_consecutive_passes_returns_its_member_with_both_diagnoses() {
+    fn second_unsure(members: &[&str], extra: &[Failure]) -> Decision {
         let first = decide(
             "h",
             &round(),
             &mended(&[]),
-            &[f("t1", Outcome::Unsure, &["b"])],
+            &[f("s", Outcome::Unsure, &["m1"])],
             &Prior::default(),
         );
-        let mut again = f("t1", Outcome::Unsure, &["b"]);
+        let mut again = f("s", Outcome::Unsure, members);
         again.diagnosis = "second".into();
-        let d = decide("h2", &round(), &mended(&[]), &[again], &first.prior);
-        let Next::Pass { left, .. } = &d.next else {
-            panic!()
-        };
-        assert_eq!(
-            left,
-            &[Left {
-                id: "b".into(),
-                why: "t1 diagnosis\n---\nsecond".into()
-            }]
-        );
-        assert!(d.prior.unsure.is_empty());
+        let mut all = vec![again];
+        all.extend(extra.iter().cloned());
+        decide("h2", &round(), &mended(&[]), &all, &first.prior)
+    }
+
+    fn page(d: &Decision) -> &str {
+        match &d.next {
+            Next::Stop { page } => page,
+            Next::Pass { .. } => panic!("must stop"),
+        }
+    }
+
+    #[test_id(tjpfp7p)]
+    #[test]
+    fn a_suite_unsure_on_two_consecutive_passes_stops_the_round_and_ejects_nobody() {
+        let d = second_unsure(&["m1"], &[]);
+        let page = page(&d);
+        for want in ["suite s", "s diagnosis", "second", "m1", "the harness, the round or main"] {
+            assert!(page.contains(want), "{want}: {page}");
+        }
+    }
+
+    #[test_id(tx3kq8d)]
+    #[test]
+    fn a_second_unsure_naming_no_member_stops_and_says_no_suspect_was_named() {
+        let d = second_unsure(&[], &[]);
+        assert!(page(&d).contains("none named"), "{}", page(&d));
+    }
+
+    #[test_id(t9w2mhe)]
+    #[test]
+    fn a_second_unsure_beside_a_return_stops_and_the_page_names_the_returned_member() {
+        let d = second_unsure(&["m1"], &[f("t", Outcome::Returned, &["m2"])]);
+        let page = page(&d);
+        assert!(page.contains("m2") && page.contains("t diagnosis"), "{page}");
     }
 
     #[test_id(tjlq0c4)]

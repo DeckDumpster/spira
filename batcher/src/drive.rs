@@ -4072,6 +4072,9 @@ pub(crate) mod tests {
         pub adds: BTreeMap<String, Vec<String>>,
         /// The next pass the menders decide, once per red pass; empty means no mender owns it.
         pub menders: Vec<crate::mender::Next>,
+        /// Failures the menders settle per red pass, decided by the real `mender::decide`.
+        pub mender_failures: Vec<Vec<crate::mender::Failure>>,
+        pub mender_prior: crate::mender::Prior,
         /// The first pass the merge menders decide, once; empty means the cut left no conflict to a mender.
         pub merge_menders: Vec<crate::mender::Next>,
         pub unmerged: Vec<(String, String)>,
@@ -4291,8 +4294,24 @@ pub(crate) mod tests {
             }
             Some(Ok(Mended { next: self.merge_menders.remove(0), unattributed: vec![], suites: vec![] }))
         }
-        fn settle_mending(&mut self, d: &Decision, _: &[Member], serve: &mut dyn FnMut()) -> Option<Result<Mended, String>> {
+        fn settle_mending(&mut self, d: &Decision, members: &[Member], serve: &mut dyn FnMut()) -> Option<Result<Mended, String>> {
             serve();
+            if self.menders.is_empty() && !self.mender_failures.is_empty() {
+                let failures = self.mender_failures.remove(0);
+                let decided = crate::mender::decide(
+                    "head",
+                    members,
+                    &BTreeMap::new(),
+                    &failures,
+                    &self.mender_prior,
+                );
+                self.mender_prior = decided.prior;
+                return Some(Ok(Mended {
+                    next: decided.next,
+                    unattributed: decided.unattributed,
+                    suites: d.owned_suites(),
+                }));
+            }
             if self.menders.is_empty() {
                 return None;
             }
@@ -6544,6 +6563,40 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(end, RoundEnd::Blocked("box".into()));
         assert!(ops.ejected.is_empty());
+        assert_eq!(ops.incidents.len(), 1);
+    }
+
+    #[test_id(t7dt7qk)]
+    #[test]
+    fn a_suite_the_menders_settle_unsure_on_two_passes_blocks_the_round_and_ejects_nobody() {
+        use crate::mender::{Failure, Outcome};
+        let unsure = |diagnosis: &str| Failure {
+            suite: "test-03.sh".into(),
+            outcome: Outcome::Unsure,
+            diagnosis: diagnosis.into(),
+            members: vec!["m1".into()],
+        };
+        let mut f = Fake::new(|s, tree| s == "test-03.sh" && tree.contains("m1"));
+        let mut ops = Ops {
+            mender_failures: vec![vec![unsure("first")], vec![unsure("second")]],
+            ..Ops::default()
+        };
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(10),
+            three(),
+            Budget {
+                slots: 8,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
+        let RoundEnd::Blocked(page) = end else {
+            panic!("want Blocked, got {end:?}")
+        };
+        assert!(page.contains("first") && page.contains("second"), "{page}");
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(ops.incidents.len(), 1);
     }
 
