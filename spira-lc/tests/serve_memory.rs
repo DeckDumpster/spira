@@ -241,24 +241,24 @@ fn a_collector_holding_requests_unanswered_stalls_no_request_worker() {
     assert!(grown <= 2, "request workers grew by {grown} over 30 requests while the collector answered nothing");
 }
 
+const PUSHED_REQUESTS: usize = 100;
+
 #[test_id(tyigr7q)]
 #[test]
-fn a_hundred_requests_are_pushed_about_once_a_second() {
+fn a_hundred_requests_are_pushed_in_batches_not_one_push_each() {
     let collector = Collector::start();
     let server = start_server(Some(&collector));
-    let started = std::time::Instant::now();
-    for _ in 0..100 {
+    for _ in 0..PUSHED_REQUESTS {
         ask(&server);
     }
     let listed = |p: &[spira_otel::fixture::Post]| spans_in(p).iter().filter(|s| s.name == "list").count();
-    assert!(collector.wait_until(|p| listed(p) >= 100, CAP), "{} of 100 spans received", listed(&collector.posts()));
-    let elapsed = started.elapsed().as_secs();
+    assert!(collector.wait_until(|p| listed(p) >= PUSHED_REQUESTS, CAP), "{} of {PUSHED_REQUESTS} spans received", listed(&collector.posts()));
     let pushes = collector.posts().iter().filter(|p| p.path == "/v1/traces").count(); // not a path: OTLP URL path
     assert_no_span_file(&server);
     let Server { mut child, .. } = server;
     let _ = child.kill();
     let _ = child.wait();
-    assert!(pushes as u64 <= elapsed + 2, "{pushes} pushes in {elapsed} s"); // clock-safe: measures pushes per elapsed second the test itself spent; no wait depends on it
+    assert!(pushes * 4 <= PUSHED_REQUESTS, "{pushes} pushes for {PUSHED_REQUESTS} requests");
 }
 
 #[test_id(tkdm6hh)]

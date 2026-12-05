@@ -78,10 +78,11 @@ fn a_filing_whose_policy_cannot_be_read_is_cannot_tell() {
     assert!(state(&w, "sp-new").is_none(), "nothing was filed");
 }
 
-/// [`Filing`] over a store whose `show` reads take `stall` and are counted.
+/// [`Filing`] over a store whose `show` reads take `stall_ms` of `clock` and are counted.
 struct Slow<'w> {
     filing: Filing<'w>,
-    stall: std::time::Duration,
+    clock: ports::VirtualClock,
+    stall_ms: u64,
     shows: std::cell::Cell<usize>,
     registries: std::cell::Cell<usize>,
 }
@@ -90,7 +91,7 @@ impl crate::composed::Content for Slow<'_> {
     fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
         if args.first().map(String::as_str) == Some("show") {
             self.shows.set(self.shows.get() + 1);
-            std::thread::sleep(self.stall); // clock-safe: the step deadline under test is a real elapsed time, the sleep only outlasts it
+            self.clock.advance(self.stall_ms);
         }
         self.filing.read(args)
     }
@@ -113,13 +114,16 @@ impl crate::composed::Content for Slow<'_> {
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_millis(20))
     }
+    fn guard_clock(&self) -> std::sync::Arc<dyn ports::Clock> {
+        std::sync::Arc::new(self.clock.clone())
+    }
 }
 
 #[test_id(tn6n556)]
 #[test]
 fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: std::time::Duration::from_millis(60), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: ports::VirtualClock::new(0), stall_ms: 60, shows: Default::default(), registries: Default::default() };
     let ans = served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-b"], "");
     assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
     assert_eq!(ans.stderr, "spira-lc content: cannot tell: show\n", "{ans:?}");
@@ -130,7 +134,7 @@ fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
 #[test]
 fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: Default::default(), stall_ms: 0, shows: Default::default(), registries: Default::default() };
     served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-a"], "");
     assert_eq!(slow.shows.get(), 1);
 }
@@ -139,7 +143,7 @@ fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
 #[test]
 fn one_request_reads_the_repo_map_once_however_many_guards_ask_for_it() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), clock: Default::default(), stall_ms: 0, shows: Default::default(), registries: Default::default() };
     served_with(&w, &slow, &CREATE, "## Build\nthe artifact, and where\n");
     assert_eq!(slow.registries.get(), 1);
 }
@@ -152,16 +156,22 @@ struct Judged<'w> {
     verdicts: std::sync::Arc<bead::verdicts::Verdicts>,
     check: std::sync::Mutex<Check>,
     commit: std::sync::Arc<std::sync::Mutex<String>>,
+    wait: std::time::Duration,
 }
 
 impl<'w> Judged<'w> {
     fn new(w: &'w World) -> Self {
         let met: Check = std::sync::Arc::new(|_| Ok(bead::filing::CheckRun { code: Some(0), ..Default::default() }));
-        Judged { filing: Filing(w, "sp-new"), verdicts: Default::default(), check: std::sync::Mutex::new(met), commit: std::sync::Arc::new(std::sync::Mutex::new("c0ffee0000000000".into())) }
+        Judged { filing: Filing(w, "sp-new"), verdicts: Default::default(), check: std::sync::Mutex::new(met), commit: std::sync::Arc::new(std::sync::Mutex::new("c0ffee0000000000".into())), wait: REQUEST_WAIT }
+    }
+
+    fn waiting(mut self, wait: std::time::Duration) -> Self {
+        self.wait = wait;
+        self
     }
 
     fn on(&self, w: &'w World) -> Judged<'w> {
-        Judged { filing: Filing(w, "sp-new"), check: std::sync::Mutex::new(self.check.lock().unwrap().clone()), verdicts: self.verdicts.clone(), commit: self.commit.clone() }
+        Judged { filing: Filing(w, "sp-new"), check: std::sync::Mutex::new(self.check.lock().unwrap().clone()), verdicts: self.verdicts.clone(), commit: self.commit.clone(), wait: self.wait }
     }
 
     fn checking(&self, check: impl Fn(&str) -> Result<bead::filing::CheckRun, String> + Send + Sync + 'static) {
@@ -169,7 +179,8 @@ impl<'w> Judged<'w> {
     }
 }
 
-const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+/// A cap on the wait for a verdict; a check that settles never reaches it.
+const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl crate::composed::Content for Judged<'_> {
     fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
@@ -196,7 +207,7 @@ impl crate::composed::Content for Judged<'_> {
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         let check = self.check.lock().unwrap().clone();
         let commit = self.commit.clone();
-        let contract = bead::filing::Contract::new("home", move |repo| check(repo)).remembering(self.verdicts.clone(), REQUEST_WAIT, move |_| {
+        let contract = bead::filing::Contract::new("home", move |repo| check(repo)).remembering(self.verdicts.clone(), self.wait, move |_| {
             Some(bead::verdicts::ContractState { commit: commit.lock().unwrap().clone(), registration: "r".into() })
         });
         Ok(bead::filing::Policy { contract, ..self.filing.policy()? })
@@ -226,9 +237,11 @@ fn a_filing_is_admitted_on_the_last_met_verdict_without_running_the_checker() {
     assert_eq!(ans.code, 0, "the fast check files it: {ans:?}");
     let slow = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = slow.clone();
+    let (_unsettled_tx, unsettled) = std::sync::mpsc::channel::<()>();
+    let unsettled = std::sync::Mutex::new(unsettled);
     j.checking(move |_| {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        std::thread::sleep(REQUEST_WAIT * 10); // clock-safe: outlasts the request's wait; the test never reaches it
+        let _ = unsettled.lock().unwrap().recv();
         Ok(met())
     });
     let w2 = World::new();
@@ -242,7 +255,7 @@ fn a_filing_is_admitted_on_the_last_met_verdict_without_running_the_checker() {
 #[test]
 fn a_check_that_outlasts_the_request_answers_cannot_tell_and_its_verdict_admits_the_next_filing() {
     let w = World::new();
-    let j = Judged::new(&w);
+    let j = Judged::new(&w).waiting(std::time::Duration::ZERO);
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

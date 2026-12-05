@@ -166,12 +166,6 @@ pub fn caller_of_pid(pid: i32) -> String {
     clean(&named.or_else(parent).unwrap_or(comm))
 }
 
-/// The lock every answered request is counted under, for a test that holds that step.
-#[cfg(test)]
-pub(crate) fn hold_counters() -> impl Sized {
-    COUNTERS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn reads_done(verb: &str, ended: u64, overran: u64, by_reset: u64) {
     if ended == 0 && overran == 0 && by_reset == 0 {
         return;

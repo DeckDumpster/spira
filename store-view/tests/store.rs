@@ -17,7 +17,7 @@ struct Script {
     rows: Vec<Value>,
     watches: VecDeque<(i32, String)>,
     seen: Vec<Vec<String>>,
-    /// A watch with nothing scripted waits a moment and reports no change, as a quiet store's does.
+    /// A watch with nothing scripted yields and reports no change, as a quiet store's does.
     quiet: bool,
     content_error: Option<String>,
     /// This many watches find nothing listening on the socket.
@@ -81,8 +81,7 @@ impl Transport for Double {
                 Some((code, out)) => Ok(Reply { code, out, err: String::new(), read_ended: false }),
                 None if s.quiet => {
                     drop(s);
-                    // clock-safe: the double's long-poll, ending after a pause
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::yield_now();
                     ok(json!({ "progress_rev": 1 }).to_string())
                 }
                 None => Err("the script has no watch answer left".into()),
@@ -515,12 +514,8 @@ fn deliver(w: &World, keys: &[&str], through: u64) {
         s.watches.push_back((0, json!({ "events": events, "through": through }).to_string()));
         before
     };
-    // clock-safe: a cap on the wait for the watch's next call, which is a named signal
-    let give_up = Instant::now() + Duration::from_secs(30);
     while asked(w, "watch") < before + 2 {
-        // clock-safe: the cap on the wait for the watch's next call
-        assert!(Instant::now() < give_up, "the delivery was never applied");
-        // clock-safe: a poll interval under that cap
+        // clock-safe: a poll interval; the wait ends on the watch's next call, and `within` caps it
         std::thread::sleep(Duration::from_millis(2));
     }
 }

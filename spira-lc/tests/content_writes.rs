@@ -8,10 +8,13 @@ extern crate spira_test_id;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use spira_otel::fixture::{spans_in, Collector, Post};
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
+
+/// The re-sends of one request before it is reported as never answered.
+const MOST_SENDS: usize = 5000;
 
 /// The tool on this process's PATH, else on the harness's declared tool path (`spira.path`) or
 /// the round VM's `~/spira-env/bin`. A tool found nowhere is `None`: the caller skips, as the
@@ -218,17 +221,17 @@ impl Lc {
     /// and the service's ledger holds each send until the first send's worker records its answer.
     fn settled(&self, args: &[&str], stdin: Option<&str>) -> (i32, String) {
         let id = fresh_request_id();
-        let end = Instant::now() + Duration::from_secs(120);
         self.cut.store(false, std::sync::atomic::Ordering::Relaxed);
-        loop {
+        let mut last = String::new();
+        for _ in 0..MOST_SENDS {
             let (rc, out) = self.send(&id, args, stdin);
-            if out.contains("deadline") {
-                self.cut.store(true, std::sync::atomic::Ordering::Relaxed);
-                assert!(Instant::now() < end, "{args:?} not answered within 120 s: last reply {out}"); // clock-safe: caps the re-send loop; each send blocks on the service ledger, the signal waited on
-                continue;
+            if !out.contains("deadline") {
+                return (rc, out);
             }
-            return (rc, out);
+            self.cut.store(true, std::sync::atomic::Ordering::Relaxed);
+            last = out;
         }
+        panic!("{args:?} not answered in {MOST_SENDS} sends: last reply {last}")
     }
 
     /// The record's own answer to a verb the service recorded for the runner; any other answer as it stands.
@@ -1421,7 +1424,7 @@ struct Review {
 /// waits on it; `claim_dependent` puts a live claim on that follow-up.
 fn review_of(store: &Store, lc: &Lc, draft: &str, claim_dependent: bool) -> Review {
     let write = |args: &[&str], stdin: Option<&str>| {
-        let (rc, out) = lc.run(args, stdin);
+        let (rc, out) = lc.settled(args, stdin);
         assert_eq!(rc, 0, "{args:?}: {out}");
         first_line(&out)
     };

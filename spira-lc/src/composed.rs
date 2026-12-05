@@ -76,6 +76,10 @@ pub trait Content {
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         None
     }
+    /// The clock the guard steps are timed on.
+    fn guard_clock(&self) -> std::sync::Arc<dyn ports::Clock> {
+        std::sync::Arc::new(MonotonicClock::start())
+    }
     /// The filing contract's policy; a double that holds no personas files nothing under it.
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         Ok(bead::filing::Policy::none())
@@ -245,7 +249,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
             if let Some(refused) = crate::content::refuse_whole_history(rest, &crate::slow::current_caller()) {
                 return refused;
             }
-            let steps = GuardSteps::new(content.guard_step_deadline());
+            let steps = GuardSteps::new(content.guard_step_deadline(), content.guard_clock());
             let ask_label_once = std::cell::OnceCell::new();
             let ask_label = || steps.step("ask_label", Err("skipped".into()), || ask_label_once.get_or_init(|| content.ask_label()).clone());
             let registry_once = std::cell::OnceCell::new();
@@ -308,17 +312,33 @@ fn step_deadline(request: std::time::Duration) -> std::time::Duration {
     request / GUARD_STEPS_PER_REQUEST
 }
 
+/// Milliseconds since it started, on the monotonic clock.
+struct MonotonicClock(std::time::Instant);
+
+impl MonotonicClock {
+    fn start() -> Self {
+        MonotonicClock(std::time::Instant::now())
+    }
+}
+
+impl ports::Clock for MonotonicClock {
+    fn now_ms(&self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
+}
+
 /// Times each guard step against its own deadline. A step that overran is remembered by name, and
 /// every step after it is skipped, so the request answers "cannot tell: <step>" before its deadline.
 struct GuardSteps {
     limit: Option<std::time::Duration>,
-    began: std::time::Instant,
+    clock: std::sync::Arc<dyn ports::Clock>,
+    began_ms: u64,
     tripped: std::cell::Cell<Option<&'static str>>,
 }
 
 impl GuardSteps {
-    fn new(limit: Option<std::time::Duration>) -> Self {
-        GuardSteps { limit, began: std::time::Instant::now(), tripped: Default::default() }
+    fn new(limit: Option<std::time::Duration>, clock: std::sync::Arc<dyn ports::Clock>) -> Self {
+        GuardSteps { limit, began_ms: clock.now_ms(), clock, tripped: Default::default() }
     }
 
     fn tripped(&self) -> Option<&'static str> {
@@ -329,13 +349,13 @@ impl GuardSteps {
         if self.tripped.get().is_some() {
             return skipped;
         }
-        let began = std::time::Instant::now();
-        if self.limit.is_some_and(|l| began.duration_since(self.began) > l * (GUARD_STEPS_PER_REQUEST - 1)) {
+        let began = self.clock.now_ms();
+        if self.limit.is_some_and(|l| began.saturating_sub(self.began_ms) > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64) {
             self.tripped.set(Some(name));
             return skipped;
         }
         let out = f();
-        if self.limit.is_some_and(|l| began.elapsed() > l) {
+        if self.limit.is_some_and(|l| self.clock.now_ms().saturating_sub(began) > l.as_millis() as u64) {
             self.tripped.set(Some(name));
         }
         out
@@ -415,7 +435,7 @@ mod tests {
     #[test_id(tg8cinw)]
     #[test]
     fn the_doors_contract_check_realises_nothing_runs_past_its_request_and_is_waited_on_for_half_a_step() {
-        let pinned = crate::serve::Deadlines { default: std::time::Duration::from_millis(750) };
+        let pinned = crate::serve::Deadlines::of(std::time::Duration::from_millis(750));
         let contract = super::door_contract("home".into(), &pinned);
         assert_eq!(contract.home_repo, "home");
         assert_eq!(contract.invocation, Some(bead::filing::Invocation { cached_shell: true, bound: pinned.default * DOOR_CHECK_BOUND_DEADLINES }));
@@ -470,12 +490,13 @@ mod tests {
     #[test]
     fn the_guard_steps_of_one_request_share_three_quarters_of_its_deadline() {
         assert_eq!(super::step_deadline(Duration::from_millis(2000)), Duration::from_millis(500));
-        let steps = super::GuardSteps::new(Some(Duration::from_millis(10)));
+        let clock = ports::VirtualClock::new(0);
+        let steps = super::GuardSteps::new(Some(Duration::from_millis(10)), std::sync::Arc::new(clock.clone()));
         let mut ran = 0;
         for _ in 0..8 {
             steps.step("show", (), || {
                 ran += 1;
-                std::thread::sleep(Duration::from_millis(9)); // clock-safe: the budget under test is a real elapsed time
+                clock.advance(9);
             });
         }
         assert!(ran < 8, "steps kept starting past the guard's budget");
