@@ -1,3 +1,0 @@
-[spira]
-restart_downtime_bound_s = 60
-restart_downtime_unit_bounds_s = ""

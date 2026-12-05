@@ -399,6 +399,8 @@ strand_grace = 900
 testenv_run_scope = false
 build_cpu_weight = 20
 batcher_mend_deadline_secs = 900
+restart_downtime_bound_s = 60
+restart_downtime_unit_bounds_s = ""
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
