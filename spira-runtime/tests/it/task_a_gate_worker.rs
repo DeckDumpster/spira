@@ -408,7 +408,7 @@ fn the_rounds_ending_is_what_makes_the_waiting_job_be_claimed_with_no_tick_betwe
     let s = spira_runtime::settings::fixture();
     let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = ended.clone();
-    let mut r = TaskRig::new(1, spira_runtime::waking(&t, &s, (t.build)(&s))).unwrap().with_sweep().double(OBSERVE, move |_| {
+    let mut r = TaskRig::new(1, spira_runtime::waking(t, &s, (t.build)(&s))).unwrap().with_sweep().double(OBSERVE, move |_| {
         let open = !seen.load(std::sync::atomic::Ordering::SeqCst);
         Ok(serde_json::to_string(&Snapshot { host_round_open: open, ..busy() }).unwrap())
     }).double(TIP, |_| Ok("a-tip".into()));
