@@ -7,8 +7,7 @@
 //! - **Tick:** runs when the store gets a revision, when `shipped`, `last-drain.json` or `queue/snapshot`
 //!   changes, or at the deadline `next_look_ms` armed: the moment the oldest unshipped revision could
 //!   first be red, the moment the oldest staged snapshot passes its bound, the moment a failing observe
-//!   has been blind for `SPIRA_LC_SHIP_MAX_AGE_SECS`, a retry after each failed observe, and one look per
-//!   `SPIRA_LC_SHIP_MAX_AGE_SECS` while a CANNOT TELL stands. A standing RED arms nothing: `shipped` or the queue moving clears it. No destination arms nothing.
+//!   has been blind for `SPIRA_LC_SHIP_MAX_AGE_SECS`. A standing RED or CANNOT TELL arms nothing: `shipped`, the store or the queue moving re-judges it. No destination arms nothing.
 //! - **Observe:** `watch.off_box.observe` answers `NoDestination` with `SPIRA_LC_BACKUP_URL`
 //!   empty, else `Seen`: the store's head and its oldest unshipped revision with when it started
 //!   waiting (lc-serve's `ship-status`), the `shipped` revision and its mtime in the ship directory, the error a *revlog* drain recorded in `last-drain.json`
@@ -55,7 +54,7 @@ pub const URL_KEY: &str = "SPIRA_LC_BACKUP_URL";
 pub const DIR_KEY: &str = "SPIRA_LC_SHIP_DIR";
 pub const KEYS: &[&str] = &[URL_KEY, DIR_KEY, "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_RUN"];
 pub const ROW: &str = "off-box";
-/// The shortest time between two looks, and the retry after a failed observe.
+/// The shortest time between two looks.
 pub const CADENCE_MS: u64 = 15_000;
 const OBSERVE_DEADLINE_MS: u64 = 10_000;
 
@@ -176,16 +175,14 @@ pub fn observe(run: &Path, head: impl FnOnce() -> Result<ShipHead, String>) -> R
 /// When to look again after `snap`, given the carry `decide` made from it: the first moment a
 /// condition not yet paged could cross; `None` with nothing to wait for.
 pub fn next_look_ms(snap: &Result<Snapshot, String>, carry: &Carry, cfg: &Config, now_ms: u64) -> Option<u64> {
-    let retry = now_ms + CADENCE_MS;
     let Ok(Snapshot::Seen { shipped, oldest_unshipped, oldest_snapshot_ms, last_error, .. }) = snap else {
         if matches!(snap, Ok(Snapshot::NoDestination)) {
             return None;
         }
         if carry.blind_red {
-            return Some(now_ms.saturating_add(cfg.max_age_s.saturating_mul(1_000)).max(retry));
+            return None;
         }
-        let crossing = carry.blind_since_ms.map(|since| since.saturating_add(cfg.max_age_s.saturating_mul(1_000)).saturating_add(1));
-        return Some(crossing.map_or(retry, |at| at.min(retry)));
+        return carry.blind_since_ms.map(|since| since.saturating_add(cfg.max_age_s.saturating_mul(1_000)).saturating_add(1).max(now_ms + 1));
     };
     let limit_s = if last_error.is_some() { cfg.max_age_s } else { cfg.cycle_s };
     let waiting = oldest_unshipped.filter(|u| *shipped < u.rev && !carry.red).map(|u| u.since_ms.saturating_add(limit_s.saturating_mul(1_000)).saturating_add(1));
@@ -499,12 +496,14 @@ mod tests {
 
     #[test_id(tejv585)]
     #[test]
-    fn a_failed_observe_looks_again_after_the_retry_and_not_before() {
+    fn a_failed_observe_looks_again_at_the_blindness_crossing_and_not_before() {
         let mut rig = rig_of(|| Err("unreadable".to_string()));
-        rig.advance(CADENCE_MS - 1).unwrap();
+        rig.advance(60_000).unwrap();
         assert_eq!(looks(&rig), [0]);
         rig.advance(1).unwrap();
-        assert_eq!(looks(&rig), [0, CADENCE_MS]);
+        assert_eq!(looks(&rig), [0, 60_001]);
+        rig.advance(DAY_MS).unwrap();
+        assert_eq!(looks(&rig).len(), 2);
     }
 
     #[test_id(tphrvfr)]
@@ -535,15 +534,14 @@ mod tests {
 
     #[test_id(t80av7j)]
     #[test]
-    fn a_standing_red_arms_no_look_and_blindness_arms_a_retry_bounded_by_its_crossing() {
+    fn a_standing_red_arms_no_look_and_blindness_arms_only_its_crossing() {
         let cfg = Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 };
         let idle = Ok(idle());
         for carry in [Carry { red: true, ..Carry::default() }, Carry { snapshot_red: true, ..Carry::default() }, Carry { blind_red: true, ..Carry::default() }, Carry::default()] {
             assert_eq!(next_look_ms(&idle, &carry, &cfg, 1_000), None, "{carry:?}");
         }
         let failed = Err("down".to_string());
-        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 1_000), Some(16_000));
-        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 60_000), Some(61_001));
-        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), blind_red: true, ..Carry::default() }, &cfg, 70_000), Some(130_000));
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), ..Carry::default() }, &cfg, 1_000), Some(61_001));
+        assert_eq!(next_look_ms(&failed, &Carry { blind_since_ms: Some(1_000), blind_red: true, ..Carry::default() }, &cfg, 70_000), None);
     }
 }

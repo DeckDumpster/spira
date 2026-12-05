@@ -173,6 +173,7 @@ fn an_observe_failing_past_the_bound_says_cannot_tell_with_the_probes_error_once
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 1);
     *world.lock().unwrap() = Ok(seen(7, 7, None));
+    store_moved(&mut r, 1);
     r.advance(BOUND_S * 1_000).unwrap();
     assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "{:?}", lines(&r));
 }
@@ -430,6 +431,7 @@ fn a_standing_red_survives_an_err_and_blindness_says_cannot_tell_once_across_a_r
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 2, "blindness is said once, across a reopen: {:?}", lines(&r));
     *world.lock().unwrap() = Ok(seen(1_859_610, 1_859_610, None));
+    store_moved(&mut r, 2);
     r.advance(BOUND_S * 1_000).unwrap();
     let said = lines(&r);
     assert_eq!(said.len(), 3, "{said:?}");
@@ -483,14 +485,15 @@ fn an_idle_store_with_a_destination_asks_the_observe_once_in_a_virtual_day_throu
 
 #[test_id(t0sy77e)]
 #[test]
-fn a_standing_cannot_tell_is_looked_at_once_per_freshness_bound_and_clears_when_the_store_answers() {
+fn a_standing_cannot_tell_is_looked_at_once_and_clears_when_the_store_moves_and_answers() {
     let world: World = Arc::new(Mutex::new(Err("lc-serve: connection refused".into())));
     let mut r = rig(&world);
     r.advance(24 * 3_600_000).unwrap();
     let looks = r.requested().iter().filter(|q| q.name == OBSERVE).count() as u64;
-    assert!(looks <= 24 * 3_600 / BOUND_S + 8, "{looks} looks in a blind day");
+    assert_eq!(looks, 2, "the first look and the blindness crossing, then none in a blind day");
     assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
     *world.lock().unwrap() = Ok(seen(7, 7, None));
+    store_moved(&mut r, 1);
     r.advance(BOUND_S * 1_000).unwrap();
     assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "{:?}", lines(&r));
 }
