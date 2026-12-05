@@ -120,7 +120,7 @@ impl Counts {
         self.push(RECEIVED, &[]);
     }
 
-    /// `n` deliveries recovered that were never sent.
+    /// `n` deliveries recovered that were never sent; the source has no recovery path yet and starts the series at none.
     pub fn caught_up(&self, n: u64) {
         if let Some(m) = &self.metrics {
             m.push(&[Point::Count { name: CAUGHT_UP, value: n }], &[]);
@@ -622,6 +622,7 @@ impl ForgeHook {
         let run = self.run_dir.clone();
         let dedupe = on_pool("forge hook delivered", Arc::new(move || load_delivered(&run))).await.unwrap_or_default();
         let ctx = self.ctx(tx.clone(), dedupe);
+        ctx.counts.caught_up(0);
         let mut conns: JoinSet<()> = JoinSet::new();
         let mut reads: JoinSet<()> = JoinSet::new();
         reads.spawn(catch_up(ctx.clone()));

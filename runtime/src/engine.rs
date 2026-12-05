@@ -3026,22 +3026,30 @@ mod tests {
     fn under_virtual_time_a_forge_delivery_and_the_woken_tasks_first_act_for_it_write_one_delivery_to_act_record() {
         let (clock, changes) = quiet();
         let sink = crate::wide::MemSink::new();
-        let wake = crate::event::Wake { forge: vec![ForgeKind::Issue], delivery: Delivery::Batch { window_ms: 4_000 }, ..Default::default() };
-        let regs = vec![Registration::new("intake.gh", Acting("intake.gh")).with_wake(wake)];
+        let row = |task: &'static str, kind| Registration::new(task, Acting(task)).with_wake(crate::event::Wake { forge: vec![kind], delivery: Delivery::Batch { window_ms: 4_000 }, ..Default::default() });
+        let regs = vec![row("intake.gh", ForgeKind::Issue), row("queue.step", ForgeKind::Check)];
         let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes.clone()).with_sink(sink.clone()).with_forge_repos(["acme/widgets".to_string()].into());
-        e.start("intake.gh", EventKind::new("intake.gh", ""));
+        for task in ["intake.gh", "queue.step"] {
+            e.start(task, EventKind::new(task, ""));
+        }
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink), [], "the boot tick acted for no delivery");
+        assert_eq!(acts_of(&sink), [], "the boot ticks acted for no delivery");
         forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Issue, Some(1));
         forge_changed(&mut e, "d2", "acme/widgets", ForgeKind::Issue, Some(2));
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink), [], "the run is armed, not yet begun");
-        clock.advance(4_000);
+        clock.advance(1_000);
+        forge_changed(&mut e, "d3", "acme/widgets", ForgeKind::Check, Some(7));
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink), [("intake.gh".to_string(), "issue".to_string(), 4_000)], "one sample for the first delivery heard, not one per delivery");
+        assert_eq!(acts_of(&sink), [], "the runs are armed, not yet begun");
+        clock.advance(3_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink), [("intake.gh".to_string(), "issue".to_string(), 4_000)], "one sample for the first issue delivery, none for the check that is not yet due");
+        clock.advance(1_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink)[1..], [("queue.step".to_string(), "check".to_string(), 4_000)]);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink).len(), 1, "a later run for no delivery adds none");
+        assert_eq!(acts_of(&sink).len(), 2, "a later run for no delivery adds none");
     }
 
     #[test_id(tlbszmc)]

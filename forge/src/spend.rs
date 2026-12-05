@@ -183,6 +183,9 @@ mod tests {
         assert_eq!(task_of(None, Some("hel.sweep")), Some("hel.sweep"));
         assert_eq!(task_of(Some("watch.perf"), Some("publish")), Some("publish"));
         assert_eq!(task_of(Some("watch.perf"), None), None);
+        for task in FORGE_TASKS {
+            assert_eq!(task_of(Some(task), None), Some(task), "{task}");
+        }
         ports::task_scope::as_task("queue.step", || {
             set_caller("pr-state");
             note(&["pr", "view"], 0);

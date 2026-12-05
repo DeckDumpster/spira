@@ -3602,6 +3602,16 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         assert!(rule.contains("evaluator: { type: gt, params: [10] }") && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"), "{rule}");
     }
     let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+    let pushed = ["spira_gh_api_calls", "spira_forge_changed_received", "spira_forge_changed_refused", "spira_forge_changed_dropped", "spira_forge_changed_caught_up", "spira_runtime_forge_delivery_to_act_seconds", "spira_runtime_task_runs_total"];
+    let strangers = |exprs: &str| -> Vec<String> {
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        exprs.match_indices("spira_").filter(|(i, _)| !exprs[..*i].ends_with(ident)).map(|(i, _)| exprs[i..].chars().take_while(|c| ident(*c)).collect::<String>()).filter(|n| !pushed.contains(&n.as_str())).collect()
+    };
+    assert_eq!(strangers("sum(rate(spira_planted_series_nothing_pushes[5m]))"), ["spira_planted_series_nothing_pushes"], "the matcher finds a series nothing pushes");
+    let alert_exprs: String = text.lines().filter(|l| l.contains("expr:")).collect();
+    let panel_exprs: String = board["panels"].as_array().unwrap().iter().filter(|p| p["id"].as_u64() >= Some(8)).flat_map(|p| p["targets"].as_array().unwrap()).filter_map(|t| t["expr"].as_str()).collect();
+    assert!(panel_exprs.contains("spira_forge_changed_received"), "the new panels were found");
+    assert_eq!((strangers(&alert_exprs), strangers(&panel_exprs)), (Vec::<String>::new(), Vec::<String>::new()));
     let ids: Vec<u64> = board["panels"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
     assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
 }

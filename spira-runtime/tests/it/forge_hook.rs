@@ -558,6 +558,8 @@ async fn one_received_count_is_pushed_per_accepted_delivery_and_one_refused_or_d
     assert_eq!(of(spira_runtime::sources::forge_hook::REFUSED, Some("signature")), 2, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("duplicate")), 1, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("repository")), 1, "{got:?}");
+    assert_eq!(of(spira_runtime::sources::forge_hook::CAUGHT_UP, None), 0, "the caught-up series starts at none");
+    assert!(got.iter().any(|s| s.name == spira_runtime::sources::forge_hook::CAUGHT_UP), "and is present");
     assert_eq!(got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED).count(), 2, "every refusal is its own sample");
 }
 
