@@ -287,12 +287,14 @@ fn the_real_observe_reads_shipped_and_the_drains_error_and_refuses_a_missing_or_
 fn t1_the_row_declares_the_store_and_ship_directory_it_decides_from_and_no_period() {
     let t = acc::row(NAME);
     assert_eq!((t.stream(), t.effects, t.keys.concat()), (STREAM, EFFECTS, KEYS.to_vec()));
-    let s = acc::pinned_settings(&[(DIR_KEY, "/ship/elsewhere")]).expect("settings from the complete fixture");
+    let s = acc::pinned_settings(&[(DIR_KEY, "ship/elsewhere")]).expect("settings from the complete fixture");
     assert_eq!((t.cadence_ms)(&s), 15_000);
     assert!(t.period.is_none(), "no period: a deadline or a change wakes it");
     assert_eq!(t.reads.prefixes(), ["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]);
     let files: Vec<String> = (t.files)(&s).iter().map(|f| f.display().to_string()).collect();
-    assert_eq!(files, ["/ship/elsewhere/shipped", "/ship/elsewhere/last-drain.json", "/ship/elsewhere/queue/snapshot"]);
+    let dir = std::path::Path::new("ship/elsewhere");
+    let want: Vec<String> = ["shipped", "last-drain.json", "queue/snapshot"].iter().map(|f| dir.join(f).display().to_string()).collect();
+    assert_eq!(files, want);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
     let (_, stream, kind) = (t.boot)();
