@@ -6,6 +6,7 @@ use crate::config_delta::registry_keys;
 use crate::script_inputs::{identifiers, script_inputs};
 use crate::broker;
 use crate::config::Config;
+use crate::downtime::Timings;
 use crate::config_delta::{self, Txn};
 use crate::fsutil;
 use crate::git::Git;
@@ -88,7 +89,7 @@ const STORE_SERVER: &str = "lc-serve.service";
 /// Asks each of `WARM_READS` until it answers inside `steady`, up to `wait` in all. A server that
 /// stays slow is reported, not rolled back: the release served its reads, and another restart
 /// would only make it cold again. `restarted` is when the store's restart was issued, if it was.
-fn warmed(ctx: &Ctx, rel: &Path, restarted: Option<std::time::Instant>) -> Result<(), String> {
+fn warmed(ctx: &Ctx, rel: &Path, restarted: Option<std::time::Instant>, timings: &mut Timings) -> Result<(), String> {
     let give_up = std::time::Instant::now() + ctx.warm_wait;
     for (i, args) in WARM_READS.into_iter().enumerate() {
         loop {
@@ -97,12 +98,18 @@ fn warmed(ctx: &Ctx, rel: &Path, restarted: Option<std::time::Instant>) -> Resul
             let took = began.elapsed();
             if said.is_ok() && took <= ctx.steady {
                 eprintln!("release: warm read through {}: spira-lc {} in {} ms", rel.display(), args.join(" "), took.as_millis());
+                if i == 0 {
+                    timings.answered(STORE_SERVER, std::time::Instant::now());
+                }
                 if let (0, Some(at)) = (i, restarted) {
                     (ctx.report)(&format!("release: the store answered {} ms after its restart (bound {} s)", at.elapsed().as_millis(), ctx.warm_wait.as_secs()));
                 }
                 break;
             }
             if std::time::Instant::now() >= give_up {
+                if i == 0 {
+                    timings.answered(STORE_SERVER, std::time::Instant::now());
+                }
                 if let (0, Some(_)) = (i, restarted) {
                     (ctx.report)(&format!("release: WARN: the store did not answer inside {} s of its restart", ctx.warm_wait.as_secs()));
                 }
@@ -145,6 +152,8 @@ pub struct Ctx<'a> {
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
     pub publisher: &'a dyn Fn() -> Result<spira_pub::Publisher, spira_pub::PubError>,
+    /// Where each restarted unit's downtime is pushed; `None` pushes nothing.
+    pub downtime: Option<&'a crate::downtime::Downtime>,
 }
 
 /// A standing hotfix: the running system is on a commit that has not landed.
@@ -541,6 +550,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();
+    let mut timings = Timings::new(ctx.downtime);
     let store_first = out.restarted.iter().filter(|u| *u == STORE_SERVER).chain(out.restarted.iter().filter(|u| *u != STORE_SERVER));
     for u in store_first {
         eprintln!("release: restarting {u}");
@@ -551,15 +561,19 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         if u == STORE_SERVER {
             out.store_restarted_at = Some(std::time::Instant::now());
         }
+        timings.issue(u);
         if let Err(e) = ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
             let bound = (u == STORE_SERVER).then(|| ctx.sc.start_budget(u)).flatten().map(|b| format!(" (its start bound is TimeoutStartSec={}s)", b.as_secs())).unwrap_or_default();
             failed.push(format!("{u}: restart failed: {e}{bound}{}", logs.since_restart(u)));
             break;
         }
+        timings.returned(u);
     }
     if failed.is_empty() && !out.restarted.is_empty() {
-        for (u, st) in crate::systemctl::await_settled(ctx.sc, &out.restarted, ctx.settle) {
-            match st {
+        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle) {
+            timings.settled(&settled);
+            let u = settled.unit;
+            match settled.state {
                 Ok(st) if st.active == "active" => {}
                 Ok(st) => failed.push(format!("{u}: did not come up (ActiveState={}, Result={}){}", st.active, st.result, logs.since_restart(&u))),
                 Err(e) => failed.push(format!("{u}: cannot read its state: {e}")),
@@ -570,14 +584,14 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         failed.extend(stayed_up(ctx, &out.restarted, &logs));
     }
     if failed.is_empty() {
-        failed.extend(heal_stale_executables(ctx, &rendered, &rel, &mut out, &mut attempted));
+        failed.extend(heal_stale_executables(ctx, &rendered, &rel, &mut out, &mut attempted, &mut timings));
     }
     // A rollback returns to a release that served before; refusing it would strand the box.
     if failed.is_empty() && install_new {
         match serves_reads(ctx.reads, &rel) {
             Err(e) => failed.push(e),
             Ok(()) => {
-                if let Err(e) = warmed(ctx, &rel, out.store_restarted_at) {
+                if let Err(e) = warmed(ctx, &rel, out.store_restarted_at, &mut timings) {
                     eprintln!("release: WARN: the store server is still cold: {e}");
                 }
             }
@@ -587,7 +601,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         for f in &failed {
             eprintln!("release: {f}");
         }
-        out.down = restart_again_under_target(ctx, &out.restarted, &attempted, &failed);
+        out.down = restart_again_under_target(ctx, &out.restarted, &attempted, &failed, &mut timings);
         failed.clear();
     }
     if failed.is_empty() {
@@ -617,8 +631,13 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     for u in to_restart {
         eprintln!("release: restarting {u}: {why}");
+        timings.issue(&u);
         match ctx.sc.reset_failed(&u).and_then(|()| restart_unit(ctx.sc, &u)) {
-            Ok(()) => out.restarted.push(u),
+            Ok(()) => {
+                timings.returned(&u);
+                timings.settled_on_return(&u);
+                out.restarted.push(u);
+            }
             Err(e) => out.stale.push(format!("{u} ({why}; restarting it failed: {e}; its next start runs {sha})")),
         }
     }
@@ -737,7 +756,7 @@ fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new
 
 /// Activation does not finish while a long-lived service still executes a superseded
 /// release's binary: restart it, say so, and fail (rolling back) if it is still there.
-fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>) -> Vec<String> {
+fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>, timings: &mut Timings) -> Vec<String> {
     let exempt = |u: &str| rendered.iter().find(|r| r.0 == u).is_some_and(|r| units::never_restart(&r.2).is_some() || units::restarts_itself_when_idle(&r.1, &r.2).is_some());
     let (left, first): (Vec<_>, Vec<_>) = stale_executables(ctx, rendered, new).into_iter().partition(|(u, _)| exempt(u));
     for (unit, exe) in left {
@@ -753,19 +772,24 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
         if unit == STORE_SERVER {
             out.store_restarted_at = Some(std::time::Instant::now());
         }
+        timings.issue(unit);
         if let Err(e) = ctx.sc.reset_failed(unit).and_then(|()| restart_unit(ctx.sc, unit)) {
             failed.push(format!("{unit}: still executes a superseded release and restarting it failed: {e}"));
-        } else if !out.restarted.contains(unit) {
-            out.restarted.push(unit.clone());
+        } else {
+            timings.returned(unit);
+            if !out.restarted.contains(unit) {
+                out.restarted.push(unit.clone());
+            }
         }
     }
     if first.is_empty() || !failed.is_empty() {
         return failed;
     }
     let healed: Vec<String> = first.into_iter().map(|(u, _)| u).collect();
-    for (u, st) in crate::systemctl::await_settled(ctx.sc, &healed, ctx.settle) {
-        if !matches!(&st, Ok(s) if s.active == "active") {
-            failed.push(format!("{u}: did not come up after the restart that cleared its superseded executable"));
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle) {
+        timings.settled(&settled);
+        if !matches!(&settled.state, Ok(s) if s.active == "active") {
+            failed.push(format!("{}: did not come up after the restart that cleared its superseded executable", settled.unit));
         }
     }
     failed.extend(stale_executables(ctx, rendered, new).into_iter().filter(|(u, _)| healed.contains(u)).map(|(u, e)| format!("{u}: a process still runs {} after its restart", e.display())));
@@ -775,7 +799,7 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
 /// A rollback's second chance: the target release is the one that served before, so a unit
 /// that is slow to start is restarted once more under it and reported if still down, never
 /// undone onto the release being left. Units the first pass never reached are restarted too.
-fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[String], failed: &[String]) -> Vec<Down> {
+fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[String], failed: &[String], timings: &mut Timings) -> Vec<Down> {
     let mut down = Vec::new();
     let mut waiting = Vec::new();
     let mut seen = BTreeSet::new();
@@ -789,13 +813,19 @@ fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[Stri
             continue;
         }
         eprintln!("release: restarting {u} once more under the rollback target");
+        timings.issue(u);
         match ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
-            Ok(()) => waiting.push(u.clone()),
+            Ok(()) => {
+                timings.returned(u);
+                waiting.push(u.clone());
+            }
             Err(e) => down.push(Down { unit: u.clone(), state: format!("restart failed: {e}") }),
         }
     }
-    for (u, st) in crate::systemctl::await_settled(ctx.sc, &waiting, ctx.settle) {
-        match st {
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle) {
+        timings.settled(&settled);
+        let u = settled.unit;
+        match settled.state {
             Ok(st) if st.active == "active" => {}
             Ok(st) => down.push(Down { unit: u, state: format!("ActiveState={}, Result={}", st.active, st.result) }),
             Err(e) => down.push(Down { unit: u, state: format!("cannot read its state: {e}") }),

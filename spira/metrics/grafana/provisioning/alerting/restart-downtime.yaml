@@ -1,0 +1,76 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: restart-downtime
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-restart-downtime-over-bound
+        title: A unit's restart at activation took longer than its bound
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (unit) (last_over_time(spira_release_restart_downtime_seconds[30m])) - on (unit) max by (unit) (last_over_time(spira_release_restart_bound_seconds[30m]))
+          - refId: B
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: B
+              instant: true
+              expr: max by (unit) (last_over_time(spira_release_restart_downtime_seconds[30m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+        annotations:
+          summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.B.Value }}s to answer after its restart, {{ printf "%.0f" $values.A.Value }}s over its bound (restart downtime dashboard)'
+        notification_settings:
+          receiver: spira-page
+          group_by: [unit]
+          group_wait: 30s
+          repeat_interval: 8760h
+      - uid: spira-restart-downtime-without-bound
+        title: A unit's restart downtime was pushed without a bound
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (unit) (last_over_time(spira_release_restart_downtime_seconds[30m])) unless on (unit) max by (unit) (last_over_time(spira_release_restart_bound_seconds[30m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+        annotations:
+          summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.A.Value }}s to answer after its restart and no bound was pushed with it: SPIRA_RESTART_DOWNTIME_BOUND_S or SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S did not resolve'
+        notification_settings:
+          receiver: spira-page
+          group_by: [unit]
+          group_wait: 30s
+          repeat_interval: 8760h
