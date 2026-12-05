@@ -420,16 +420,14 @@ mod tests {
     #[test]
     fn a_program_that_ignores_sigterm_is_killed_after_the_grace() {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
-        let spec = ProcSpec {
-            prog: "sh".into(),
-            args: vec!["-c".into(), "trap \"\" TERM; while :; do sleep 0.05; done".into()],
-            stdin: vec![],
-            deadline: Duration::from_millis(200),
-        };
-        let started = Instant::now();
+        let dir = testkit::TempDir::new("sigkill");
+        let pidfile = dir.path().join("pid");
+        let script = format!("echo $$ > {}; trap \"\" TERM; while :; do sleep 0.05; done", pidfile.display());
+        let spec = ProcSpec { prog: "sh".into(), args: vec!["-c".into(), script], stdin: vec![], deadline: Duration::from_millis(200) };
         let err = SysProc.run(&spec).unwrap_err();
         assert!(err.contains("exceeded its"), "{err}");
-        assert!(started.elapsed() < spec.deadline + TERM_GRACE + Duration::from_secs(1), "{:?}", started.elapsed()); // clock-safe: the bound on a real SIGKILL escalation is the behaviour under test
+        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists(), "the program that ignores SIGTERM outlived the run");
     }
 
     #[test_id(t3roh3w)]

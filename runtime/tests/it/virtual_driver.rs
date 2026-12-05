@@ -162,13 +162,28 @@ fn a_source_that_reads_the_world_is_refused_under_virtual_time_and_names_are_uni
     assert!(err.0.contains("bus") && !err.0.contains("script"), "{err}");
 }
 
+struct ReadsCounted(VirtualClock, Arc<AtomicUsize>);
+
+impl Clock for ReadsCounted {
+    fn now_ms(&self) -> u64 {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.now_ms()
+    }
+}
+
 #[test_id(tj00xsx)]
 #[tokio::test]
 async fn a_scripted_source_on_its_own_thread_sends_when_its_clock_arrives() {
     let clock = VirtualClock::new(0);
     let (tx, mut rx) = mpsc::channel(4);
-    let handles = scripted(&clock, vec![(5, sub("a", "ping", "")), (9, sub("b", "ping", ""))]).start(tx);
-    tokio::time::sleep(Duration::from_millis(60)).await; // clock-safe: proves nothing is sent before the clock arrives
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut sources = Sources::default();
+    let source = ScriptedSource::new("script", Arc::new(ReadsCounted(clock.clone(), reads.clone())), vec![(5, sub("a", "ping", "")), (9, sub("b", "ping", ""))]);
+    sources.register(Box::new(source)).unwrap();
+    let handles = sources.start(tx);
+    while reads.load(Ordering::SeqCst) < 3 {
+        tokio::task::yield_now().await;
+    }
     assert!(rx.try_recv().is_err());
     clock.advance_to(5);
     assert_eq!(rx.recv().await.unwrap().id, "a");

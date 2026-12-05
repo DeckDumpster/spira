@@ -90,6 +90,20 @@ fn a_polled_source_does_not_run_under_virtual_time() {
     assert!(err.0.contains("unit-ran"), "{err}");
 }
 
+/// A backend that counts its drains, so a test can wait for the source to have drained again.
+struct Drains(Arc<ScriptedUnits>, std::sync::atomic::AtomicUsize);
+
+impl units::UnitCompletions for Drains {
+    fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+        self.0.ran()
+    }
+
+    fn ended(&self) -> runtime::Result<Vec<(UnitRan, units::RanOutput)>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.ended()
+    }
+}
+
 #[test_id(tc3mu4c)]
 #[tokio::test]
 async fn a_polled_source_on_its_own_thread_submits_each_end_once() {
@@ -100,13 +114,17 @@ async fn a_polled_source_on_its_own_thread_submits_each_end_once() {
     units::effect(&*scripted, UNIT_START, r#"{"task":"alpha","key":"k","argv":["/bin/a"],"env":[],"cwd":null}"#).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let mut sources = Sources::default();
-    sources.register(Box::new(UnitRanSource::polled("unit-ran", scripted, c, std::time::Duration::from_millis(5)))).unwrap();
+    let drains = Arc::new(Drains(scripted, Default::default()));
+    sources.register(Box::new(UnitRanSource::polled("unit-ran", drains.clone(), c, std::time::Duration::from_millis(5)))).unwrap();
     let handles = sources.start(tx);
     clock.advance_to(10);
     let s = rx.recv().await.expect("the end arrives");
     assert_eq!((s.id.as_str(), s.stream.as_str()), ("unit.ran/spira-run-alpha-k.service/10", UNITS_STREAM));
     assert_eq!(UnitRan::from_event_kind(&s.kind).and_then(|r| r.key_for("alpha")).as_deref(), Some("k"));
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await; // clock-safe: a second drain must find nothing new
+    let seen = drains.1.load(std::sync::atomic::Ordering::SeqCst);
+    while drains.1.load(std::sync::atomic::Ordering::SeqCst) < seen + 2 {
+        tokio::task::yield_now().await;
+    }
     assert!(rx.try_recv().is_err(), "an end is submitted once");
     drop(rx);
     for h in handles {

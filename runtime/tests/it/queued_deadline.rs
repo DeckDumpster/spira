@@ -122,8 +122,21 @@ fn engine(j: &Arc<dyn Journal>) -> Engine {
     Engine::open(j.clone(), Arc::new(WallClock), vec![Registration::new("asks", Asks)], 1).unwrap()
 }
 
+/// `until` for a test on a paused tokio clock: it never idles the runtime, so the clock does not
+/// auto-advance while the host's work is on other threads.
+async fn until_yielding(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..30_000 {
+        if f() {
+            return;
+        }
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1)); // clock-safe: a 30 s hang cap on a wait for a named state
+    }
+    panic!("timed out waiting for {what}");
+}
+
 #[test_id(t3xxzec)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_effect_queued_past_its_nominal_deadline_still_runs_once_it_gets_a_permit() {
     let j: Arc<dyn Journal> = MemJournal::new();
     let (release_long, long) = std::sync::mpsc::channel();
@@ -132,10 +145,11 @@ async fn an_effect_queued_past_its_nominal_deadline_still_runs_once_it_gets_a_pe
     let (tx, rx) = mpsc::channel::<Submit>(4);
     let serving = tokio::spawn(serve_with(engine(&j), Arc::new(WallClock), runner.clone(), host_cap_one(), rx, ServeOpts { sink: Some(sink.clone()), ..opts(4) }));
     tx.send(Submit::new("g-long", "s-long", EventKind::new("go", "long:600000"))).await.unwrap();
-    until("the long effect to start", || started(&runner, "long")).await;
+    until_yielding("the long effect to start", || started(&runner, "long")).await;
     tx.send(Submit::new("g-short", "s-short", EventKind::new("go", "short:5000"))).await.unwrap();
-    until("the short effect to be deferred", || sink.records().iter().any(|f| f.get("unit") == Some(&Value::from("effect.deferred")))).await;
-    tokio::time::sleep(QUEUED_FOR).await; // clock-safe: a lower bound; waiting longer changes nothing
+    until_yielding("the short effect to be deferred", || sink.records().iter().any(|f| f.get("unit") == Some(&Value::from("effect.deferred")))).await;
+    tokio::time::advance(QUEUED_FOR).await;
+    tokio::time::resume();
     let _ = release_long.send(());
     drop(tx);
     tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
@@ -226,6 +240,8 @@ struct SlowJournal {
     hold: std::sync::atomic::AtomicBool,
     began: std::sync::atomic::AtomicBool,
     answered: Arc<std::sync::atomic::AtomicBool>,
+    /// Set by the host's first wake after `answered`: the answer is on the host's channel.
+    heard: std::sync::atomic::AtomicBool,
     stall_after: usize,
     ran: std::sync::atomic::AtomicBool,
 }
@@ -253,7 +269,9 @@ impl Journal for SlowJournal {
             while !self.answered.load(SeqCst) {
                 std::thread::yield_now();
             }
-            std::thread::sleep(Duration::from_millis(100)); // clock-safe: lets the answer reach the host's channel; the 60 s commit is virtual
+            while !self.heard.load(SeqCst) {
+                std::thread::yield_now();
+            }
             self.clock.advance(60_000);
         }
         self.clock.advance(self.per_commit_ms);
@@ -287,6 +305,7 @@ fn stalling(per_commit_ms: u64, stall_after: usize) -> (Arc<SlowJournal>, Virtua
         hold: Default::default(),
         began: Default::default(),
         answered: Default::default(),
+        heard: Default::default(),
         stall_after,
         ran: Default::default(),
     });
@@ -302,6 +321,13 @@ fn slow_engine(j: &Arc<SlowJournal>, clock: &VirtualClock) -> Engine {
 struct Timed {
     j: Arc<SlowJournal>,
     start_commits: Mutex<BTreeMap<String, usize>>,
+    never: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Timed {
+    fn new(j: &Arc<SlowJournal>) -> Self {
+        Timed { j: j.clone(), start_commits: Default::default(), never: Default::default() }
+    }
 }
 
 impl EffectRunner for Timed {
@@ -319,7 +345,12 @@ impl EffectRunner for Timed {
                 }
                 self.j.answered.store(true, SeqCst);
             }
-            "never" => std::thread::sleep(Duration::from_secs(3)), // clock-safe: outlasts the 200 ms wall deadline
+            "never" => {
+                let rx = self.never.lock().unwrap().take();
+                if let Some(rx) = rx {
+                    let _ = rx.recv();
+                }
+            }
             _ => {}
         }
         Ok(spec.name.clone())
@@ -331,9 +362,15 @@ impl EffectRunner for Timed {
 async fn an_effect_that_answered_during_a_long_commit_is_not_timed_out() {
     use std::sync::atomic::Ordering::SeqCst;
     let (j, clock) = slow(0);
-    let runner = Arc::new(Timed { j: j.clone(), start_commits: Default::default() });
+    let runner = Arc::new(Timed::new(&j));
     let (tx, rx) = mpsc::channel::<Submit>(4);
-    let serving = tokio::spawn(serve_with(slow_engine(&j, &clock), Arc::new(clock.clone()), runner.clone(), host_cap_one(), rx, opts(4)));
+    let heard = j.clone();
+    let kick: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if heard.answered.load(std::sync::atomic::Ordering::SeqCst) {
+            heard.heard.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let serving = tokio::spawn(serve_with(slow_engine(&j, &clock), Arc::new(clock.clone()), runner.clone(), host_cap_one(), rx, ServeOpts { kick: Some(kick), ..opts(4) }));
     tx.send(Submit::new("g-answers", "s-answers", EventKind::new("go", "answers:5000"))).await.unwrap();
     until("the answering effect to start", || runner.start_commits.lock().unwrap().contains_key("answers")).await;
     j.hold.store(true, SeqCst);
@@ -349,7 +386,7 @@ async fn an_effect_that_answered_during_a_long_commit_is_not_timed_out() {
 async fn a_backlog_of_events_does_not_hold_back_an_effect_the_first_asked_for() {
     use std::sync::atomic::Ordering::SeqCst;
     let (j, clock) = stalling(1_000, 4);
-    let runner = Arc::new(Timed { j: j.clone(), start_commits: Default::default() });
+    let runner = Arc::new(Timed::new(&j));
     let mut e = slow_engine(&j, &clock);
     e.submit("e-00", "s-first", EventKind::new("go", "first:30000")).unwrap();
     for i in 1..20 {
@@ -371,11 +408,14 @@ async fn a_backlog_of_events_does_not_hold_back_an_effect_the_first_asked_for() 
 #[tokio::test]
 async fn an_effect_that_never_answers_still_times_out() {
     let (j, clock) = slow(0);
-    let runner = Arc::new(Timed { j: j.clone(), start_commits: Default::default() });
+    let (let_go, never) = std::sync::mpsc::channel();
+    let runner = Arc::new(Timed::new(&j));
+    *runner.never.lock().unwrap() = Some(never);
     let (tx, rx) = mpsc::channel::<Submit>(4);
     let serving = tokio::spawn(serve_with(slow_engine(&j, &clock), Arc::new(clock.clone()), runner.clone(), host_cap_one(), rx, opts(4)));
     tx.send(Submit::new("g-never", "s-never", EventKind::new("go", "never:200"))).await.unwrap();
     until("the effect to time out", || outcomes(&*j.inner).contains(&format!("{EFFECT_TIMED_OUT}:never"))).await;
+    let _ = let_go.send(());
     drop(tx);
     tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
 }
