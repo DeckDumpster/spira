@@ -20,7 +20,7 @@ fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &Record) {
     use spira_otel::metrics::Point;
     let unit = watch::metric_unit(&r.unit);
     let mut points = vec![Point::Count { name: "spira_unit_runs", value: 1 }];
-    if let Some(s) = r.started_us {
+    if let Some(s) = r.started_us.filter(|_| r.result != watch::UNKNOWN) {
         points.push(Point::Seconds { name: "spira_unit_run_seconds", value: r.ended_us.saturating_sub(s) as f64 / 1e6 });
     }
     sink.push(&points, &[("unit", &unit), ("result", &r.result)]);
@@ -47,57 +47,130 @@ fn resume_rows(endpoint: Option<&str>, family: &str, now: u64) -> Vec<serde_json
     }
 }
 
-const IDLE_CHECK: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_secs(15);
+const MARK_REFRESH_SECS: u64 = RESUME_SECS / 2;
 
-fn current_release(started_under: Option<&str>) -> Option<String> {
-    let link = PathBuf::from(started_under?).parent()?.join("current");
-    std::fs::read_link(link).ok().map(|t| t.to_string_lossy().into_owned())
+fn start_fields(m: &watch::Started, instance: &str) -> Vec<(String, serde_json::Value)> {
+    vec![
+        ("unit".into(), m.unit.clone().into()),
+        ("invocation_id".into(), m.invocation_id.clone().into()),
+        ("started_at".into(), tsd::iso_utc(m.started_us / 1_000_000).into()),
+        ("instance".into(), instance.into()),
+    ]
+}
+
+/// The listener's state: what it has stored, what the store still owes, and the manager it reads.
+struct Watcher {
+    conn: crate::dbus::Conn,
+    tracker: watch::Tracker,
+    seen: std::collections::BTreeSet<String>,
+    store: tsd::store::Pusher,
+    family: String,
+    rows: Backlog,
+    marks: Backlog,
+    triggers: Triggers<'static>,
+    metrics: spira_otel::metrics::MetricsSink,
+    instance: String,
+    marked_at: u64,
+}
+
+impl Watcher {
+    /// Arms on the manager and records what happened while nobody listened: runs still going are
+    /// adopted, runs the manager still lists as ended are recorded, and runs stored as started
+    /// that the manager has dropped are recorded with the end it can observe.
+    fn begin(conn: crate::dbus::Conn, endpoint: Option<&str>, family: &str, instance: &str, resume: &[serde_json::Value], marks: &[serde_json::Value], proc: &'static dyn Proc) -> Result<Watcher, String> {
+        let mut conn = conn;
+        watch::arm(&mut conn)?;
+        let now_us = || spira_config::vtime::now_epoch().saturating_mul(1_000_000);
+        let since = watch::last_ended_us(resume).unwrap_or_else(|| now_us().saturating_sub(RESUME_SECS * 1_000_000));
+        let mut w = Watcher {
+            conn,
+            tracker: watch::Tracker::new(since),
+            seen: written_ids(resume),
+            store: tsd::store::Pusher::new(endpoint.map(String::from)),
+            family: family.into(),
+            rows: Backlog::new(BACKLOG_MAX),
+            marks: Backlog::new(BACKLOG_MAX),
+            triggers: Triggers::new(proc),
+            metrics: spira_otel::metrics::MetricsSink::new(endpoint, "spira-unit-run", Duration::from_secs(2)),
+            instance: instance.into(),
+            marked_at: spira_config::vtime::now_epoch(),
+        };
+        let caught = watch::catch_up(&mut w.conn, &mut w.tracker, now_us)?;
+        w.record_all(caught);
+        let gone = watch::orphans(marks, &w.seen, &w.tracker.live_invocations(), now_us());
+        w.record_all(gone);
+        w.mark_starts();
+        w.flush();
+        Ok(w)
+    }
+
+    fn record_all(&mut self, records: Vec<Record>) {
+        for r in records {
+            if !self.seen.insert(r.invocation_id.clone()) {
+                continue;
+            }
+            let trig = self.triggers.of(&r.unit);
+            let fields = crate::record_fields(&r, trig.as_deref(), &self.instance);
+            let (dropped, stored) = self.rows.offer(&self.store, &self.family, tsd::iso_utc(spira_config::vtime::now_epoch()), fields);
+            if dropped {
+                eprintln!("unit-run watch: backlog full ({BACKLOG_MAX}) while the store refuses rows; dropped the oldest");
+            }
+            if let Err(e) = stored {
+                eprintln!("unit-run watch: {} row(s) held: {e}", self.rows.len());
+            }
+            push_metrics(&self.metrics, &r);
+        }
+    }
+
+    fn mark_starts(&mut self) {
+        for m in self.tracker.take_started() {
+            let fields = start_fields(&m, &self.instance);
+            let (_, stored) = self.marks.offer(&self.store, &started_family(&self.family), tsd::iso_utc(spira_config::vtime::now_epoch()), fields);
+            if let Err(e) = stored {
+                eprintln!("unit-run watch: {} start marker(s) held: {e}", self.marks.len());
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        for (b, family) in [(&mut self.marks, started_family(&self.family)), (&mut self.rows, self.family.clone())] {
+            if let Err(e) = b.flush(&self.store, &family) {
+                eprintln!("unit-run watch: {} held: {e}", b.len());
+            }
+        }
+    }
+
+    fn pump(&mut self, timeout: Duration) -> Result<(), String> {
+        let now_us = || spira_config::vtime::now_epoch().saturating_mul(1_000_000);
+        let ended = watch::step(&mut self.conn, &mut self.tracker, now_us, timeout)?;
+        self.record_all(ended);
+        let now = spira_config::vtime::now_epoch();
+        if now.saturating_sub(self.marked_at) >= MARK_REFRESH_SECS {
+            self.tracker.reannounce();
+            self.marked_at = now;
+        }
+        self.mark_starts();
+        self.flush();
+        Ok(())
+    }
+}
+
+fn started_family(family: &str) -> String {
+    format!("{family}-started")
 }
 
 fn watch_cmd(family: &str) -> Result<(), String> {
     let instance = spira_config::process::cfg("SPIRA_INSTANCE")?;
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().filter(|e| !e.trim().is_empty());
-    let resume = resume_rows(endpoint.as_deref(), family, spira_config::vtime::now_epoch());
-    let mut seen = written_ids(&resume);
-    let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-unit-run", Duration::from_secs(2));
-    let store = tsd::store::Pusher::new(endpoint.clone());
-    let backlog = std::cell::RefCell::new(Backlog::new(BACKLOG_MAX));
-    let mut triggers = Triggers::new(&Spawn);
-    let mut conn = crate::dbus::Conn::connect(&crate::dbus::bus_path()?)?;
-    watch::arm(&mut conn)?;
-    let now_us = || spira_config::vtime::now_epoch().saturating_mul(1_000_000);
-    let started_us = now_us();
-    let mut tracker = watch::Tracker::new(watch::last_ended_us(&resume).unwrap_or(started_us));
-    let mut record = |r: Record| -> Result<(), String> {
-        if !seen.insert(r.invocation_id.clone()) {
-            return Ok(());
-        }
-        let trig = triggers.of(&r.unit);
-        let fields = crate::record_fields(&r, trig.as_deref(), &instance);
-        let (dropped, stored) = backlog.borrow_mut().offer(&store, family, tsd::iso_utc(spira_config::vtime::now_epoch()), fields);
-        if dropped {
-            eprintln!("unit-run watch: backlog full ({BACKLOG_MAX}) while the store refuses rows; dropped the oldest");
-        }
-        if let Err(e) = stored {
-            eprintln!("unit-run watch: {} row(s) held: {e}", backlog.borrow().len());
-        }
-        push_metrics(&metrics, &r);
-        Ok(())
-    };
-    for r in watch::catch_up(&mut conn, &mut tracker, now_us)? {
-        record(r)?;
-    }
+    let now = spira_config::vtime::now_epoch();
+    let resume = resume_rows(endpoint.as_deref(), family, now);
+    let marks = resume_rows(endpoint.as_deref(), &started_family(family), now);
+    let conn = crate::dbus::Conn::connect(&crate::dbus::bus_path()?)?;
+    let mut w = Watcher::begin(conn, endpoint.as_deref(), family, &instance, &resume, &marks, &Spawn)?;
     eprintln!("unit-run watch: armed on the user manager; storing {family} rows in the metrics store");
-    let release = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|r| r.to_string_lossy().into_owned()));
     loop {
-        for r in watch::step(&mut conn, &mut tracker, now_us, IDLE_CHECK)? {
-            record(r)?;
-        }
-        let flushed = backlog.borrow_mut().flush(&store, family).is_ok();
-        if watch::restart_now(flushed, release.as_deref(), current_release(release.as_deref()).as_deref()) {
-            eprintln!("unit-run watch: its rows are stored and it is no longer on the current release; exiting to be restarted on it");
-            return Ok(());
-        }
+        w.pump(POLL)?;
     }
 }
 
@@ -142,4 +215,110 @@ pub fn run_cli() -> i32 {
         return 1;
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakebus::{serve, Bus};
+    use spira_otel::fixture::FakeStore;
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    struct NoSystemctl;
+    impl Proc for NoSystemctl {
+        fn run(&self, _: &[&str]) -> Result<String, String> {
+            Err("no systemctl in a test".into())
+        }
+    }
+    static NO_SYSTEMCTL: NoSystemctl = NoSystemctl;
+
+    const FAMILY: &str = "unit-run-dbus";
+
+    fn rows(store: &FakeStore, family: &str) -> Vec<serde_json::Value> {
+        tsd::store::Reader::new(Some(store.addr())).unwrap().rows_or_empty(family, 0).unwrap()
+    }
+
+    /// One watcher life: start against `bus` with what the store holds, then stop.
+    fn life(store: &FakeStore, bus: &Arc<Mutex<Bus>>) -> Watcher {
+        let (a, b) = UnixStream::pair().unwrap();
+        serve(b, bus.clone());
+        let (resume, marks) = (rows(store, FAMILY), rows(store, &started_family(FAMILY)));
+        Watcher::begin(crate::dbus::Conn::over(a), Some(store.addr()), FAMILY, "test-instance", &resume, &marks, &NO_SYSTEMCTL).unwrap()
+    }
+
+    fn bus(listed: Option<&'static str>, props_ended: bool) -> Arc<Mutex<Bus>> {
+        let now = spira_config::vtime::now_epoch();
+        Arc::new(Mutex::new(Bus { listed, props_ended, started_us: (now - 60) * 1_000_000, ended_us: (now - 30) * 1_000_000 }))
+    }
+
+    #[test_id(tn7c4wd)]
+    #[test]
+    fn a_unit_seen_live_that_ends_while_the_watcher_is_down_is_recorded_complete_on_the_next_start() {
+        let store = FakeStore::start();
+        let manager = bus(Some("active"), false);
+        drop(life(&store, &manager));
+        assert_eq!(rows(&store, &started_family(FAMILY)).len(), 1, "the start is stored while the run is going");
+        assert!(rows(&store, FAMILY).is_empty());
+        *manager.lock().unwrap() = Bus { listed: None, props_ended: false, started_us: 0, ended_us: 0 };
+        drop(life(&store, &manager));
+        let stored = rows(&store, FAMILY);
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["invocation_id"], "07070707070707070707070707070707");
+        assert!(stored[0].get("started_at").is_some() && stored[0].get("ended_at").is_some(), "{stored:?}");
+    }
+
+    #[test_id(t5qh2ra)]
+    #[test]
+    fn a_failed_unit_that_started_and_ended_while_the_watcher_was_down_is_recorded_once_with_an_empty_store() {
+        let store = FakeStore::start();
+        let manager = bus(None, false);
+        drop(life(&store, &manager));
+        *manager.lock().unwrap() = Bus { listed: Some("failed"), ..Arc::try_unwrap(bus(None, true)).ok().unwrap().into_inner().unwrap() };
+        drop(life(&store, &manager));
+        drop(life(&store, &manager));
+        let stored = rows(&store, FAMILY);
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["duration_ms"], 30_000);
+    }
+
+    #[test_id(tq3vz8m)]
+    #[test]
+    fn restarting_twice_with_no_unit_activity_writes_nothing_new() {
+        let store = FakeStore::start();
+        let manager = bus(Some("active"), false);
+        drop(life(&store, &manager));
+        *manager.lock().unwrap() = Bus { listed: None, props_ended: false, started_us: 0, ended_us: 0 };
+        drop(life(&store, &manager));
+        let before = (rows(&store, FAMILY), rows(&store, &started_family(FAMILY)));
+        drop(life(&store, &manager));
+        drop(life(&store, &manager));
+        assert_eq!((rows(&store, FAMILY), rows(&store, &started_family(FAMILY))), before);
+        assert_eq!(before.0.len(), 1);
+    }
+
+    #[test_id(tf8m1xk)]
+    #[test]
+    fn a_start_signal_seen_by_a_running_watcher_stores_the_marker_that_a_later_start_records_from() {
+        use crate::dbus::encode_signal;
+        use std::io::Write;
+        let store = FakeStore::start();
+        let manager = bus(None, false);
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut signals = b.try_clone().unwrap();
+        serve(b, manager.clone());
+        let mut w = Watcher::begin(crate::dbus::Conn::over(a), Some(store.addr()), FAMILY, "test-instance", &[], &[], &NO_SYSTEMCTL).unwrap();
+        *manager.lock().unwrap() = Arc::try_unwrap(bus(Some("active"), false)).ok().unwrap().into_inner().unwrap();
+        let mut body = Vec::new();
+        crate::fakebus::str_(&mut body, crate::fakebus::UNIT_IFACE);
+        crate::fakebus::array(&mut body, 8, |b| crate::fakebus::entry(b, "ActiveState", "s", |b| crate::fakebus::str_(b, "active")));
+        crate::fakebus::array(&mut body, 4, |_| {});
+        signals.write_all(&encode_signal(5, crate::fakebus::P, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as", &body)).unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+        assert_eq!(rows(&store, &started_family(FAMILY)).len(), 1);
+        drop(w);
+        *manager.lock().unwrap() = Arc::try_unwrap(bus(None, false)).ok().unwrap().into_inner().unwrap();
+        drop(life(&store, &manager));
+        assert_eq!(rows(&store, FAMILY).len(), 1);
+    }
 }

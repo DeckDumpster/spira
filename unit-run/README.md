@@ -70,7 +70,7 @@ again.
 the family from the store and retries every 10 s until that read succeeds; it does not start without it. From
 those rows it takes the set of invocation ids already stored and the latest `ended_at`. After arming the match
 rules it runs `catch_up`: it lists the manager's loaded units, records those that ended since the latest stored
-end, and marks running ones live so their end is recorded when it signals. Any overlap is absorbed by the
+end (or in the last two hours, with no stored row), and marks running ones live so their end is recorded when it signals. Any overlap is absorbed by the
 invocation-id set.
 
 **Storing.** For each record the listener looks up the unit's `TriggeredBy` once through `systemctl --user show`
@@ -78,10 +78,12 @@ and caches it, builds the row, and offers it to a `Backlog`. The backlog pushes 
 `tsd::store::Pusher` and stops at the first refusal, so order is kept while the store is down; it holds up to
 20 000 rows and then drops the oldest. The metric samples are pushed separately and are best-effort.
 
-**Leaving for a new release.** Every 15 s without a signal, and after every signal, the listener flushes the
-backlog and compares the release directory it was started from with what the `current` link beside it names.
-When the backlog is empty and the release is no longer current, it exits 0 and the unit's `Restart=always`
-starts it on the new release.
+**Restarting at any moment.** The watcher never exits on its own; activation restarts it like any service. When it
+sees a run go live it stores a start marker in the `unit-run-dbus-started` family. On the next start the markers
+of the last two hours with no stored record, and no run going now, are recorded with the start the marker holds
+and the moment the watcher found the unit gone as the end (`result` `unknown`): the manager drops a transient
+unit that exits cleanly, so a run that both starts and ends while the watcher is down is visible only if it
+failed (failed units stay loaded). With an empty store the catch-up window is the last two hours.
 
 **IO accounting.** IO byte counts exist only when the user manager accounts IO and the `io` cgroup controller
 is delegated to it. `ensure-accounting` handles the first (the drop-in plus `systemctl --user daemon-reexec`)
