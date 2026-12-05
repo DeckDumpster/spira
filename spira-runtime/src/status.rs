@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use runtime::engine::{LastOutcome, SchedulerStatus, StatusBoard};
 use runtime::ports::Clock;
-use runtime::{EventKind, RuntimeError, HALT_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED};
+use runtime::{EventKind, Look, RuntimeError, HALT_STREAM, LOOK_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED};
 
 /// Bumped when a field changes meaning or goes away.
 pub const SCHEMA: u64 = 1;
@@ -149,10 +149,41 @@ impl Control {
                 let row = self.board.with(|s| s.tasks.iter().find(|t| t.name == *task).map(|t| t.state.as_ref().map(|c| c.body.clone()))).ok_or_else(no_state)?;
                 row.ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?.ok_or_else(no_state)
             }
+            ["scheduler", "look", args @ ..] => self.look(args),
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)"))),
+            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)"))),
         }
+    }
+
+    fn look(&self, args: &[&str]) -> runtime::Result<String> {
+        let (mut task, mut all, mut actor, mut reason) = (None, false, None, None);
+        let mut it = args.iter();
+        while let Some(&arg) = it.next() {
+            let mut value = |flag: &str| it.next().map(|v| v.to_string()).ok_or_else(|| RuntimeError::refused(format!("{flag} takes a value: scheduler look {flag} <value>")));
+            match arg {
+                "--all" => all = true,
+                "--task" => task = Some(value(arg)?),
+                "--actor" => actor = Some(value(arg)?),
+                "--reason" => reason = Some(value(arg)?),
+                bare if !bare.starts_with("--") => return Err(RuntimeError::refused(format!("{bare:?} is a bare word; name it: --task {bare}"))),
+                flag => return Err(RuntimeError::refused(format!("unknown flag {flag}; scheduler look takes --task <name> or --all, with --actor and --reason"))),
+            }
+        }
+        let given = |v: Option<String>, flag: &str| v.filter(|v| !v.trim().is_empty()).ok_or_else(|| RuntimeError::refused(format!("a look needs {flag} <text>: who looked and why is recorded with the run")));
+        let (actor, reason) = (given(actor, "--actor")?, given(reason, "--reason")?);
+        if task.is_some() == all {
+            return Err(RuntimeError::refused("a look names exactly one of --task <name> or --all"));
+        }
+        if let Some(name) = &task {
+            let known = self.board.with(|s| s.tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>()).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+            if !known.contains(name) {
+                return Err(RuntimeError::refused(format!("no task {name}; the tasks are: {}", known.join(", "))));
+            }
+        }
+        let id = format!("{}/{}/{}", runtime::SCHEDULER_LOOK, self.clock.now_ms(), self.seq.fetch_add(1, Ordering::SeqCst));
+        (self.submit)(&id, LOOK_STREAM, Look { task: task.clone(), actor, reason }.kind()).map_err(RuntimeError::new)?;
+        Ok(format!("{} {id}", runtime::SCHEDULER_LOOK))
     }
 
     fn call_carry(&self) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {

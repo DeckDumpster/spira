@@ -58,6 +58,32 @@ pub const HALT_STREAM: &str = "scheduler.halt";
 pub const SCHEDULER_HALTED: EventKindTag = "scheduler.halted";
 pub const SCHEDULER_RESUMED: EventKindTag = "scheduler.resumed";
 
+/// A look: an operator's request that a task (or every task) run once now. Memory-only: a restart must not replay it.
+pub const SCHEDULER_LOOK: EventKindTag = "scheduler.look";
+pub const LOOK_STREAM: &str = "scheduler.look";
+
+/// The body of a [`SCHEDULER_LOOK`] event, as JSON: `task` is `None` for every task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub task: Option<String>,
+    pub actor: String,
+    pub reason: String,
+}
+
+impl Look {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(SCHEDULER_LOOK, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+
+    pub fn detail(&self) -> String {
+        format!("{}: {}", self.actor, self.reason)
+    }
+}
+
 /// The store changed under the scheduler's watch. Memory-only: the engine never journals it, and
 /// one lost is what a later sweep of [`crate::changes::Changes`] catches.
 pub const STORE_CHANGED: EventKindTag = "store.changed";
@@ -238,7 +264,7 @@ impl FunnelState {
 
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
+    [SCHEDULER_LOOK, STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
