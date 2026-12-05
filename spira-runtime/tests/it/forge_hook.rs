@@ -564,6 +564,9 @@ async fn one_received_count_is_pushed_per_accepted_delivery_and_one_refused_or_d
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("duplicate")), 1, "{got:?}");
     assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("repository")), 1, "{got:?}");
     assert_eq!(got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED).count(), 2, "every refusal is its own sample");
+    let mut signature: Vec<u64> = got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED && s.label("reason") == Some("signature")).map(|s| s.value as u64).collect();
+    signature.sort();
+    assert_eq!(signature, [1, 2], "each sample of a series is its running total");
 }
 
 #[test_id(tfqpf9a)]

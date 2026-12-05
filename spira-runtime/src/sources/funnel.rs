@@ -350,7 +350,7 @@ mod tests {
     fn fake_tailscaled(socket: &Path) -> FakeTailscaled {
         let listener = UnixListener::bind(socket).unwrap();
         let status = Arc::new(Mutex::new(json!({"BackendState": "Running", "Self": {"DNSName": "box.tail.ts.net.", "CapMap": {"funnel": null}}})));
-        let serve = Arc::new(Mutex::new(json!({"TCP": {"8443": {"HTTPS": true}}, "AllowFunnel": {"box.tail.ts.net:8443": true}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": "http://127.0.0.1:9123"}}}}}))); // not a path: a serve-config handler key
+        let serve = Arc::new(Mutex::new(json!({"TCP": {"8443": {"HTTPS": true}}, "AllowFunnel": {"box.tail.ts.net:8443": true}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": "http://127.0.0.1:9123/github"}}}}}))); // not a path: a serve-config handler key
         let (notify, notified) = mpsc::unbounded_channel::<()>();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let (s, v) = (status.clone(), serve.clone());
