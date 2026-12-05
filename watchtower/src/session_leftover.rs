@@ -50,7 +50,7 @@ pub struct Cfg {
     pub cap: usize,
 }
 
-/// Objects newly raised in one pass.
+/// Objects newly raised in one pass; fixed, as no operator tunes how many alarms a backfill may file.
 pub const CAP: usize = 20;
 
 fn made_by_harness(o: &Object) -> bool {
@@ -61,10 +61,10 @@ fn made_by_harness(o: &Object) -> bool {
     own.iter().any(|p| o.name.starts_with(p))
 }
 
-/// Every bead id in `text`: `sp-` after a non-alphanumeric, then its base-36 run and `.<n>` children.
-pub fn beads_named(text: &str) -> BTreeSet<String> {
+/// Every bead id in `text`, in order of first appearance: `sp-` after a non-alphanumeric, then its base-36 run and `.<n>` children.
+pub fn beads_named(text: &str) -> Vec<String> {
     let b = text.as_bytes();
-    let mut found = BTreeSet::new();
+    let mut found: Vec<String> = Vec::new();
     let mut from = 0;
     while let Some(i) = text[from..].find("sp-").map(|i| i + from) {
         from = i + 3;
@@ -77,8 +77,8 @@ pub fn beads_named(text: &str) -> BTreeSet<String> {
             end = run(end + 1, u8::is_ascii_digit);
         }
         let id = &text[i..end];
-        if testenv::reap::is_bead_id(id) {
-            found.insert(id.to_string());
+        if testenv::reap::is_bead_id(id) && !found.iter().any(|f| f == id) {
+            found.push(id.to_string());
         }
     }
     found
@@ -99,7 +99,7 @@ impl Leftover<'_> {
 /// The objects of ended sessions, in kind then name order. `Err` when a listing or a holder
 /// read could not be made: nothing is then said about any object.
 fn leftovers<'a>(objects: &'a [Object], beads: &dyn Beads) -> Result<Vec<Leftover<'a>>, String> {
-    let named: Vec<(&Object, BTreeSet<String>)> = objects.iter().filter(|o| !made_by_harness(o)).map(|o| (o, beads_named(&o.text))).filter(|(_, n)| !n.is_empty()).collect();
+    let named: Vec<(&Object, Vec<String>)> = objects.iter().filter(|o| !made_by_harness(o)).map(|o| (o, beads_named(&o.text))).filter(|(_, n)| !n.is_empty()).collect();
     let ids: Vec<String> = named.iter().flat_map(|(_, n)| n.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -222,6 +222,18 @@ pub fn volumes_of(ls: &str) -> Result<Vec<Object>, String> {
         .collect())
 }
 
+/// Each bead's latest session uuid from `fact list` rows, which come oldest first per bead.
+pub fn latest_sessions(rows: &str) -> Result<BTreeMap<String, String>, String> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(rows.trim()).map_err(|e| format!("fact list: {e}"))?;
+    let mut out = BTreeMap::new();
+    for r in rows {
+        if let (Some(id), Some(v)) = (r["issue_id"].as_str(), r["new_value"].as_str()) {
+            out.insert(id.to_string(), v.split_whitespace().next().unwrap_or_default().to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// `systemctl show` blocks (one per unit, blank-line separated, `Key=Value` lines) as objects.
 pub fn units_of(show: &str) -> Vec<Object> {
     show.split("\n\n")
@@ -291,12 +303,7 @@ impl Beads for RealBeads {
         let mut out = BTreeMap::new();
         for chunk in ids.chunks(50) {
             let rows = self.lc.answer(&["fact", "list", "--raw", "--ids", &chunk.join(","), "--kinds", "session"]).map_err(|e| e.to_string())?;
-            let rows: Vec<serde_json::Value> = serde_json::from_str(rows.trim()).map_err(|e| format!("fact list: {e}"))?;
-            for r in rows {
-                if let (Some(id), Some(v)) = (r["issue_id"].as_str(), r["new_value"].as_str()) {
-                    out.insert(id.to_string(), v.split_whitespace().next().unwrap_or_default().to_string());
-                }
-            }
+            out.extend(latest_sessions(&rows)?);
         }
         Ok(out)
     }
@@ -346,6 +353,7 @@ mod tests {
 
     struct World {
         held: bool,
+        blind: bool,
     }
 
     impl Beads for World {
@@ -353,6 +361,9 @@ mod tests {
             Ok(ids.iter().filter(|i| *i == "sp-aaaaaa").map(|i| (i.clone(), UUID.to_string())).collect())
         }
         fn held(&self, _: &str) -> Result<bool, String> {
+            if self.blind {
+                return Err("the lifecycle machine did not answer".into());
+            }
             Ok(self.held)
         }
     }
@@ -371,7 +382,7 @@ mod tests {
 
     fn pass(dir: &testkit::TempDir, host: &Listings, held: bool, cap: usize) -> String {
         recorder::start();
-        check(0, dir.path(), "db", "spira", &Cfg { cap }, host, &World { held })
+        check(0, dir.path(), "db", "spira", &Cfg { cap }, host, &World { held, blind: false })
     }
 
     #[test_id(tfpe9xh)]
@@ -430,6 +441,46 @@ mod tests {
         assert_eq!(recorder::calls(), []);
     }
 
+    #[test_id(tb7r1ky)]
+    #[test]
+    fn a_holder_that_cannot_be_read_is_unobservable_and_raises_and_clears_nothing() {
+        let dir = testkit::TempDir::new("wt-leftover-nolc");
+        std::fs::write(dir.join("incident-alarms.tsv"), "incident:session-leftover-unit-viz.service\t1\t1\ta\n").unwrap();
+        recorder::start();
+        let line = check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &leftover_world(), &World { held: false, blind: true });
+        assert!(line.contains("unobservable") && line.contains("did not answer"), "{line}");
+        assert_eq!(recorder::calls(), []);
+    }
+
+    #[test_id(t2c8wnd)]
+    #[test]
+    fn the_latest_of_a_beads_session_facts_names_its_session() {
+        let rows = r#"[{"issue_id":"sp-a","event_type":"session","new_value":"old-uuid builder p w"},{"issue_id":"sp-a","event_type":"session","new_value":"new-uuid builder p w"},{"issue_id":"sp-b","event_type":"session","new_value":"b-uuid ops p w"}]"#;
+        let got = latest_sessions(rows).unwrap();
+        assert_eq!((got["sp-a"].as_str(), got["sp-b"].as_str()), ("new-uuid", "b-uuid"));
+        assert!(latest_sessions("not json").is_err());
+    }
+
+    #[test_id(tx5hq3e)]
+    #[test]
+    fn an_object_naming_two_beads_is_attributed_to_the_one_named_first() {
+        let dir = testkit::TempDir::new("wt-leftover-two");
+        struct Two;
+        impl Beads for Two {
+            fn sessions(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
+                Ok(ids.iter().map(|i| (i.clone(), format!("uuid-{i}"))).collect())
+            }
+            fn held(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+        let host = Listings { containers: Ok(vec![obj(Kind::Container, "c", "r/worktree/sp-zzzzzz/out sp-aaaaaa")]), volumes: vec![], units: vec![] };
+        recorder::start();
+        check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &Two);
+        let text = recorder::raised_text();
+        assert!(text.contains("sp-zzzzzz") && text.contains("uuid-sp-zzzzzz") && !text.contains("uuid-sp-aaaaaa"), "{text}");
+    }
+
     #[test_id(tgw0b6e)]
     #[test]
     fn more_objects_than_the_cap_raise_the_cap_and_name_the_rest() {
@@ -452,13 +503,13 @@ mod tests {
         assert_eq!(u.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a.service", "b.service"]);
         assert!(containers_of("not json").is_err());
         let file = unit_file_text("# the fix of sp-aaaaaa\n[Service]\nWorkingDirectory=r/worktree/sp-bbbbbb\nExecStart=bin/x\nDescription=sp-cccccc\n");
-        assert_eq!(beads_named(&file).into_iter().collect::<Vec<_>>(), ["sp-bbbbbb"]);
+        assert_eq!(beads_named(&file), ["sp-bbbbbb"]);
     }
 
     #[test_id(tm4h8zc)]
     #[test]
     fn bead_ids_are_read_from_paths_names_and_exec_lines_only_at_a_word_start() {
         let found = beads_named("r/worktree/sp-9e9q43/x ExecStart=run --bead=sp-aaaaaa. xsp-bbbbbb sp-cc1.2 spira-run-gate.worker-1-sp-dddddd.service");
-        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["sp-9e9q43", "sp-aaaaaa", "sp-cc1.2", "sp-dddddd"]);
+        assert_eq!(found, ["sp-9e9q43", "sp-aaaaaa", "sp-cc1.2", "sp-dddddd"]);
     }
 }
