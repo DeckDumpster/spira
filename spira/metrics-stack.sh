@@ -74,7 +74,7 @@ common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=ignor
 
 case "$part" in
 vm)
-    start_container victoria-metrics "started server at" "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
+    start_container victoria-metrics "starting server at" "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
         -p 127.0.0.1:8428:8428 -v "$data/vm:/storage" "$VM_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="$RETENTION" -httpListenAddr=:8428 -inmemoryDataFlushInterval="${minutes}m"
     ;;

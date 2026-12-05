@@ -8,7 +8,7 @@ use std::fs;
 use std::process::Command;
 
 const STUB_PODMAN: &str = "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG.all\"; echo >> \"$PODMAN_LOG.all\"\nwhile [ \"${1:0:2}\" = -- ]; do shift 2; done\nif [ \"$1\" = inspect ]; then echo 4242; exit 0; fi\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" > \"$PODMAN_LOG\"\nwhile IFS= read -r l; do echo \"service-prints $l\" >> \"$EVENTS\"; echo \"$l\"; done <<< \"$PODMAN_OUT\"\n";
-const READY_LINES: &str = "started server at http://0.0.0.0:8428/\nEverything is ready. Begin running and processing data.\nlogger=http.server msg=\"HTTP Server Listen\"";
+const READY_LINES: &str = "starting server at http://127.0.0.1:8428/\nstarted server at http://0.0.0.0:9428/\nEverything is ready. Begin running and processing data.\nlogger=http.server msg=\"HTTP Server Listen\"";
 
 fn root() -> std::path::PathBuf {
     spira_config::resolve::checkout_root_for_process().unwrap()
@@ -434,7 +434,7 @@ fn a_stop_verb_with_no_metrics_store_configured_exits_0_and_runs_no_podman() {
 #[test]
 fn a_part_reports_ready_to_systemd_only_after_its_own_ready_line_is_printed() {
     for (part, ready) in [
-        ("vm", "started server at http://0.0.0.0:8428/"),
+        ("vm", "starting server at http://127.0.0.1:8428/"),
         ("logs", "started server at http://0.0.0.0:9428/"),
         ("collector", "Everything is ready. Begin running and processing data."),
         ("grafana", "logger=http.server msg=\"HTTP Server Listen\" address=[::]:3000"),
