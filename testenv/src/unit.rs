@@ -68,6 +68,12 @@ fn empty_for_script(tree: &Path, rel: &str) -> Result<(), String> {
 pub struct CompileTime(Arc<Mutex<(Duration, Option<Instant>)>>);
 
 impl CompileTime {
+    /// A compile that has already spent `spent`, with none running.
+    #[cfg(test)]
+    pub(crate) fn spent(spent: Duration) -> CompileTime {
+        CompileTime(Arc::new(Mutex::new((spent, None))))
+    }
+
     pub(crate) fn begin(&self) {
         self.0.lock().unwrap().1 = Some(Instant::now());
     }

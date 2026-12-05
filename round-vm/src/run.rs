@@ -190,7 +190,30 @@ pub struct BatchJob {
     /// The round's batch id, which marks the VM's testenv run as the round's; empty outside one.
     pub round_batch: String,
     /// Set by the host when the VM showed no sign of the round: `run_batch` stops the batch's ssh.
-    pub cancel: std::sync::atomic::AtomicBool,
+    pub cancel: Cancel,
+}
+
+/// A flag the host raises to stop a running batch; a waiter can block until it is raised.
+#[derive(Default)]
+pub struct Cancel {
+    raised: Mutex<bool>,
+    change: std::sync::Condvar,
+}
+
+impl Cancel {
+    pub fn raise(&self) {
+        *self.raised.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.change.notify_all();
+    }
+
+    pub fn is_raised(&self) -> bool {
+        *self.raised.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    fn wait(&self) {
+        let _raised = self.change.wait_while(self.raised.lock().unwrap_or_else(|e| e.into_inner()), |r| !*r);
+    }
 }
 
 /// Why a pull failed: a folder the VM never made is settled, anything else may pass on a retry.
@@ -1597,7 +1620,7 @@ impl Remote for SshRemote {
             if let Some(st) = child.try_wait().map_err(|e| format!("ssh: {e}"))? {
                 return Ok(st.code().unwrap_or(255));
             }
-            if job.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if job.cancel.is_raised() {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(255);
@@ -3124,7 +3147,11 @@ fn hold_foreign_cache(env: &RunEnv, args: &RunArgs, progress: &mut crate::progre
         } else {
             progress.tick(results_dir);
         }
-        std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5)));
+        let every = env.pool.wait_poll.max(Duration::from_millis(5));
+        match env.host_plan {
+            Some(plan) => (plan.cache_pause)(every),
+            None => std::thread::sleep(every),
+        }
     }
 }
 
@@ -3534,7 +3561,7 @@ impl NoOutputWatch {
             self.started = true;
         } else if self.since.elapsed() >= self.limit {
             self.fired = true;
-            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            job.cancel.raise();
         }
     }
 }
@@ -6188,14 +6215,31 @@ mod tests {
         assert!(remote.jobs.lock().unwrap().is_empty(), "no batch ran");
     }
 
-    fn wait_until(cond: impl Fn() -> bool) {
-        let t = Instant::now();
-        while !cond() {
-            // clock-safe: cap on a poll for the condition the caller passes, which the fake remote sets
-            assert!(t.elapsed() < Duration::from_secs(60), "fake remote: condition never held");
-            // clock-safe: cap on a poll for the condition the caller passes, which the fake remote sets
-            std::thread::sleep(Duration::from_millis(5));
+    static CHANGED: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
+
+    /// Wakes every `wait_until`; called after each change a fake remote makes to what one waits on.
+    fn changed() {
+        let _held = CHANGED.0.lock().unwrap_or_else(|e| e.into_inner());
+        CHANGED.1.notify_all();
+    }
+
+    /// Blocks until every `names` file is in `dir`, woken by the directory's own change events.
+    fn wait_for_files(dir: &Path, names: &[&str]) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        fs::create_dir_all(dir).unwrap();
+        // SAFETY: a fresh inotify descriptor owned by the OwnedFd; the path is NUL-terminated and owned by this frame.
+        let fd = unsafe { OwnedFd::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC)) };
+        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        assert!(unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) } >= 0);
+        let mut events = [0u8; 4096];
+        while !names.iter().all(|f| dir.join(f).is_file()) {
+            // SAFETY: reads into a buffer this frame owns.
+            assert!(unsafe { libc::read(fd.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0);
         }
+    }
+
+    fn wait_until(cond: impl Fn() -> bool) {
+        let _held = CHANGED.1.wait_while(CHANGED.0.lock().unwrap_or_else(|e| e.into_inner()), |_| !cond());
     }
 
     /// A VM whose remote tree is a map of remote path → files it holds.
@@ -6277,8 +6321,9 @@ mod tests {
         fn run_batch(&self, _: &str, job: &BatchJob) -> Result<i32, String> {
             self.jobs.lock().unwrap().push(remote_command(job));
             self.batch_running.store(true, std::sync::atomic::Ordering::SeqCst);
+            changed();
             if self.never_starts {
-                wait_until(|| job.cancel.load(std::sync::atomic::Ordering::SeqCst));
+                job.cancel.wait();
                 return Ok(255);
             }
             if self.hold_for_attr {
@@ -6288,6 +6333,7 @@ mod tests {
                 wait_until(|| self.result_pulls.load(std::sync::atomic::Ordering::SeqCst) > 0);
             }
             self.batch_running.store(false, std::sync::atomic::Ordering::SeqCst);
+            changed();
             if let Some(text) = self.ssh_log_text {
                 fs::create_dir_all(job.ssh_log.parent().unwrap()).unwrap();
                 fs::write(&job.ssh_log, text).unwrap();
@@ -6318,8 +6364,10 @@ mod tests {
             }
             let running = self.batch_running.load(std::sync::atomic::Ordering::SeqCst);
             self.attrs.lock().unwrap().push((job.job.clone(), running));
+            changed();
             if self.attr_live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
                 self.attr_overlap.store(true, std::sync::atomic::Ordering::SeqCst);
+                changed();
             }
             if self.pair_attrs {
                 wait_until(|| self.attr_overlap.load(std::sync::atomic::Ordering::SeqCst));
@@ -6334,6 +6382,7 @@ mod tests {
         fn pull(&self, _: &str, remote_path: &str, local: &Path) -> Result<(), PullError> {
             if remote_path == REMOTE_RESULTS {
                 let earlier = self.result_pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                changed();
                 let failing = earlier >= self.result_pulls_before_failing
                     && self.fail_result_pulls.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
                 if failing {
@@ -6946,7 +6995,7 @@ mod tests {
         fn clear_results(&self, a: &str) -> Result<(), String> { self.0.clear_results(a) }
         fn pull(&self, a: &str, r: &str, l: &Path) -> Result<(), PullError> {
             if r == REMOTE_RESULTS {
-                wait_until(|| [crate::vm_fault::LAUNCHER_OUT_FILE, crate::vm_fault::LAUNCHER_ERR_FILE, PHASE_TIMES].iter().all(|f| self.1.join(f).is_file()));
+                wait_for_files(&self.1, &[crate::vm_fault::LAUNCHER_OUT_FILE, crate::vm_fault::LAUNCHER_ERR_FILE, PHASE_TIMES]);
             }
             self.0.pull(a, r, l)
         }
@@ -7117,6 +7166,7 @@ mod tests {
             load: Box::new(move || load),
             remote: Box::new(remote),
             foreign_remote: Box::new(FakeRemote::green()),
+            cache_pause: Box::new(|_| {}),
         }
     }
 
@@ -7435,20 +7485,16 @@ mod tests {
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.foreign_remote = Box::new(SharedRemote(ran.clone()));
         let progress = fx.cfg.run_dir.join(crate::progress::FILE);
-        std::thread::scope(|sc| {
-            sc.spawn(|| {
-                let said = (0..2000).any(|_| {
-                    let waiting = fs::read_to_string(&progress).is_ok_and(|t| t.contains("waiting for the warm cache"));
-                    if !waiting {
-                        std::thread::sleep(Duration::from_millis(5)); // clock-safe: a cap on the wait for the round to say it is waiting
-                    }
-                    waiting
-                });
-                assert!(said && ran.jobs.lock().unwrap().is_empty(), "the entry waits while the gate holds the cache");
-                drop(gate);
-            });
-            go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
+        let gate = Mutex::new(Some(gate));
+        let held_while_waiting = std::sync::Arc::new(Mutex::new(None));
+        let (seen, ran_in_pause) = (held_while_waiting.clone(), ran.clone());
+        plan.cache_pause = Box::new(move |_| {
+            let said = fs::read_to_string(&progress).is_ok_and(|t| t.contains("waiting for the warm cache"));
+            seen.lock().unwrap().get_or_insert(said && ran_in_pause.jobs.lock().unwrap().is_empty());
+            drop(gate.lock().unwrap().take());
         });
+        go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
+        assert_eq!(*held_while_waiting.lock().unwrap(), Some(true), "the entry waits while the gate holds the cache");
         assert!(!ran.jobs.lock().unwrap().is_empty());
     }
 
@@ -7461,22 +7507,15 @@ mod tests {
         let gate = spira_config::foreign_cache::try_flock(&cache, libc::LOCK_SH).expect("a gate attaches");
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.foreign_remote = Box::new(FakeRemote::green());
-        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
-        let named = Mutex::new(None);
-        std::thread::scope(|sc| {
-            sc.spawn(|| {
-                for _ in 0..2000 {
-                    if fs::read_to_string(&progress).is_ok_and(|t| t.contains("waiting for the warm cache")) {
-                        *named.lock().unwrap() = spira_config::foreign_cache::waiting_writer(&cache);
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(5)); // clock-safe: a cap on the wait for the round to say it is waiting
-                }
-                drop(gate);
-            });
-            go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
+        let gate = Mutex::new(Some(gate));
+        let named = std::sync::Arc::new(Mutex::new(None));
+        let (seen, watched) = (named.clone(), cache.clone());
+        plan.cache_pause = Box::new(move |_| {
+            seen.lock().unwrap().get_or_insert(spira_config::foreign_cache::waiting_writer(&watched));
+            drop(gate.lock().unwrap().take());
         });
-        let named = named.lock().unwrap().clone();
+        go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
+        let named = named.lock().unwrap().clone().flatten();
         assert!(named.as_deref().is_some_and(|n| n.starts_with("round-vm ")), "{named:?}");
         assert_eq!(spira_config::foreign_cache::waiting_writer(&cache), None);
     }

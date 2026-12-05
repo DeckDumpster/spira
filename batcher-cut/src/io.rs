@@ -5219,6 +5219,18 @@ pub fn unlocked<T>(
     wait_secs: u64,
     leg: impl FnOnce() -> T,
 ) -> Result<T, String> {
+    unlocked_retrying(env, repo, batch, wait_secs, || {}, leg)
+}
+
+/// `unlocked`, calling `on_retry` each time the lock was still held after the wait.
+pub fn unlocked_retrying<T>(
+    env: &Env,
+    repo: &str,
+    batch: Option<&str>,
+    wait_secs: u64,
+    mut on_retry: impl FnMut(),
+    leg: impl FnOnce() -> T,
+) -> Result<T, String> {
     let Some(batch) = batch else { return Ok(leg()) };
     let held = HELD_QUEUE_LOCK.with(|s| s.borrow_mut().take()).is_some();
     let driving = if held {
@@ -5240,6 +5252,7 @@ pub fn unlocked<T>(
                 break l;
             }
             eprintln!("{repo}: another operation holds the queue lock after the leg (waited {wait_secs}s) — keeping the leg's result, retrying");
+            on_retry();
         };
         HELD_QUEUE_LOCK.with(|s| *s.borrow_mut() = Some(l));
     }
@@ -6479,16 +6492,19 @@ mod wait_lock_tests {
         let d = testkit::TempDir::new("batcher-cut-retake");
         let e = super::lifecycle_tests_env(&d);
         let _parked = park_queue_lock(try_lock(&e, "r").unwrap().unwrap());
-        let (e2, mut other) = (e.clone(), None);
-        let out = unlocked(&e, "r", Some("b1"), 1, || {
-            other = try_lock(&e2, "r").unwrap();
-            let held = other.take();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(2500)); // clock-safe: holds the lock past the 1s wait, then releases it
-                drop(held);
-            });
-            "verdict"
-        });
+        let e2 = e.clone();
+        let held = std::cell::RefCell::new(None);
+        let out = unlocked_retrying(
+            &e,
+            "r",
+            Some("b1"),
+            0,
+            || drop(held.borrow_mut().take()),
+            || {
+                *held.borrow_mut() = try_lock(&e2, "r").unwrap();
+                "verdict"
+            },
+        );
         assert_eq!(
             out,
             Ok("verdict"),
@@ -6505,10 +6521,9 @@ mod wait_lock_tests {
     fn touch_refreshes_a_stale_beat_file() {
         let d = testkit::TempDir::new("batcher-cut-beat2");
         let p = d.path().join("b");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         fs::File::create(&p).unwrap().set_modified(old).unwrap();
         touch(&p);
-        // clock-safe: compares file mtimes against a stamp this test set; no duration is measured
         assert!(fs::metadata(&p).unwrap().modified().unwrap() > old);
         let b = Beat::start(p.clone(), std::time::Duration::from_secs(3600));
         assert!(p.is_file());

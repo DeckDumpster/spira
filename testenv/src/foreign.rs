@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -229,6 +230,16 @@ pub struct Cache {
     bound: Bound,
     share: Option<Share>,
     poll: Duration,
+    clock: Arc<dyn ports::Clock>,
+}
+
+/// Milliseconds since it was made, on the monotonic clock.
+struct Monotonic(Instant);
+
+impl ports::Clock for Monotonic {
+    fn now_ms(&self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
 }
 
 /// A named run directory that two testenv calls take turns in: one checkout and one overlay
@@ -345,11 +356,16 @@ pub struct Attached {
 
 impl Cache {
     pub fn new(root: &Path, repo: &str) -> Cache {
-        Cache { dir: foreign_cache::dir(root, repo), bound: Bound::default(), share: None, poll: LOCK_POLL }
+        Cache { dir: foreign_cache::dir(root, repo), bound: Bound::default(), share: None, poll: LOCK_POLL, clock: Arc::new(Monotonic(Instant::now())) }
     }
 
     pub fn polled(self, poll: Duration) -> Cache {
         Cache { poll, ..self }
+    }
+
+    #[cfg(test)]
+    fn clocked(self, clock: Arc<dyn ports::Clock>) -> Cache {
+        Cache { clock, ..self }
     }
 
     pub fn shared(self, share: Option<Share>) -> Cache {
@@ -383,7 +399,7 @@ impl Cache {
             if age.is_none_or(|a| a < idle) {
                 continue;
             }
-            let other = Cache { dir: dir.clone(), bound: self.bound, share: None, poll: self.poll };
+            let other = Cache { dir: dir.clone(), bound: self.bound, share: None, poll: self.poll, clock: self.clock.clone() };
             let Some(_ex) = other.flock(libc::LOCK_EX) else { continue };
             if std::fs::remove_dir_all(&target).is_ok() {
                 gone.push(target);
@@ -435,7 +451,9 @@ impl Cache {
     /// who it waits for. The run's cap clock stands still while it waits. Err names the fault
     /// when the wait reaches `deadline` or the run is cancelled.
     fn attach(&self, cname: &str, deadline: Option<Instant>, log: &dyn Fn(&str)) -> Result<Attached, &'static str> {
-        let since = Instant::now();
+        let since_ms = self.clock.now_ms();
+        let budget = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        let waited_so_far = || Duration::from_millis(self.clock.now_ms().saturating_sub(since_ms));
         let mut told = false;
         let mut held = None;
         let shared = loop {
@@ -454,13 +472,13 @@ impl Cache {
             if crate::runtime::cancelled() {
                 return Err("cancelled");
             }
-            if deadline.is_some_and(|d| Instant::now() >= d) {
+            if budget.is_some_and(|b| waited_so_far() >= b) {
                 return Err("cache-wait");
             }
             std::thread::sleep(self.poll);
         };
         drop(held);
-        let waited = if told { since.elapsed() } else { Duration::ZERO };
+        let waited = if told { waited_so_far() } else { Duration::ZERO };
         if told {
             log(&format!("{cname}: warm cache free after {}s", waited.as_secs()));
         }
@@ -1059,14 +1077,12 @@ mod tests {
         let w = Waiting::new("foreign-end-wait");
         let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
         let lines = std::sync::Mutex::new(Vec::new());
-        let log = frees_after_a_wait(&lock, &lines);
+        let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let start = Instant::now();
         w.run(start + Duration::from_secs(60), &log).run("a");
         let req = w.rt.once_calls.lock().unwrap()[0].clone();
         let end = req.container_end(start).unwrap();
-        let (floor, ceiling) = (Duration::from_secs(60) + HELD, Duration::from_secs(60) + start.elapsed());
-        assert!(end >= floor + crate::runtime::CONTAINER_END_GRACE, "{end:?}"); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
-        assert!(end <= ceiling + crate::runtime::CONTAINER_END_GRACE, "the wait counted twice: {end:?}"); // clock-safe: the wait cannot outlast the time elapsed
+        assert_eq!(end, Duration::from_secs(60) + HELD + crate::runtime::CONTAINER_END_GRACE);
         let args = crate::runtime::podman_run_args(&req);
         assert!(args.iter().any(|a| a == crate::runtime::TIMEOUT_FLAG), "{args:?}");
     }
@@ -1304,12 +1320,14 @@ mod tests {
         cache: Cache,
         decl: Decl,
         rt: crate::fixture::fake::FakeRuntime,
+        clock: ports::VirtualClock,
     }
 
     impl Waiting {
         fn new(tag: &str) -> Waiting {
             let root = testkit::TempDir::new(tag);
-            let cache = Cache::new(root.path(), "r").polled(Duration::from_millis(1));
+            let clock = ports::VirtualClock::new(0);
+            let cache = Cache::new(root.path(), "r").polled(Duration::from_millis(1)).clocked(Arc::new(clock.clone()));
             cache.prepare().unwrap();
             let rt = crate::fixture::fake::FakeRuntime::new();
             // A red tier publishes nothing.
@@ -1321,6 +1339,7 @@ mod tests {
                 results: testkit::TempDir::new("foreign-wait-results"),
                 decl: Decl::parse("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n[tier.b]\nargv=[\"x\"]\n").unwrap(),
                 rt,
+                clock,
             }
         }
 
@@ -1341,12 +1360,14 @@ mod tests {
 
     const HELD: Duration = Duration::from_millis(15);
 
-    /// A log that frees `lock` once a tier has waited on it for [`HELD`], recording each line.
-    fn frees_after_a_wait<'a, T: Send>(lock: &'a std::sync::Mutex<Option<T>>, lines: &'a std::sync::Mutex<Vec<String>>) -> impl Fn(&str) + Sync + 'a {
+    /// A log that frees `lock` once a tier has waited on it for [`HELD`] of the cache's clock,
+    /// recording each line.
+    fn frees_after_a_wait<'a, T: Send>(clock: &ports::VirtualClock, lock: &'a std::sync::Mutex<Option<T>>, lines: &'a std::sync::Mutex<Vec<String>>) -> impl Fn(&str) + Sync + 'a {
+        let clock = clock.clone();
         move |m: &str| {
             lines.lock().unwrap().push(m.to_string());
             if m.contains("waiting for the warm cache") {
-                std::thread::sleep(HELD); // clock-safe: the length of the wait under test; nothing races it
+                clock.advance(HELD.as_millis() as u64);
                 lock.lock().unwrap().take();
             }
         }
@@ -1358,12 +1379,12 @@ mod tests {
         let w = Waiting::new("foreign-wait-uncharged");
         let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
         let lines = std::sync::Mutex::new(Vec::new());
-        let log = frees_after_a_wait(&lock, &lines);
+        let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let deadline = Instant::now() + Duration::from_secs(60);
         let (o, _) = w.run(deadline, &log).run("a");
         assert_eq!(o, Outcome::Red);
         assert_eq!(w.started(), 1, "the tier ran once");
-        assert!(w.deadlines()[0] >= deadline + HELD, "short by {:?}", (deadline + HELD).duration_since(w.deadlines()[0])); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
+        assert_eq!(w.deadlines()[0], deadline + HELD);
     }
 
     #[test_id(tv0zike)]
@@ -1372,7 +1393,11 @@ mod tests {
         let w = Waiting::new("foreign-wait-bounded");
         let _held = foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x").unwrap();
         let lines = std::sync::Mutex::new(Vec::<String>::new());
-        let log = |m: &str| lines.lock().unwrap().push(m.to_string());
+        let clock = w.clock.clone();
+        let log = |m: &str| {
+            lines.lock().unwrap().push(m.to_string());
+            clock.advance(60_000);
+        };
         let (o, _) = w.run(Instant::now() + Duration::from_millis(10), &log).run("a");
         assert_eq!(o, Outcome::Fault("cache-wait"));
         assert_eq!(w.started(), 0);
@@ -1387,7 +1412,7 @@ mod tests {
         let lock = std::sync::Mutex::new(Some(flock_intent(&w.cache.dir, "round-vm y")));
         let lines = std::sync::Mutex::new(Vec::new());
         let started_while_held = std::sync::Mutex::new(None);
-        let release = frees_after_a_wait(&lock, &lines);
+        let release = frees_after_a_wait(&w.clock, &lock, &lines);
         let log = |m: &str| {
             if m.contains("waiting for the warm cache") {
                 *started_while_held.lock().unwrap() = Some(w.started());
@@ -1406,27 +1431,33 @@ mod tests {
         let w = Waiting::new("foreign-wait-run-cap");
         let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
         let lines = std::sync::Mutex::new(Vec::new());
-        let log = frees_after_a_wait(&lock, &lines);
+        let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
-        let out = w.run(Instant::now() + Duration::from_secs(60), &log).run_all(&["a".to_string()]);
-        let excused = armed.waited();
+        let held_while_waiting = std::sync::Mutex::new(Vec::new());
+        let watched = |m: &str| {
+            if m.contains("waiting for the warm cache") {
+                held_while_waiting.lock().unwrap().push(armed.is_held());
+            }
+            log(m);
+        };
+        let out = w.run(Instant::now() + Duration::from_secs(60), &watched).run_all(&["a".to_string()]);
         armed.finish();
         assert_eq!(out[0].0, Outcome::Red);
-        assert!(excused >= HELD, "{excused:?}");
+        assert_eq!(*held_while_waiting.lock().unwrap(), [true]);
     }
 
     #[test_id(teqptmp)]
     #[test]
     fn a_shares_later_tier_keeps_the_time_an_earlier_tier_spent_waiting() {
         let mut w = Waiting::new("foreign-wait-share");
-        w.cache = Cache::new(w._root.path(), "r").shared(share("g", false)).polled(Duration::from_millis(1));
+        w.cache = Cache::new(w._root.path(), "r").shared(share("g", false)).polled(Duration::from_millis(1)).clocked(Arc::new(w.clock.clone()));
         let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
         let lines = std::sync::Mutex::new(Vec::new());
-        let log = frees_after_a_wait(&lock, &lines);
+        let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let deadline = Instant::now() + Duration::from_secs(60);
         w.run(deadline, &log).run_all(&["a".to_string(), "b".to_string()]);
         let got = w.deadlines();
-        assert!(got.len() == 2 && got.iter().all(|d| *d >= deadline + HELD), "{} tiers", got.len()); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
+        assert!(got.len() == 2 && got.iter().all(|d| *d == deadline + HELD), "{} tiers", got.len());
     }
 
     #[test_id(tjidpjv)]
