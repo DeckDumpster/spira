@@ -19,6 +19,7 @@ pub mod real;
 pub mod spend;
 pub mod telemetry;
 pub mod time;
+pub mod webhook;
 pub mod zipread;
 
 #[cfg(test)]
