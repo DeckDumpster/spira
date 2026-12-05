@@ -78,7 +78,7 @@ fn registry_check(refusal: &str) -> String {
         .env_clear()
         .arg(&script)
         .arg(&rel)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .env("HOME", dir.path())
         .env("SPIRA_TOML", &toml)
         .output()
