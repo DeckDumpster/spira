@@ -1,4 +1,4 @@
-//! CHECK 6's eleven watchtower detectors: each one's `watchtower` library entry, its
+//! CHECK 6's twelve watchtower detectors: each one's `watchtower` library entry, its
 //! configuration read through the one config door. A key that does not resolve refuses that
 //! one check naming the key, never the process. A halted world skips every check.
 
@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use watchtower::process::{getenv, getenv_i64};
-use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, lock_holders, pr_stall, probes, release_skew, sccache_wedge, slow_query, throttle};
+use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, lock_holders, pr_stall, probes, release_skew, sccache_wedge, session_leftover, slow_query, throttle};
 
 /// The checks, in the order CHECK 6 ran them (`dispatch.rs`).
-pub const CHECKS: [&str; 11] = ["throttle-check", "czar-outcome-check", "pr-stall-check", "lock-holders-check", "release-skew-check", "deploy-fault-check", "sccache-wedge-check", "conditions-check", "slow-query-check", "dolt-drop-check", "drift-check"];
+pub const CHECKS: [&str; 12] = ["throttle-check", "czar-outcome-check", "pr-stall-check", "lock-holders-check", "release-skew-check", "deploy-fault-check", "sccache-wedge-check", "conditions-check", "slow-query-check", "dolt-drop-check", "drift-check", "session-leftover-check"];
 
 fn reg(k: &str) -> Result<String, String> {
     spira_config::process::cfg(k)
@@ -188,8 +188,26 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
             let git = Path::new(&target).join(".git");
             Watch::default().files(dir_entries(&units)).files([git.join("index"), git.join("HEAD")]).value(&target).due(HOLD_SECS)
         }
+        "session-leftover-check" => {
+            let units = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user");
+            Watch { units: true, ..w }.files(dir_entries(&units)).value(session_leftover_cap()).value(getenv("SPIRA_PODMAN").unwrap_or_default()).due(300)
+        }
         other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
     })
+}
+
+fn session_leftover_cap() -> usize {
+    getenv_i64("SPIRA_SESSION_LEFTOVER_CAP", 20).max(1) as usize
+}
+
+fn session_leftover(n: i64, run: &Path) -> Result<String, String> {
+    let host = session_leftover::RealHost {
+        podman: getenv("SPIRA_PODMAN").unwrap_or_else(|| "podman".into()),
+        systemctl: getenv("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".into()),
+        unit_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user"),
+    };
+    let beads = session_leftover::RealBeads { lc: client()?, run: run.to_path_buf() };
+    Ok(session_leftover::check(n, run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &session_leftover::Cfg { cap: session_leftover_cap() }, &host, &beads))
 }
 
 /// One check as `run` does, unless its answer is held: what it last said stands while nothing it decides from has
@@ -270,6 +288,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
             let bdi = drift::BdiCfg::read(reg)?;
             drift::run(n, &drift::checkout_target(getenv("SPIRA_REPO"), getenv("SPIRA_RELEASE")).unwrap_or_default(), &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &run, &bdi);
         }
+        "session-leftover-check" => return session_leftover(n, &run),
         other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
     }
     Ok(format!("watchtower: {check} ran"))

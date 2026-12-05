@@ -32,6 +32,7 @@ pub mod probes;
 pub mod release_skew;
 pub mod sccache_wedge;
 pub mod seams;
+pub mod session_leftover;
 pub mod dolt_drop;
 pub mod slow_query;
 pub mod sweep;
