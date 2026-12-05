@@ -353,12 +353,25 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_reader_that_refuses_is_said_once_and_asked_again_no_sooner_than_the_backoff() {
         let dir = testkit::TempDir::new("margin-source-down");
-        let (base, _) = serve(vec![(500, "no"), (500, "no"), (500, "no"), (200, r#"{"last_seq":4,"changes":[]}"#)]);
-        let (pause, waits) = recording();
+        let (base, seen) = serve(vec![(500, "no"), (500, "no"), (500, "no"), (200, r#"{"last_seq":4,"changes":[]}"#)]);
+        let (waits, begun, release) = (Waits::default(), Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
         let mut s = source(&base, &dir);
-        s.pause = Some(pause);
+        s.pause = Some({
+            let (waits, begun, release) = (waits.clone(), begun.clone(), release.clone());
+            Arc::new(move |wait| {
+                waits.lock().unwrap().push(wait);
+                begun.notify_one();
+                let release = release.clone();
+                Box::pin(async move { release.acquire().await.unwrap().forget() })
+            })
+        });
         let mut rx = start(s);
         let down = rx.recv().await.unwrap();
+        for asked in 1..=3 {
+            begun.notified().await;
+            assert_eq!(seen.lock().unwrap().len(), asked, "no request goes out while the backoff is held");
+            release.add_permits(1);
+        }
         let back = rx.recv().await.unwrap();
         assert_eq!((down.kind.tag.as_str(), back.kind.tag.as_str()), (MARGIN_UNREACHABLE, MARGIN_CHANGED), "three refusals are one unreachable, and the first good answer is said so the task can reset");
         let u: Unreachable = serde_json::from_str(&down.kind.body).unwrap();
@@ -504,7 +517,7 @@ mod tests {
         let token = dir.path().join("token");
         std::fs::write(&token, "s3cret-bearer").unwrap();
         let client = HttpMargin { base, token_file: token.to_str().unwrap().into(), timeout: Duration::from_secs(5) };
-        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(recording().0) }));
+        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(Arc::new(|_| Box::pin(std::future::pending()))) }));
         let down = rx.recv().await.unwrap();
         assert_eq!(down.kind.tag.as_str(), MARGIN_UNREACHABLE);
         let u: Unreachable = serde_json::from_str(&down.kind.body).unwrap();

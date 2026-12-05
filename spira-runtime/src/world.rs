@@ -2966,7 +2966,7 @@ mod bounded_store_tests {
 
     /// As `slow_phase_pushed`, with `seen` told each phase as it begins and the injected clock's millisecond then;
     /// the observe's bound runs out when the clock is advanced past it, once the held phase has begun. Also returns the
-    /// clock's reading, in ms, at which the bound ran out.
+    /// clock's reading, in ms, once the observe answered.
     fn slow_phase_timed(phase: &'static str, seen: PhaseSeen) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, u64) {
         use runtime::ports::{Clock, VirtualClock};
         let t = testkit::TempDir::new("observe-phase");
@@ -3012,7 +3012,7 @@ mod bounded_store_tests {
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
         let (_, body, raw) = read_push(&sink);
-        (snap, body, raw, bound.as_millis() as u64)
+        (snap, body, raw, clock.now_ms())
     }
 
     fn gauge(raw: &[u8], name: &str) -> f64 {
