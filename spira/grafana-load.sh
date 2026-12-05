@@ -53,6 +53,9 @@ fi
 : "${GRAFANA_IMAGE:?grafana-load: stack.env gives no GRAFANA_IMAGE}" "${VL_PLUGIN:?grafana-load: stack.env gives no VL_PLUGIN}"
 command -v podman >/dev/null 2>&1 || { echo "grafana-load: podman not found on PATH" >&2; exit 2; }
 
+"${GATE[@]}" grafana-log </dev/null >/dev/null  # compiles the reader here, so no poll below waits on a build; exit 3 is its answer to an empty log
+[ $? = 3 ] || { echo "grafana-load: the gate binary cannot read a log" >&2; exit 2; }
+
 name="spira-grafana-load-$$"
 log="$(mktemp)" || exit 2
 cleanup() { timeout 5 podman rm -f -v "$name" >/dev/null 2>&1; rm -f "$log"; }
