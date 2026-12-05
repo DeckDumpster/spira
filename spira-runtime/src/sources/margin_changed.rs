@@ -224,6 +224,11 @@ impl MarginChanged {
         };
         let mut failing: Option<Duration> = None;
         let mut heard = false;
+        let mut stamped = 0u64;
+        let mut stamp = move || {
+            stamped = wall_ms().max(stamped + 1);
+            stamped
+        };
         loop {
             let hold = if heard && failing.is_none() { self.hold_secs } else { 0 };
             let got = tokio::select! {
@@ -240,7 +245,7 @@ impl MarginChanged {
                         continue;
                     }
                     let body = serde_json::to_string(&answer).unwrap_or_default();
-                    let id = if answer.changes.is_empty() { format!("{MARGIN_CHANGED}/{}/{}", answer.through, wall_ms()) } else { format!("{MARGIN_CHANGED}/{}", answer.through) };
+                    let id = if answer.changes.is_empty() { format!("{MARGIN_CHANGED}/{}/{}", answer.through, stamp()) } else { format!("{MARGIN_CHANGED}/{}", answer.through) };
                     if tx.send(Submit::new(&id, MARGIN_STREAM, EventKind::new(MARGIN_CHANGED, &body))).await.is_err() {
                         return;
                     }
@@ -249,7 +254,7 @@ impl MarginChanged {
                     let wait = match failing {
                         None => {
                             let body = serde_json::to_string(&Unreachable { since_ms: wall_ms(), error }).unwrap_or_default();
-                            let id = format!("{MARGIN_UNREACHABLE}/{after}/{}", wall_ms());
+                            let id = format!("{MARGIN_UNREACHABLE}/{after}/{}", stamp());
                             if tx.send(Submit::new(&id, MARGIN_STREAM, EventKind::new(MARGIN_UNREACHABLE, &body))).await.is_err() {
                                 return;
                             }
