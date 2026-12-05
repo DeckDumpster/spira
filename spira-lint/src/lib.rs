@@ -716,6 +716,7 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
     all.extend(rules::time_only_wait::rules().into_iter().map(|r| ("spira-lint/src/rules/time_only_wait.rs", r)));
     all.extend(rules::tmp_leak::rules().into_iter().map(|r| ("spira-lint/src/rules/tmp_leak.rs", r)));
     all.extend(rules::two_plane::rules().into_iter().map(|r| ("spira-lint/src/rules/two_plane.rs", r)));
+    all.extend(rules::unit_test_binary::rules().into_iter().map(|r| ("spira-lint/src/rules/unit_test_binary.rs", r)));
     all.extend(rules::wall_clock_budget::rules().into_iter().map(|r| ("spira-lint/src/rules/wall_clock_budget.rs", r)));
     all.extend(rules::wiki_add_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/wiki_add_fence.rs", r)));
     all.extend(rules::workflow_config::rules().into_iter().map(|r| ("spira-lint/src/rules/workflow_config.rs", r)));
