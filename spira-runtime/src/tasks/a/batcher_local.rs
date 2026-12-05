@@ -3599,7 +3599,8 @@ pub mod edge {
 
     fn start_unit_quiet(e: &Effects, task: &str, key: &str, argv: Vec<String>, vars: Vec<(String, String)>, cwd: Option<PathBuf>) -> Result<String, String> {
         let units = e.units.as_deref().ok_or("no unit manager configured")?;
-        let vars = with_base_env(vars)?;
+        let mut vars = with_base_env(vars)?;
+        vars.extend(forge::spend::env_for(task));
         let unit = UnitSpec { task: task.into(), key: key.into(), argv, env: vars, cwd };
         let quota = std::env::var("ROUND_CPU_QUOTA").ok().and_then(|q| q.trim().trim_end_matches('%').parse::<u32>().ok());
         let cpu_weight = spira_config::process::build_cpu_weight()?;
@@ -3650,6 +3651,29 @@ pub mod edge {
         }
     }
 
+    #[cfg(test)]
+    mod forge_task_env_tests {
+        use super::*;
+
+        #[test_id(tszz1j7)]
+        #[test]
+        fn a_unit_started_for_a_forge_task_carries_its_name_for_the_gh_calls_it_makes_and_another_task_s_carries_none() {
+            let dir = testkit::TempDir::new("forge-task-env");
+            let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+            let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("ROUND_CPU_QUOTA", Some("800"))]);
+            let units = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+            units.script("queue.step", 1000, runtime::units::Exit::Code(0));
+            units.script("gate.worker", 1000, runtime::units::Exit::Code(0));
+            let e = Effects { units: Some(units.clone()), ..Default::default() };
+            for task in ["queue.step", "gate.worker"] {
+                spira_config::process::with_fresh(|| start_unit_quiet(&e, task, "leg", vec!["x".into()], vec![], None).unwrap()).unwrap();
+            }
+            let carried = |task: &str| units.scopes().into_iter().find(|s| s.unit.task == task).map(|s| s.unit.env.iter().filter(|(k, _)| k == forge::spend::TASK_ENV).map(|(_, v)| v.clone()).collect::<Vec<_>>());
+            assert_eq!(carried("queue.step"), Some(vec!["queue.step".to_string()]));
+            assert_eq!(carried("gate.worker"), Some(vec![]));
+        }
+    }
+
     /// A leg whose stdout comes back on its `unit.ran` (`UNIT_RUN_SCOPE`): the attribution and
     /// certify legs, judged by their own lines. Under the round's CPU quota when one is set.
     pub fn start_scope(e: &Effects, task: &str, key: &str, argv: Vec<String>, vars: Vec<(String, String)>, cwd: Option<PathBuf>) -> Result<String, String> {
@@ -3658,7 +3682,8 @@ pub mod edge {
 
     fn start_scope_quiet(e: &Effects, task: &str, key: &str, argv: Vec<String>, vars: Vec<(String, String)>, cwd: Option<PathBuf>) -> Result<String, String> {
         let units = e.units.as_deref().ok_or("no unit manager configured")?;
-        let vars = with_base_env(vars)?;
+        let mut vars = with_base_env(vars)?;
+        vars.extend(forge::spend::env_for(task));
         let quota = std::env::var("ROUND_CPU_QUOTA").ok().and_then(|q| q.trim().trim_end_matches('%').parse::<u32>().ok());
         let scope = round_scope_spec(UnitSpec { task: task.into(), key: key.into(), argv, env: vars, cwd }, quota, spira_config::process::build_cpu_weight()?);
         runtime::units::effect(units, UNIT_RUN_SCOPE, &json(&scope)?)

@@ -3586,6 +3586,55 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
     assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
 }
 
+#[test_id(tmsovkd)]
+#[test]
+fn every_provisioned_alert_rule_uid_fits_grafanas_forty_characters() {
+    let files = [
+        ("contact-points.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml")),
+        ("forge-wakes.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml")),
+        ("gate-recompile.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml")),
+        ("restart-downtime.yaml", include_str!("../../spira/metrics/grafana/provisioning/alerting/restart-downtime.yaml")),
+    ];
+    let mut seen = 0;
+    for (file, text) in files {
+        for uid in text.lines().filter_map(|l| l.trim().strip_prefix("- uid: ").or_else(|| l.trim().strip_prefix("uid: "))) {
+            seen += 1;
+            assert!(uid.trim().len() <= 40, "{file}: uid {uid} is {} characters; Grafana refuses to start over 40", uid.trim().len());
+        }
+    }
+    assert!(seen >= 7, "the provisioned uids were found ({seen})");
+}
+
+#[test_id(teaednh)]
+#[test]
+fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire_over_ten_seconds() {
+    let contact = include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml");
+    let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
+    let rules: Vec<&str> = text.split("      - uid: ").skip(1).collect();
+    assert_eq!(rules.len(), 3, "calls without a cause, issue latency, check latency");
+    for rule in &rules {
+        let receiver = rule.lines().filter_map(|l| l.trim().strip_prefix("receiver:")).map(str::trim).next().expect("a receiver");
+        assert!(contact.contains(&format!("name: {receiver}")), "{receiver} is a provisioned contact point");
+        assert!(rule.contains("noDataState: OK") && rule.contains("spira_page: \"true\""), "{rule}");
+    }
+    for rule in &rules[1..] {
+        assert!(rule.contains("evaluator: { type: gt, params: [10] }") && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"), "{rule}");
+    }
+    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+    let pushed = ["spira_gh_api_calls", "spira_forge_changed_received", "spira_forge_changed_refused", "spira_forge_changed_dropped", "spira_forge_changed_caught_up", "spira_runtime_forge_delivery_to_act_seconds", "spira_runtime_task_runs_total"];
+    let strangers = |exprs: &str| -> Vec<String> {
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        exprs.match_indices("spira_").filter(|(i, _)| !exprs[..*i].ends_with(ident)).map(|(i, _)| exprs[i..].chars().take_while(|c| ident(*c)).collect::<String>()).filter(|n| !pushed.contains(&n.as_str())).collect()
+    };
+    assert_eq!(strangers("sum(rate(spira_planted_series_nothing_pushes[5m]))"), ["spira_planted_series_nothing_pushes"], "the matcher finds a series nothing pushes");
+    let alert_exprs: String = text.lines().filter(|l| l.contains("expr:")).collect();
+    let panel_exprs: String = board["panels"].as_array().unwrap().iter().filter(|p| p["id"].as_u64() >= Some(8)).flat_map(|p| p["targets"].as_array().unwrap()).filter_map(|t| t["expr"].as_str()).collect();
+    assert!(panel_exprs.contains("spira_forge_changed_received"), "the new panels were found");
+    assert_eq!((strangers(&alert_exprs), strangers(&panel_exprs)), (Vec::<String>::new(), Vec::<String>::new()));
+    let ids: Vec<u64> = board["panels"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+}
+
 #[test_id(tw8ltdk)]
 #[test]
 fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {

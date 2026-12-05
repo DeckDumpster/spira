@@ -601,6 +601,7 @@ name = "forge"
 version = "1.0.0"
 dependencies = [
  "base64",
+ "ports",
  "ring",
  "serde_json",
  "spira-config",

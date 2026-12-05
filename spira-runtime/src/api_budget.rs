@@ -177,4 +177,18 @@ mod tests {
         assert_eq!(top_spender(&[unlabelled, series("a", &[2.0])]), Some(("a".to_string(), 2)));
         assert_eq!(top_spender(&[]), None);
     }
+
+    #[test_id(tiwzofp)]
+    #[test]
+    fn a_forge_call_made_for_queue_step_is_counted_on_the_budget_series_under_queue_step() {
+        assert_eq!(forge::spend::CALLS, CALLS, "the forge crate pushes the series this module counts");
+        ports::task_scope::as_task("queue.step", || {
+            forge::spend::set_caller("pr-state");
+            forge::spend::note(&["pr", "view"], 0);
+            forge::spend::note(&["run", "list"], 1);
+        });
+        let (_, got) = fixture::capture(forge::spend::flush);
+        let of = |outcome: &str| got.iter().find(|s| s.name == CALLS && s.label("caller") == Some("queue.step") && s.label("outcome") == Some(outcome)).map(|s| s.value as u64);
+        assert_eq!((of(FRESH), of(FAILED)), (Some(1), Some(1)), "{got:?}");
+    }
 }

@@ -327,7 +327,12 @@ async fn restartable() -> Restartable {
 
 impl Restartable {
     async fn start(&self) -> Listening {
-        let hook = hook_over(self.dir.path(), 1 << 20, self.log.clone(), self.handles.clone(), self.clock.clone());
+        self.start_counting(Default::default()).await
+    }
+
+    async fn start_counting(&self, counts: Arc<Counts>) -> Listening {
+        let mut hook = hook_over(self.dir.path(), 1 << 20, self.log.clone(), self.handles.clone(), self.clock.clone());
+        hook.counts = counts;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, mut rx) = mpsc::channel::<Submit>(8);
@@ -527,4 +532,67 @@ async fn a_log_that_does_not_answer_within_its_deadline_is_named_and_read_once()
     r.a_day_passes().await;
     assert_eq!(r.reads(), 1);
     drop(release);
+}
+
+#[test_id(tljpo6g)]
+#[tokio::test]
+async fn one_received_count_is_pushed_per_accepted_delivery_and_one_refused_or_dropped_count_per_refusal_by_reason() {
+    use spira_otel::metrics::{fixture::Capture, MetricsSink};
+    let dir = testkit::TempDir::new("forge-hook-metrics");
+    let cap = Capture::start();
+    let mut counted = hook(dir.path(), 1 << 20);
+    counted.counts = Arc::new(Counts::pushing_to(MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30))));
+    let (tx, mut rx) = mpsc::channel::<Submit>(8);
+    tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            if let Some(r) = s.reply {
+                let _ = r.send(Ok(()));
+            }
+        }
+    });
+    let (addr, counts) = listen_to(counted, tx).await;
+    let body = pr_body(REPO);
+    let unsigned = request("POST", &route("github"), &[("X-GitHub-Delivery", "u"), ("X-GitHub-Event", "pull_request")], &body);
+    for bytes in [signed("m-1", "pull_request", &body), signed("m-2", "pull_request", &body), unsigned.clone(), unsigned, signed("m-1", "pull_request", &body), signed("m-3", "pull_request", &pr_body("acme/unread"))] {
+        status(addr, &bytes).await;
+    }
+    counts.flush(WAIT);
+    let got = cap.settled();
+    let of = |name: &str, reason: Option<&str>| got.iter().filter(|s| s.name == name && s.label("reason") == reason).map(|s| s.value as u64).sum::<u64>();
+    assert_eq!(of(spira_runtime::sources::forge_hook::RECEIVED, None), 2, "{got:?}");
+    assert_eq!(of(spira_runtime::sources::forge_hook::REFUSED, Some("signature")), 2, "{got:?}");
+    assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("duplicate")), 1, "{got:?}");
+    assert_eq!(of(spira_runtime::sources::forge_hook::DROPPED, Some("repository")), 1, "{got:?}");
+    assert_eq!(got.iter().filter(|s| s.name == spira_runtime::sources::forge_hook::REFUSED).count(), 2, "every refusal is its own sample");
+}
+
+async fn listen_to(hook: ForgeHook, into: mpsc::Sender<Submit>) -> (std::net::SocketAddr, Arc<Counts>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (addr, counts) = (listener.local_addr().unwrap(), hook.counts.clone());
+    tokio::spawn(async move { hook.serve(listener, into, std::future::pending()).await });
+    (addr, counts)
+}
+
+#[test_id(thrdup6)]
+#[tokio::test]
+async fn a_delivery_recovered_from_the_log_is_pushed_as_one_caught_up_and_not_as_received() {
+    use spira_otel::metrics::{fixture::Capture, MetricsSink};
+    let mut r = restartable().await;
+    let first = r.start().await;
+    r.passes(1).await;
+    r.direct(&first, "d-1").await;
+    r.woke().await;
+    first.stopped().await;
+    r.log.log("d-1", T);
+    r.log.log("d-2", T + 60);
+    let cap = Capture::start();
+    let counts = Arc::new(Counts::pushing_to(MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30))));
+    let second = r.start_counting(counts.clone()).await;
+    r.woke().await;
+    r.passes(2).await;
+    counts.flush(WAIT);
+    let got = cap.settled();
+    let total = |name: &str| got.iter().filter(|s| s.name == name).map(|s| s.value as u64).sum::<u64>();
+    assert_eq!((total(spira_runtime::sources::forge_hook::CAUGHT_UP), total(spira_runtime::sources::forge_hook::RECEIVED)), (1, 0), "{got:?}");
+    second.stopped().await;
 }
