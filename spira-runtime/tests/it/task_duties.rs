@@ -185,7 +185,7 @@ impl World {
         let s = fixture();
         let c: Arc<dyn Clock> = Arc::new(clock.clone());
         let sink = MemSink::new();
-        let mut engine = if alone {
+        let engine = if alone {
             let regs = spira_runtime::registrations(&s).into_iter().filter(|r| r.name == duties::NAME).collect();
             let mut engine = Engine::open(journal, c, regs, 0).unwrap().with_sink(sink.clone()).with_marker(Arc::new(NullMarker)).unwrap();
             let (_, stream, kind) = spira_runtime::tasks::all().zip(spira_runtime::tasks::boots()).find(|(t, _)| t.name == duties::NAME).unwrap().1;
