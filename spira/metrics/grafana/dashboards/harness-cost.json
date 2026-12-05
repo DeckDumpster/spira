@@ -323,7 +323,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum(sum_over_time(spira_forge_changed_received[1h]))",
+          "expr": "sum(increase(spira_forge_changed_received[1h]))",
           "legendFormat": "received",
           "refId": "A"
         },
@@ -332,7 +332,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (reason) (sum_over_time(spira_forge_changed_refused[1h]))",
+          "expr": "sum by (reason) (increase(spira_forge_changed_refused[1h]))",
           "legendFormat": "refused: {{reason}}",
           "refId": "B"
         },
@@ -341,7 +341,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (reason) (sum_over_time(spira_forge_changed_dropped[1h]))",
+          "expr": "sum by (reason) (increase(spira_forge_changed_dropped[1h]))",
           "legendFormat": "dropped: {{reason}}",
           "refId": "C"
         },
@@ -350,7 +350,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum(sum_over_time(spira_forge_changed_caught_up[1h]))",
+          "expr": "sum(increase(spira_forge_changed_caught_up[1h]))",
           "legendFormat": "caught up",
           "refId": "D"
         }

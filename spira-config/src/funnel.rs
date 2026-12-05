@@ -37,10 +37,16 @@ pub fn url(status: &Value, funnel_port: u16) -> Option<String> {
     Some(if funnel_port == 443 { format!("https://{host}{PATH}") } else { format!("https://{host}:{funnel_port}{PATH}") })
 }
 
-fn same_target(proxy: &str, hook_port: u16) -> bool {
+/// The target the mapping forwards `PATH` to: Tailscale strips the mount path and appends the rest to the target's
+/// own path, so only a target ending in `PATH` delivers `POST /github` to the listener.
+pub fn proxy_target(hook_port: u16) -> String {
+    format!("http://127.0.0.1:{hook_port}{PATH}")
+}
+
+fn delivers_to_listener(proxy: &str, hook_port: u16) -> bool {
     let bare = proxy.trim_start_matches("http://").trim_end_matches('/');
     let bare = bare.strip_prefix("localhost").map_or_else(|| bare.to_string(), |rest| format!("127.0.0.1{rest}"));
-    bare == format!("127.0.0.1:{hook_port}")
+    bare == format!("127.0.0.1:{hook_port}{PATH}")
 }
 
 /// [`judge`] over the two documents as `tailscale status --json` and `tailscale serve status --json` print them.
@@ -70,7 +76,7 @@ pub fn judge(status: &Value, serve: &Value, funnel_port: u16, hook_port: u16) ->
     }
     match serve["Web"][&key]["Handlers"][PATH]["Proxy"].as_str() {
         None => Err(Gap::Absent(format!("{mapping}: no {PATH} handler on that port"))),
-        Some(p) if !same_target(p, hook_port) => Err(Gap::Elsewhere(format!("{mapping}: {PATH} forwards to {p}"))),
+        Some(p) if !delivers_to_listener(p, hook_port) => Err(Gap::Elsewhere(format!("{mapping}: {PATH} forwards to {p}"))),
         Some(_) => Ok(()),
     }
 }
@@ -91,22 +97,26 @@ mod tests {
     #[test_id(tei9xz3)]
     #[test]
     fn funnel_forwards_only_when_running_granted_enabled_and_mapped_to_the_listener() {
-        assert_eq!(judge(&status("Running"), &serve("http://127.0.0.1:9123"), 8443, 9123), Ok(()));
-        assert_eq!(judge(&status("Running"), &serve("http://localhost:9123/"), 8443, 9123), Ok(()));
-        assert!(matches!(judge(&status("Stopped"), &serve("http://127.0.0.1:9123"), 8443, 9123), Err(Gap::Down(_))));
+        assert_eq!(judge(&status("Running"), &serve("http://127.0.0.1:9123/github"), 8443, 9123), Ok(()));
+        assert_eq!(judge(&status("Running"), &serve("http://localhost:9123/github/"), 8443, 9123), Ok(()));
+        for refused in ["http://127.0.0.1:9123", "http://127.0.0.1:9123/githubx", "http://127.0.0.1:91234/github"] {
+            let gap = judge(&status("Running"), &serve(refused), 8443, 9123).unwrap_err();
+            assert!(matches!(gap, Gap::Elsewhere(_)) && gap.to_string().contains(refused), "{gap}");
+        }
+        assert!(matches!(judge(&status("Stopped"), &serve("http://127.0.0.1:9123/github"), 8443, 9123), Err(Gap::Down(_))));
         assert!(matches!(judge(&status("Running"), &json!({}), 8443, 9123), Err(Gap::Absent(_))));
-        let mut no_funnel = serve("http://127.0.0.1:9123");
+        let mut no_funnel = serve("http://127.0.0.1:9123/github");
         no_funnel["AllowFunnel"] = json!({});
         assert!(matches!(judge(&status("Running"), &no_funnel, 8443, 9123), Err(Gap::Absent(_))));
         let elsewhere = judge(&status("Running"), &serve("http://127.0.0.1:1"), 8443, 9123).unwrap_err();
         assert!(matches!(elsewhere, Gap::Elsewhere(_)) && elsewhere.to_string().contains("http://127.0.0.1:1"), "{elsewhere}");
-        let mut shared = serve("http://127.0.0.1:9123");
+        let mut shared = serve("http://127.0.0.1:9123/github");
         shared["Web"]["box.tail.ts.net:8443"]["Handlers"]["/"] = json!({"Proxy": "http://127.0.0.1:8788"}); // not a path: a serve-config handler key
         let foreign = judge(&status("Running"), &shared, 8443, 9123).unwrap_err();
         assert!(matches!(foreign, Gap::Foreign(_)) && foreign.to_string().contains("also serves /,"), "{foreign}");
         let mut ungranted = status("Running");
         ungranted["Self"]["CapMap"] = json!({});
-        assert!(matches!(judge(&ungranted, &serve("http://127.0.0.1:9123"), 8443, 9123), Err(Gap::Down(_))));
+        assert!(matches!(judge(&ungranted, &serve("http://127.0.0.1:9123/github"), 8443, 9123), Err(Gap::Down(_))));
     }
 
     #[test_id(tl7vyl6)]

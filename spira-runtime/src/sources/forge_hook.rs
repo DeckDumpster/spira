@@ -96,12 +96,13 @@ pub const CAUGHT_UP: &str = "spira_forge_changed_caught_up";
 #[derive(Default)]
 pub struct Counts {
     by_reason: Mutex<BTreeMap<&'static str, u64>>,
+    pushed: Mutex<BTreeMap<String, u64>>,
     metrics: Option<QueuedMetrics>,
 }
 
 impl Counts {
     pub fn pushing_to(sink: MetricsSink) -> Self {
-        Counts { by_reason: Mutex::default(), metrics: Some(sink.queued()) }
+        Counts { by_reason: Mutex::default(), pushed: Mutex::default(), metrics: Some(sink.queued()) }
     }
 
     pub async fn note(&self, r: Reason) {
@@ -122,14 +123,24 @@ impl Counts {
 
     /// `n` deliveries recovered that were never sent; the source has no recovery path yet and starts the series at none.
     pub fn caught_up(&self, n: u64) {
-        if let Some(m) = &self.metrics {
-            m.push(&[Point::Count { name: CAUGHT_UP, value: n }], &[]);
-        }
+        self.push_by(CAUGHT_UP, &[], n);
     }
 
     fn push(&self, name: &str, labels: &[(&str, &str)]) {
+        self.push_by(name, labels, 1);
+    }
+
+    /// Pushes the series' running total: the store keeps one sample per series per interval, so a push of `n` alone would read as 1 however many arrived.
+    fn push_by(&self, name: &str, labels: &[(&str, &str)], n: u64) {
         if let Some(m) = &self.metrics {
-            m.push(&[Point::Count { name, value: 1 }], labels);
+            let series = format!("{name}{labels:?}");
+            let total = {
+                let mut pushed = self.pushed.lock().unwrap_or_else(|e| e.into_inner());
+                let t = pushed.entry(series).or_default();
+                *t += n;
+                *t
+            };
+            m.push(&[Point::Count { name, value: total }], labels);
         }
     }
 
