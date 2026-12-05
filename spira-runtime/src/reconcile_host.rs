@@ -315,6 +315,10 @@ impl Host for RuntimeHost {
     fn head_branch(&self, path: &Path) -> Option<String> {
         spira_config::git_refs::head_branch(path)
     }
+
+    fn activation(&self) -> Result<Option<reconciler::Activation>, String> {
+        release::waiting::query(&self.world.run_dir.join("release")).map(|w| w.map(|w| reconciler::Activation { sha: w.sha, units: w.units }))
+    }
 }
 
 #[cfg(test)]

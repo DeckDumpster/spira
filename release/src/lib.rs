@@ -29,6 +29,7 @@ pub mod systemctl;
 pub mod telemetry;
 pub mod units;
 pub mod verify;
+pub mod waiting;
 pub mod round_recert;
 pub mod smoke;
 pub mod workspace;

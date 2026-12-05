@@ -510,6 +510,17 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     out.restarted = units::restart_order(STORE_SERVER, &up);
     let waited_on = units::depended_on(&up);
+    let _waiting = if out.restarted.is_empty() {
+        None
+    } else {
+        match cfg.state_dir().and_then(|state| crate::waiting::begin(&state, sha, &out.restarted)) {
+            Ok(held) => Some(held),
+            Err(e) => {
+                let undo = undo(ctx, env.as_ref(), &changes, conf.as_ref(), prev.as_deref(), &[]);
+                return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
+            }
+        }
+    };
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();

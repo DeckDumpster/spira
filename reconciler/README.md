@@ -64,7 +64,7 @@ the `Remedy` to use if it is a gap. An observer that panics yields one unobserva
 
 | Invariant | Gap | Remedy |
 |---|---|---|
-| `units` | A declared unit is not enabled or not active (`units:*`, `units-timer:*`, `units-daemon:*`, `store:*`). A unit suspended in the control file reads as deliberate. | `systemctl --user enable --now` or `restart`; otherwise escalate. |
+| `units` | A declared unit is not enabled or not active (`units:*`, `units-timer:*`, `units-daemon:*`, `store:*`). A unit suspended in the control file reads as deliberate. A daemon that reads `activating` while the live release activation waits on it (asked of `release activating`) reads as deliberate, `waiting on activation <sha>`, with no remedy: a restart would reset its start timeout and the activation could never see it fail. If the release component cannot answer, that unit reads unobservable and is not restarted. | `systemctl --user enable --now` or `restart`; otherwise escalate. |
 | `fleet` | A builder partition has claimable beads and fewer live dwarves than desired (`fleet:<labels>`). | Ask the sentinel's call pass to run (`CallWanted`). |
 | `cockpit` | The operator's tmux server lacks a session or a dashboard, unless the layout was taken down on purpose. | Rebuild the cockpit, or `layout ensure` when only a dashboard is missing. |
 | `release` | The production checkout is neither the activated release nor on the main branch. | Escalate; the checkout is never written. |

@@ -22,6 +22,7 @@ for a usage error.
 | `activate <sha> [--hotfix <reason>] [--landed-ref REF] [--settle S] [--drain-wait S] [--read-limit-ms MS] [--warm-wait S]` | Makes the release current and restarts what changed. |
 | `rollback [--settle S] [--drain-wait S]` | Returns to the previous activation. |
 | `status [--json]` | Prints the current and previous release and any standing hotfix. |
+| `activating` | Prints `none`, or as JSON the sha of the activation running now and the units it waits on. A crashed or killed activation answers `none`; an activation whose record cannot be read is an error. |
 | `prune [--keep N]` | Deletes old releases. |
 | `install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]` | Unpacks a published tarball as a release and makes it current. |
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
@@ -63,6 +64,7 @@ publish is a warning.
 - `<run>/release/`: `history` (the stack of activations, at most 50), the `hotfix` record, saved config
   deltas for undo, and `machine/<sha>.json` (the state record of each release:
   `{sha, events: [{to, reason, at, restarted?}]}`).
+- `<run>/release/activating`: the running activation's `{sha, units}`, under an exclusive `flock` the activation holds while it waits on the units it restarted. The lock goes with the process, so a dead activation leaves nothing to read. The reconciler asks `activating` and leaves those units to the activation.
 - Scratch directories `<releases>/.stage-<sha>-<pid>` during a build, removed by `prune` if orphaned.
 
 ## How it works

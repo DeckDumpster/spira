@@ -25,6 +25,7 @@ const USAGE: &str = "usage:
   release rollback [--repo R] [--settle SECS]
   release prune [--keep N]
   release status [--json]
+  release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
   release smoke-local <tree>   build <tree>'s tarball, run smoke in a container, record the pass
@@ -472,6 +473,14 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             println!("release: prune kept {}, removed {}: {}", p.kept.len(), p.removed.len(), p.removed.join(" "));
             if !p.failed.is_empty() {
                 return Err((1, format!("prune could not remove:\n  {}", p.failed.join("\n  "))));
+            }
+        }
+        "activating" => {
+            want(0)?;
+            let state = cfg.state_dir().map_err(fail)?;
+            match release::waiting::query(&state).map_err(fail)? {
+                None => println!("none"),
+                Some(w) => println!("{}", serde_json::to_string(&w).map_err(|e| fail(e.to_string()))?),
             }
         }
         "status" => {

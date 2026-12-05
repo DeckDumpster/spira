@@ -210,6 +210,9 @@ struct FakeSystemctl {
     /// How long after a restart a unit stays `activating` before it is `active`.
     holds: BTreeMap<String, Duration>,
     held_until: RefCell<BTreeMap<String, std::time::Instant>>,
+    /// Run at every state read that finds a unit `activating`, as the activation's wait does.
+    on_activating_read: Option<Box<dyn Fn() -> String>>,
+    at_activating_read: RefCell<Vec<String>>,
 }
 
 impl FakeSystemctl {
@@ -248,6 +251,8 @@ impl FakeSystemctl {
             start_budgets: BTreeMap::new(),
             holds: BTreeMap::new(),
             held_until: RefCell::new(BTreeMap::new()),
+            on_activating_read: None,
+            at_activating_read: RefCell::new(vec![]),
         }
     }
 }
@@ -276,7 +281,11 @@ impl Systemctl for FakeSystemctl {
                 *n -= 1;
             }
         }
-        Ok(self.states.borrow().get(unit).cloned().unwrap_or_else(|| UnitState { active: "inactive".into(), result: "success".into(), kind: "simple".into() }))
+        let st = self.states.borrow().get(unit).cloned().unwrap_or_else(|| UnitState { active: "inactive".into(), result: "success".into(), kind: "simple".into() });
+        if let (Some(p), "activating") = (&self.on_activating_read, st.active.as_str()) {
+            self.at_activating_read.borrow_mut().push(p());
+        }
+        Ok(st)
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
         self.start_budgets.get(unit).copied()
@@ -1780,6 +1789,66 @@ fn a_scheduler_that_keeps_going_back_to_activating_is_rolled_back_and_never_reco
     assert_eq!(recorded_state(&w).as_deref(), Some("rolled_back"));
     assert_eq!(activated_entries(&w), 0);
     assert!(!fs::read_to_string(w.cfg.state_dir().unwrap().join("history")).unwrap_or_default().contains(A));
+}
+
+#[test_id(thdq77o)]
+#[test]
+fn the_waiting_query_names_the_restarted_unit_and_sha_during_the_wait_and_answers_none_once_rolled_back() {
+    let w = world_activating_a_changed_unit();
+    published(&w);
+    let state = w.cfg.state_dir().unwrap();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), usize::MAX);
+    let asked = state.clone();
+    sc.on_activating_read = Some(Box::new(move || format!("{:?}", crate::waiting::query(&asked))));
+    let e = activate_reading_within(&w, &sc, &FakeReads::serving(), Duration::from_millis(50), Duration::from_millis(50)).unwrap_err();
+    assert!(e.contains("did not come up") && e.contains("rolled back"), "{e}");
+    assert_eq!(sc.states.borrow()["spira-tool-prod.service"].active, "activating");
+    let waiting = format!("{:?}", Ok::<_, String>(Some(crate::waiting::Waiting { sha: A.into(), units: vec!["spira-tool-prod.service".into()] })));
+    let during = sc.at_activating_read.borrow();
+    assert!(!during.is_empty() && during.iter().all(|d| *d == waiting), "{during:?}");
+    assert_eq!(crate::waiting::query(&state), Ok(None));
+}
+
+#[test_id(t7o7umc)]
+#[test]
+fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is_an_error() {
+    let d = TempDir::new("waiting");
+    assert_eq!(crate::waiting::query(d.path()), Ok(None));
+    fs::write(d.path().join("activating"), r#"{"sha":"x","units":["u.service"]}"#).unwrap();
+    assert_eq!(crate::waiting::query(d.path()), Ok(None), "nobody holds it");
+    let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
+    assert!(crate::waiting::begin(d.path(), "other", &[]).is_err(), "one activation at a time");
+    assert_eq!(crate::waiting::query(d.path()).unwrap().unwrap().units, ["u.service"]);
+    fs::write(d.path().join("activating"), "garbage").unwrap();
+    assert!(crate::waiting::query(d.path()).is_err());
+    drop(held);
+    assert_eq!(crate::waiting::query(d.path()), Ok(None));
+}
+
+#[test_id(t6t2071)]
+#[test]
+fn an_activation_that_cannot_record_its_wait_restarts_nothing_and_is_rolled_back() {
+    let w = world_activating_a_changed_unit();
+    published(&w);
+    let state = w.cfg.state_dir().unwrap();
+    let _other = crate::waiting::begin(&state, "other", &["x.service".into()]).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(e.contains("cannot record that") && e.contains("nothing was restarted") && e.contains("rolled back"), "{e}");
+    assert!(sc.restarts.borrow().is_empty());
+    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
+    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
+}
+
+#[test_id(t8e4tar)]
+#[test]
+fn a_held_record_with_nothing_written_is_an_error_not_none() {
+    let d = TempDir::new("waiting-empty");
+    let path = d.path().join("activating");
+    let file = fs::File::create(&path).unwrap();
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) }, 0);
+    assert!(crate::waiting::query(d.path()).is_err());
 }
 
 #[test_id(tv8kat3)]
