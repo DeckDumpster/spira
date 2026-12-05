@@ -20,7 +20,7 @@ thread_local! {
 }
 
 /// The tasks whose GitHub calls are counted under the task's own name, wherever the call is made.
-pub const FORGE_TASKS: [&str; 6] = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish"];
+pub const FORGE_TASKS: [&str; 7] = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish", "deploy.verdict"];
 
 /// Set in the environment of a program a forge task forks, so its calls are the task's.
 pub const TASK_ENV: &str = "GH_CALLS_FOR_TASK";

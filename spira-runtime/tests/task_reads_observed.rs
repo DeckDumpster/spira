@@ -24,7 +24,7 @@ fn looks(effect: &str) -> bool {
 
 /// Effects that are not run, looks and acts alike, each with the reason.
 const NOT_RUN: &[(&str, &str)] = &[
-    ("pr-notify.observe", "asks GitHub for each open pull request"),
+    ("deploy.verdict.observe", "asks GitHub for each queued commit's deploy run"),
     ("publish.observe", "asks GitHub for the open pull requests"),
     ("queue.step.observe", "asks GitHub for the open pull requests"),
     ("landing.observe", "asks GitHub for the open pull requests"),
@@ -119,7 +119,7 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
 
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
-    "pr-notify", "asks", "design-asks", "readiness-dependents", "reconciler",
+    "deploy.verdict", "asks", "design-asks", "readiness-dependents", "reconciler",
     "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",

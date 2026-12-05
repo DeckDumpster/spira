@@ -4,6 +4,7 @@
 
 pub mod asks;
 pub mod cr_cadence;
+pub mod deploy_verdict;
 pub mod design_asks;
 pub mod halt;
 pub mod brain_dirty;
@@ -13,7 +14,6 @@ pub mod forge_hook;
 pub mod bead_sweep;
 pub mod margin_comments;
 pub mod overrides;
-pub mod pr_notify;
 pub mod publish_backlog;
 pub mod readiness_dependents;
 pub mod reconciler_flow;

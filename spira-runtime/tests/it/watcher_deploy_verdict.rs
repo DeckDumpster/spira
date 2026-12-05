@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
-use spira_runtime::watchers::pr_notify::*;
+use spira_runtime::watchers::deploy_verdict::*;
 
 fn registration() -> runtime::Registration {
-    PrNotify { interval_ms: 90_000, deploy_giveup_secs: 100 }.registration()
+    DeployVerdict { deploy_giveup_secs: 100 }.registration()
 }
 
 fn tipped(tip: &str) -> Snapshot {
