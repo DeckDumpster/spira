@@ -142,6 +142,7 @@ use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{green, handle_p2, interests, table_step, unit_key, On, P2};
 use super::kit::{self, Act, Shape};
+use crate::pr_topics::{self, Told};
 use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::WATCH_PUBLISH;
 
@@ -167,6 +168,8 @@ pub const SWEEP: &str = "queue.step.sweep";
 pub const FILE_BUG: &str = "queue.step.file_bug";
 pub const NOTIFY: &str = "queue.step.notify";
 pub const RECORD: &str = "queue.step.record";
+/// Publishes `pr/<repo>/<n>` for a batch PR this task read, stamped `queue.step`.
+pub const PR_TOPIC: &str = "queue.step.pr_topic";
 
 /// The watch row a forge batch held for its owner stands on, by repo.
 pub const HELD_ROW: &str = "queue-held";
@@ -192,12 +195,13 @@ pub const ACTS: &[(&str, u64)] = &[
     (FILE_BUG, 10_000),
     (NOTIFY, 5_000),
     (RECORD, 2_000),
+    (PR_TOPIC, 10_000),
     (WATCH_PUBLISH, 10_000),
 ];
-pub const EMITS: &[EventKindTag] = &[CUT_WANTED, PUBLISH_WANTED, crate::watchers::pr_notify::PR_RESULT];
+pub const EMITS: &[EventKindTag] = &[CUT_WANTED, PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: batcher.forge left a batch to settle.
 pub const WAKES: &[EventKindTag] = &[super::batcher_forge::SETTLE_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, PUSH, LAND, CLOSE_BEAD, PR_CLOSE, CANCEL_RUNS, RERUN, JUDGEMENT, EJECT, RECONCILE, SWEEP, FILE_BUG, NOTIFY, RECORD, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, PUSH, LAND, CLOSE_BEAD, PR_CLOSE, CANCEL_RUNS, RERUN, JUDGEMENT, EJECT, RECONCILE, SWEEP, FILE_BUG, NOTIFY, RECORD, WATCH_PUBLISH, PR_TOPIC];
 pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_CI_MAXSEC",
     "SPIRA_QUEUE_CI_IDLE_SEC",
@@ -240,6 +244,9 @@ pub struct OpenBatch {
     /// The record carries `judgement`, in either mode.
     #[serde(default)]
     pub judged: bool,
+    /// The failing checks of the PR's CI as the forge last said them; empty unless it is red, and when the check was held rather than read.
+    #[serde(default)]
+    pub fail: String,
 }
 
 /// What the flip rerun asks of this task for an open forge batch (queue/DESIGN-verdict.md §2.2).
@@ -311,6 +318,7 @@ pub fn read_forge(forge: ForgeRead, b: &mut OpenBatch, flip: &FlipRecord, mode: 
         return Ok((pr_state, *check));
     }
     let status = if ended && !(flip.owed || flip.rerun) { String::new() } else { forge("check-status", &[&pr, &b.branch])? };
+    b.fail = queue::ops::verdict::red_suites_csv(&status);
     if mode == "queue" {
         b.flip = flip_hold(flip, pr_state == PrState::Merged, &status);
     }
@@ -368,9 +376,6 @@ pub struct Repo {
     pub open_batch: Option<OpenBatch>,
     pub publish_rec: Option<PublishRec>,
     pub publish_check: Check,
-    /// The failing suites of the record's check, as a CSV; empty unless it is red.
-    #[serde(default)]
-    pub publish_fail: String,
     pub pr_state: PrState,
     pub check: Check,
     pub base_sha: String,
@@ -508,9 +513,9 @@ pub struct RepoCarry {
     /// The repo's mode when the judgement started (`queue.local` cuts and publishes, a forge repo cuts).
     #[serde(default)]
     pub mode: String,
-    /// The publish PR whose red was handed on, while it stays red.
+    /// The `pr/<repo>/<n>` states this task has published for the repo's batch PRs.
     #[serde(default)]
-    pub red_said: Option<u64>,
+    pub told: Told,
     /// The batch whose failed judgement was told, so its re-driven legs mail no more.
     #[serde(default)]
     pub failed_said: Option<String>,
@@ -653,19 +658,32 @@ impl Machine<'_> {
         step(self.rc.state, on).map(|to| self.rc.state = to).is_ok()
     }
 
-    /// The hand-off that puts a standing publish PR's red on its `pr/<repo>/<n>` topic, once while it stays red.
-    fn publish_red(&mut self, repo: &Repo) -> Option<Act> {
-        let rec = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local" && repo.publish_check == Check::Red);
-        let Some(rec) = rec else {
-            self.rc.red_said = None;
-            return None;
+    /// The topic of PR `pr` in `state`, unless it was told already.
+    fn say(&mut self, pr: u64, state: &str, fail: &str) {
+        let said = self.rc.told.say(self.repo, pr, state, "", fail, self.now_ms / 1000);
+        self.acts.extend(said.map(|topics| pr_topics::act(PR_TOPIC, &topics)));
+    }
+
+    /// The open batch's PR as the forge showed it: its checks' state while open, and how it ended.
+    fn say_batch(&mut self, repo: &Repo) {
+        let Some((b, pr)) = repo.open_batch.as_ref().and_then(|b| Some((b, b.pr?))) else {
+            self.rc.told.forget_open_except(0);
+            return;
         };
-        if self.rc.red_said == Some(rec.pr) {
-            return None;
+        self.rc.told.forget_open_except(pr);
+        match repo.pr_state {
+            PrState::Merged => self.say(pr, pr_topics::MERGED, ""),
+            PrState::Closed => self.say(pr, pr_topics::CLOSED, ""),
+            PrState::Open => {
+                let check = match repo.check {
+                    Check::Red => "red",
+                    Check::Green => "green",
+                    _ => "",
+                };
+                self.say(pr, pr_topics::open_state(check), &b.fail);
+            }
+            PrState::None => {}
         }
-        self.rc.red_said = Some(rec.pr);
-        let body = crate::watchers::pr_notify::PrResult { repo: self.repo.to_string(), pr: rec.pr, result: "red".into(), title: super::publish::pr_title(&rec.head, self.repo), fail: repo.publish_fail.clone() };
-        Some(Act::new(crate::watchers::pr_notify::PR_RESULT, format!("{}/{}/red", self.repo, rec.pr)).with_input(serde_json::to_string(&body).unwrap_or_default()))
     }
 
     /// Whether this batch was last driven at `at_ms` too recently: a settle wake comes far sooner than the cadence.
@@ -912,6 +930,9 @@ impl Machine<'_> {
             }
             (State::Landing, LAND) if ok => {
                 self.go(Trigger::EffectSucceeded);
+                if let Some(pr) = s.pr {
+                    self.say(pr, pr_topics::MERGED, "");
+                }
                 for m in &s.members {
                     self.acts.push(Step { bead: m.clone(), key: format!("{m}/{}", s.head), ..s.clone() }.act(CLOSE_BEAD));
                 }
@@ -963,8 +984,8 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
     }
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
         let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
+        m.say_batch(repo);
         m.observe(policy, repo, snap.batches_on_store);
-        let red = m.publish_red(repo);
         m.rc.held_check = held_batch(repo).map(|(b, check)| (format!("{}:{}", b.id, b.version), check));
         let before = next.clone();
         store(&mut next, name, m.rc);
@@ -973,7 +994,6 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
             continue;
         }
         acts.extend(m.acts);
-        acts.extend(red);
         if let Some(rec) = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local" && repo.publish_check == Check::Green) {
             let input = serde_json::json!({ "repo": name, "mode": repo.mode }).to_string();
             acts.push(Act::new(PUBLISH_WANTED, format!("{name}/publish/{}/{now_ms}", rec.pr)).with_input(input));
@@ -1213,14 +1233,17 @@ pub mod edge {
             owner: r.get("owner").unwrap_or_default().to_string(),
             flip: super::Flip::No,
             judged: flip_record_of(&r).judged,
+            fail: String::new(),
             id: r.id,
         }
     }
 
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
-    pub fn observe(e: &Effects, input: &str, _: &EffectSpec) -> Result<String, String> {
+    pub fn observe(e: &Effects, input: &str, spec: &EffectSpec) -> Result<String, String> {
         let carry: super::Carry = serde_json::from_str(input).unwrap_or_default();
+        let told: super::Carry = serde_json::from_str(&spec.input).unwrap_or_default();
+        e.pr_topics.track(super::NAME, told.repos.iter().flat_map(|(repo, rc)| rc.told.open_topics(repo)).collect());
         let reg = registry()?;
         let lc = lc(e);
         let view = store_view::Projection::hot(lc.clone())?;
@@ -1243,17 +1266,16 @@ pub mod edge {
                 (pr_state, check) = super::read_forge(&forge, b, &flip_record, &mode, carry.repos.get(&name))?;
             }
             let publish_rec = queue_kv(e, &name, "publish").and_then(|kv| Some(PublishRec { pr: kv.get("pr")?.trim_start_matches('#').parse().ok()?, head: kv.get("head").cloned().unwrap_or_default(), branch: kv.get("branch").cloned().unwrap_or_default() }));
-            let (mut publish_check, mut publish_fail) = (Check::None, String::new());
+            let mut publish_check = Check::None;
             if let Some(rec) = &publish_rec {
                 let status = forge_call(&dir, "check-status", &[&rec.pr.to_string(), &rec.branch], None)?.stdout().unwrap_or_default();
                 publish_check = Check::of(&status);
-                publish_fail = queue::ops::verdict::red_suites_csv(&status);
             }
             let landref = spira_config::repos::landref(&reg, &name).unwrap_or_default();
             let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&dir), &landref)
                 .unwrap_or_else(|| git(&dir, &["rev-parse", &landref], Duration::from_secs(10)).unwrap_or_default());
             let sealed_base = open_batch.as_ref().and_then(|_| queue_kv(e, &name, "batch")).and_then(|kv| kv.get("base").cloned());
-            snap.repos.insert(name, Repo { mode, lc_ok, open_batch, publish_rec, publish_check, publish_fail, pr_state, check, base_sha, sealed_base, ..Repo::default() });
+            snap.repos.insert(name, Repo { mode, lc_ok, open_batch, publish_rec, publish_check, pr_state, check, base_sha, sealed_base, ..Repo::default() });
         }
         json(&snap)
     }

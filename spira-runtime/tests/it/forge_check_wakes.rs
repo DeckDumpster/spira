@@ -34,7 +34,7 @@ impl EffectRunner for Forge {
         self.asked.lock().unwrap().push((now, spec.name.clone()));
         if spec.name == queue_step::OBSERVE {
             let check = if now >= CONCLUDES_AT { self.check } else { queue_step::Check::Pending };
-            let batch = queue_step::OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: queue_step::Flip::No, judged: false };
+            let batch = queue_step::OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: queue_step::Flip::No, judged: false, fail: String::new() };
             let repo = queue_step::Repo { mode: "queue.local".into(), lc_ok: true, base_sha: "b1".into(), open_batch: Some(batch), pr_state: queue_step::PrState::Open, check, sealed_base: Some("b1".into()), ..queue_step::Repo::default() };
             return Ok(serde_json::to_string(&queue_step::Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true, batches_on_store: true }).unwrap());
         }

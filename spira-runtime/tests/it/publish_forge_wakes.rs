@@ -58,11 +58,11 @@ impl EffectRunner for Forge {
         }
         let rec = publish::PublishRec { pr: 55, head: "h1".into(), branch: "spira/publish/1".into(), opened: OPENED_S, ..publish::PublishRec::default() };
         let (pr, pr_word, head_sha, holds) = match self.scene {
-            Scene::NoRun => (publish::Pr::Open { ci: "no_run".into(), behind: false, tries: 0 }, "", "h1", false),
-            Scene::RoundHolds => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0 }, "", "h2", now < RELEASED_AT),
-            Scene::RoundStays => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0 }, "", "h2", true),
+            Scene::NoRun => (publish::Pr::Open { ci: "no_run".into(), behind: false, tries: 0, fail: String::new() }, "", "h1", false),
+            Scene::RoundHolds => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() }, "", "h2", now < RELEASED_AT),
+            Scene::RoundStays => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() }, "", "h2", true),
             Scene::Merged if now >= MERGED_AT => (publish::Pr::Gone, "MERGED", "h1", false),
-            Scene::Merged => (publish::Pr::Open { ci: "pending".into(), behind: false, tries: 0 }, "", "h1", false),
+            Scene::Merged => (publish::Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() }, "", "h1", false),
         };
         let repo = publish::Repo {
             mode: "queue.local".into(),

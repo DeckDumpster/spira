@@ -92,7 +92,7 @@ Publishers are built at first use, one per client name. Conditions and states ar
 | `watch/<row>/<subject>` | `spira-runtime` | a condition: `level`, `text`, `since`, `at` |
 | `watch/<row>/event` | `spira-runtime` | a one-time report |
 | `mail/<mailbox>/<id>` | `spira-runtime` | unread mail |
-| `pr/<repo>/<n>` | `pr-notify` | the state of a pull request, with failing checks in `fail` |
+| `pr/<repo>/<n>` | `queue.step` (batch pull requests), `publish` (publish pull requests) | the state of a pull request, with failing checks in `fail` |
 | `issue/<repo>/<n>` | `intake.gh` | an issue seen by intake |
 | `alarm/<key>` | `heimdall` | an alarm |
 
@@ -225,7 +225,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 
 | Watcher | Runs on | Condition or action | Topic |
 |---|---|---|---|
-| `pr-notify` | `batches/`, cadence | state of each pull request the harness opened; a deploy verdict per merge; a note to the operator on a failed deploy | `pr/<repo>/<n>`; `watch/pr-notify/<repo>` from a failed deploy until a later success |
+| `pr-notify` | cadence | a deploy verdict per merge; a note to the operator on a failed deploy | `watch/pr-notify/<repo>` from a failed deploy until a later success |
 | `cr-cadence` | cadence | keeps one scheduled code review open; a review gone stale; opening the next failed | `watch/cr-cadence/cr-<n>`, `/all`, `/event` |
 | `margin-comments` | `margin.changed` | each reader comment becomes mail to the `concierge` mailbox; a publish unseals the review | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |

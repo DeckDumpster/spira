@@ -34,6 +34,7 @@ mod no_pulse_files;
 mod no_spawn;
 mod pinned_settings_env;
 mod pr_notify_parity;
+mod pr_topic_publishers;
 mod publish_notice;
 mod repin;
 mod restart_wakes;

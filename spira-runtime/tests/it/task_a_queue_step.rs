@@ -20,7 +20,7 @@ fn local() -> Repo {
 }
 
 fn batch() -> OpenBatch {
-    OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: Flip::No, judged: false }
+    OpenBatch { id: "batch-7".into(), version: 3, pr: Some(88), branch: "spira/batch-7".into(), sealed_head: "h7".into(), members: vec!["sp-a".into()], batcher_owned: true, owner: "batcher".into(), flip: Flip::No, judged: false, fail: String::new() }
 }
 
 fn with(repo: Repo) -> Snapshot {
@@ -35,6 +35,24 @@ fn idle() -> Snapshot {
 /// An open batch whose check is green at the sealed head, base unmoved.
 fn busy() -> Snapshot {
     with(Repo { open_batch: Some(batch()), pr_state: PrState::Open, check: Check::Green, sealed_base: Some("b1".into()), ..local() })
+}
+
+use spira_runtime::tasks::a::queue_step as real;
+
+fn no_topics(r: (Carry, Vec<Act>)) -> (Carry, Vec<Act>) {
+    (r.0, r.1.into_iter().filter(|a| a.effect != PR_TOPIC).collect())
+}
+
+fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
+    no_topics(real::decide(carry, snap))
+}
+
+fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Act>) {
+    no_topics(real::decide_with(policy, carry, snap, now_ms))
+}
+
+fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, now_ms: u64) -> (Carry, Vec<Act>) {
+    no_topics(real::on_outcome(carry, effect, ok, body, s, now_ms))
 }
 
 fn effects(acts: &[Act]) -> Vec<&str> {
@@ -66,7 +84,7 @@ fn t3_landing_x_unit_ran_is_refused_naming_landing() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    again(&mut r, 1);
+    again(&mut r, 2);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }

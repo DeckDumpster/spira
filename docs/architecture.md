@@ -125,7 +125,7 @@ lands its own code. Scheduler tasks are named as in [runtime tasks](components/r
 | 13 | Handle a red | `batcher` attributes each failure; `queue round eject` returns the owner; a failed suite may go to a `mender` dwarf | `batcher.local`, `queue.step` | ejected member: `REWORK` |
 | 14 | Land | `queue round land` requires the certificate for the head's tree, fast-forwards the local landing ref and calls `spira-lc land` | `batcher.local` | `LANDED` |
 | 15 | Activate | for the harness's own repository, `release build` from the round's binaries, then `verify` and `activate` | `batcher.local` (part of the landing) | `LANDED` |
-| 16 | Publish | `queue publish` opens the publish pull request; `queue publish-settle` follows it to merged | `publish`, then `pr-notify` reports it | `LANDED` |
+| 16 | Publish | `queue publish` opens the publish pull request; `queue publish-settle` follows it to merged | `publish`, which publishes the pull request's `pr/<repo>/<n>` topic after each read | `LANDED` |
 | 17 | Close out | `spira-lc reconcile-content` sets the content status; `rebase-stale` rebases certified beads left behind; `hel` removes the branch and worktree; `gh-intake` comments on and closes an originating issue | `reconcile.content`, `hel.sweep`, `hel.reap_terminal`, `intake.gh_closeout` | `LANDED` |
 
 Notes on the path:

@@ -251,17 +251,16 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
-    /// pr-notify's publisher, built at its first use; `None` when the configuration names no
-    /// broker.
-    pub pr_topics: OnceLock<Option<pr_topics::PrTopics>>,
-    /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as `pr_topics` is.
+    /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
+    pub pr_topics: pr_topics::PrPublishers,
+    /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
     /// Asked once: a down broker must not make every observe wait out the connect deadline.
     pub issue_asked_to_connect: AtomicBool,
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<watch_topics::WatchTopics>>,
-    /// heimdall's `alarm/<key>` publisher, built at its first use, as `pr_topics` is.
+    /// heimdall's `alarm/<key>` publisher, built at its first use, as intake.gh's is.
     pub heimdall_alarms: OnceLock<Option<heimdall::alarm::Announcer>>,
     /// The broker heimdall checks each pass: the configured one.
     pub broker: heimdall::broker::Bus,
@@ -290,11 +289,6 @@ impl Effects {
         let args = mail::cmds::SendArgs { mailbox: "concierge", from: Some(reconciler_engine::mail::FROM), subject: &note.subject, kind: "note", default: "", class: "", bead: "", urgent: false, digest: false, dry_run: false, requested_by: "" };
         let bd = mail::bead::BdCli { conn_retries: 1 };
         mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("reconciler-flow: concierge alert failed for: {}", note.subject))
-    }
-
-    fn pr_topics(&self) -> Option<&pr_topics::PrTopics> {
-        let build = || spira_pub::Publisher::new("pr-notify").inspect_err(|e| eprintln!("pr-notify: nothing will be published: {e}")).ok().map(pr_topics::PrTopics::new);
-        self.pr_topics.get_or_init(build).as_ref()
     }
 
     fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
@@ -330,15 +324,9 @@ impl Effects {
         serde_json::to_string(&cleared).map_err(|e| e.to_string())
     }
 
-    fn pr_observe(&self, input: &str) -> Result<String, String> {
-        if let Some(topics) = self.pr_topics() {
-            topics.track(input);
-        }
-        self.world.pr_snapshot(&self.forge, input)
-    }
-
-    fn pr_publish(&self, input: &str) -> Result<String, String> {
-        self.pr_topics().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
+    /// Publishes the topics `task` read off the forge, under its own name.
+    pub(crate) fn pr_publish(&self, task: &str, input: &str) -> Result<String, String> {
+        self.pr_topics.publish(task, input)
     }
 
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
