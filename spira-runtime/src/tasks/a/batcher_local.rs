@@ -4351,7 +4351,6 @@ pub mod edge {
         }
     }
 
-    /// Keeps a certify leg's full output where `leg.key` (relative to the run dir's parent) names it.
     /// Ends every live `round-vm` scope of the leg's round, which the stopped leg's own unit does not hold.
     pub fn stop_scopes(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let leg = leg(spec)?;
@@ -4360,6 +4359,7 @@ pub mod edge {
         Ok("{}".into())
     }
 
+    /// Keeps a certify leg's full output where `leg.key` (relative to the run dir's parent) names it.
     pub fn keep_certify_output(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let name = std::path::Path::new(&leg.key).file_name().ok_or("no file name to keep the output under")?;
