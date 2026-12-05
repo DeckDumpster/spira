@@ -105,7 +105,7 @@ pub const REMOVE_TMP: &str = "sweep.reclaim.remove_tmp";
 pub const CAP_LOG: &str = "sweep.reclaim.cap_log";
 pub const EFFECTS: &[&str] = &[OBSERVE, TRIM_CACHE, MAINTAIN, REMOVE_TMP, CAP_LOG];
 /// Appended to by the runtime and the reconciler themselves, so no unit file names it.
-const RECONCILER_LOG: &str = "reconciler.log";
+pub const RECONCILER_LOG: &str = "reconciler.log";
 /// The only git maintenance tasks ever run: both lossless, neither prunes reachable history.
 pub const MAINTAIN_ARGS: &[&str] = &["maintenance", "run", "--task=loose-objects", "--task=incremental-repack"];
 const MAINTAIN_DEADLINE_MS: u64 = 600_000;
@@ -385,7 +385,8 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
     let Ok(p) = Pinned::read(&get) else { return vec![] };
-    p.cache_dir.into_iter().chain(p.tmp_root).collect()
+    let logs = log_targets(&p);
+    p.cache_dir.into_iter().chain(p.tmp_root).chain(crate::tasks::object_dirs(s)).chain(logs).collect()
 }
 
 /// When the first tmp directory the snapshot found too fresh to reclaim has been idle long enough.

@@ -787,7 +787,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let run = &s.world.run_dir;
     let pace = run.join("rounds-pace");
     let repos = std::fs::read_dir(&pace).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
-    let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), run.join("round-progress.json"), pace, run.join("gate-worker"), run.join("gate-worker/inbox"), run.join("gate-backoff")];
+    let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), run.join("round-progress.json"), pace, run.join("gate-worker"), run.join("gate-worker/inbox"), run.join("gate-backoff"), spira_config::admission::Pool::Gate.dir(run)];
     out.extend(repos);
     out.extend(Config::pinned().map(|c| c.releases));
     out.extend(crate::tasks::land_ref_files(s));

@@ -325,11 +325,12 @@ macro_rules! family_a_acceptance {
             let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             let (_, stream, kind) = (row.boot)();
             assert_eq!(stream, STREAM);
-            assert!(row.period.is_none(), "{NAME} keeps a period");
+            let polls = row.period.is_some_and(|p| p.duty == $crate::tasks::Duty::Poll);
+            assert!(row.period.is_none() || polls, "{NAME} keeps a period that is not a poll");
             let mut r = TaskRig::new(1, registration()).unwrap();
             r.tick(stream, kind).unwrap();
             assert_eq!(r.requested().iter().filter(|q| q.name == OBSERVE).count(), 1, "the boot asks for its first observe");
-            assert_eq!(r.engine().next_timer_at(), None, "the boot arms no tick of its own");
+            assert_eq!(r.engine().next_timer_at().is_some(), polls, "the boot arms a tick of its own only for a poll");
         }
 
         #[test_id($id2)]
@@ -338,7 +339,7 @@ macro_rules! family_a_acceptance {
             let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             assert_eq!(row.effects, EFFECTS);
             assert_eq!(row.stream(), STREAM);
-            assert!(row.period.is_none(), "{NAME} keeps a period");
+            assert!(row.period.is_none_or(|p| p.duty == $crate::tasks::Duty::Poll), "{NAME} keeps a period that is not a poll");
             let s = $crate::fixture::fixture();
             assert!(!row.reads.prefixes().is_empty() || !(row.files)(&s).is_empty(), "{NAME} declares nothing that wakes it");
             assert_eq!(kit::unregistered(KEYS), Vec::<String>::new(), "every pinned key is registered");

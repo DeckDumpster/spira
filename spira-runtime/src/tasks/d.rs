@@ -8,7 +8,7 @@
 //! A calendar row's `cadence_ms` is its first elapse on a clock that starts at 0, which is when
 //! its boot tick arms the next one; the row table has no calendar cadence of its own yet.
 
-use super::{land_ref_files, Duty, Period, Reads, Task};
+use super::{Duty, Period, Reads, Task};
 use crate::Settings;
 use std::path::PathBuf;
 
@@ -30,14 +30,14 @@ pub static TASKS: &[Task] = &[
     Task { name: watch_sop_lint::NAME, reads: Reads::Looks { wakes: &[], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/", "incidents/"] }, plane: runtime::Plane::Work, signal: &[], boot: watch_sop_lint::WatchSopLint::boot, cadence_ms: |_| watch_sop_lint::CADENCE_MS, files: |s| vec![s.world.run_dir.join("world.halted")], units: |_| vec![], period: None, effects: watch_sop_lint::EFFECTS, runners: &[(watch_sop_lint::OBSERVE, watch_sop_lint::observe), (watch_sop_lint::FILE_INCIDENT, watch_sop_lint::file_incident)], keys: &[watch_sop_lint::KEYS], build: |_| watch_sop_lint::WatchSopLint::pinned().registration() },
     Task { name: watch_mend::NAME, reads: Reads::Only(&["mendings/", "mends/", "history/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_mend::WatchMend::boot, cadence_ms: |_| watch_mend::CADENCE_MS, files: |s| vec![s.world.run_dir.join("scoped-stops")], units: |_| vec![], period: None, effects: watch_mend::EFFECTS, runners: &[(watch_mend::OBSERVE, |_, _, _| watch_mend::run_observe()), (watch_mend::LOG_APPEND, |_, _, s| watch_mend::log_append(&watch_mend::Config::pinned()?, &s.input)), (watch_mend::LIFT_STOP, |_, _, s| watch_mend::lift_stop(&watch_mend::Config::pinned()?, &s.input))], keys: &[watch_mend::KEYS], build: |_| watch_mend::WatchMend::pinned().registration() },
     Task { name: watch_refusals::NAME, reads: Reads::Looks { wakes: &["refusals/"], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/", "incidents/"] }, plane: runtime::Plane::Work, signal: &[], boot: watch_refusals::WatchRefusals::boot, cadence_ms: |_| watch_refusals::CADENCE_MS, files: |_| vec![], units: |_| vec![], period: None, effects: watch_refusals::EFFECTS, runners: &[(watch_refusals::OBSERVE, |_, _, _| watch_refusals::observe(&watch_refusals::Config::pinned()?)), (watch_refusals::FILE, |_, _, s| watch_refusals::file(&s.input))], keys: &[watch_refusals::KEYS], build: |_| watch_refusals::WatchRefusals::pinned().registration() },
-    Task { name: watch_runtime::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_runtime::WatchRuntime::boot, cadence_ms: |_| watch_runtime::CADENCE_MS, files: land_ref_files, units: |_| vec![], period: None, effects: watch_runtime::EFFECTS, runners: &[(watch_runtime::OBSERVE, |_, _, s| watch_runtime::observe(&s.input)), (watch_runtime::FILE_BUMP, |_, _, s| watch_runtime::file_bump(&s.input)), (watch_runtime::METRICS, |_, _, s| watch_runtime::metrics(&watch_runtime::Config::pinned()?, &s.input)), (watch_runtime::LOG, |_, _, s| watch_runtime::log(&watch_runtime::Config::pinned()?, &s.input))], keys: &[watch_runtime::KEYS], build: |_| watch_runtime::WatchRuntime::pinned().registration() },
+    Task { name: watch_runtime::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_runtime::WatchRuntime::boot, cadence_ms: |_| watch_runtime::CADENCE_MS, files: super::all_ref_files, units: |_| vec![], period: None, effects: watch_runtime::EFFECTS, runners: &[(watch_runtime::OBSERVE, |_, _, s| watch_runtime::observe(&s.input)), (watch_runtime::FILE_BUMP, |_, _, s| watch_runtime::file_bump(&s.input)), (watch_runtime::METRICS, |_, _, s| watch_runtime::metrics(&watch_runtime::Config::pinned()?, &s.input)), (watch_runtime::LOG, |_, _, s| watch_runtime::log(&watch_runtime::Config::pinned()?, &s.input))], keys: &[watch_runtime::KEYS], build: |_| watch_runtime::WatchRuntime::pinned().registration() },
     Task { name: watch_tower::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/"], looks: &["events/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: watch_tower::WatchTower::boot, cadence_ms: |_| watch_tower::CADENCE_MS, files: tower_files, units: |_| vec![], period: None, effects: watch_tower::EFFECTS, runners: &[(watch_tower::OBSERVE, |_, _, s| watch_tower::observe(&s.input)), (watch_tower::PROMPT, |_, _, s| watch_tower::prompt(&s.input)), (watch_tower::ALARM, |_, _, s| watch_tower::alarm(&s.input)), (watch_tower::CLEAR, |_, _, s| watch_tower::clear(&s.input)), (watch_tower::DRAIN_CHECK, |_, _, _| watch_tower::drain_check()), (watch_tower::LOG, |_, _, s| watch_tower::log(&s.input))], keys: &[watch_tower::KEYS], build: |_| watch_tower::WatchTower::pinned().registration() },
 ];
 
 /// The release directory and the `.tags` directory under it: the `current` link is renamed over there.
 fn skew_files(s: &Settings) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = s.task_config.get("SPIRA_RELEASES").map(PathBuf::from).into_iter().flat_map(|d| [d.join(".tags"), d]).collect();
-    files.extend(land_ref_files(s));
+    files.extend(super::all_ref_files(s));
     files
 }
 
@@ -46,6 +46,7 @@ fn tower_files(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
     let mut files: Vec<PathBuf> = ["world.halted", "world.draining", "cockpit/cockpit.env", "cockpit.env", "gate.log", "gate-yield", "gate-worker/inbox", "noverdict", "dwarf-ledger.log", "queue-throttled", "lapsed", "lapsed.swept", "incident-alarms.tsv"].iter().map(|f| run.join(f)).collect();
     files.push(s.world.cockpit_view_dir.clone());
+    files.extend(super::all_ref_files(s));
     files.retain(|f| !f.as_os_str().is_empty());
     files
 }

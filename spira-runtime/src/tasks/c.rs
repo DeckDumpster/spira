@@ -389,7 +389,7 @@ mod tests {
         s.task_config.insert(sweep_reclaim::CACHE_DIR_KEY.into(), cache.to_string_lossy().into());
         s.task_config.insert(sweep_reclaim::TMP_ROOT_KEY.into(), tmp.to_string_lossy().into());
         let t = row(sweep_reclaim::NAME);
-        assert_eq!((t.files)(&s), [cache.clone(), tmp.clone()]);
+        assert_eq!((t.files)(&s), [vec![cache.clone(), tmp.clone()], crate::tasks::object_dirs(&s)].concat());
         let mut rig = answering(t, rig_of(t, &s), vec![String::new()]);
         boot(t, &mut rig);
         for changed in [cache.join("ab"), tmp.join("scratch")] {
