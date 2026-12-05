@@ -368,11 +368,20 @@ impl Effects {
     }
 
     fn operator_note(&self, input: &str) -> Result<String, String> {
-        let env = self.mail.as_deref().ok_or("no mail environment configured")?;
         let note: watchers::pr_notify::Note = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let args = mail::cmds::SendArgs { mailbox: "operator", from: Some("PR Notify <pr-notify@spira>"), subject: &note.subject, kind: "alert", default: "", class: "", bead: "", urgent: false, digest: true, dry_run: false, requested_by: "" };
+        self.operator_mail("PR Notify <pr-notify@spira>", &note.subject, &note.body, true).inspect_err(|_| eprintln!("pr-notify: operator mail failed for: {}", note.subject))
+    }
+
+    /// One mail to the operator that is not folded into a digest.
+    pub fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String> {
+        self.operator_mail(from, subject, body, false)
+    }
+
+    fn operator_mail(&self, from: &str, subject: &str, body: &str, digest: bool) -> Result<String, String> {
+        let env = self.mail.as_deref().ok_or("no mail environment configured")?;
+        let args = mail::cmds::SendArgs { mailbox: "operator", from: Some(from), subject, kind: "alert", default: "", class: "", bead: "", urgent: false, digest, dry_run: false, requested_by: "" };
         let bd = mail::bead::BdCli { conn_retries: 1 };
-        mail::cmds::send(&bd, env, &args, format!("## Alert\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("pr-notify: operator mail failed for: {}", note.subject))
+        mail::cmds::send(&bd, env, &args, format!("## Alert\n{body}\n")).map(|o| o.delivered_path.display().to_string())
     }
 }
 
