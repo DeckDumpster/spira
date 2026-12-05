@@ -4795,16 +4795,19 @@ mod tests {
             fs::write(p, vec![0u8; n]).unwrap();
         }
         let du = home.join("du-calls");
-        let script = format!("log_line() {{ echo \"$2\" >> \"$1\"; }}\ndisk_out=\"$HOME/out\"\ndu() {{ echo \"$*\" >> \"$HOME/du-calls\"; command du \"$@\"; }}\n{}\nown_dirs t\n", own);
+        let script = format!("set -Eeuo pipefail\nlog_line() {{ echo \"$2\" >> \"$1\"; }}\ndisk_out=\"$HOME/out\"\ndu() {{ echo \"$*\" >> \"$HOME/du-calls\"; command du \"$@\"; }}\n{}\nown_dirs t\n", own);
         let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home).env("PATH", std::env::var("PATH").unwrap()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let calls = fs::read_to_string(&du).unwrap();
-        let paths: Vec<&str> = calls.lines().map(|l| l.split(' ').next_back().unwrap()).collect();
-        for a in &paths {
-            for b in &paths {
-                assert!(a == b || !b.starts_with(&format!("{a}/")) || calls.contains(&format!("--exclude={a}/")) , "du over {b} sits inside du over {a} with no exclusion: {calls}");
+        let walked: Vec<(Vec<&str>, &str)> = calls.lines().map(|l| { let w: Vec<&str> = l.split(' ').collect(); (w[..w.len() - 1].iter().copied().filter(|a| a.starts_with("--exclude=")).collect(), *w.last().unwrap()) }).collect();
+        for (excl, a) in &walked {
+            for (_, b) in &walked {
+                let covered = excl.iter().any(|e| e.strip_prefix("--exclude=") == Some(*b));
+                assert!(!b.starts_with(&format!("{a}/")) || covered, "du over {b} sits inside du over {a}: {calls}");
             }
         }
+        let (excl, _) = walked.iter().find(|(_, p)| p.ends_with("round-work")).unwrap();
+        assert_eq!(excl, &[format!("--exclude={}/round-work/target", home.display())], "{calls}");
         let lines = fs::read_to_string(home.join("out")).unwrap();
         let bytes = |label: &str| -> u64 { lines.lines().find(|l| l.contains(&format!(" {label} "))).unwrap().split(' ').nth(4).unwrap().parse().unwrap() };
         assert!(bytes("cargo-target") >= 100_000 && bytes("round-work") < 50_000, "the target's bytes are counted once, under its own label: {lines}");
