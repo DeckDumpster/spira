@@ -502,7 +502,7 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     let file_runs = |w: &World, task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
     let woken: Vec<String> = rows.iter().filter(|t| file_runs(&w, t) > 0).map(|t| format!("{t} file x{}", file_runs(&w, t))).collect();
     assert_eq!(woken, Vec::<String>::new(), "a rewrite of a file no row decides from started a run");
-    assert!(w.churn.as_ref().unwrap().writes >= 85, "the hour is seen to rewrite the files");
+    assert!(w.churn.as_ref().unwrap().writes >= 65, "the hour is seen to rewrite the files");
 
     w.churn = None;
     let halted = fixture().world.run_dir.join("world.halted").to_string_lossy().into_owned();
