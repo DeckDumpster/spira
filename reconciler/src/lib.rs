@@ -228,6 +228,8 @@ pub struct Config {
     pub skip_units: Vec<String>,
     /// Answers to git questions, keyed by the shas that decide them, so a ref that did not move is not asked about twice.
     pub memo: Arc<std::sync::Mutex<Memo>>,
+    /// Epoch seconds at which a condition this pass saw only time will change: the observers arm them, the pass reports the next.
+    pub deadlines: Arc<std::sync::Mutex<Vec<u64>>>,
     /// Seconds a job may sit queued before its runner is judged gone.
     pub stranded_min_age: u64,
     /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
@@ -466,6 +468,7 @@ impl Config {
             lc_client: None,
             skip_units: Vec::new(),
             memo: Arc::default(),
+            deadlines: Arc::default(),
             stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
             stranded_due: Default::default(),
             starting: Default::default(),
@@ -612,6 +615,14 @@ impl Config {
                 .unwrap_or_default(),
             _ => run_cmd(&self.seams.git, &["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).trim().to_string(),
         }
+    }
+
+    fn arm(&self, at_secs: u64) {
+        self.deadlines.lock().unwrap_or_else(|p| p.into_inner()).push(at_secs);
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        self.deadlines.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().filter(|at| *at > self.now_secs).min()
     }
 
     fn held_answer(&self, key: &str) -> Option<String> {
@@ -1052,6 +1063,9 @@ pub fn plan_reminders(cfg: &Config, ctrl: &spira_ctrl::CtrlData, sent: &std::col
         plan.live.insert(marker.clone());
         if sent.contains(&marker) {
             continue;
+        }
+        if let Some(day) = until.filter(|u| *u > today).and_then(|u| reconciler_engine::clock::epoch_of_iso(&format!("{u}T00:00:00Z"))) {
+            cfg.arm(day);
         }
         let why = match reminder_due(owner, until, today, owner_landed(cfg, owner)) {
             Due::NotDue => continue,
@@ -2050,6 +2064,9 @@ fn observe_queue_lock_age(cfg: &Config) -> Vec<Check> {
             None => RawStatus::Unobservable { reason: "lock file mtime unreadable".into() },
             Some(mt) => {
                 let age = cfg.now_secs.saturating_sub(mt);
+                if age <= cfg.preflight_wall_secs {
+                    cfg.arm(mt + cfg.preflight_wall_secs + 1);
+                }
                 if age > cfg.preflight_wall_secs {
                     RawStatus::Gap {
                         desired: format!("< {}s", cfg.preflight_wall_secs),
@@ -2281,6 +2298,7 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
     let landed: u64 = oldest.lines().next()?.trim().parse().ok()?;
     let lag = cfg.now_secs.saturating_sub(landed);
     if lag <= cfg.activation_grace_secs {
+        cfg.arm(landed + cfg.activation_grace_secs + 1);
         return Some(RawStatus::Deliberate {
             reason: format!("pending activation: {} is {}, the active release is {}", MAIN_REF, sha, release),
         });
@@ -2897,6 +2915,9 @@ pub struct Observation {
     pub groups: Vec<Group>,
     pub reminders: ReminderPlan,
     pub holds: HoldsReport,
+    /// The earliest epoch second after `now_secs` at which something this pass saw only time will change, if any.
+    #[serde(default)]
+    pub due_secs: Option<u64>,
 }
 
 pub fn world_halted(cfg: &Config) -> bool {
@@ -2926,7 +2947,7 @@ pub fn observe(cfg: &Config, reminded: &std::collections::BTreeSet<String>) -> O
     let reminders = plan_reminders(cfg, &load_ctrl(cfg), reminded);
     let holds = sweep_holds(cfg);
     stamp_pass(cfg);
-    Observation { now_secs: cfg.now_secs, halted: false, groups, reminders, holds }
+    Observation { now_secs: cfg.now_secs, halted: false, groups, reminders, holds, due_secs: cfg.next_deadline() }
 }
 
 /// The checks of every group in decision order.
@@ -4771,6 +4792,39 @@ mod tests {
         assert!(fs::read_to_string(&cfg.log).unwrap().contains("reconciler: fleet:a → call.wanted needs the scheduler; not sent"));
     }
 
+    #[test_id(t50frkh)]
+    #[test]
+    fn a_held_queue_lock_inside_its_age_bound_arms_the_instant_it_passes_the_bound() {
+        let d = scratch_dir("lock-age-held");
+        fs::create_dir_all(d.join("repo")).unwrap();
+        let lock = fs::File::create(d.join("repo/lock")).unwrap();
+        assert_eq!(unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
+        let mut cfg = test_config();
+        cfg.queue_dir = d.path().to_path_buf();
+        cfg.preflight_wall_secs = 600;
+        let mt = fs::metadata(d.join("repo/lock")).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        cfg.now_secs = mt + 10;
+        assert_eq!(observe_queue_lock_age(&cfg).len(), 1);
+        assert_eq!(cfg.next_deadline(), Some(mt + 601));
+        cfg.now_secs = mt + 601;
+        assert_eq!(cfg.next_deadline(), None, "an instant already reached is no deadline");
+    }
+
+    #[test_id(t2g5j8v)]
+    #[test]
+    fn a_suspension_whose_until_date_has_not_come_arms_that_date_and_one_that_has_arms_nothing() {
+        let mut cfg = test_config();
+        cfg.now_iso = "2026-10-07T12:00:00Z".into();
+        cfg.now_secs = reconciler_engine::clock::epoch_of_iso(&cfg.now_iso).unwrap();
+        let mut ctrl = spira_ctrl::CtrlData::new();
+        for (subject, until) in [("spira-groom", "2026-10-01"), ("spira-other", "2026-10-09")] {
+            spira_ctrl::suspend(&mut ctrl, subject, "r", "", "w", "b");
+            assert!(spira_ctrl::set_until(&mut ctrl, subject, until));
+        }
+        plan_reminders(&cfg, &ctrl, &Default::default());
+        assert_eq!(cfg.next_deadline(), reconciler_engine::clock::epoch_of_iso("2026-10-09T00:00:00Z"));
+    }
+
     /// The scheduler hears a file by its inotify close-after-write, which an open for write
     /// raises though nothing was written.
     #[test_id(twuryts)]
@@ -4840,6 +4894,7 @@ mod tests {
             lc_client: None,
             skip_units: Vec::new(),
             memo: Arc::default(),
+            deadlines: Arc::default(),
             stranded_min_age: 600,
             stranded_due: Default::default(),
             starting: Default::default(),

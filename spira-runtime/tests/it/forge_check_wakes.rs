@@ -134,7 +134,6 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
 const PERIODS_MS: [(&str, u64); 15] = [
     ("reconciler-flow", 5_000),
     ("pr-notify", 5_000),
-    ("reconciler", 7_000),
     ("heartbeat", 7_000),
     ("watch.off_box", 15_000),
     ("watch.unit_usage", 60_000),

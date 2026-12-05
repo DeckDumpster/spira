@@ -262,6 +262,17 @@ fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String
     spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new()).map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
+/// The refs its groups read (the land refs and the `spira/` branches), and the suspension declarations.
+fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut files = land_ref_files(s);
+    for path in spira_branch_files(s).into_iter().chain(s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from)) {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
 /// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
 fn dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
@@ -1170,10 +1181,10 @@ mod tests {
             }
             let reg = registry().unwrap();
             let land = spira_config::git_refs::ref_watch_paths(root, &spira_config::repos::landref(&reg, "planted").unwrap())[0].join("tip");
-            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME] {
+            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME, reconciler::NAME] {
                 table.push((name, land.clone()));
             }
-            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME] {
+            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME, reconciler::NAME] {
                 table.push((name, common.join("refs/heads/spira/sp-x")));
             }
             table.push((d::watch_skew::NAME, common.join("refs/tags/spira-release-x")));
