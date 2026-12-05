@@ -338,6 +338,21 @@ mod tests {
         assert_eq!(not_yet_live(&in_flight, &active), BTreeMap::from([("builder".to_string(), 1), ("ops".to_string(), 1)]));
     }
 
+    #[test_id(te1eqgz)]
+    #[test]
+    fn the_forge_slug_of_a_checkout_is_its_origin_owner_and_name_in_lowercase_and_a_checkout_with_no_remote_has_none() {
+        let d = testkit::TempDir::new("host-slug");
+        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let checkout = |name: &str, config: &str| {
+            let dir = d.join(name);
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            std::fs::write(dir.join(".git/config"), config).unwrap();
+            dir
+        };
+        assert_eq!(host.forge_slug(&checkout("with", "[remote \"origin\"]\n\turl = https://github.com/Acme/Widgets.git\n")).as_deref(), Some("acme/widgets"));
+        assert_eq!(host.forge_slug(&checkout("without", "[core]\n\tbare = false\n")), None);
+    }
+
     #[test_id(t8g45l8)]
     #[test]
     fn a_unit_listing_that_cannot_reach_the_bus_is_an_error_from_the_one_cached_read() {
