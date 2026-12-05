@@ -702,11 +702,8 @@ fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
                 }
             }
             Some(Pages::Error(_)) => waits.push(RETRY_MS),
-            Some(Pages::Issues(page)) => {
-                if next.open.get(&t.slug).is_some_and(|open| open.iter().any(|n| !page.iter().any(|i| i.number == *n))) {
-                    waits.push(RETRY_MS);
-                }
-            }
+            Some(Pages::Issues(page)) if next.open.get(&t.slug).is_some_and(|open| open.iter().any(|n| !page.iter().any(|i| i.number == *n))) => waits.push(RETRY_MS),
+            Some(Pages::Issues(_)) => {}
             None => {}
         }
     }
