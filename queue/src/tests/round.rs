@@ -11782,6 +11782,18 @@ fn a_pass_red_only_on_an_integration_test_now_disabled_runs_the_integration_step
     assert!(kept.join("test-y.sh.result").exists());
 }
 
+#[test_id(t2x0mmj)]
+#[test]
+fn a_step_rerun_keeps_the_red_passes_test_output_in_the_rounds_record_where_the_rerun_cannot_replace_it() {
+    let (t, batch) = integration_flip_world(ID_ROW);
+    vm_answers(&t, 0, &[], &[]);
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    let kept = marker(&t, &batch, "results");
+    assert!(!kept.join("integration.json").exists(), "the rerun replaced the red record");
+    let red = spira_config::red_pass::dir(kept.parent().unwrap(), &batch).join("pass-1");
+    assert!(fs::read_to_string(red.join("integration.json")).unwrap().contains("\"verdict\":\"red\""));
+}
+
 #[test_id(tm5wk1x)]
 #[test]
 fn a_pass_whose_tree_changed_since_the_red_is_a_full_pass() {

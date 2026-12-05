@@ -321,12 +321,12 @@ fn returned_from_listing(json: &str) -> Result<(Option<u32>, Vec<batcher::mender
 }
 
 impl LiveOps<'_> {
-    /// The red pass's test output, copied once beside the round's evidence, before a later pass replaces it.
+    /// The red pass's test output, kept in the round's record before a later pass replaces it.
     fn red_output(&mut self) -> Option<PathBuf> {
         if self.red_kept.is_none() {
             let evidence = PathBuf::from(&self.evidence);
             let from = self.pass.clone().unwrap_or_else(|| evidence.clone());
-            self.red_kept = io::keep_red_test_output(&from, &evidence.parent()?.join(io::RED_PASS_DIR));
+            self.red_kept = io::keep_red_pass(&self.env.run, self.batch, &from, &evidence);
         }
         self.red_kept.clone()
     }
@@ -834,13 +834,7 @@ impl drive::RoundOps for LiveOps<'_> {
         let registry = spira_config::release_env::tool("test-registry")?;
         let red = self.red_output();
         let (env, repo, branch) = (self.env, self.repo, self.round_branch.clone());
-        let rows = io::disable_flips_with(
-            &mut |id| io::file_flip_bead(env, repo, id, &branch, red.as_deref()),
-            &mut io::through_registry(&registry, env),
-            Path::new(&self.evidence),
-            &branch,
-            tests,
-        )?;
+        let rows = io::disable_flips_quoting(env, repo, &registry, Path::new(&self.evidence), &branch, red.as_deref(), tests)?;
         for r in rows {
             println!(
                 "batcher {}: {} flipped — disabled until {}, follow-up {}",
@@ -3466,6 +3460,55 @@ mod cut_tests {
             "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\ttest:t0aaaaa\tsp-new1\t5000\ndisabled\tsuite:test-x.sh\tsp-new2\t5000\n"
         );
         assert!(port.calls_to("git").is_empty(), "no commit is made in the round tree");
+    }
+
+    /// A flip filed after the round's red results were replaced still quotes the red pass's lines.
+    #[test_id(t7m5qg2)]
+    #[test]
+    fn a_flip_after_the_red_results_are_replaced_quotes_the_red_passes_failing_lines_and_the_round_keeps_them() {
+        for step_only in [false, true] {
+            let d = testkit::TempDir::new("batcher-cut-flip-red-kept");
+            let (env, results, bin) = flip_fixture(&d);
+            let repo = io::Repo { name: "fx".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: io::Land::Local };
+            let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
+            let release = d.path().join("release").display().to_string();
+            let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
+            std::fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::bad::t0aaaaa"]}"#).unwrap();
+            std::fs::write(results.join("unit-tests-failures.out"), "        FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa\n    thread 't::bad::t0aaaaa' panicked at fx/src/t.rs:9:5:\n    assertion failed: left == right\n").unwrap();
+            std::fs::write(results.join("integration-tests.result"), "ok\n").unwrap();
+            let ops_red = io::keep_red_pass(&env.run, Some("fx-1"), &results, &results);
+            if step_only {
+                for f in ["unit.json", "unit-tests-failures.out"] {
+                    std::fs::remove_file(results.join(f)).unwrap();
+                }
+            } else {
+                let deny = std::fs::read_to_string(results.join("deny-list")).unwrap();
+                std::fs::remove_dir_all(&results).unwrap();
+                std::fs::create_dir_all(&results).unwrap();
+                std::fs::write(results.join("deny-list"), deny).unwrap();
+            }
+            std::fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
+            let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let seen = bodies.clone();
+            let _port = Fake::install(move |c| match c.program.as_str() {
+                "bead.sh" => {
+                    let at = c.args.iter().position(|a| a == "--body-file").unwrap();
+                    seen.lock().unwrap().push(std::fs::read_to_string(&c.args[at + 1]).unwrap());
+                    Some(Ok("{\"id\":\"sp-new\"}\n".into()))
+                }
+                "test-registry" => Some(Ok(serde_json::json!({"ok": true, "row": {"test": c.args[3], "state": "disabled", "bead": c.args[5], "until": 5000}}).to_string())),
+                _ => None,
+            });
+            io::disable_flips_quoting(&env, &repo, bin.to_str().unwrap(), &results, "spira/batcher-attr/fx-1", ops_red.as_deref(), &["test:t0aaaaa".to_string()]).unwrap();
+            let body = bodies.lock().unwrap()[0].clone();
+            for want in ["FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa", "panicked at fx/src/t.rs:9:5", "assertion failed: left == right"] {
+                assert!(body.contains(want), "step_only={step_only}: {want} missing from {body}");
+            }
+            assert!(!body.contains("Red test output: none"), "{body}");
+            let kept = spira_config::red_pass::dir(&env.run.join("rounds"), "fx-1");
+            let text = std::fs::read_to_string(kept.join("pass-1/unit-tests-failures.out")).unwrap();
+            assert!(text.contains("panicked at fx/src/t.rs:9:5") && text.contains("assertion failed: left == right"), "{text}");
+        }
     }
 
     #[test_id(tco3ojg)]

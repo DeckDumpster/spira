@@ -92,6 +92,7 @@ pub mod overrides;
 pub mod pin;
 pub mod process;
 pub mod red_at;
+pub mod red_pass;
 pub mod red_set_record;
 pub mod red_tip_record;
 pub mod proof;
