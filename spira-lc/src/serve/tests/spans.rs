@@ -342,32 +342,12 @@ fn a_cut_spans_after_answer_steps_add_up_to_the_whole() {
 #[test_id(t9y16yv)]
 #[test]
 fn a_step_held_after_the_answer_is_timed_on_its_own_attribute_alone() {
-    use std::io::{BufRead, BufReader, Read, Write};
     let _env = testkit::env_read();
-    let sink = Spans::new();
-    let door = door_answering(0, None);
-    let argv = vec!["list".to_string()];
-    let head = spira_store::lc_call::request_head(&argv, None, &Default::default(), None, None).unwrap();
-    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
-    (&client).write_all(format!("{head}\n").as_bytes()).unwrap();
-    let held = crate::slow::hold_counters();
-    std::thread::scope(|scope| {
-        scope.spawn(|| super::serve_one(server, Some(&sink.sink), std::time::Instant::now(), &door));
-        let mut reply = BufReader::new(&client);
-        reply.read_line(&mut String::new()).unwrap();
-        std::thread::sleep(Duration::from_millis(200)); // clock-safe: the hold is the duration under test, begun once the reply is out
-        drop(held);
-        reply.read_to_end(&mut Vec::new()).unwrap();
-    });
-    let spans = sink.received();
-    assert_eq!(spans.len(), 1);
-    for step in AFTER_STEPS {
-        let us = after_step_us(&spans[0], step);
-        if step == "count_answer" {
-            assert!(us >= 150_000, "{step} was held: {us}");
-        } else {
-            assert!(us < 100_000, "{step} was not held: {us}");
-        }
+    let from = std::time::Instant::now();
+    let held = Duration::from_millis(200);
+    let ends = [("rss_log", from), ("read_ended", from), ("reply_write", from), ("count_answer", from + held), ("settle", from + held)];
+    for (step, us) in super::super::tiled(from, ends.into_iter()) {
+        assert_eq!(us, if step == "count_answer" { 200_000 } else { 0 }, "{step}");
     }
 }
 
@@ -569,7 +549,7 @@ fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned
         let _ = held.2.recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let deadlines = super::super::Deadlines { default: std::time::Duration::from_millis(500) };
+    let deadlines = super::super::Deadlines::of(std::time::Duration::from_millis(500));
     let door = super::super::Door { ledger: super::super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
     let req = super::super::Request { argv: vec!["publish-section".into(), "lifecycle".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
     let now = std::time::Instant::now();

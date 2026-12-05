@@ -241,7 +241,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    struct Counting(Arc<Mutex<Vec<String>>>);
+    struct Counting(Arc<Mutex<Vec<String>>>, Mutex<std::sync::mpsc::Receiver<()>>);
 
     impl Transport for Counting {
         fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
@@ -250,8 +250,9 @@ mod tests {
                 "rc" => r#"{"ok":{"items":[],"list_rev":4}}"#.to_string(),
                 "list" => "[]".to_string(),
                 "watch" => {
-                    // clock-safe: the double's long-poll, ending after a pause
-                    std::thread::sleep(Duration::from_millis(5));
+                    if argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] != "0") {
+                        let _ = self.1.lock().unwrap().recv();
+                    }
                     r#"{"progress_rev":5}"#.to_string()
                 }
                 _ => "no conditions".to_string(),
@@ -260,20 +261,25 @@ mod tests {
         }
     }
 
-    fn counting() -> (LcClient, Arc<Mutex<Vec<String>>>) {
+    /// The client, what it was asked, and the handle whose drop ends the watch it holds open.
+    fn counting() -> (LcClient, Arc<Mutex<Vec<String>>>, std::sync::mpsc::Sender<()>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        (LcClient::over(Arc::new(Counting(Arc::clone(&seen))), true), seen)
+        let (end, ended) = std::sync::mpsc::channel();
+        (LcClient::over(Arc::new(Counting(Arc::clone(&seen), Mutex::new(ended))), true), seen, end)
     }
 
     fn asked(seen: &Mutex<Vec<String>>, verb: &str) -> usize {
         seen.lock().unwrap().iter().filter(|v| *v == verb).count()
     }
 
-    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+    struct StopOnDrop<'a> {
+        stop: &'a std::sync::atomic::AtomicBool,
+        _end_watch: std::sync::mpsc::Sender<()>,
+    }
 
     impl Drop for StopOnDrop<'_> {
         fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -304,8 +310,8 @@ mod tests {
     #[test_id(t0qp6d0)]
     #[test]
     fn the_condition_list_is_asked_of_the_store_each_time_until_a_watch_holds_it_and_then_once() {
-        let (fallback, fallback_seen) = counting();
-        let (views, views_seen) = counting();
+        let (fallback, fallback_seen, _) = counting();
+        let (views, views_seen, end_watch) = counting();
         let own = Arc::new(store_view::Projection::new(views, Duration::from_secs(10), Arc::new(std::time::Instant::now)));
         let p = store_view::install(Arc::clone(&own));
         assert!(Arc::ptr_eq(&p, &own), "another test in this binary installed the global store view first");
@@ -318,7 +324,7 @@ mod tests {
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|sc| {
             // A panic below must still end `p.run`, or the scope never joins.
-            let _stop = StopOnDrop(&stop);
+            let _stop = StopOnDrop { stop: &stop, _end_watch: end_watch };
             sc.spawn(|| p.run(&stop, &mut |_| {}));
             // clock-safe: a cap on the wait for the watch to start
             while !p.watching() {
@@ -425,12 +431,11 @@ mod tests {
         let t = testkit::TempDir::new("lc-nowrite");
         let d = t.join("snap");
         last_good(&d, "k", 100, || Ok("[1]".into()));
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         std::fs::OpenOptions::new().write(true).open(d.join("k.json")).unwrap().set_modified(past).unwrap();
         let before = ports::state::data_writes();
         last_good(&d, "k", 101, || Ok("[1]".into()));
         assert_eq!(ports::state::data_writes(), before, "same content writes no data");
-        // clock-safe: compares file mtimes against a stamp this test set; no duration is measured
         assert!(std::fs::metadata(d.join("k.json")).unwrap().modified().unwrap() > past, "mtime still marks the last good read");
         last_good(&d, "k", 102, || Ok("[2]".into()));
         assert_eq!(ports::state::data_writes(), before + 1, "changed content is written");

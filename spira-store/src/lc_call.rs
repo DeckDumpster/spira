@@ -917,15 +917,23 @@ mod tests {
         }
     }
 
-    fn bound_after_300ms(path: PathBuf) -> Arc<std::sync::atomic::AtomicUsize> {
+    /// Calls `hold` over the socket at `path`, which is bound by the first attempt that finds it
+    /// not running; returns how many connections the store accepted.
+    fn applied_once_after_the_first_refusal(path: PathBuf) -> (Result<Reply, Fail>, usize) {
         let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = Arc::clone(&accepted);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300)); // clock-safe: the outage the caller must wait through
-            let _ = std::fs::remove_file(&path);
-            answering(std::os::unix::net::UnixListener::bind(&path).unwrap(), count);
+        let argv = ["hold", "sp-a", "wait"].map(String::from);
+        let mut bound = false;
+        let r = retrying_resent(&argv, &path.clone(), Duration::from_secs(60), Duration::from_secs(60), |left| {
+            let attempt = connect_within(&path, left).and_then(|stream| exchange_once(stream, &argv, None));
+            if !bound && matches!(attempt, Err(Fail::NotRunning(_))) {
+                bound = true;
+                let _ = std::fs::remove_file(&path);
+                let (listener, count) = (std::os::unix::net::UnixListener::bind(&path).unwrap(), Arc::clone(&accepted));
+                std::thread::spawn(move || answering(listener, count));
+            }
+            attempt
         });
-        accepted
+        (r, accepted.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     #[test_id(t9qp4jw)]
@@ -956,10 +964,9 @@ mod tests {
     fn a_write_made_while_the_store_is_absent_is_applied_once_when_it_returns() {
         let dir = testkit::TempDir::new("lc-call-absent");
         let path = dir.join("sock");
-        let accepted = bound_after_300ms(path.clone());
-        let r = LcClient::socket(&path).within(Duration::from_secs(2)).call(&["hold", "sp-a", "wait"]).expect("the write waits for the store");
-        assert_eq!(r.code, 0);
-        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (r, accepted) = applied_once_after_the_first_refusal(path);
+        assert_eq!(r.expect("the write waits for the store").code, 0);
+        assert_eq!(accepted, 1);
     }
 
     #[test_id(t7yb0zu)]
@@ -969,17 +976,16 @@ mod tests {
         let path = dir.join("sock");
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert!(path.exists(), "the stale file is left behind");
-        let accepted = bound_after_300ms(path.clone());
-        let r = LcClient::socket(&path).within(Duration::from_secs(2)).call(&["hold", "sp-a", "wait"]).expect("the write waits for the store");
-        assert_eq!(r.code, 0);
-        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (r, accepted) = applied_once_after_the_first_refusal(path);
+        assert_eq!(r.expect("the write waits for the store").code, 0);
+        assert_eq!(accepted, 1);
     }
 
     #[test_id(t0qdzzr)]
     #[test]
     fn an_absent_store_past_the_wait_is_not_running_with_nothing_sent() {
         let dir = testkit::TempDir::new("lc-call-wait");
-        let e = LcClient::socket(dir.join("sock")).within(Duration::from_millis(300)).call(&["hold", "sp-a", "wait"]).unwrap_err();
+        let e = LcClient::socket(dir.join("sock")).within(Duration::from_secs(30)).not_running_wait(Duration::ZERO).call(&["hold", "sp-a", "wait"]).unwrap_err();
         assert!(matches!(&e, LcError::NotRunning(m) if m.contains("store not running") && m.contains("nothing was sent")), "{e:?}");
     }
 
@@ -994,10 +1000,10 @@ mod tests {
                 open.push(s);
             }
         });
-        let client = LcClient::socket(dir.join("silent")).within(Duration::from_millis(300));
+        let client = LcClient::socket(dir.join("silent")).within(Duration::from_millis(20));
         let (done, answered) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(client.call(&["list"])).unwrap());
-        let r = answered.recv_timeout(Duration::from_secs(1)).expect("the call returns at the bound, not at DEADLINE"); // clock-safe: caps the wait for the call to return
+        let r = answered.recv_timeout(Duration::from_secs(30)).expect("the call returns at the bound, not at DEADLINE"); // clock-safe: caps the wait for the call to return
         assert!(r.is_err(), "{r:?}");
     }
 

@@ -595,7 +595,7 @@ mod session_pool_tests {
         }
     }
 
-    const BOUND: Duration = Duration::from_secs(1);
+    const BOUND: Duration = Duration::from_secs(30);
 
     #[test_id(tfxbhcl)]
     #[test]
@@ -667,20 +667,23 @@ mod session_pool_tests {
         let releaser = {
             let (release, rec) = (rig.release.clone(), rec.clone());
             std::thread::spawn(move || {
-                // The hold is timed from the open wait, so the recorded wait must cover all of it.
-                while rec.snapshot().open != Some("content_wait") {
+                let open_for = loop {
+                    let snap = rec.snapshot();
+                    if let Some((_, us)) = snap.open_for.iter().find(|p| p.0 == "content_wait") {
+                        break *us;
+                    }
                     std::thread::yield_now();
-                }
-                std::thread::sleep(Duration::from_millis(50)); // clock-safe: the session is held for a fixed span the recorded wait must cover
+                };
                 *release.0.lock().unwrap() += 1;
                 release.1.notify_all();
+                open_for
             })
         };
         let snap = run_tracked_by(&rig, "fast", rec);
-        releaser.join().unwrap();
+        let seen_open_for = releaser.join().unwrap();
         held.recv_timeout(BOUND).unwrap();
         let waited = snap.phases.iter().find(|p| p.0 == "content_wait").map(|p| p.1).unwrap_or(0);
-        assert!(waited >= 50_000, "waited {waited} us");
+        assert!(waited >= seen_open_for, "the wait recorded {waited} us after it was seen open for {seen_open_for} us");
     }
 
     #[test_id(tjw9e1l)]

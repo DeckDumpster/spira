@@ -480,10 +480,10 @@ mod tests {
         let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut wire = Wire { stream, io: Duration::from_secs(10), until: None, last_used: Instant::now() };
-            assert!(wire.limit(Some(Instant::now() + Duration::from_millis(100)))); // clock-safe: the limit under test is a monotonic instant
+            assert!(wire.limit(Some(Instant::now() + Duration::from_millis(20)))); // clock-safe: the limit under test is a monotonic instant
             let _ = done_tx.send(wire.exec("SELECT c").is_err());
         });
-        assert_eq!(done.recv_timeout(Duration::from_millis(900)), Ok(true), "the trickle held the session past the limit");
+        assert_eq!(done.recv_timeout(Duration::from_secs(30)), Ok(true), "the trickle held the session past the limit"); // clock-safe: a cap on the wait for the exec to end
         trickle.join().unwrap();
     }
 }

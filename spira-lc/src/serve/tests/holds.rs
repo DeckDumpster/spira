@@ -1,7 +1,7 @@
 use super::*;
 
-/// The store's socket is absent when the client calls, and comes up 300 ms later: the write
-/// waits for it and is applied once.
+/// The store's socket is absent when the client calls, and comes up once the client has found it
+/// absent: the write waits for it and is applied once.
 #[test_id(tpiz6wy)]
 #[test]
 fn a_hold_issued_before_the_socket_exists_is_applied_once_when_it_is_bound() {
@@ -10,9 +10,19 @@ fn a_hold_issued_before_the_socket_exists_is_applied_once_when_it_is_bound() {
     let dir = testkit::TempDir::new("lc-serve-late");
     let path = dir.join("sock");
     let at = path.to_str().unwrap().to_string();
-    let asked = std::thread::spawn(move || crate::client::forward_with(&at, &["hold", "sp-a", "wait", "snooze-until:9999999999", "groomer"].map(String::from), None));
-    std::thread::sleep(std::time::Duration::from_millis(300)); // clock-safe: the outage the client must wait through
-    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let (bound, bound_rx) = std::sync::mpsc::channel();
+    let bind_at = path.clone();
+    let asked = std::thread::spawn(move || {
+        let mut sent = false;
+        let argv = ["hold", "sp-a", "wait", "snooze-until:9999999999", "groomer"].map(String::from);
+        crate::client::forward_observed(&at, &argv, None, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60), |attempt| {
+            if !sent && matches!(attempt, Err(spira_store::lc_call::Fail::NotRunning(_))) {
+                sent = true;
+                bound.send(std::os::unix::net::UnixListener::bind(&bind_at).unwrap()).unwrap();
+            }
+        })
+    });
+    let listener = bound_rx.recv().unwrap();
     let (server, _) = listener.accept().unwrap();
     let mut reader = std::io::BufReader::new(server.try_clone().unwrap());
     let (req, _) = super::read_request(&mut reader).unwrap().unwrap();

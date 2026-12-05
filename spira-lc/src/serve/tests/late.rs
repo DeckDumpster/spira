@@ -70,7 +70,7 @@ fn held_past_the_deadline(step: &'static str, argv: &[&str], stdin: Option<&str>
         let (mut m, mut bd) = (HeldMachine(Arc::clone(&gate)), &world);
         super::super::answer(req, &mut m, &mut bd, &HeldContent(Arc::clone(&gate), super::Content::default()), &|| Err("no run dir here".to_string()))
     });
-    let deadlines = super::super::Deadlines { default: Duration::from_millis(20) };
+    let deadlines = super::super::Deadlines::of(Duration::from_millis(20));
     let door = super::super::Door { ledger: super::super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None };
     let req = super::super::Request { argv: argv.iter().map(|s| s.to_string()).collect(), stdin: stdin.map(String::from), caller: Default::default(), task: None, request_id: None };
     let lines = super::super::capture_late_lines();

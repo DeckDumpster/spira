@@ -189,11 +189,11 @@ fn rig(held: bool, deadlines: super::Deadlines) -> Rig {
 }
 
 fn three_seconds() -> super::Deadlines {
-    super::Deadlines { default: Duration::from_secs(3) }
+    super::Deadlines::of(Duration::from_secs(3))
 }
 
 fn test_deadlines() -> super::Deadlines {
-    super::Deadlines { default: Duration::from_millis(1000) }
+    super::Deadlines::of(Duration::from_millis(1000))
 }
 
 fn dl(argv: &[String]) -> Duration {
@@ -248,7 +248,7 @@ fn drop_argv(r: &Rig, id: &str) -> Vec<String> {
 }
 
 fn fifty_ms() -> super::Deadlines {
-    super::Deadlines { default: Duration::from_millis(50) }
+    super::Deadlines::of(Duration::from_millis(50))
 }
 
 /// bd as the content door writes it, over `World`'s planning plane: a create files the

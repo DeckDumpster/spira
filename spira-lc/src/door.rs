@@ -37,7 +37,7 @@ impl MemoryDoor {
         };
         let served = store.clone();
         let work: Work = Arc::new(move |req| work(&served, &reads, req));
-        let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(5)), work, deadlines: crate::serve::Deadlines { default: Duration::from_secs(5) }, task_reads: Some(sink) });
+        let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(5)), work, deadlines: crate::serve::Deadlines::of(Duration::from_secs(5)), task_reads: Some(sink) });
         let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         std::thread::spawn(move || {
             for stream in listener.incoming() {
