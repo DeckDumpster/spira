@@ -81,6 +81,9 @@ RUNE="${CONCIERGE_RUNE:-concierge}"
 spira_require claude tmux || exit 1
 
 TM="tmux -L $SOCKET"
+SCOPE_UNIT="spira-concierge-session"
+CLAUDE_EXITED="$SPIRA_RUN/concierge-claude-exited"
+SCOPE_FREE_DEADLINE="${CONCIERGE_SCOPE_FREE_DEADLINE:-10}"
 
 # compose_brief -> path of the rendered system prompt, or non-zero with a reason on stderr.
 #
@@ -382,6 +385,50 @@ concierge_stray_holders() {
     done
 }
 
+# free_session_scope: a scope lives while any process is in it, so what an earlier session
+# left behind keeps the name taken and every new launch dies "already loaded". With no `claude`
+# in it, its members are moved (never signalled) into a scope of their own; a scope with a
+# `claude` is left alone. The wait for the name is the unit manager's signal, under a deadline.
+free_session_scope() {
+    local scope="$SCOPE_UNIT.scope" state procs pid path moved=""
+    state="$(systemctl --user show "$scope" -p ActiveState --value 2>/dev/null)"
+    case "$state" in
+    active|activating|deactivating) ;;
+    failed) systemctl --user reset-failed "$scope" 2>/dev/null; return 0 ;;
+    *) return 0 ;;
+    esac
+    local -a pids=()
+    procs="$(busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+        org.freedesktop.systemd1.Manager GetUnitProcesses s "$scope" 2>/dev/null |
+        grep -oE '"/[^"]*" [0-9]+ ' | awk '{print $2}')"
+    for pid in $procs; do
+        [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] && return 0
+        pids+=("$pid")
+    done
+    path="/org/freedesktop/systemd1/unit/$(printf '%s' "$scope" | sed 's/-/_2d/g; s/\./_2e/g')"
+    coproc MON { exec timeout "$SCOPE_FREE_DEADLINE" busctl --user monitor \
+        --match "type='signal',path='$path',member='PropertiesChanged'" 2>/dev/null; }
+    if [ ${#pids[@]} -gt 0 ]; then
+        echo "concierge: $scope holds no claude, only ${#pids[@]} process(es) an earlier session left; moving them aside" >&2
+        busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+            org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+            "spira-concierge-leftovers-$(cat /proc/sys/kernel/random/uuid).scope" fail 1 PIDs au "${#pids[@]}" "${pids[@]}" 0 \
+            || { [ -z "${MON_PID:-}" ] || kill "$MON_PID" 2>/dev/null; echo "concierge: could not move the leftovers out of $scope" >&2; return 1; }
+    else
+        systemctl --user stop "$scope" 2>/dev/null
+    fi
+    while :; do
+        state="$(systemctl --user show "$scope" -p ActiveState --value 2>/dev/null)"
+        case "$state" in
+        inactive|"") moved=1; break ;;
+        failed) systemctl --user reset-failed "$scope" 2>/dev/null; moved=1; break ;;
+        esac
+        read -r -u "${MON[0]}" _ || break
+    done
+    [ -z "${MON_PID:-}" ] || kill "$MON_PID" 2>/dev/null
+    [ -n "$moved" ] || { echo "concierge: $scope is still held after $SCOPE_FREE_DEADLINE seconds" >&2; return 1; }
+}
+
 case "${1:-status}" in
 
 start)
@@ -541,7 +588,9 @@ start)
             printf 'export PATH=%q:$PATH\n' "$SHIM_DIR"
             printf 'export SPIRA_RUN=%q\n' "$SPIRA_RUN"
             printf 'export SPIRA_TOML=%q\n' "$SPIRA_TOML"
-            printf 'exec systemd-run --user --scope --quiet --unit=spira-concierge-session -- claude --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
+            printf 'bash %q free-scope\n' "$SPIRA_RELEASE/concierge.sh"
+            printf 'exec systemd-run --user --scope --quiet --unit=%s -- claude' "$SCOPE_UNIT"
+            printf ' --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
             [ -n "$MODEL" ] && printf -- '--model %q ' "$MODEL"
             [ -n "${1:-}" ] && printf -- '--resume %q ' "$1"
             # --channels takes a list: another flag must follow it, or it takes the prompt too.
@@ -577,7 +626,8 @@ start)
         --setenv=PATH="$PATH" --setenv=HOME="$HOME")
     systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
         tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
-        ';' set-option -t "$SESSION" remain-on-exit on
+        ';' set-option -t "$SESSION" remain-on-exit on \
+        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\""
     dead_pane_output() {
         printf 'concierge: output from the dead pane:\n' >&2
         $TM capture-pane -t "$SESSION" -p -S - | grep -v '^[[:space:]]*$' >&2 || true
@@ -744,6 +794,8 @@ _session-model)  concierge_session_model "${2:-}" ;; # internal: used by test su
 _settings)       session_settings ;;  # internal: used by test suite
 _stray-holders)  concierge_stray_holders ;;  # internal: used by test suite and doctor.sh
 _write-tmux-shim) write_tmux_shim ;;         # internal: used by test suite
+
+free-scope) free_session_scope ;;  # internal: the launcher runs it before it starts claude
 
 *)       sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -1235,7 +1235,7 @@ mod tests {
         let w = planted();
         let config = concierge_ensure::Config::pinned().unwrap();
         let files = (row(concierge_ensure::NAME).files)(&w.s);
-        assert_eq!(files, [config.run.join("concierge-session"), config.settings.clone(), config.releases.clone()]);
+        assert_eq!(files, [config.run.join("concierge-session"), config.run.join(concierge_ensure::CLAUDE_EXITED), config.settings.clone(), config.releases.clone()]);
         assert!((row(concierge_ensure::NAME).units)(&w.s).contains(&concierge_ensure::SERVICE.to_string()));
     }
 

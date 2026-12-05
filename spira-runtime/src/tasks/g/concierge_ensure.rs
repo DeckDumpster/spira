@@ -13,7 +13,10 @@
 //! and mailed once per episode, which ends when it is `reading` again. Nothing announces that
 //! verdict, so a look that finds it unconfirmed asks for the next one [`CADENCE_MS`] on.
 //!
-//! The row runs when the session record, the client settings, the release directory or its unit
+//! The holder is the scope with a `claude` among its members, and the launcher's tmux touches
+//! [`CLAUDE_EXITED`] when the pane dies: the cause for a `claude` that exits from a scope kept active.
+//!
+//! The row runs when the session record, that marker, the client settings, the release directory or its unit
 //! changes, and [`FIRST_TICK_MS`] after boot; never because time passed.
 
 use std::collections::BTreeSet;
@@ -44,6 +47,11 @@ pub const EFFECTS: &[&str] = &[OBSERVE, START, ALERT];
 pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_CLIENT_SETTINGS", "SPIRA_RELEASES", spira_config::sub::CONTROL_DIR_KEY];
 pub const SERVICE: &str = "concierge.service";
 pub const SCOPE: &str = "spira-concierge-session.scope";
+/// The `comm` of the process the launcher starts in [`SCOPE`].
+pub const CLAUDE_COMM: &str = "claude";
+/// Touched in the run directory when the session's pane dies: the `claude` having exited, which
+/// leaves a scope that leftovers keep active unchanged.
+pub const CLAUDE_EXITED: &str = "concierge-claude-exited";
 pub const CADENCE_MS: u64 = 600_000;
 pub const FIRST_TICK_MS: u64 = 60_000;
 /// The body of the boot tick; the ticks a wake delivers carry none.
@@ -60,7 +68,7 @@ pub const ROW: Task = Task {
     plane: runtime::Plane::Work,
     signal: &[ALERT],
     boot: ConciergeEnsure::boot,
-    cadence_ms: |_| FIRST_TICK_MS,
+    cadence_ms: |_| 0,
     files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(), units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
     forge: &[],
     period: None,
@@ -90,7 +98,7 @@ impl Config {
 
 /// What [`observe_at`] reads: the session record, the settings file and the release directory `current` is renamed over in.
 pub fn watched(config: &Config) -> Vec<PathBuf> {
-    vec![config.run.join(spira_sub::transcript::RECORD), config.settings.clone(), config.releases.clone()]
+    vec![config.run.join(spira_sub::transcript::RECORD), config.run.join(CLAUDE_EXITED), config.settings.clone(), config.releases.clone()]
 }
 
 /// Whether the look leaves the session's reading unconfirmed and a fault if it stays so: no
@@ -331,10 +339,15 @@ pub fn observe_at(look: &Look) -> Observation {
     Observation { record, holder: None, settings_mtime_ms, release_target }
 }
 
-/// The session's holder: the scope the launcher starts `claude` in, while it is active.
+/// The session's holder: the scope the launcher starts `claude` in, while it is active and a
+/// `claude` runs in it; processes an earlier session left there do not hold it.
 pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
     let d = units.detail(&UnitHandle::named(SCOPE)).ok()?;
-    (d.active_state.as_deref() == Some("active")).then_some(d.invocation_id).flatten().map(|invocation| Holder { invocation })
+    if d.active_state.as_deref() != Some("active") {
+        return None;
+    }
+    let running = units.processes(&UnitHandle::named(SCOPE)).ok()?.iter().any(|p| p.comm == CLAUDE_COMM);
+    running.then_some(d.invocation_id).flatten().map(|invocation| Holder { invocation })
 }
 
 #[cfg(test)]
@@ -352,9 +365,9 @@ mod tests {
         Observation { record: Some(Record { id: "a".into(), cwd: "brain".into() }), holder: Some(holder("aaa")), settings_mtime_ms: Some(7), release_target: Some("r1".into()) }
     }
 
-    /// The task as its row runs it: no period, a look a minute at the soonest, the engine's sweep on.
+    /// The task as its row runs it: no period, no gap between looks, the engine's sweep on.
     fn rig_of(config: Config) -> runtime::taskrig::TaskRig {
-        let wake = runtime::Wake { files: watched(&config), units: vec![SERVICE.into(), SCOPE.into()], min_gap_ms: FIRST_TICK_MS, period_ms: None, ..Default::default() };
+        let wake = runtime::Wake { files: watched(&config), units: vec![SERVICE.into(), SCOPE.into()], min_gap_ms: 0, period_ms: None, ..Default::default() };
         runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration().with_wake(wake)).unwrap().with_sweep()
     }
 
@@ -555,6 +568,7 @@ mod tests {
 
     fn scope(invocation: &str, active_state: &str) -> runtime::units::ScriptedUnits {
         let units = runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(1_000)));
+        units.hold_processes(SCOPE, vec![runtime::units::UnitProcess { pid: 13, comm: CLAUDE_COMM.into() }]);
         units.install_detail(runtime::units::UnitDetail { name: SCOPE.into(), active_state: Some(active_state.into()), invocation_id: Some(invocation.into()), ..Default::default() });
         units
     }
@@ -572,6 +586,41 @@ mod tests {
         assert_eq!(holder_observed(Some(scope("aaa", "active"))), Some(holder("aaa")));
         assert_eq!(holder_observed(Some(scope("aaa", "inactive"))), None, "the fixture proc still holds the claude");
         assert_eq!(holder_observed(None), None, "no unit manager, no holder");
+    }
+
+    #[test_id(tp3ke9a)]
+    #[test]
+    fn an_active_scope_holding_no_claude_has_no_holder_and_asks_for_one_start() {
+        use runtime::units::UnitProcess;
+        let leftovers = scope("aaa", "active");
+        leftovers.hold_processes(SCOPE, vec![UnitProcess { pid: 40, comm: "conmon".into() }, UnitProcess { pid: 41, comm: "pasta".into() }]);
+        assert_eq!(holder_in(&leftovers), None);
+        let with_claude = scope("aaa", "active");
+        assert_eq!(holder_in(&with_claude), Some(holder("aaa")));
+        let gone = Snapshot { obs: Observation { holder: holder_in(&leftovers), ..observed() }, unit_result: Some("success".into()), reading: None, run_down: false };
+        assert!(decide(&after_a_first_look(), &gone).1.start);
+    }
+
+    #[test_id(tc5n0qx)]
+    #[test]
+    fn a_claude_exiting_from_a_scope_that_stays_active_runs_the_row_and_asks_for_one_start() {
+        use std::sync::{Arc, Mutex};
+        let t = tree();
+        let l = t.look.clone();
+        let exited = l.run.join(CLAUDE_EXITED);
+        let seen = Arc::new(Mutex::new(Some(holder("aaa"))));
+        let looked = seen.clone();
+        let config = Config { run: l.run, settings: l.settings, releases: l.releases, sub_socket: l.sub_socket };
+        let mut rig = rig_of(config)
+            .double(OBSERVE, move |input| Ok(serde_json::to_string(&snap(Observation { holder: looked.lock().unwrap().clone(), ..observe_at(&serde_json::from_str(input).unwrap()) })).unwrap()))
+            .double(START, |_| Ok(String::new()));
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
+        let first = (asked(&rig, OBSERVE), asked(&rig, START));
+        *seen.lock().unwrap() = None;
+        rig.deliver_files(&[exited.to_str().unwrap()]).unwrap();
+        assert_eq!((asked(&rig, OBSERVE), asked(&rig, START)), (first.0 + 1, first.1 + 1), "{:?}", rig.requested());
     }
 
     #[test_id(tlhw2t5)]
