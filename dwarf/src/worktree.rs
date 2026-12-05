@@ -112,6 +112,16 @@ fn err_suffix(e: &str) -> String {
     }
 }
 
+/// Whether `dir` holds any file or link at any depth. A directory of nothing but directories is
+/// what a process that outlived its worktree leaves behind, and `git worktree add` refuses it.
+fn holds_a_file(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return !matches!(std::fs::symlink_metadata(dir), Err(_)) };
+    rd.flatten().any(|e| match e.file_type() {
+        Ok(t) if t.is_dir() => holds_a_file(&e.path()),
+        _ => true,
+    })
+}
+
 /// The worktree for this bead, cut or re-attached. `branch` may be corrected. `prune` is
 /// spira_prune_worktrees (lib.sh), run before any `worktree add`. Err is dwarf.sh's `die`.
 pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<Act>, String> {
@@ -122,6 +132,9 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     }
     if let Some(p) = e.work.parent() {
         let _ = std::fs::create_dir_all(p);
+    }
+    if !holds_a_file(&e.work) {
+        let _ = std::fs::remove_dir_all(e.work);
     }
     prune();
     let has = |b: &str| e.git.git(e.repo, &["show-ref", "--verify", "-q", &format!("refs/heads/{b}")]).success();
@@ -288,6 +301,42 @@ mod tests {
         let add = git.called(&["worktree", "add"]);
         assert_eq!(add.len(), 1);
         assert_eq!(add[0], ["worktree", "add", "-q", "-b", "spira/sp-a", &work.display().to_string(), "origin/main"]);
+    }
+
+    /// git's refusal to add a worktree where the path already exists and is not empty.
+    fn refusing_an_occupied_path() -> Scripted {
+        Scripted::new(|_, a, _| match a {
+            ["show-ref", ..] => Out::ok(""),
+            ["worktree", "add", "-q", path, _] if std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) => Out::fail(128, &format!("fatal: '{path}' already exists")),
+            ["worktree", "list", ..] => Out::ok(""),
+            _ => Out::ok(""),
+        })
+    }
+
+    #[test_id(tf43tqu)]
+    #[test]
+    fn a_worktree_path_holding_only_empty_directories_is_cut_afresh() {
+        let t = testkit::TempDir::new("dwarf-wt-hollow");
+        let (repo, work, root) = (t.join("repo"), t.join("run/worktree/sp-a"), t.join("run/worktree"));
+        std::fs::create_dir_all(work.join(".runtime/session-tmp-1/tenv")).unwrap();
+        let git = refusing_an_occupied_path();
+        let mut branch = "spira/sp-a".to_string();
+        ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).unwrap();
+        assert_eq!(git.called(&["worktree", "add"]).len(), 1);
+        assert!(!work.exists(), "the hollow directory was cleared before git cut the worktree");
+    }
+
+    #[test_id(t2vwv9b)]
+    #[test]
+    fn a_worktree_path_holding_a_file_is_never_cleared() {
+        let t = testkit::TempDir::new("dwarf-wt-held");
+        let (repo, work, root) = (t.join("repo"), t.join("run/worktree/sp-a"), t.join("run/worktree"));
+        std::fs::create_dir_all(work.join(".runtime/session-tmp-1")).unwrap();
+        std::fs::write(work.join(".runtime/session-tmp-1/scratch"), "x").unwrap();
+        let git = refusing_an_occupied_path();
+        let mut branch = "spira/sp-a".to_string();
+        assert!(ensure(&ensure_args(&git, &repo, &work, &root, "sp-a"), &mut branch, &|| {}).is_err());
+        assert!(work.join(".runtime/session-tmp-1/scratch").is_file());
     }
 
     fn foreign_git(work: &Path) -> Scripted {
