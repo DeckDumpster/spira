@@ -311,13 +311,29 @@ fn waiting_node(v: &View) -> Node {
     Node::new("decide", head(&v.decide.len().to_string(), "")).kids(kids)
 }
 
-/// The whole pane as a tree, in Ryan's order: WAITING ON YOU, ROUND, NOW, STATE MACHINE (with each state's
+/// DUTIES: the open duties agents owe, and the oldest overdue one by id, owner and text; an
+/// unreadable store is `?` with its error, not 0.
+fn duties_node(v: &View) -> Node {
+    let d = &v.duties;
+    let head = |n: &str, tail: &str| format!("{YEL}{B}DUTIES{R} {B}{n}{R}{tail}");
+    if let Some(e) = &d.error {
+        return Node::new("duties", head("?", &format!(" {RED}{}{R}", cut(e, 90))));
+    }
+    let mut line = head(&d.open.to_string(), " open");
+    if let Some(o) = d.oldest_overdue.as_ref().filter(|_| d.overdue > 0) {
+        line.push_str(&format!(" {RED}· {} OVERDUE — {} {} {}{R}", d.overdue, o.id, o.owner, o.text.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    Node::new("duties", line)
+}
+
+/// The whole pane as a tree, in Ryan's order: WAITING ON YOU, DUTIES, ROUND, NOW, STATE MACHINE (with each state's
 /// beads under it; READY's header and rows carry the claimability NEXT used to show), and DRIFT only as an alarm,
 /// BLOCKED, DRIFT, REFUSED, HOLDS, RECENT.
 pub fn tree(v: &View) -> Vec<Node> {
     let mut out = Vec::new();
 
     out.push(waiting_node(v));
+    out.push(duties_node(v));
 
     // DRIFT is an alarm, not a section (per Ryan 2026-10-09): beads whose own commit is on the
     // base while the lifecycle still says READY/REWORK. The content-on-base reconciler closes
@@ -1733,6 +1749,58 @@ mod tests {
         v.decide_error = Some("spira-lc list-asks: exit 3 store down".into());
         let t = text(&layout(&v, &Ui::default(), 120, 60));
         assert!(t.iter().any(|l| l.contains("WAITING ON YOU ?") && l.contains("store down")) && !has(&t, "WAITING ON YOU 0"), "{t:#?}");
+    }
+
+    fn three_duties_one_overdue() -> View {
+        let mut v = busy_view();
+        v.duties = crate::lcview::DutiesView {
+            open: 3,
+            overdue: 1,
+            oldest_overdue: Some(crate::lcview::DutyRow { id: "duty-7".into(), owner: "concierge".into(), text: "reply to Ryan about the release and then some more words that go on past any narrow pane".into(), opened_at: 1, overdue: true }),
+            error: None,
+        };
+        v
+    }
+
+    #[test_id(tqm6v3x)]
+    #[test]
+    fn duties_line_sits_under_waiting_on_you_and_names_the_oldest_overdue_duty_within_the_frame() {
+        let mut v = three_duties_one_overdue();
+        v.decide = vec![ask("sp-ask0", "2h", "q")];
+        for (w, h) in [(160, 77), (70, 50)] {
+            let f = layout(&v, &Ui::default(), w, h);
+            let t = text(&f);
+            let at = t.iter().position(|l| l.contains("DUTIES")).unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
+            assert!(t[at].contains("DUTIES 3 open"), "{t:#?}");
+            assert!(t[at].contains("1 OVERDUE") && t[at].contains("duty-7"), "{w}: {}", t[at]);
+            if w == 160 {
+                assert!(t[at].contains("concierge") && t[at].contains("reply to Ryan"), "{}", t[at]);
+            }
+            let above = t.iter().position(|l| l.contains("sp-ask0")).unwrap();
+            assert_eq!(at, above + 1, "directly below WAITING ON YOU and its rows: {t:#?}");
+            assert!(f.lines.len() <= h && f.lines.iter().all(|l| visible_len(l) <= w), "frame fits {w}x{h}");
+        }
+    }
+
+    #[test_id(tt4n8cz)]
+    #[test]
+    fn duties_line_has_no_overdue_part_once_the_overdue_duty_is_closed() {
+        let mut v = three_duties_one_overdue();
+        v.duties = crate::lcview::DutiesView { open: 2, overdue: 0, oldest_overdue: None, error: None };
+        for (w, h) in [(160, 77), (70, 50)] {
+            let t = text(&layout(&v, &Ui::default(), w, h));
+            let line = t.iter().find(|l| l.contains("DUTIES")).unwrap_or_else(|| panic!("no DUTIES line: {t:#?}"));
+            assert!(line.contains("DUTIES 2 open") && !line.contains("OVERDUE"), "{line}");
+        }
+    }
+
+    #[test_id(tj9w2pk)]
+    #[test]
+    fn duties_line_says_question_mark_with_the_error_when_the_duties_cannot_be_read() {
+        let mut v = busy_view();
+        v.duties = crate::lcview::DutiesView { error: Some("spira-lc list-duties: exit 3 store down".into()), ..Default::default() };
+        let t = text(&layout(&v, &Ui::default(), 120, 60));
+        assert!(t.iter().any(|l| l.contains("DUTIES ?") && l.contains("store down")) && !has(&t, "DUTIES 0"), "{t:#?}");
     }
 
     #[test_id(tr9hv2j)]

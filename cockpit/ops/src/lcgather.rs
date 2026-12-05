@@ -460,6 +460,59 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
+const DUTY_PAGE: &str = "500";
+const DUTY_PAGES_MAX: usize = 20;
+
+pub const DUTIES_OPEN_GAUGE: &str = "spira_ops_duties_open";
+pub const DUTIES_OVERDUE_GAUGE: &str = "spira_ops_duties_overdue";
+pub const DUTIES_OLDEST_OPEN_SECONDS_GAUGE: &str = "spira_ops_duties_oldest_open_seconds";
+
+fn read_duties(env: &Env) -> Result<Vec<crate::lcview::DutyRow>, LcError> {
+    let mut all = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..DUTY_PAGES_MAX {
+        let mut args = vec!["list-duties", "--limit", DUTY_PAGE];
+        if let Some(a) = after.as_deref() {
+            args.extend(["--after", a]);
+        }
+        let (rows, next) = crate::lcview::duty_page(&(env.lc)(&args)?).map_err(LcError::Fault)?;
+        all.extend(rows);
+        match next {
+            Some(n) => after = Some(n),
+            None => return Ok(all),
+        }
+    }
+    Err(LcError::Fault(format!("list-duties: more than {DUTY_PAGES_MAX} pages of duties")))
+}
+
+fn gather_duties(env: &Env, s: &mut Snapshot) {
+    match read_duties(env) {
+        Ok(duties) => {
+            push_duty_gauges(env, &duties, s.now);
+            s.duties = duties;
+        }
+        Err(e) => {
+            s.duties_error = Some(e.to_string());
+            store_failed(s, e);
+        }
+    }
+}
+
+/// Sent only on a read that succeeded: an unreadable store leaves a gap in the panel, never a 0.
+fn push_duty_gauges(env: &Env, duties: &[crate::lcview::DutyRow], now: i64) {
+    use spira_otel::metrics::{sink_for, Point};
+    let oldest = duties.iter().map(|d| (now - d.opened_at).max(0)).max().unwrap_or(0);
+    let sink = sink_for((env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "cockpit-ops");
+    sink.push(
+        &[
+            Point::Gauge { name: DUTIES_OPEN_GAUGE, value: duties.len() as f64 },
+            Point::Gauge { name: DUTIES_OVERDUE_GAUGE, value: duties.iter().filter(|d| d.overdue).count() as f64 },
+            Point::Gauge { name: DUTIES_OLDEST_OPEN_SECONDS_GAUGE, value: oldest as f64 },
+        ],
+        &[],
+    );
+}
+
 fn gather_config(env: &Env, s: &mut Snapshot, held: &mut Option<ConfigRead>) {
     let stale = match (held.as_ref(), env.config_digest) {
         (Some(h), Some(d)) => h.digest != d || !h.ceiling_pending.is_empty(),
@@ -550,6 +603,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     gather_config(env, &mut s, &mut held.config);
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
+    gather_duties(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
     match base_commits(env, &mut held.base) {
@@ -832,6 +886,67 @@ mod tests {
             assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
         }
         assert!(doc.closed.is_none(), "{:?}", doc.closed);
+    }
+
+    fn duty_json(id: &str, opened_at: i64, overdue: bool) -> String {
+        format!(r#"{{"duty_id":"{id}","owner":"concierge","text":"t {id}","opened_at":{opened_at},"overdue":{overdue}}}"#)
+    }
+
+    #[test_id(tx3b7qd)]
+    #[test]
+    fn the_open_overdue_and_oldest_age_of_the_duties_are_pushed_as_gauges_and_shown_in_the_view() {
+        let dir = testkit::TempDir::new("lcgather-duties");
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let cfg = |key: &str| if key == "SPIRA_METRICS_ENDPOINT" { Ok(cap.addr.clone()) } else { undeclared(key) };
+        let pages = [format!(r#"{{"duties":[{}],"next":"d2"}}"#, duty_json("d1", 900, false)), format!(r#"{{"duties":[{},{}],"next":null}}"#, duty_json("d2", 400, true), duty_json("d3", 700, false))];
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list-duties", "--limit", _] => pages[0].clone(),
+                ["list-duties", "--limit", _, "--after", "d2"] => pages[1].clone(),
+                _ => "[]".into(),
+            })
+        };
+        let e = Env { cfg: &cfg, ..env(dir.path(), &lc) };
+        let mut held = Held::default();
+        gather_fast(&e, 1_000, &mut held);
+        let s = held.fast().unwrap();
+        let v = crate::lcview::view(s);
+        assert_eq!((v.duties.open, v.duties.overdue, v.duties.oldest_overdue.map(|d| d.id)), (3, 1, Some("d2".into())), "{:?}", s.duties_error);
+        let got: std::collections::BTreeMap<String, f64> = cap.samples(3).into_iter().map(|m| (m.name, m.value)).collect();
+        assert_eq!(got.get(DUTIES_OPEN_GAUGE), Some(&3.0), "{got:?}");
+        assert_eq!(got.get(DUTIES_OVERDUE_GAUGE), Some(&1.0));
+        assert_eq!(got.get(DUTIES_OLDEST_OPEN_SECONDS_GAUGE), Some(&600.0));
+    }
+
+    #[test_id(tv5h1ya)]
+    #[test]
+    fn an_unreadable_duty_list_is_an_error_in_the_view_and_pushes_no_gauge() {
+        let dir = testkit::TempDir::new("lcgather-duties-down");
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let cfg = |key: &str| if key == "SPIRA_METRICS_ENDPOINT" { Ok(cap.addr.clone()) } else { undeclared(key) };
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            match args {
+                ["list-duties", ..] => Err(LcError::Fault("store down".into())),
+                _ => Ok("[]".into()),
+            }
+        };
+        let e = Env { cfg: &cfg, ..env(dir.path(), &lc) };
+        let mut held = Held::default();
+        gather_fast(&e, 1_000, &mut held);
+        let v = crate::lcview::view(held.fast().unwrap());
+        assert!(v.duties.error.as_deref().is_some_and(|e| e.contains("store down")), "{:?}", v.duties);
+        assert!(cap.settled().iter().all(|m| !m.name.starts_with("spira_ops_duties")), "a failed read sends no zero");
+    }
+
+    #[test_id(tr2d6ne)]
+    #[test]
+    fn the_bead_store_dashboard_has_a_panel_querying_the_three_duty_gauges_by_name() {
+        let board: serde_json::Value = serde_json::from_str(include_str!("../../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let panel = board["panels"].as_array().unwrap().iter().find(|p| {
+            let exprs: String = p["targets"].as_array().into_iter().flatten().filter_map(|t| t["expr"].as_str()).collect();
+            [DUTIES_OPEN_GAUGE, DUTIES_OVERDUE_GAUGE, DUTIES_OLDEST_OPEN_SECONDS_GAUGE].iter().all(|g| exprs.contains(g))
+        });
+        assert!(panel.is_some(), "no panel queries all three duty gauges");
     }
 
     struct Counting(Mutex<Vec<String>>);

@@ -312,6 +312,32 @@ pub fn ask_rows(list_asks_out: &str) -> Result<Vec<AskRow>, String> {
         .collect())
 }
 
+/// One open duty, as `spira-lc list-duties` prints it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DutyRow {
+    pub id: String,
+    pub owner: String,
+    pub text: String,
+    pub opened_at: i64,
+    pub overdue: bool,
+}
+
+/// One page of `list-duties`: its duties and the `--after` of the next page; a list that cannot be
+/// parsed is an error, never no duties.
+pub fn duty_page(out: &str) -> Result<(Vec<DutyRow>, Option<String>), String> {
+    let v: serde_json::Value = serde_json::from_str(out).map_err(|e| format!("list-duties: {e}"))?;
+    let rows = v["duties"].as_array().ok_or("list-duties: no duties array")?;
+    let duties = rows
+        .iter()
+        .map(|r| {
+            let id = r["duty_id"].as_str().filter(|i| !i.is_empty()).ok_or_else(|| format!("list-duties: row without duty_id: {r}"))?;
+            let opened_at = r["opened_at"].as_i64().ok_or_else(|| format!("list-duties: {id} has no opened_at"))?;
+            Ok(DutyRow { id: id.into(), owner: text(&r["owner"]), text: text(&r["text"]), opened_at, overdue: r["overdue"].as_bool().unwrap_or(false) })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok((duties, v["next"].as_str().map(String::from)))
+}
+
 /// Fills each untitled ask from its decision bead's `plan items` row.
 pub fn fill_ask_titles(asks: &mut [AskRow], content: &[serde_json::Value]) {
     for a in asks.iter_mut().filter(|a| a.title.is_empty()) {
@@ -584,6 +610,11 @@ pub struct Snapshot {
     pub asks: Vec<AskRow>,
     #[serde(default)]
     pub asks_error: Option<String>,
+    /// The open duties; `duties_error` names why they could not be read.
+    #[serde(default)]
+    pub duties: Vec<DutyRow>,
+    #[serde(default)]
+    pub duties_error: Option<String>,
     /// The gate's latest run per bead, from the run row the gate writes; absent when unread.
     #[serde(default)]
     pub gate_runs: BTreeMap<String, GateRun>,
@@ -676,6 +707,9 @@ pub fn carry_forward(new: &mut Snapshot, last: &Snapshot) {
     if new.asks_error.is_some() {
         keep!(asks);
     }
+    if new.duties_error.is_some() {
+        keep!(duties);
+    }
     if new.live.is_none() && last.live.is_some() {
         new.live = last.live.clone();
         kept = true;
@@ -688,6 +722,7 @@ pub fn carry_forward(new: &mut Snapshot, last: &Snapshot) {
     if new.not_running || new.now - from <= STALE_WARN_S {
         new.store_errors.clear();
         new.asks_error = None;
+        new.duties_error = None;
     } else if !new.store_errors.is_empty() {
         new.errors.push(format!("showing the last good read from {} ago", age(new.now - from)));
     }
@@ -754,6 +789,23 @@ pub fn own_ids(subject: &str) -> Vec<String> {
 }
 
 // ───────────────────────────── the derived view (shared by both renderers)
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DutiesView {
+    pub open: usize,
+    pub overdue: usize,
+    /// The oldest open duty that is overdue.
+    pub oldest_overdue: Option<DutyRow>,
+    pub error: Option<String>,
+}
+
+fn duties_view(s: &Snapshot) -> DutiesView {
+    if let Some(e) = s.duties_error.clone().filter(|_| !s.not_running) {
+        return DutiesView { error: Some(e), ..Default::default() };
+    }
+    let late = s.duties.iter().filter(|d| d.overdue);
+    DutiesView { open: s.duties.len(), overdue: late.clone().count(), oldest_overdue: late.min_by(|a, b| (a.opened_at, &a.id).cmp(&(b.opened_at, &b.id))).cloned(), error: None }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Item {
@@ -1140,6 +1192,9 @@ pub struct View {
     /// Why the asks could not be read; the section then says `?`, never 0.
     #[serde(default)]
     pub decide_error: Option<String>,
+    /// The open duties the operator is owed; never absent, `?` with `error` when unread.
+    #[serde(default)]
+    pub duties: DutiesView,
     pub menders: Vec<SmMender>,
     /// Open epics, as the server rolled them up, ordered by repo then name.
     pub epics: Vec<EpicRow>,
@@ -1881,6 +1936,7 @@ pub fn view(s: &Snapshot) -> View {
         })
         .collect();
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
+    v.duties = duties_view(s);
     let mut nx: Vec<&Row> = pool
         .iter()
         .copied()

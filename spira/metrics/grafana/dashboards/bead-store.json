@@ -1155,6 +1155,30 @@
           "refId": "L"
         }
       ]
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "duties agents owe: open, overdue, and the age of the oldest open one (right axis)",
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 131, "w": 24, "h": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "oldest open" },
+            "properties": [
+              { "id": "unit", "value": "s" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_ops_duties_open[$__interval])", "legendFormat": "open", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_ops_duties_overdue[$__interval])", "legendFormat": "overdue", "refId": "B" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_ops_duties_oldest_open_seconds[$__interval])", "legendFormat": "oldest open", "refId": "C" }
+      ]
     }
   ]
 }
