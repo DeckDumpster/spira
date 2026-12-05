@@ -2764,7 +2764,7 @@ fn passes_over(s: &mut Snapshot, now: u64, cfg: &Config, steps: &[(u64, Option<G
         .collect()
 }
 
-#[test_id(thgb1x7)]
+#[test_id(tyt6vv6)]
 #[test]
 fn a_queued_gate_held_behind_a_host_round_is_a_named_wait_not_an_over_or_a_stall() {
     let (mut s, now) = gating_fixture(8, Some(Gating::HeldByHostRound), "SUBMITTED");
@@ -2777,7 +2777,7 @@ fn a_queued_gate_held_behind_a_host_round_is_a_named_wait_not_an_over_or_a_stall
     assert!(cut_stalls(&s, now + 10 * MIN).is_empty());
 }
 
-#[test_id(thgb2x8)]
+#[test_id(t8id6xk)]
 #[test]
 fn a_gate_released_by_the_host_round_counts_its_wait_from_the_first_uncovered_pass() {
     let (mut s, now) = gating_fixture(8, Some(Gating::HeldByHostRound), "SUBMITTED");
@@ -2790,7 +2790,7 @@ fn a_gate_released_by_the_host_round_counts_its_wait_from_the_first_uncovered_pa
     assert!(line.contains("sp-0m57dx") && line.contains("queued, a gate slot free"), "{line}");
 }
 
-#[test_id(thgb3x9)]
+#[test_id(tvf8aai)]
 #[test]
 fn an_express_gate_queued_with_a_slot_free_is_reported_at_the_bound_though_a_host_round_is_open() {
     use landing_pass::gateq::{Job, Where};
@@ -2803,7 +2803,7 @@ fn an_express_gate_queued_with_a_slot_free_is_reported_at_the_bound_though_a_hos
     assert_eq!(n, 1, "{said:?}");
 }
 
-#[test_id(thgb4y0)]
+#[test_id(tfrpli0)]
 #[test]
 fn the_gate_marking_carries_the_host_round_and_each_jobs_express_flag() {
     use landing_pass::gateq::{Job, Where};
