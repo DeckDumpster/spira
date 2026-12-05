@@ -74,7 +74,6 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("trigger.mimir.observe", "cannot resolve spira-lc", "launches a release binary, which a unit test does not"),
     ("incident.settle.observe", "content list", "its content list is not served by the door"),
     ("sentinel-pass.stop_doomed", "no longer working stacked", "the seeded bead is not stacked on a known-red prerequisite"),
-    ("supersede-duty.act", "composed verb", "its supersede verb is composed, which the door does not serve; the read it makes after is run"),
     ("readiness-dependents.run", "SPIRA_LC_STORE_PATH is unset", "publishes through the control store's file, which the door does not hold"),
     ("sentinel-pass.landing_start", "cannot resolve landing-pass", "launches a release binary, which a unit test does not"),
     ("reconcile.content.close", "composed verb", "its reconcile-content verb is composed, which the door does not serve"),

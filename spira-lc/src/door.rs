@@ -28,7 +28,7 @@ impl MemoryDoor {
         let store = Arc::new(Store::new(contract, 1_000));
         let reads = Arc::new(crate::task_reads::TaskReads::default());
         let sink: TaskReadsSink = {
-            let (store, reads) = (store.clone(), reads);
+            let (store, reads) = (store.clone(), reads.clone());
             Arc::new(move |task, prefixes| {
                 if let Err(e) = reads.note(&store, task, prefixes) {
                     eprintln!("memory door: task reads of {task} not recorded: {e}");
@@ -36,7 +36,7 @@ impl MemoryDoor {
             })
         };
         let served = store.clone();
-        let work: Work = Arc::new(move |req| work(&served, req));
+        let work: Work = Arc::new(move |req| work(&served, &reads, req));
         let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(5)), work, deadlines: crate::serve::Deadlines { default: Duration::from_secs(5) }, task_reads: Some(sink) });
         let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         std::thread::spawn(move || {
@@ -59,8 +59,17 @@ impl MemoryDoor {
     }
 }
 
-fn work(store: &Store<MemBackend>, req: crate::serve::Request) -> Answer {
-    let crate::serve::Request { argv, stdin, .. } = req;
+struct OnStore<'a>(&'a Store<MemBackend>);
+
+impl crate::callers::Machine for OnStore<'_> {
+    fn call(&mut self, args: &[String]) -> (i32, String) {
+        let no_run_dir = || Err("the memory door has no run directory".to_string());
+        crate::control::served::dispatch_on(self.0, args, &no_run_dir).unwrap_or((crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", args[0])))
+    }
+}
+
+fn work(store: &Store<MemBackend>, reads: &crate::task_reads::TaskReads, req: crate::serve::Request) -> Answer {
+    let crate::serve::Request { argv, stdin, task, .. } = req;
     if argv.is_empty() {
         return Answer::out(crate::CANNOT_TELL, "cannot tell: no verb".into());
     }
@@ -73,6 +82,23 @@ fn work(store: &Store<MemBackend>, req: crate::serve::Request) -> Answer {
         Some(answer) => answer,
         None if argv[0] == "fact" => crate::facts::cmd_on(store, &argv[1..]),
         None if argv[0] == "task-reads" => crate::task_reads::answer(store),
+        None if matches!(argv[0].as_str(), "supersede" | "unhold") => {
+            let answer = crate::callers::run(&argv[0], &argv[1..], &mut OnStore(store));
+            (answer.code, if answer.code == 0 { answer.stdout } else { answer.stderr })
+        }
+        None if matches!(argv[0].as_str(), "bd-supersede" | "bd-note") => match crate::plan::stamp_control(store) {
+            Ok(_) => {
+                if let Some(task) = task.as_deref().filter(|t| crate::task_reads::recorded(t, &argv[0])) {
+                    let watermark = state_store::phases::key_prefix(crate::control::keys::PLANNING_WATERMARK);
+                    let read: Vec<String> = state_store::phases::tracked_read_prefixes().into_iter().filter(|p| p == watermark).collect();
+                    if let Err(e) = reads.note(store, task, &read) {
+                        eprintln!("memory door: task reads of {task} not recorded: {e}");
+                    }
+                }
+                (0, String::new())
+            }
+            Err(e) => (crate::CANNOT_TELL, e),
+        },
         None if crate::composed::is_served(&argv[0]) => (crate::CANNOT_TELL, format!("cannot tell: {} is a composed verb, which the memory door does not serve", argv[0])),
         None => (crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", argv[0])),
     };
@@ -108,6 +134,22 @@ mod tests {
         let _door = MemoryDoor::serve(&sock).unwrap();
         let said = call(&sock, &["content", "list"], Some("t")).unwrap_err();
         assert!(said.contains("composed verb"), "{said}");
+    }
+
+    #[test_id(taannzc)]
+    #[test]
+    fn a_planning_write_made_for_a_task_records_the_watermark_prefix_under_it_and_a_supersede_runs_on_the_store() {
+        let dir = testkit::TempDir::new("memory-door-planning");
+        let sock = dir.path().join("lc.sock");
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_SOCKET", sock.to_str().unwrap())]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+        let door = MemoryDoor::serve(&sock).unwrap();
+        call(&sock, &["create-bead", "sp-a", "--repo", "spira", "--ready"], None).unwrap();
+        call(&sock, &["create-bead", "sp-b", "--repo", "spira", "--ready"], None).unwrap();
+        call(&sock, &["supersede", "sp-a", "sp-b", "t"], Some("t")).unwrap();
+        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "a lifecycle write records no planning read");
+        call(&sock, &["bd-note", "sp-a", "n"], Some("t")).unwrap();
+        assert_eq!(door.task_reads().unwrap()["t"], ["planning/"]);
     }
 
     #[test_id(tojao5r)]
