@@ -136,7 +136,8 @@ fn moved(id: &str, verb: &str, out: state_store::Result<DutyMove>) -> (i32, Stri
         Ok(DutyMove::Moved(d)) => (0, view(&d).to_string()),
         Ok(DutyMove::NoDuty) => no_duty(id),
         Ok(DutyMove::Refused(Refusal::Terminal { state })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}; `duty add` records a new one")),
-        Ok(DutyMove::Refused(r)) => (REFUSED, format!("refused: {verb}: duty {id}: {r:?}")),
+        Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}: {event}; give words, or something to change")),
+        Ok(DutyMove::Refused(r)) => (REFUSED, format!("refused: {verb}: duty {id} moved under the call ({r:?}); run it again")),
         Err(e) => cannot_tell(e),
     }
 }

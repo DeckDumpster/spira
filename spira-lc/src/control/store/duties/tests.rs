@@ -206,3 +206,20 @@ fn the_open_set_is_reached_by_item_and_by_deadline_and_a_closed_duty_leaves_both
     r.json(&["close-duty", &id, "--exit", "withdrawn", "--text", "x"]);
     assert!(keys(crate::control::keys::DUTY_BY_DEADLINE).is_empty() && keys(crate::control::keys::DUTY_OPEN).is_empty() && keys(&crate::control::keys::duty_item("sp-a")).is_empty());
 }
+
+#[test_id(ta1cybh)]
+#[test]
+fn a_bad_when_on_change_is_refused_naming_the_conditions_and_empty_text_names_its_exit() {
+    let r = Rig::new();
+    let id = r.add("concierge", None, "10", "a");
+    for when in ["whenever", "item-live", "fleet-idle=now"] {
+        let (rc, out) = r.lc(&["change-duty", &id, "--when", when]);
+        assert_eq!(rc, 2, "{when}: {out}");
+    }
+    let (_, out) = r.lc(&["change-duty", &id, "--when", "whenever"]);
+    assert!(["item-state", "item-live", "round-finished", "fleet-idle", "release-active"].iter().all(|c| out.contains(c)), "{out}");
+    let (rc, out) = r.lc(&["change-duty", &id, "--text", " "]);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("WAITING") && !out.contains("IllegalTransition"), "{out}");
+    assert_eq!(r.json(&["show-duty", &id])["condition"], Value::Null);
+}
