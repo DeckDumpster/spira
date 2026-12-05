@@ -45,3 +45,6 @@ mail = { path = "../mail" }
 ports = { path = "../ports" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[package.metadata.spira]
+test-bins = ["spira-lc"]
