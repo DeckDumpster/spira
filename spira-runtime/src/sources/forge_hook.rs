@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use ring::hmac;
 use runtime::host::Submit;
+use runtime::ports::Clock;
 use runtime::sources::{on_pool, Running, Source};
 use runtime::{ForgeChanged, ForgeKind, FORGE_STREAM};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,9 +20,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX_PAGES};
+
 pub const NAME: &str = "forge.changed";
 pub const ROUTE: &str = "github";
-pub const KEYS: &[&str] = &["SPIRA_FORGE_HOOK_PORT", "SPIRA_FORGE_HOOK_MAX_BYTES", "SPIRA_FORGE_HOOK_IO_SECS", "SPIRA_FORGE_HOOK_MAX_CONNS", "SPIRA_FORGE_HOOK_SECRET_FILE"];
+/// The GitHub events [`reduce`] turns into a change.
+pub const EVENTS: &[&str] = &["issues", "pull_request", "check_suite", "push"];
+pub const KEYS: &[&str] = &["SPIRA_FORGE_HOOK_PORT", "SPIRA_FORGE_HOOK_MAX_BYTES", "SPIRA_FORGE_HOOK_IO_SECS", "SPIRA_FORGE_HOOK_MAX_CONNS", "SPIRA_FORGE_HOOK_SECRET_FILE", "SPIRA_GH_API", "SPIRA_GH_APP_ID", "SPIRA_GH_APP_KEY"];
 
 const HEAD_CAP: usize = 16 << 10;
 const REMEMBERED: usize = 8192;
@@ -294,6 +299,7 @@ async fn read_request(tcp: &mut TcpStream, max_bytes: usize) -> Result<Request, 
 pub struct Admit {
     pub repos: BTreeSet<String>,
     pub kinds: BTreeSet<ForgeKind>,
+    pub catchup: Handles,
 }
 
 /// Every registered repository with a forge remote, and `SPIRA_GH_INTAKE_REPO`, as lowercase `owner/name` slugs. Reads git config: blocking.
@@ -339,6 +345,8 @@ struct Ctx {
     io: Duration,
     counts: Arc<Counts>,
     dedupe: Mutex<Dedupe>,
+    catchup: Arc<CatchUp>,
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl Ctx {
@@ -361,18 +369,23 @@ impl Ctx {
         verify_signature(&secret, req.header("x-hub-signature-256"), &req.body)?;
         let id = req.header("x-github-delivery").filter(|d| !d.is_empty() && d.len() <= 128 && !d.contains(['\n', '\r'])).ok_or(Reason::Malformed)?.to_string();
         let event = req.header("x-github-event").ok_or(Reason::Malformed)?.to_string();
-        match self.ids().claim(&id) {
+        self.deliver(&id, &event, &req.body, self.catchup.now_secs()).await
+    }
+
+    /// Journals a delivery not yet met; `at` is when it was made, kept as the position once it is journaled.
+    async fn deliver(&self, id: &str, event: &str, body: &[u8], at: u64) -> Result<(), Reason> {
+        match self.ids().claim(id) {
             Claim::New => {}
             Claim::Journaled => return Err(Reason::Duplicate),
             Claim::Open => return Err(Reason::InFlight),
         }
-        let mut held = Held { ctx: self, id: &id, done: false };
-        self.journal(&id, &event, &req.body).await?;
+        let mut held = Held { ctx: self, id, done: false };
+        self.journal(id, event, body, at).await?;
         held.done = true;
         Ok(())
     }
 
-    async fn journal(&self, id: &str, event: &str, body: &[u8]) -> Result<(), Reason> {
+    async fn journal(&self, id: &str, event: &str, body: &[u8], at: u64) -> Result<(), Reason> {
         let change = match reduce(event, body)? {
             Reduced::Dropped(r) => return Err(r),
             Reduced::Change(c) => c,
@@ -389,8 +402,8 @@ impl Ctx {
             Ok(Ok(())) => {}
             _ => return Err(Reason::Journal),
         }
-        let (run, id) = (self.run_dir.clone(), id.to_string());
-        let _ = on_pool("forge hook delivered", Arc::new(move || record_delivered(&run, &id))).await;
+        let (run, id, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
+        let _ = on_pool("forge hook delivered", Arc::new(move || record_delivered(&run, &id).and(catchup.moved(&id, at)))).await;
         Ok(())
     }
 }
@@ -446,6 +459,61 @@ async fn say(counts: &Counts, r: Reason) {
     let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
 }
 
+/// Reads GitHub's delivery log for what this scheduler did not hear and journals it. Runs once per call: on start and when Funnel returns.
+async fn catch_up(ctx: Arc<Ctx>) {
+    let _one_at_a_time = ctx.reading.lock().await;
+    let outcome = read_log(&ctx).await;
+    ctx.catchup.finish(outcome.clone());
+    if let Some(p) = outcome {
+        let line = crate::stamped(&format!("spira-runtime: source {NAME}: catch-up: {}: {}", p.kind(), p.detail()));
+        let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+    }
+}
+
+async fn read_log(ctx: &Ctx) -> Option<Problem> {
+    let cu = ctx.catchup.clone();
+    let pos = match on_pool("forge catch-up position", Arc::new({ let cu = cu.clone(); move || cu.position() })).await {
+        Ok(Ok(Some(p))) => p,
+        Ok(Ok(None)) => return Some(Problem::PositionMissing),
+        Ok(Err(why)) => return Some(Problem::PositionUnreadable(why)),
+        Err(e) => return Some(Problem::PositionUnreadable(e.to_string())),
+    };
+    let mut scan = Scan::new(pos);
+    let mut cursor: Option<String> = None;
+    let (entries, reaches) = loop {
+        let page = timeout(ctx.io, on_pool("forge catch-up log", Arc::new({ let (cu, cursor) = (cu.clone(), cursor.clone()); move || cu.page(cursor.as_deref()) }))).await;
+        let page = match page {
+            Ok(Ok(Ok(page))) => page,
+            Ok(Ok(Err(why))) => return Some(Problem::LogUnreadable(why)),
+            Ok(Err(e)) => return Some(Problem::LogUnreadable(e.to_string())),
+            Err(_) => return Some(Problem::LogUnreadable("the delivery log did not answer within its deadline".into())),
+        };
+        match scan.feed(page) {
+            Step::More(next) => cursor = Some(next),
+            Step::Done(found, reaches) => break (found, reaches),
+            Step::Overrun => return Some(Problem::LogUnreadable(format!("the delivery log runs past {MAX_PAGES} pages"))),
+        }
+    };
+    let mut met = HashSet::new();
+    for e in entries.into_iter().filter(|e| CatchUp::wanted(e) && met.insert(e.guid.clone())) {
+        let id = e.id;
+        let fetched = timeout(ctx.io, on_pool("forge catch-up payload", Arc::new({ let cu = cu.clone(); move || cu.log.payload(id) }))).await;
+        let body = match fetched {
+            Ok(Ok(Ok(b))) => b,
+            Ok(Ok(Err(why))) => return Some(Problem::LogUnreadable(why)),
+            Ok(Err(err)) => return Some(Problem::LogUnreadable(err.to_string())),
+            Err(_) => return Some(Problem::LogUnreadable(format!("delivery {id} did not answer within its deadline"))),
+        };
+        if let Err(r) = ctx.deliver(&e.guid, &e.event, &body, e.at).await {
+            ctx.counts.bump(r);
+            if r == Reason::Journal {
+                return Some(Problem::LogUnreadable("the journal refused a delivery".into()));
+            }
+        }
+    }
+    (!reaches).then_some(Problem::GapOlderThanLog)
+}
+
 pub struct ForgeHook {
     /// `None`: not configured, and the source parks.
     pub port: Option<u16>,
@@ -457,31 +525,38 @@ pub struct ForgeHook {
     pub io: Duration,
     pub max_conns: usize,
     pub counts: Arc<Counts>,
+    pub catchup: Arc<CatchUp>,
 }
 
 impl ForgeHook {
-    pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>, repos: BTreeSet<String>, kinds: BTreeSet<ForgeKind>) -> Result<Self, String> {
+    pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>, admit: Admit, clock: Arc<dyn Clock>) -> Result<Self, String> {
+        let Admit { repos, kinds, catchup: handles } = admit;
         let num = |k: &str| -> Result<u64, String> { cfg(k)?.trim().parse::<u64>().map_err(|_| format!("{k}: not a number")) };
         let port = match cfg("SPIRA_FORGE_HOOK_PORT")?.trim() {
             "" => None,
             p => Some(p.parse::<u16>().ok().filter(|p| *p > 1024).ok_or_else(|| format!("SPIRA_FORGE_HOOK_PORT: {p} is not a port above 1024"))?),
         };
         let secret_file = cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().to_string();
+        let io = Duration::from_secs(num("SPIRA_FORGE_HOOK_IO_SECS")?.max(1));
+        let run_dir = PathBuf::from(cfg("SPIRA_RUN")?);
+        let log = GithubLog { api: cfg("SPIRA_GH_API")?, app_id: cfg("SPIRA_GH_APP_ID")?.trim().to_string(), key_file: cfg("SPIRA_GH_APP_KEY")?.trim().into(), io, clock: clock.clone() };
+        let catchup = Arc::new(CatchUp::new(Arc::new(log), clock, run_dir.clone(), handles, io));
         Ok(ForgeHook {
             port: port.filter(|_| !secret_file.is_empty()),
             secret_file: secret_file.into(),
-            run_dir: PathBuf::from(cfg("SPIRA_RUN")?),
+            run_dir,
             repos,
             kinds,
             max_bytes: num("SPIRA_FORGE_HOOK_MAX_BYTES")? as usize,
-            io: Duration::from_secs(num("SPIRA_FORGE_HOOK_IO_SECS")?.max(1)),
+            io,
             max_conns: (num("SPIRA_FORGE_HOOK_MAX_CONNS")? as usize).max(1),
             counts: Arc::default(),
+            catchup,
         })
     }
 
     fn ctx(&self, tx: mpsc::Sender<Submit>, dedupe: Dedupe) -> Arc<Ctx> {
-        Arc::new(Ctx { tx, secret_file: self.secret_file.clone(), run_dir: self.run_dir.clone(), repos: self.repos.clone(), kinds: self.kinds.clone(), max_bytes: self.max_bytes, io: self.io, counts: self.counts.clone(), dedupe: Mutex::new(dedupe) })
+        Arc::new(Ctx { tx, secret_file: self.secret_file.clone(), run_dir: self.run_dir.clone(), repos: self.repos.clone(), kinds: self.kinds.clone(), max_bytes: self.max_bytes, io: self.io, counts: self.counts.clone(), dedupe: Mutex::new(dedupe), catchup: self.catchup.clone(), reading: Default::default() })
     }
 
     async fn run(self, tx: mpsc::Sender<Submit>) {
@@ -503,10 +578,14 @@ impl ForgeHook {
         let dedupe = on_pool("forge hook delivered", Arc::new(move || load_delivered(&run))).await.unwrap_or_default();
         let ctx = self.ctx(tx.clone(), dedupe);
         let mut conns: JoinSet<()> = JoinSet::new();
+        let mut reads: JoinSet<()> = JoinSet::new();
+        reads.spawn(catch_up(ctx.clone()));
         loop {
             tokio::select! {
                 _ = &mut stop => return,
                 _ = tx.closed() => return,
+                _ = self.catchup.handles.returned() => { reads.spawn(catch_up(ctx.clone())); }
+                Some(_) = reads.join_next(), if !reads.is_empty() => {}
                 accepted = listener.accept() => {
                     let Ok((mut tcp, _)) = accepted else { continue };
                     if conns.len() >= self.max_conns {
@@ -624,7 +703,7 @@ mod tests {
     #[test_id(tacwjji)]
     #[test]
     fn the_source_is_dormant_while_the_port_or_the_secret_file_is_empty_and_a_bad_port_is_refused() {
-        let hook = |port, secret| ForgeHook::configured(&cfg(port, secret), Default::default(), Default::default());
+        let hook = |port, secret| ForgeHook::configured(&cfg(port, secret), Default::default(), Arc::new(runtime::ports::VirtualClock::new(0)));
         assert_eq!(hook("", "s").unwrap().port, None);
         assert_eq!(hook("8123", "").unwrap().port, None);
         let live = hook("8123", "s").unwrap();
@@ -635,7 +714,7 @@ mod tests {
     #[test_id(tzdnkmz)]
     #[tokio::test]
     async fn a_dormant_source_binds_nothing_and_returns_once_its_channel_closes() {
-        let hook = ForgeHook::configured(&cfg("", ""), Default::default(), Default::default()).unwrap();
+        let hook = ForgeHook::configured(&cfg("", ""), Default::default(), Arc::new(runtime::ports::VirtualClock::new(0))).unwrap();
         let (tx, rx) = mpsc::channel::<Submit>(1);
         drop(rx);
         Box::new(hook).run(tx).await;

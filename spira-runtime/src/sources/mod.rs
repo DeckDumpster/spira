@@ -12,7 +12,7 @@
 //! | `store.changed` | the store's `watch` feed, a socket on the scheduler's loop that keeps the in-process store views current | [`store_changed`] |
 //! | `ctx.status` | inotify on the status line's session records and the archivist's state files; dormant unless this instance writes the cockpit | [`ctx_status`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
-//! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty | [`forge_hook`] |
+//! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]) | [`forge_hook`] |
 //! | `margin.changed` | a long-poll held open on the Margin reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | [`margin_changed`] |
 
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ use crate::tasks::g::submission::Submission;
 
 pub mod ctx_status;
 pub mod files;
+pub mod forge_catchup;
 pub mod forge_hook;
 pub mod mail;
 pub mod margin_changed;
@@ -53,6 +54,9 @@ pub const KEYS: &[&str] = &[
     "SPIRA_FORGE_HOOK_IO_SECS",
     "SPIRA_FORGE_HOOK_MAX_CONNS",
     "SPIRA_FORGE_HOOK_SECRET_FILE",
+    "SPIRA_GH_API",
+    "SPIRA_GH_APP_ID",
+    "SPIRA_GH_APP_KEY",
     "SPIRA_MARGIN_URL",
     "SPIRA_MARGIN_TOKEN_FILE",
     "SPIRA_CTX_WARN",
@@ -73,7 +77,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     let mut s = Sources::default();
     let mailboxes = mail::mailboxes(&cfg("SPIRA_MAIL_READERS")?, &PathBuf::from(cfg("SPIRA_MAIL")?));
     s.register(Box::new(MailArrived { mailboxes })).map_err(|e| e.to_string())?;
-    s.register(Box::new(units::over(completions, clock))).map_err(|e| e.to_string())?;
+    s.register(Box::new(units::over(completions, clock.clone()))).map_err(|e| e.to_string())?;
     let (addr, port) = match spira_submission::Config::from_values(cfg)? {
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
@@ -85,7 +89,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     s.register(Box::new(ctx_status::CtxStatus::configured(cfg, ctx_status_dir)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![reconciler_engine::paths::stranded_seen(&PathBuf::from(cfg("SPIRA_RUN")?))] })).map_err(|e| e.to_string())?;
-    s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge.repos, forge.kinds)?)).map_err(|e| e.to_string())?;
+    s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge, clock.clone())?)).map_err(|e| e.to_string())?;
     Ok(s)
 }
 

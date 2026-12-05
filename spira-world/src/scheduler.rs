@@ -112,6 +112,8 @@ pub struct Status {
     pub repin: Vec<(String, String, String)>,
     /// What the pending re-pin waits for; empty when nothing waits.
     pub repin_waits: String,
+    /// What the last read of GitHub's delivery log could not do, `kind: detail`; `None` when it did all it was asked.
+    pub forge_catchup: Option<String>,
 }
 
 /// Parse a `scheduler status` document; a document without `at` or `halted` is refused, named.
@@ -145,7 +147,9 @@ pub fn parse_status(doc: &str) -> Result<Status, String> {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
     let repin = v.pointer("/repin/pending").and_then(serde_json::Value::as_object).map(|p| p.iter().map(|(k, r)| (k.clone(), text(&r["held"]), text(&r["wanted"]))).collect()).unwrap_or_default();
     let repin_waits = text(v.pointer("/repin/waits").unwrap_or(&serde_json::Value::Null));
-    Ok(Status { at, halted, held, tasks, repin, repin_waits })
+    let problem = |k: &str| v.pointer(&format!("/forge_catchup/problem/{k}")).and_then(serde_json::Value::as_str).map(str::to_string); // not a path: a JSON pointer
+    let forge_catchup = problem("kind").map(|kind| format!("{kind}: {}", problem("detail").unwrap_or_default()));
+    Ok(Status { at, halted, held, tasks, repin, repin_waits, forge_catchup })
 }
 
 /// A span of milliseconds the way a status line reads it: `45s`, `12m`, `3h`, `2d`.
@@ -165,6 +169,10 @@ pub fn headline(s: &Status) -> String {
         format!("spira: scheduler HALTED — {} effect(s) held, observation continues", s.held)
     } else {
         format!("spira: scheduler RUNNING — {} task(s)", s.tasks.len())
+    };
+    let base = match &s.forge_catchup {
+        Some(p) => format!("{base}; forge catch-up: {p}"),
+        None => base,
     };
     if s.repin.is_empty() {
         return base;
@@ -475,6 +483,16 @@ mod tests {
         {"name":"sentinel-call","mode":"act","state":null,"last_fired_at":940000,"last_due_at":940000,"lag_ms":1200,"next_due_at":1060000,"last_outcome":"succeeded","in_flight":false},
         {"name":"watch.tower","mode":"observe","state":null,"last_fired_at":null,"last_due_at":null,"lag_ms":null,"next_due_at":900000,"last_outcome":null,"in_flight":true}
     ],"classes":[]}"#;
+
+    #[test_id(thxvv10)]
+    #[test]
+    fn the_headline_names_a_forge_catch_up_that_could_not_do_what_it_was_asked() {
+        let doc = r#"{"at":1,"halted":false,"tasks":[],"forge_catchup":{"passes":2,"problem":{"kind":"position-missing","detail":"no delivery has been journaled yet","at":5}}}"#;
+        let s = parse_status(doc).unwrap();
+        assert!(headline(&s).contains("forge catch-up: position-missing: no delivery has been journaled yet"), "{}", headline(&s));
+        let quiet = parse_status(r#"{"at":1,"halted":false,"tasks":[],"forge_catchup":{"passes":2,"problem":null}}"#).unwrap();
+        assert!(!headline(&quiet).contains("catch-up"));
+    }
 
     #[test_id(t921p0f)]
     #[test]
