@@ -1022,6 +1022,7 @@ impl Scripts for FScripts {
         Ok(PathBuf::from("release"))
     }
     fn build_release(&self, wt: &Path, who: &str, _repo: &str) -> Result<Box<dyn std::any::Any>, String> {
+        saw_env("build");
         self.calls
             .borrow_mut()
             .push(format!("build_release {} {who}", wt.display()));
@@ -1056,6 +1057,7 @@ impl Scripts for FScripts {
             args.join(" "),
             db.to_string(),
         ));
+        saw_env(&format!("release {}", args[0]));
         self.calls.borrow_mut().push(format!("release {}", args[0]));
         if args[0] == "activate" {
             self.activated.set(true);
@@ -1442,6 +1444,7 @@ impl FLc {
 impl Lc for FLc {
     fn fresh_read(&self, args: &[&str]) -> Result<String, String> {
         let line = args.join(" ");
+        saw_env("fresh-read");
         self.calls.borrow_mut().push(format!("fresh-read {line}"));
         match &*self.fresh_refused.borrow() {
             Some((needle, why)) if line.contains(needle) => Err(why.clone()),
@@ -2081,8 +2084,22 @@ impl Clock for FClock {
     }
 }
 
+thread_local! {
+    /// The environment this thread's fake process holds now, and what each child step saw of it.
+    static AMBIENT: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static SEEN: RefCell<Vec<(String, Vec<(String, String)>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records the environment a child step of `step` would inherit now.
+fn saw_env(step: &str) {
+    let now = AMBIENT.with(|a| a.borrow().clone());
+    SEEN.with(|s| s.borrow_mut().push((step.to_string(), now)));
+}
+
 #[derive(Default)]
 struct FEnv {
+    /// What the scheduler unit's environment reads as; unset reads as an empty one.
+    scheduler: RefCell<Option<Result<Vec<(String, String)>, String>>>,
     vars: RefCell<BTreeMap<String, String>>,
     resolved: RefCell<BTreeMap<String, String>>,
     stdin: RefCell<String>,
@@ -2094,6 +2111,12 @@ struct FEnv {
 }
 
 impl Env for FEnv {
+    fn scheduler_env(&self) -> Result<Vec<(String, String)>, String> {
+        self.scheduler.borrow().clone().unwrap_or_else(|| Ok(Vec::new()))
+    }
+    fn adopt_env(&self, env: &[(String, String)]) {
+        AMBIENT.with(|a| *a.borrow_mut() = env.to_vec());
+    }
     fn release_manifest(&self) -> Result<ReleaseManifest, String> {
         self.manifest_reads.set(self.manifest_reads.get() + 1);
         self.manifest.borrow().clone().ok_or_else(|| "MANIFEST unreadable".to_string())

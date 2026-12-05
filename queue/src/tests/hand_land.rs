@@ -666,3 +666,103 @@ fn a_boundary_sync_that_cannot_check_out_the_head_says_so_and_never_reads_the_re
     assert!(t.err().contains("boundary.sh sync failed (cannot check out"), "{}", t.err());
     assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("boundary-sync")));
 }
+
+const SECRET: &str = "sentinel-secret-9f3a";
+
+fn scheduler_env() -> Vec<(String, String)> {
+    [
+        ("AWS_ACCESS_KEY_ID", "sched-key-id"),
+        ("AWS_SECRET_ACCESS_KEY", SECRET),
+        ("SPIRA_RELEASE", "/sched/release"),
+        ("SPIRA_RUN", "/sched/run"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec()
+}
+
+fn with_scheduler_env(t: &T) {
+    super::AMBIENT.with(|a| a.borrow_mut().clear());
+    super::SEEN.with(|s| s.borrow_mut().clear());
+    *t.env.scheduler.borrow_mut() = Some(Ok(scheduler_env()));
+}
+
+fn steps_run_in_the_schedulers_environment(steps: &[&str]) {
+    let seen = super::SEEN.with(|s| s.borrow().clone());
+    for step in steps {
+        let envs: Vec<_> = seen.iter().filter(|(s, _)| s == step).collect();
+        assert!(!envs.is_empty(), "{step} never ran: {seen:?}");
+        for (_, env) in envs {
+            assert_eq!(env, &scheduler_env(), "{step} ran in another environment");
+        }
+    }
+}
+
+fn needs_a_release_world() -> (T, testkit::TempDir) {
+    let (t, keep) = certified_harness_world();
+    with_scheduler_env(&t);
+    (t, keep)
+}
+
+#[test_id(tfw3k8e)]
+#[test]
+fn a_subvert_hand_landing_builds_verifies_and_activates_in_the_schedulers_environment() {
+    let (t, _keep) = needs_a_release_world();
+    assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    steps_run_in_the_schedulers_environment(&["build", "release verify", "release activate", "fresh-read"]);
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+}
+
+#[test_id(tm2z7qc)]
+#[test]
+fn a_wait_hand_landing_with_no_round_open_runs_its_steps_in_the_schedulers_environment() {
+    let (t, _keep) = certified_harness_world();
+    with_scheduler_env(&t);
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    steps_run_in_the_schedulers_environment(&["build", "release verify", "release activate", "fresh-read"]);
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+}
+
+#[test_id(tr9d1xn)]
+#[test]
+fn a_scheduler_environment_that_cannot_be_read_refuses_before_anything_is_touched() {
+    let (t, _keep) = needs_a_release_world();
+    *t.env.scheduler.borrow_mut() = Some(Err("spira-runtime-prod.service has no running process".into()));
+    assert_ne!(hand_land(&t, &["--round", "subvert"]), 0);
+    assert!(t.err().contains("cannot read the scheduler's environment: spira-runtime-prod.service has no running process"), "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+    assert!(!t.lc.has("abandon-batch"), "no round was voided");
+    assert!(build_calls(&t).is_empty() && !t.qfile("cut-hold").exists());
+    assert!(super::SEEN.with(|s| s.borrow().is_empty()), "no step ran in any environment");
+}
+
+fn hand_land_samples(t: &T, extra: &[&str]) -> Vec<(Option<String>, f64)> {
+    let (_, got) = spira_otel::metrics::fixture::capture(|s| crate::telemetry::run(s, Some("hand-land"), || hand_land(t, extra)));
+    got.iter()
+        .filter(|c| c.name == crate::telemetry::HAND_LAND)
+        .map(|c| (c.label("repo").map(String::from), c.value))
+        .collect()
+}
+
+#[test_id(tk5s0uv)]
+#[test]
+fn a_landed_hand_landing_pushes_one_seconds_sample_for_its_repo_and_a_refused_one_none() {
+    let (t, _keep) = needs_a_release_world();
+    let landed = hand_land_samples(&t, &["--round", "subvert"]);
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    assert_eq!(landed[0].0.as_deref(), Some("spira"));
+    let (refused, _k) = needs_a_release_world();
+    *refused.env.scheduler.borrow_mut() = Some(Err("unreadable".into()));
+    assert_eq!(hand_land_samples(&refused, &["--round", "subvert"]), []);
+}
+
+#[test_id(tz4b8hj)]
+#[test]
+fn a_hand_landing_prints_and_logs_no_line_holding_the_backup_secret() {
+    let (t, _keep) = needs_a_release_world();
+    assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    let recs = spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue");
+    for (what, text) in [("out", t.out()), ("err", t.err()), ("landing log", t.landing_log()), ("records", format!("{recs:?}"))] {
+        assert!(!text.contains(SECRET), "{what} holds the secret");
+    }
+    assert!(!t.out().is_empty() && t.landing_log().contains("HAND-LAND"), "positive control: the verb printed and logged");
+}
