@@ -984,6 +984,16 @@ impl Layout {
     /// it. Refuses (exit 0) when this binary is not the installed one, so a worktree copy
     /// never adopts and respawns the operator's live panes with its own paths.
     pub fn ensure(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path) -> Result<String, String> {
+        self.ensure_as(installed_bin, self_bin, false)
+    }
+
+    /// `ensure` for a caller that was asked for the repair by hand: a gone session pane is
+    /// reopened whatever the background healer's cooldown says.
+    pub fn ensure_by_hand(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path) -> Result<String, String> {
+        self.ensure_as(installed_bin, self_bin, true)
+    }
+
+    fn ensure_as(&self, installed_bin: &std::path::Path, self_bin: &std::path::Path, by_hand: bool) -> Result<String, String> {
         let installed = fs::canonicalize(installed_bin).unwrap_or_else(|_| installed_bin.to_path_buf());
         let this = fs::canonicalize(self_bin).unwrap_or_else(|_| self_bin.to_path_buf());
         if installed != this {
@@ -1075,7 +1085,7 @@ impl Layout {
                 self.install_resize_hooks(w);
                 continue;
             }
-            if !self.heal_ready() {
+            if !by_hand && !self.heal_ready() {
                 continue;
             }
             self.touch_heal_stamp();
@@ -1566,6 +1576,38 @@ mod tests {
             0,
         );
         assert!(calls.iter().any(|c| c.starts_with("list-panes -t cockpit:0")), "{calls:?}");
+    }
+
+    fn session_pane_gone_with_fresh_stamp(name: &str, by_hand: bool) -> Vec<String> {
+        let dir = testkit::TempDir::new(name);
+        let run = dir.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(&run))).collect();
+        let rows = [snapshot_row("@1", "cockpit:0", "health", "%2", HEALTH_PID, "1", 24)];
+        let fake = FakeTmux::new(&dir).answer("list-panes -a", &format!("{}\n{HOOKS_MARK}\n{hooks}", rows.join("\n")));
+        let mut conf = conf_with("", "");
+        conf.run = run;
+        conf.clipboard_on = true;
+        let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
+        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(facts) };
+        layout.touch_heal_stamp();
+        let me = std::env::current_exe().unwrap();
+        let out = if by_hand { layout.ensure_by_hand(&me, &me) } else { layout.ensure(&me, &me) };
+        assert_eq!(out, Ok(String::new()));
+        fake.calls()
+    }
+
+    fn entered_up(calls: &[String]) -> bool {
+        calls.iter().any(|c| c == "has-session -t cockpit")
+    }
+
+    #[test_id(tuxb946)]
+    #[test]
+    fn a_hand_ensure_repairs_a_gone_session_pane_inside_the_heal_cooldown_and_the_background_one_does_not() {
+        let hand = session_pane_gone_with_fresh_stamp("layout-ensure-hand", true);
+        let background = session_pane_gone_with_fresh_stamp("layout-ensure-background", false);
+        assert!(entered_up(&hand), "{hand:?}");
+        assert!(!entered_up(&background), "{background:?}");
     }
 
     #[test_id(tb5r7nd)]
