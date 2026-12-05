@@ -935,7 +935,10 @@ mod tests {
         gather_fast(&e, 1_000, &mut held);
         let v = crate::lcview::view(held.fast().unwrap());
         assert!(v.duties.error.as_deref().is_some_and(|e| e.contains("store down")), "{:?}", v.duties);
-        assert!(cap.settled().iter().all(|m| !m.name.starts_with("spira_ops_duties")), "a failed read sends no zero");
+        spira_otel::metrics::sink_for(Some(&cap.addr), "fixture").push(&[spira_otel::metrics::Point::Gauge { name: "fixture_after_gather", value: 1.0 }], &[]);
+        let got = cap.samples(1);
+        assert!(got.iter().any(|m| m.name == "fixture_after_gather"), "the capture saw the push after the gather: {got:?}");
+        assert!(got.iter().all(|m| !m.name.starts_with("spira_ops_duties")), "a failed read sends no zero: {got:?}");
     }
 
     #[test_id(tr2d6ne)]
