@@ -2567,6 +2567,72 @@ fn check_status_reads_a_failed_step_log_that_carries_escape_sequences() {
     assert!(!out.lines.iter().any(|l| l.starts_with("step-log-unread:") || l.contains('\x1b')), "{:?}", out.lines);
 }
 
+fn step_scoped_log_gh(step: &str, log: &str) -> FakeGh {
+    let gh = FakeGh::default();
+    gh.on(
+        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
+        0,
+        r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
+    );
+    gh.on(
+        &["api", "repos/{owner}/{repo}/actions/runs/7/jobs"],
+        0,
+        &format!(r#"{{"jobs":[{{"id":55,"name":"gate","conclusion":"failure","steps":[{{"name":"Set up job","conclusion":"success"}},{{"name":"{step}","conclusion":"failure"}}]}}]}}"#),
+    );
+    answer_log_like_gh(&gh, 55, log);
+    gh
+}
+
+#[test_id(tgufddg)]
+#[test]
+fn check_status_red_evidence_for_a_failed_curl_step_excludes_earlier_steps_output() {
+    let log = "\
+2026-12-05T17:58:01.1000000Z ##[group]Run nix build .#deps
+2026-12-05T17:58:01.1100000Z nix build .#deps
+2026-12-05T17:58:01.1200000Z ##[endgroup]
+2026-12-05T17:58:02.2000000Z these 483 paths will be fetched (626.23 MiB download, 2.1 GiB unpacked):
+2026-12-05T17:58:02.2100000Z   /nix/store/abc-libassert-1.0
+2026-12-05T17:58:02.2200000Z   /nix/store/def-hello-2.12
+2026-12-05T18:01:30.0000000Z ##[group]Run gh api statuses | curl -f -X POST
+2026-12-05T18:01:30.0100000Z shell: bash -e {0}
+2026-12-05T18:01:30.0200000Z ##[endgroup]
+2026-12-05T18:01:31.5000000Z   % Total    % Received % Xferd  Average Speed   Time
+2026-12-05T18:01:31.9000000Z curl: (22) The requested URL returned error: 502
+2026-12-05T18:01:31.9100000Z ##[error]Process completed with exit code 22.
+2026-12-05T18:01:32.0000000Z ##[group]Post job cleanup.
+2026-12-05T18:01:32.1000000Z Post step line with nothing
+";
+    let gh = step_scoped_log_gh("Report result as commit status (test)", log);
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
+    let ev: Vec<&String> = out.lines.iter().filter(|l| l.starts_with("fail-evidence:")).collect();
+    assert!(ev.iter().any(|l| l.contains("curl: (22) The requested URL returned error: 502")), "{:?}", out.lines);
+    assert!(!ev.iter().any(|l| l.contains("483 paths") || l.contains("libassert") || l.contains("hello-2.12")), "{:?}", out.lines);
+}
+
+#[test_id(t19ayup)]
+#[test]
+fn check_status_red_evidence_for_a_suites_step_excludes_an_earlier_steps_assert_line() {
+    let log = "\
+2026-12-05T17:58:01.1000000Z ##[group]Run ./setup.sh
+2026-12-05T17:58:02.2000000Z assert_cmd 2.0 downloaded
+2026-12-05T17:58:02.3000000Z ##[endgroup]
+2026-12-05T18:01:30.0000000Z ##[group]Run ./deploy/ci.sh suites
+2026-12-05T18:01:30.0200000Z ##[endgroup]
+2026-12-05T18:01:31.0000000Z running 3 tests
+2026-12-05T18:01:31.5000000Z FAIL  suite alpha (expected 1, got 2)
+2026-12-05T18:01:31.6000000Z cleanup of scratch
+2026-12-05T18:01:31.9100000Z ##[error]Process completed with exit code 1.
+2026-12-05T18:01:32.0000000Z ##[group]Post Run actions/checkout@v4
+2026-12-05T18:01:32.1000000Z assert post-step noise
+";
+    let gh = step_scoped_log_gh("suites", log);
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
+    let ev: Vec<&String> = out.lines.iter().filter(|l| l.starts_with("fail-evidence:")).collect();
+    assert!(ev.iter().any(|l| l.contains("FAIL  suite alpha")), "{:?}", out.lines);
+    assert!(ev.iter().any(|l| l.contains("running 3 tests")), "{:?}", out.lines);
+    assert!(!ev.iter().any(|l| l.contains("assert_cmd") || l.contains("post-step")), "{:?}", out.lines);
+}
+
 #[test_id(tp2r9ed)]
 #[test]
 fn pr_red_and_never_tested_read_a_log_that_carries_escape_sequences() {
