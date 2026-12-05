@@ -13,9 +13,8 @@
 //! and mailed once per episode, which ends when it is `reading` again. Nothing announces that
 //! verdict, so a look that finds it unconfirmed asks for the next one [`CADENCE_MS`] on.
 //!
-//! The scope stays active while processes an earlier session left in it run, so the holder is the
-//! scope with a `claude` among its members. The launcher's tmux touches [`CLAUDE_EXITED`] when
-//! the pane dies, which is the cause that runs the row when the `claude` exits.
+//! The holder is the scope with a `claude` among its members, and the launcher's tmux touches
+//! [`CLAUDE_EXITED`] when the pane dies: the cause for a `claude` that exits from a scope kept active.
 //!
 //! The row runs when the session record, that marker, the client settings, the release directory or its unit
 //! changes, and [`FIRST_TICK_MS`] after boot; never because time passed.

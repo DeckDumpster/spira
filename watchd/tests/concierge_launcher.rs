@@ -521,6 +521,41 @@ fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
     assert!(!calls.contains("systemctl --user stop") && !calls.contains("kill"), "{calls}");
 }
 
+#[test_id(tz8w2mf)]
+#[test]
+fn a_scope_that_never_frees_fails_at_the_deadline_without_signalling_the_leftover() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    let mut leftover = Command::new("sleep").arg("60").spawn().unwrap();
+    hold_scope_with_leftover(&fx, leftover.id());
+    let busctl = std::fs::read_to_string(d.join("bin/busctl")).unwrap().replace("*StartTransientUnit*) echo inactive > $D/scope-state ;;", "*StartTransientUnit*) ;;").replace("*monitor*) echo signal ;;", "*monitor*) exec sleep 30 ;;");
+    testkit::write_exe(d.join("bin/busctl"), &busctl);
+    let o = fx.concierge(&["free-scope"], &[("CONCIERGE_SCOPE_FREE_DEADLINE", "1")]);
+    let alive = leftover.try_wait().unwrap().is_none();
+    let _ = leftover.kill();
+    let _ = leftover.wait();
+    assert_eq!(o.code, Some(1), "{}", o.err);
+    assert!(o.err.contains("still held after 1 seconds"), "{}", o.err);
+    assert!(alive, "the leftover process was killed");
+}
+
+#[test_id(tk4r7cy)]
+#[test]
+fn start_installs_the_pane_died_hook_that_touches_the_claude_exit_marker() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    testkit::write_exe(d.join("bin/tmux"), &format!("#!/bin/sh\necho \"$*\" >> {}/tmux-calls\nexit 1\n", d.display()));
+    testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
+    testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
+    let prompt = d.join("opening");
+    std::fs::write(&prompt, "the opening prompt").unwrap();
+    let home = d.display().to_string();
+    let o = fx.concierge(&["start", "--opening-prompt-file", prompt.to_str().unwrap()], &[("SPIRA_TOML", "fixture.toml"), ("HOME", &home)]);
+    let calls = std::fs::read_to_string(d.join("tmux-calls")).unwrap();
+    let marker = d.join("run/concierge-claude-exited");
+    assert!(calls.contains(&format!("set-hook -g pane-died run-shell \"touch '{}'\"", marker.display())), "{calls}\n{}", o.err);
+}
+
 const PERSONA: &[(&str, &str)] = &[("STUB_PERSONA_MODEL", "claude-opus-5-5")];
 
 fn assistant_row(model: &str) -> String {

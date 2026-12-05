@@ -390,7 +390,7 @@ concierge_stray_holders() {
 # in it, its members are moved (never signalled) into a scope of their own; a scope with a
 # `claude` is left alone. The wait for the name is the unit manager's signal, under a deadline.
 free_session_scope() {
-    local scope="$SCOPE_UNIT.scope" state procs pid cmd path fd mon moved=""
+    local scope="$SCOPE_UNIT.scope" state procs pid path moved=""
     state="$(systemctl --user show "$scope" -p ActiveState --value 2>/dev/null)"
     case "$state" in
     active|activating|deactivating) ;;
@@ -400,22 +400,20 @@ free_session_scope() {
     local -a pids=()
     procs="$(busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
         org.freedesktop.systemd1.Manager GetUnitProcesses s "$scope" 2>/dev/null |
-        grep -oE '"/[^"]*" [0-9]+ "[^" ]*' | sed -E 's/^"[^"]*" ([0-9]+) "(.*)$/\1 \2/')"
-    while read -r pid cmd; do
-        [ -n "$pid" ] || continue
-        [ "${cmd##*/}" = claude ] && return 0
+        grep -oE '"/[^"]*" [0-9]+ ' | awk '{print $2}')"
+    for pid in $procs; do
+        [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] && return 0
         pids+=("$pid")
-    done <<<"$procs"
+    done
     path="/org/freedesktop/systemd1/unit/$(printf '%s' "$scope" | sed 's/-/_2d/g; s/\./_2e/g')"
-    exec {fd}< <(exec timeout "$SCOPE_FREE_DEADLINE" busctl --user monitor \
-        --match "type='signal',path='$path',member='PropertiesChanged'" 2>/dev/null)
-    mon=$!
+    coproc MON { exec timeout "$SCOPE_FREE_DEADLINE" busctl --user monitor \
+        --match "type='signal',path='$path',member='PropertiesChanged'" 2>/dev/null; }
     if [ ${#pids[@]} -gt 0 ]; then
         echo "concierge: $scope holds no claude, only ${#pids[@]} process(es) an earlier session left; moving them aside" >&2
         busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
             org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
             "spira-concierge-leftovers-$(cat /proc/sys/kernel/random/uuid).scope" fail 1 PIDs au "${#pids[@]}" "${pids[@]}" 0 \
-            || { kill "$mon" 2>/dev/null; echo "concierge: could not move the leftovers out of $scope" >&2; return 1; }
+            || { [ -z "${MON_PID:-}" ] || kill "$MON_PID" 2>/dev/null; echo "concierge: could not move the leftovers out of $scope" >&2; return 1; }
     else
         systemctl --user stop "$scope" 2>/dev/null
     fi
@@ -425,9 +423,9 @@ free_session_scope() {
         inactive|"") moved=1; break ;;
         failed) systemctl --user reset-failed "$scope" 2>/dev/null; moved=1; break ;;
         esac
-        read -r -u "$fd" _ || break
+        read -r -u "${MON[0]}" _ || break
     done
-    kill "$mon" 2>/dev/null
+    [ -z "${MON_PID:-}" ] || kill "$MON_PID" 2>/dev/null
     [ -n "$moved" ] || { echo "concierge: $scope is still held after $SCOPE_FREE_DEADLINE seconds" >&2; return 1; }
 }
 
@@ -629,7 +627,7 @@ start)
     systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
         tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
         ';' set-option -t "$SESSION" remain-on-exit on \
-        ';' set-hook -g pane-died "run-shell 'touch $CLAUDE_EXITED'"
+        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\""
     dead_pane_output() {
         printf 'concierge: output from the dead pane:\n' >&2
         $TM capture-pane -t "$SESSION" -p -S - | grep -v '^[[:space:]]*$' >&2 || true
