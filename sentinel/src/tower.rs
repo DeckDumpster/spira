@@ -198,8 +198,8 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
 
 fn session_leftover(n: i64, run: &Path) -> Result<String, String> {
     let host = session_leftover::RealHost {
-        podman: getenv("SPIRA_PODMAN").unwrap_or_else(|| "podman".into()),
-        systemctl: getenv("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".into()),
+        podman: "podman".into(),
+        systemctl: "systemctl".into(),
         unit_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user"),
     };
     let beads = session_leftover::RealBeads { lc: client()?, run: run.to_path_buf() };
