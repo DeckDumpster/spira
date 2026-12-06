@@ -9983,7 +9983,50 @@ pub(crate) mod tests {
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
         let [(suite, runs)] = &ops.proofs[..] else { panic!("{:?}", ops.proofs) };
         assert_eq!(suite, "unit-tests");
-        assert!(runs.iter().any(|r| r.removal.is_empty() && r.result == "green"), "{runs:?}");
+        assert_eq!(runs.iter().map(ProofRun::label).collect::<Vec<_>>(), ["without []: green"]);
+    }
+
+    fn flip_round_said(said: crate::mender::Failure) -> (Ops, RoundEnd) {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
+        f.bisects = true;
+        f.rerun_green = true;
+        let mut ops = Ops::default();
+        ops.mender_failures = vec![vec![said]];
+        let end = flip_round(&mut f, &mut ops);
+        (ops, end)
+    }
+
+    fn unit_tests_said(outcome: crate::mender::Outcome, members: &[&str]) -> crate::mender::Failure {
+        crate::mender::Failure {
+            suite: "unit-tests".into(),
+            outcome,
+            diagnosis: "m2 adds the race".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        }
+    }
+
+    #[test_id(to6tvgi)]
+    #[test]
+    fn a_filter_red_the_mender_returns_a_member_for_ejects_it_and_disables_nothing() {
+        let (ops, end) = flip_round_said(unit_tests_said(crate::mender::Outcome::Returned, &["m2"]));
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["unit-tests".to_string()])]);
+        assert!(land_ids(end).iter().eq(["m1", "m3"].iter()));
+    }
+
+    #[test_id(tp5uunc)]
+    #[test]
+    fn a_filter_red_the_mender_is_unsure_of_or_returns_for_a_stranger_is_unattributed_and_disables_nothing() {
+        for said in [
+            unit_tests_said(crate::mender::Outcome::Unsure, &[]),
+            unit_tests_said(crate::mender::Outcome::Returned, &["elsewhere"]),
+        ] {
+            let (ops, end) = flip_round_said(said);
+            assert!(ops.disabled.is_empty() && ops.ejected.is_empty());
+            assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+            assert!(ops.incidents.iter().any(|(k, _)| k == "unattributed"), "{:?}", ops.incidents);
+        }
     }
 
     #[test_id(tgbmdkz)]

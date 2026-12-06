@@ -320,6 +320,14 @@ fn returned_from_listing(json: &str) -> Result<(Option<u32>, Vec<batcher::mender
     Ok((returned.iter().map(|(p, _)| *p).max(), returned.into_iter().map(|(_, f)| f).collect()))
 }
 
+/// Leaves the proof runs where the mender's attribution reads them: one line per run.
+fn write_flip_proof(dir: &Path, pass: u32, suite: &str, runs: &[drive::ProofRun]) -> Result<(), String> {
+    let text: String = runs.iter().map(|r| format!("{}\n", r.label())).collect();
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(lifecycle::mending::proof_file(pass, suite)), text))
+        .map_err(|e| e.to_string())
+}
+
 impl LiveOps<'_> {
     /// The red pass's test output, kept in the round's record before a later pass replaces it.
     fn red_output(&mut self) -> Option<PathBuf> {
@@ -900,12 +908,7 @@ impl drive::RoundOps for LiveOps<'_> {
 
     fn record_flip_proof(&mut self, suite: &str, runs: &[drive::ProofRun]) {
         let (Some(dir), Some(batch)) = (self.probe_dir(), self.batch) else { return };
-        let written = batch_pass(self.env, batch).and_then(|pass| {
-            let text: String = runs.iter().map(|r| format!("{}\n", r.label())).collect();
-            std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(dir.join(lifecycle::mending::proof_file(pass, suite)), text))
-                .map_err(|e| e.to_string())
-        });
+        let written = batch_pass(self.env, batch).and_then(|pass| write_flip_proof(&dir, pass, suite, runs));
         if let Err(e) = written {
             eprintln!("batcher {}: the flip proof of {suite} was not left for its mender: {e}", self.repo.name);
         }
@@ -3446,6 +3449,19 @@ mod cut_tests {
                 Ok(serde_json::json!({"ok": true, "row": {"test": c.args[3], "state": "disabled", "bead": c.args[5], "until": 5000}}).to_string())
             })
         })
+    }
+
+    #[test_id(tcxsvl1)]
+    #[test]
+    fn the_flip_proof_is_left_in_the_file_the_mender_reads_one_line_per_run() {
+        let d = testkit::TempDir::new("batcher-cut-flip-proof");
+        let runs = [
+            drive::ProofRun { removal: vec![], result: "green".into() },
+            drive::ProofRun { removal: vec!["sp-1".into(), "sp-2".into()], result: "red".into() },
+        ];
+        write_flip_proof(d.path(), 3, "unit-tests", &runs).unwrap();
+        let text = std::fs::read_to_string(d.path().join(lifecycle::mending::proof_file(3, "unit-tests"))).unwrap();
+        assert_eq!(text, "without []: green\nwithout [sp-1,sp-2]: red\n");
     }
 
     #[test_id(t5qcncs)]
