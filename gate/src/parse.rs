@@ -104,6 +104,16 @@ pub fn failed_nextest(out: &str) -> Vec<String> {
     seen
 }
 
+/// The seconds on `test`'s nextest `<status> [ <secs>s]` line in `out`.
+pub fn nextest_secs(out: &str, status: &str, test: &str) -> Option<f64> {
+    out.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix(status)?.strip_prefix(' ')?;
+        let (time, after) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
+        (after.split_whitespace().next_back() == Some(test)).then_some(())?;
+        time.trim().strip_suffix('s')?.trim().parse().ok()
+    })
+}
+
 /// How `test` failed in `out`: `timeout` for a nextest `TIMEOUT` line, `red` otherwise.
 pub fn red_kind(out: &str, test: &str) -> &'static str {
     let timed_out = out.lines().any(|l| {

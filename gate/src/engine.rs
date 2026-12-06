@@ -197,6 +197,18 @@ struct State {
 /// `batcher/src/drive.rs`.
 pub const MAX_GATE_FLIPS: usize = 3;
 
+/// A deadline kill whose rerun passes in under this fraction of the deadline is the host's load:
+/// a test that slow on its own would not clear in a sliver of the time it was given.
+const LOAD_KILL_RERUN_DIVISOR: f64 = 10.0;
+
+/// The deadline `test` was killed at in `first` and the seconds its green rerun took in `again`,
+/// when the rerun took under [`LOAD_KILL_RERUN_DIVISOR`] of the deadline.
+fn load_kill(first: &str, again: &str, test: &str) -> Option<(f64, f64)> {
+    let killed_at = parse::nextest_secs(first, "TIMEOUT", test)?;
+    let rerun = parse::nextest_secs(again, "PASS", test)?;
+    (rerun * LOAD_KILL_RERUN_DIVISOR < killed_at).then_some((killed_at, rerun))
+}
+
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
     let Composition::Unit { crates, targets, .. } = comp else { return String::new() };
@@ -260,6 +272,17 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
+        if let Some((killed_at, rerun)) = load_kill(at.out, &again, &t) {
+            let green = format!("{t}:{first}/green");
+            for e in at.reruns.iter_mut().filter(|e| **e == green) {
+                *e = format!("{t}:{first}/load");
+            }
+            let line = format!("gate: load — {t} was killed at the {killed_at}s deadline and its rerun of the same tree passed in {rerun}s; the gate host's load, not the test's nondeterminism: no row, no bead");
+            w.eprint(&line);
+            notes.push_str(&line);
+            notes.push('\n');
+            continue;
+        }
         if judged == MAX_GATE_FLIPS {
             let green = format!("{t}:{first}/green");
             for e in at.reruns.iter_mut().filter(|e| **e == green) {
@@ -304,7 +327,7 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
                 notes.push('\n');
             }
             FlipCall::Test => {
-                let line = |o: &str| o.lines().map(str::trim).find(|l| l.contains(t.as_str()) && (spira_config::unit_tier::nextest_status(l) || l.starts_with("test "))).unwrap_or("(no status line)").to_string();
+                let line = |o: &str| o.lines().map(str::trim).find(|l| l.contains(t.as_str()) && !l.starts_with("SLOW ") && (spira_config::unit_tier::nextest_status(l) || l.starts_with("test "))).unwrap_or("(no status line)").to_string();
                 let title = format!("{}: {t} flipped in the gate of {bead} and was disabled — fix it or replace it with a deterministic test", at.repo);
                 let body = format!(
                     "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\nRerun:     {}\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
