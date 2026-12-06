@@ -877,3 +877,5 @@ ctx_idle
 gate_judge_deadline_secs
 gate_judge_model
 runtime_reconciler_backstop_secs
+reconciler_step_budget
+reconciler_ineffectual_handoff
