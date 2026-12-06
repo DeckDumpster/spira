@@ -89,7 +89,7 @@ pub enum Cmd {
     Release {
         repo: Option<String>,
     },
-    /// `resubmit <id> --tip <40-hex> --by concierge --reason <why>`: re-tip a REWORK bead held manual and admit it to a round.
+    /// `resubmit <id> --tip <40-hex> --by concierge --reason <why>`: re-tip a REWORK bead held manual, a READY one, or a SUBMITTED one moved by hand.
     Resubmit {
         id: String,
         repo: Option<String>,
