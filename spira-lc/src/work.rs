@@ -2216,14 +2216,14 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("search", ANY),
     ("open-items", ANY),
     // Writes to other beads.
-    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden", "reconciler"]),
+    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden", "reconciler", "strand"]),
     ("label-add", &["groomer", "batcher", "mimir"]),
     ("label-remove", &["groomer", "batcher"]),
     ("dep-add", &["ops", "groomer", "batcher", "czar", "warden"]),
     ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
-    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden", "reconciler"]),
+    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden", "reconciler", "strand"]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
@@ -4803,6 +4803,8 @@ mod tests {
         }
         assert!(gate("file", &v(&["t", "--for", "groomer", "--repo", "r", "--actor", "reconciler"])).is_ok());
         assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "reconciler"])).is_ok());
+        assert!(gate("file", &v(&["t", "--for", "warden", "--repo", "r", "--body-file", "-", "--stdin", "b", "--actor", "strand"])).is_ok());
+        assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "strand"])).is_ok());
         assert_eq!(gate("reopen", &v(&["sp-x1", "--actor", "reconciler"])).unwrap_err().0, REFUSED);
     }
 

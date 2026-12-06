@@ -19,7 +19,11 @@ fn render(case: &Case) -> String {
         case.deadline,
         case.reason,
         case.transcript,
-        if case.trigger == "breaker" { "claims the breaker" } else { "attempts the poison" },
+        match case.trigger.as_str() {
+            "breaker" => "claims the breaker",
+            "strand" => "recent claims",
+            _ => "attempts the poison",
+        },
         case.history
     )
 }

@@ -461,7 +461,7 @@ pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, St
 type Say<'a> = dyn Fn(&str) + 'a;
 
 fn check_saying(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool, say: &Say) -> i32 {
-    check_raising(cfg, door, reporter, c, dry, say, &mut |part, kind, id, detail, action| escalate(cfg, reporter, say, part, kind, id, detail, action))
+    check_raising(cfg, door, reporter, c, dry, say, &mut |part, kind, id, detail, action| escalate(cfg, door, reporter, say, part, kind, id, detail, action))
 }
 
 /// `false` is an escalation that reached no one: the episode stays unescalated for the next pass.
@@ -494,6 +494,9 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
         }
     }
     if !dry {
+        for (key, entry) in st.iter().filter(|(k, e)| e.escalated == 0 && !keep.contains_key(*k) && !k.starts_with(&format!("{}:", crate::unrostered::PART))) {
+            crate::diagnose::drop_ended(cfg, key, entry.first);
+        }
         if let Err(e) = state::save(&state_path, &keep) {
             warn(&format!("check: cannot write {}: {e}", state_path.display()));
         }
@@ -782,25 +785,43 @@ pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn escalate(cfg: &Config, reporter: &Reporter, say: &Say, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
+fn escalate(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, say: &Say, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
         let Some(state_path) = cfg.state_path() else { return false };
         return hold_alarm(&state_path, reporter, &state::key(part, kind, id), &report_line(&title, detail, action));
     }
-    let bead = if id.is_empty() || id == "-" { None } else { match spira_store::lc_call::LcClient::configured() {
-            Ok(lc) => probe::show(&lc, id),
-            Err(e) => {
-                warn(&format!("WARN the escalation for {id} carries no bead context: {e}"));
-                None
+    let episode = crate::diagnose::Episode { part, kind, bead: id, detail, action, first: cfg.state_path().and_then(|p| state::load(&p).get(&state::key(part, kind, id)).map(|e| e.first)).unwrap_or(0) };
+    let mut no_verdict = None;
+    if crate::diagnose::names_a_bead(&cfg.id_prefix, id) {
+        match crate::diagnose::look(cfg, door, &episode, timefmt::now().max(0) as u64) {
+            crate::diagnose::Outcome::Acted => {
+                say(&format!("check: [{part}] {id} ({kind}) diagnosed and its verdict acted on"));
+                return true;
             }
-        } };
+            crate::diagnose::Outcome::Pending => return false,
+            crate::diagnose::Outcome::Missing(reason) if cfg.diagnosis_fallback => no_verdict = Some(reason),
+            crate::diagnose::Outcome::Missing(reason) => {
+                warn(&format!("check: [{part}] {id} ({kind}) has no diagnosis and the alert is not allowed to stand in: {reason}"));
+                return false;
+            }
+        }
+    }
+    let bead = match door {
+        _ if id.is_empty() || id == "-" => None,
+        Ok(lc) => probe::show(lc, id),
+        Err(e) => {
+            warn(&format!("WARN the escalation for {id} carries no bead context: {e}"));
+            None
+        }
+    };
     let ctx = format!(
         "{}\n\nWHY THIS IS ESCALATED\n{}",
         bead_context(bead.as_ref(), id, timefmt::now()),
         detail
     );
-    let why = format!("{detail} — nothing in the plan below it can move until this clears");
+    let missing = no_verdict.as_ref().map(|r| format!("\n\nNo diagnosis: {r}")).unwrap_or_default();
+    let why = format!("{detail} — nothing in the plan below it can move until this clears{missing}");
     let body = escalation_body(&title, action, &why, &ctx);
     // mail, by name on the launcher's PATH (sp-gypjk).
     let condition = condition_key(part, kind, id);
@@ -813,6 +834,9 @@ fn escalate(cfg: &Config, reporter: &Reporter, say: &Say, part: &str, kind: &str
     if !sent.ok {
         let status = sent.code.map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
         say(&stamped(&format!("check: [{part}] escalation mail failed: {} ({status})", sent.stderr.trim())));
+    }
+    if sent.ok && no_verdict.is_some() {
+        crate::diagnose::close(cfg, &episode);
     }
     sent.ok
 }

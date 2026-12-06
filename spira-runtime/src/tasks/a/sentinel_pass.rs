@@ -322,6 +322,8 @@ pub struct Snapshot {
     pub landing_active: bool,
     pub pilgrimages: Vec<String>,
     pub strand: Vec<String>,
+    /// When a diagnosis a stranded row waits on lapses, unix ms.
+    pub diagnosis_lapse_ms: Option<u64>,
     pub skew: Option<String>,
     pub world_running: bool,
     pub now_ms: u64,
@@ -878,6 +880,7 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
     at.extend(snap.conflict_markers.values().filter(|(_, age)| *age < report).map(|(_, age)| now + (report - age) * 1000));
     if !snap.strand.is_empty() {
         at.push(now + STRAND_HOLD_MS);
+        at.extend(snap.diagnosis_lapse_ms);
     }
     at.into_iter().filter(|t| *t > now).min()
 }
@@ -1021,6 +1024,7 @@ fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i6
     inputs.value(store_view::shared().and_then(|v| v.claim_rev()));
     inputs.file(&run.join("strands.json"));
     inputs.file(&run.join("strand-alarms"));
+    inputs.tree(&spira_config::hold_diagnosis::dir(run), 1);
     for repo in repos {
         inputs.refs(repo);
     }
@@ -1152,6 +1156,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     // CHECK 2b's read: what strand would act on or escalate; unreadable is nothing to act on.
     let roots: Vec<std::path::PathBuf> = reg.iter().flat_map(|r| r.names().into_iter().filter_map(|n| r.root(&n))).map(std::path::PathBuf::from).collect();
     snap.strand = strand_observe(&run, &roots, now_s);
+    snap.diagnosis_lapse_ms = spira_config::hold_diagnosis::next_lapse(&run, now_s.max(0) as u64, "strand").map(|s| s * 1000);
     // CHECK 6's watchtower detectors: each reads and files in one call, so they run here, unless held.
     let moves = sentinel::tower::Moves { rows: store_view::shared().filter(|v| v.watching()).and_then(|v| v.claim_rev()), units: units_key() };
     snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::observe(c, &e.tower, moves) {
@@ -1739,6 +1744,16 @@ mod tests {
         fn a_standing_strand_finding_is_read_again_when_its_hold_ends() {
             let s = Snapshot { strand: vec!["spira/sp-a".into()], ..snap() };
             assert_eq!(next_due(&s, &Carry::default()), Some(NOW + STRAND_HOLD_MS));
+        }
+
+        #[test_id(tdw4n7q)]
+        #[test]
+        fn a_diagnosis_a_standing_strand_waits_on_is_looked_at_when_it_lapses() {
+            let lapse = NOW + 90_000;
+            let s = Snapshot { strand: vec!["spira/sp-a".into()], diagnosis_lapse_ms: Some(lapse), ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(lapse));
+            let none = Snapshot { diagnosis_lapse_ms: Some(lapse), ..snap() };
+            assert_eq!(next_due(&none, &Carry::default()), None, "no standing strand, nothing to look at");
         }
     }
 }
