@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=reconciler
+DOC=How many consecutive ineffectual steps on one gap the reconciler engine takes before it hands the gap on. A positive integer.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RECONCILER_INEFFECTUAL_HANDOFF:=3}"
+SPIRA_CONF_DEFAULT_EOF

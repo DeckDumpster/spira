@@ -25,6 +25,7 @@ pub mod pass_record;
 pub mod paths;
 pub mod rank;
 pub mod select;
+pub mod table;
 
 pub use alert::{classify_escalation, compose_alert, should_alert, EscalationClass};
 pub use core::{last_remedy, record_remedy, step, HysteresisState, RawStatus, Verdict};

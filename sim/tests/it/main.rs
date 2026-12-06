@@ -7,6 +7,7 @@ mod common;
 
 mod fixture_schema;
 mod profile_tasks;
+mod reconciler_table;
 mod replay;
 mod runtime_tasks;
 mod whole_loop;

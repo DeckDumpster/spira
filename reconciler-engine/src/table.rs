@@ -1,0 +1,239 @@
+//! The reconciler's one engine: a table of rows, each of six parts, run on the events its row
+//! reads and on a backstop period. The engine owns when a row runs, the step budget, the gate a
+//! step waits behind until it is judged, the backoff and the record; a row owns what its
+//! resource wants, how to see it, how big the gap is, its one idempotent verb and how to judge it.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use runtime::ports::Clock;
+
+mod config;
+mod record;
+mod row;
+
+pub use config::{EngineConfig, BACKSTOP_KEY, HANDOFF_KEY, STEP_BUDGET_KEY};
+pub use record::{Awaiting, MemRecords, Record, RecordStore, BACKOFF_CAP_MS, RECORD_PREFIX};
+pub use row::{Judgement, Observation, Parts, Part, Reads, RegisterError, Row, Stepped};
+
+/// What woke the engine. Every wake but `Backstop` reaches only the rows that read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wake {
+    Store(String),
+    File(String),
+    Unit(String),
+    Forge(String),
+    Backstop,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassReport {
+    pub ran: Vec<String>,
+    pub stepped: Vec<String>,
+    pub satisfied: Vec<String>,
+    pub unknown: Vec<String>,
+    pub judged: Vec<(String, Judgement)>,
+    pub deferred: Vec<String>,
+    pub handed_off: Vec<String>,
+    pub store_errors: Vec<String>,
+}
+
+type HandoffHook = Box<dyn FnMut(&str, &Record) + Send>;
+
+struct Entry {
+    row: Box<dyn Row>,
+    record: Option<Record>,
+    unsaved: bool,
+}
+
+pub struct Engine {
+    cfg: EngineConfig,
+    clock: Arc<dyn Clock>,
+    store: Box<dyn RecordStore>,
+    rows: Vec<Entry>,
+    next_backstop_ms: u64,
+    handoff: Option<HandoffHook>,
+}
+
+impl Engine {
+    pub fn new(cfg: EngineConfig, clock: Arc<dyn Clock>, store: Box<dyn RecordStore>) -> Engine {
+        let next_backstop_ms = clock.now_ms() + cfg.backstop_ms;
+        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, handoff: None }
+    }
+
+    pub fn register(&mut self, row: Box<dyn Row>) -> Result<(), RegisterError> {
+        row::validate(&row)?;
+        if let Some(other) = self.rows.iter().find(|e| e.row.name() == row.name()) {
+            return Err(RegisterError::DuplicateName { row: other.row.name().to_string() });
+        }
+        if let Some(other) = self.rows.iter().find(|e| e.row.resource() == row.resource()) {
+            return Err(RegisterError::SameResource { resource: row.resource(), rows: [other.row.name().to_string(), row.name().to_string()] });
+        }
+        let record = self.store.load().into_iter().find(|(n, _)| n == row.name()).map(|(_, r)| r);
+        self.rows.push(Entry { row, record, unsaved: false });
+        Ok(())
+    }
+
+    pub fn register_parts(&mut self, parts: Parts) -> Result<(), RegisterError> {
+        let row = parts.build()?;
+        self.register(row)
+    }
+
+    /// Called with the row's name and record each time a judgement leaves its ineffectual count
+    /// at or over the handoff threshold.
+    pub fn on_handoff(&mut self, hook: impl FnMut(&str, &Record) + Send + 'static) {
+        self.handoff = Some(Box::new(hook));
+    }
+
+    pub fn record_of(&self, row: &str) -> Option<&Record> {
+        self.rows.iter().find(|e| e.row.name() == row).and_then(|e| e.record.as_ref())
+    }
+
+    /// The first moment time alone makes something due: the backstop, a judgement, or the end of a backoff.
+    pub fn next_due_ms(&self) -> u64 {
+        let rows = self.rows.iter().filter_map(|e| e.record.as_ref()).flat_map(|r| match &r.awaiting {
+            Some(a) => Some(a.by_ms),
+            None => (r.next_step_ms > 0).then_some(r.next_step_ms),
+        });
+        rows.chain([self.next_backstop_ms]).min().unwrap_or(self.next_backstop_ms)
+    }
+
+    /// Runs the backstop if its time has come.
+    pub fn tick(&mut self) -> Option<PassReport> {
+        (self.clock.now_ms() >= self.next_backstop_ms).then(|| self.wake(&Wake::Backstop))
+    }
+
+    pub fn wake(&mut self, wake: &Wake) -> PassReport {
+        let now = self.clock.now_ms();
+        if *wake == Wake::Backstop {
+            self.next_backstop_ms = now + self.cfg.backstop_ms;
+        }
+        let selected: Vec<usize> = (0..self.rows.len()).filter(|&i| wake_reaches(wake, &self.rows[i].row.reads())).collect();
+        self.pass(&selected, now)
+    }
+
+    fn pass(&mut self, selected: &[usize], now: u64) -> PassReport {
+        let mut report = PassReport::default();
+        let mut candidates: Vec<(usize, f64, u64)> = Vec::new();
+        for &i in selected {
+            report.ran.push(self.rows[i].row.name().to_string());
+            if let Some((gap, first_seen)) = self.look(i, now, &mut report) {
+                candidates.push((i, gap, first_seen));
+            }
+        }
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+        for (n, (i, gap, _)) in candidates.into_iter().enumerate() {
+            let name = self.rows[i].row.name().to_string();
+            if n >= self.cfg.step_budget {
+                report.deferred.push(name);
+                continue;
+            }
+            let stepped = self.rows[i].row.step(gap);
+            let entry = &mut self.rows[i];
+            let record = entry.record.get_or_insert_with(|| Record::seen(now));
+            record.awaiting = Some(Awaiting { step: stepped.label, expected_gap: stepped.expected_gap, taken_ms: now, by_ms: now + stepped.horizon_ms });
+            if record.backoff_ms == 0 {
+                record.backoff_ms = stepped.horizon_ms.max(1);
+            }
+            entry.unsaved = true;
+            report.stepped.push(name);
+        }
+        for &i in selected {
+            self.persist(i, &mut report);
+        }
+        report
+    }
+
+    /// Reads one row's gap, judging what it awaited if the time has come. `Some` when the row
+    /// has a gap it may step now.
+    fn look(&mut self, i: usize, now: u64, report: &mut PassReport) -> Option<(f64, u64)> {
+        let entry = &mut self.rows[i];
+        let name = entry.row.name().to_string();
+        if entry.record.as_ref().and_then(|r| r.awaiting.as_ref()).is_some_and(|a| now < a.by_ms) {
+            report.deferred.push(name);
+            return None;
+        }
+        let gap = match entry.row.desired().zip(match entry.row.observe() {
+            Observation::Known(v) => Some(v),
+            Observation::Unknown(_) => None,
+        }) {
+            Some((d, o)) => Some(entry.row.gap(&d, &o)).filter(|g| g.is_finite() && *g >= 0.0),
+            None => None,
+        };
+        let Some(gap) = gap else {
+            report.unknown.push(name);
+            return None;
+        };
+        if gap == 0.0 {
+            if entry.record.take().is_some() {
+                if let Err(e) = self.store.delete(&name) {
+                    report.store_errors.push(format!("{name}: {e}"));
+                }
+                entry.unsaved = false;
+            }
+            report.satisfied.push(name);
+            return None;
+        }
+        let record = entry.record.get_or_insert_with(|| {
+            entry.unsaved = true;
+            Record::seen(now)
+        });
+        if let Some(awaiting) = record.awaiting.take() {
+            let verdict = entry.row.judge(&awaiting, gap);
+            match verdict {
+                Judgement::Effective => {
+                    record.ineffectual = 0;
+                    record.backoff_ms = (awaiting.by_ms - awaiting.taken_ms).max(1);
+                    record.next_step_ms = 0;
+                }
+                Judgement::Ineffectual => {
+                    record.ineffectual += 1;
+                    record.backoff_ms = record.backoff_ms.saturating_mul(2).min(BACKOFF_CAP_MS);
+                    record.next_step_ms = now.saturating_add(record.backoff_ms);
+                }
+            }
+            entry.unsaved = true;
+            report.judged.push((name.clone(), verdict));
+            if verdict == Judgement::Ineffectual && record.ineffectual >= self.cfg.handoff {
+                report.handed_off.push(name.clone());
+                if let Some(hook) = self.handoff.as_mut() {
+                    hook(&name, record);
+                }
+            }
+        }
+        if now < record.next_step_ms {
+            report.deferred.push(name);
+            return None;
+        }
+        Some((gap, record.first_seen_ms))
+    }
+
+    fn persist(&mut self, i: usize, report: &mut PassReport) {
+        let entry = &mut self.rows[i];
+        if !entry.unsaved {
+            return;
+        }
+        let (name, Some(record)) = (entry.row.name().to_string(), entry.record.as_ref()) else { return };
+        match self.store.put(&name, record) {
+            Ok(()) => entry.unsaved = false,
+            Err(e) => report.store_errors.push(format!("{name}: {e}")),
+        }
+    }
+
+    pub fn row_names(&self) -> BTreeSet<String> {
+        self.rows.iter().map(|e| e.row.name().to_string()).collect()
+    }
+}
+
+fn wake_reaches(wake: &Wake, reads: &Reads) -> bool {
+    match wake {
+        Wake::Backstop => true,
+        Wake::Store(key) => reads.prefixes.iter().any(|p| key.starts_with(p.as_str())),
+        Wake::File(path) => reads.files.iter().any(|f| path == f || path.starts_with(&format!("{}/", f.trim_end_matches('/')))),
+        Wake::Unit(unit) => reads.units.contains(unit),
+        Wake::Forge(kind) => reads.forge.contains(kind),
+    }
+}
+
+#[cfg(test)]
+mod tests;
