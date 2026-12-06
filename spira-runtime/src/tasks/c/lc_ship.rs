@@ -111,11 +111,6 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     [REVLOG, SNAPSHOT, SUM].iter().map(|k| dir.join(k)).collect()
 }
 
-/// Whether the tick must run again on its own: when an in-flight drain's deadline passes.
-pub fn due(carry: &Carry) -> Option<u64> {
-    [carry.revlog, carry.snapshot].into_iter().flatten().map(|at| at + DRAIN_DEADLINE_MS).min()
-}
-
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
@@ -206,9 +201,6 @@ crate::tasks::b::hosted!(
     LcShip,
     off_journal,
     extra = {
-        fn due_after(_cfg: &Cfg, carry: &Carry, _snapshot: &Snapshot, _now_ms: u64) -> Option<u64> {
-            due(carry)
-        }
         fn due_after_outcome(cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
             let retry = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
             (!ok && effect != OBSERVE).then_some(now_ms + retry)

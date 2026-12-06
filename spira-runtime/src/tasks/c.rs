@@ -362,10 +362,10 @@ mod tests {
 
     #[test_id(t136trn)]
     #[test]
-    fn lc_ship_checks_an_in_flight_drain_when_its_deadline_passes() {
-        let (t, _, mut rig) = booted_at(lc_ship::NAME, 0, vec![queued(), String::new()], |r| r.hanging(lc_ship::DRAIN));
+    fn lc_ship_looks_again_a_cadence_after_an_in_flight_drain_passes_its_deadline() {
+        let (t, s, mut rig) = booted_at(lc_ship::NAME, 0, vec![queued(), String::new()], |r| r.hanging(lc_ship::DRAIN));
         assert_eq!(asked(&rig, lc_ship::DRAIN), 1);
-        assert_runs_at(t, &mut rig, 3_600_000);
+        assert_runs_at(t, &mut rig, 3_600_000 + (t.cadence_ms)(&s));
     }
 
     #[test_id(t0zizz7)]
