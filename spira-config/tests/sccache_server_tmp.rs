@@ -8,8 +8,10 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command};
 
-/// Blocks until `event` is readable or `child` exits, and says whether the event came. It has no
-/// deadline of its own: the runner's slow timeout ends a wait that nothing wakes.
+/// Past any runner's slow timeout, so load never reaches it; it ends a hang where there is none.
+const HUNG_SECS: i32 = 600;
+
+/// Blocks until `event` is readable or `child` exits, and says whether the event came.
 fn woken_before_exit(event: &impl AsRawFd, child: &Child) -> bool {
     // SAFETY: pidfd_open takes a pid and flags; the fd it returns is owned here alone.
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) } as libc::c_int;
@@ -17,7 +19,8 @@ fn woken_before_exit(event: &impl AsRawFd, child: &Child) -> bool {
     let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
     let mut fds = [event.as_raw_fd(), pidfd.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
     // SAFETY: `fds` holds two valid entries.
-    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, HUNG_SECS * 1000) };
+    assert!(n != 0, "neither the event nor the exit of pid {} came in {HUNG_SECS}s", child.id());
     assert!(n > 0, "poll: {}", std::io::Error::last_os_error());
     fds[0].revents & libc::POLLIN != 0
 }
@@ -117,8 +120,8 @@ fn a_compile_under_way_when_the_server_is_killed_still_exits_zero() {
     let body: String = (0..20000).map(|i| format!("pub fn f{i}(x: u64) -> u64 {{ x.wrapping_mul({i}).rotate_left(3) ^ {i} }}\n")).collect();
     std::fs::write(&src, body).unwrap();
     std::fs::create_dir_all(t.path().join("out")).unwrap();
-    let mut client = Command::new(sc);
-    client.arg("rustc").envs(base.iter().cloned()).envs(Wrapper::Sccache(sccache.clone()).env(None).into_iter().filter(|(k, _)| k != "RUSTC_WRAPPER"));
+    let mut client = Command::new("timeout");
+    client.arg(HUNG_SECS.to_string()).arg(sc).arg("rustc").envs(base.iter().cloned()).envs(Wrapper::Sccache(sccache.clone()).env(None).into_iter().filter(|(k, _)| k != "RUSTC_WRAPPER"));
     let reached = creations_in(&server_tmp);
     let client = client.current_dir(t.path()).args(["--edition=2021", "--crate-name", "big", "--crate-type", "lib", "-Copt-level=1", "--emit=dep-info,link", "--out-dir"]).arg(t.path().join("out")).arg(&src).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
     let under_way = woken_before_exit(&reached, &client);

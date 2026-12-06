@@ -60,7 +60,7 @@ fn a_hung_unit_test_is_terminated_at_its_deadline_and_named_while_the_other_test
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(dir.join("entered-test-env").exists(), "the round's unit run goes through test_env: {err}");
-    assert!(!err.contains("rc=0 "), "a terminated test is a red run: {err}");
+    assert!(err.contains("rc=100\n"), "a terminated test is a red run: {err}");
     assert!(err.contains("round-vm: UNIT-TEST t::hangs TIMEOUT"), "{err}");
     assert!(err.contains("PASS") && err.matches("quick").count() >= 2, "the other tests ran to a result: {err}");
     assert_eq!(std::fs::read_to_string(dir.join("progress")).unwrap().trim_end().rsplit_once(' ').map(|x| x.1), Some("t::hangs"), "named in the progress record");
