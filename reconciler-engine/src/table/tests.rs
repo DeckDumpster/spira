@@ -604,3 +604,31 @@ mod metrics {
         }
     }
 }
+
+#[test_id(typfy22)]
+#[test]
+fn a_judgement_awaited_is_the_rows_due_time_and_the_backstop_is_not() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["a"]);
+    w.set("a", 8.0);
+    assert_eq!(e.next_row_due_ms(), None);
+    e.wake(&Wake::Store("a/x".into()));
+    assert_eq!(e.next_row_due_ms(), Some(HORIZON));
+    assert_eq!(e.next_due_ms(), HORIZON);
+}
+
+#[test_id(tlbciqv)]
+#[test]
+fn a_due_wake_reaches_only_the_rows_whose_judgement_has_come_and_leaves_the_backstop_alone() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["a", "b"]);
+    w.set("a", 8.0);
+    w.set("b", 0.0);
+    e.wake(&Wake::Store("a/x".into()));
+    assert!(e.wake(&Wake::Due).ran.is_empty(), "nothing is due before the judge's time");
+    w.clock.advance_to(HORIZON);
+    w.set("a", 0.0);
+    let report = e.wake(&Wake::Due);
+    assert_eq!(report.ran, ["a"]);
+    assert_eq!(e.next_due_ms(), 300_000, "the backstop was not reset");
+}

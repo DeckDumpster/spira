@@ -19,6 +19,7 @@ pub mod pr_topics;
 pub mod resident_topics;
 pub mod repin;
 pub mod reconcile_host;
+pub mod row_host;
 pub mod settings;
 pub mod sink;
 pub mod sources;
@@ -63,7 +64,12 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME || t.name == tasks::f::intake_gh::NAME, ..Default::default() }
+    let base = runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME || t.name == tasks::f::intake_gh::NAME, ..Default::default() };
+    if t.name == watchers::reconciler::NAME {
+        row_host::wake_of(s, base)
+    } else {
+        base
+    }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has
@@ -232,6 +238,8 @@ pub struct Effects {
     pub forge: forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
     pub reconciler: Option<watchers::reconciler::Reconciler>,
+    /// The engine behind `reconciler.rows`; none refuses its pass.
+    pub row_host: Option<Arc<row_host::RowHost>>,
     pub landrefs: Arc<reconcile_host::Landrefs>,
     /// What the reconciler has asked git, by the shas that decided the answer.
     pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
@@ -383,6 +391,13 @@ impl Drop for Passing<'_> {
 }
 
 impl Effects {
+    /// One pass of the row engine, as a serialised `PassOut`.
+    fn reconciler_rows_pass(&self, input: &str) -> Result<String, String> {
+        let host = self.row_host.as_ref().ok_or("no row engine configured")?;
+        let input: row_host::PassIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        serde_json::to_string(&host.pass(&input)?).map_err(|e| e.to_string())
+    }
+
     /// One structural pass: the reads, in this process, as a serialised `Observation`.
     fn reconcile_observe(&self, input: &str) -> Result<String, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;

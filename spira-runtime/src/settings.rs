@@ -31,6 +31,10 @@ pub struct Settings {
     pub sweep_secs: u64,
     /// How long a reconciler row may go without a pass of any cause before it looks anyway.
     pub reconciler_backstop_secs: u64,
+    /// The row engine's step budget, handoff limit, grace and backstop, from its four keys.
+    pub reconciler_table: reconciler_engine::table::EngineConfig,
+    /// The rows the engine runs; none is registered by the service itself.
+    pub reconciler_rows: crate::row_host::RowSource,
     pub metrics_endpoint: Option<String>,
     pub run_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -305,6 +309,8 @@ impl Settings {
             stall_limit: num("SPIRA_RUNTIME_STALL_LIMIT", &get("SPIRA_RUNTIME_STALL_LIMIT")?)?,
             sweep_secs: secs("SPIRA_RUNTIME_SWEEP_SECS")?,
             reconciler_backstop_secs: secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")?,
+            reconciler_table: reconciler_engine::table::EngineConfig::from_lookup(&get)?,
+            reconciler_rows: crate::row_host::RowSource::default(),
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             run_dir,
             runtime_dir: PathBuf::new(),

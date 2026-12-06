@@ -32,6 +32,8 @@ pub enum Wake {
     Unit(String),
     Forge(String),
     Backstop,
+    /// Time alone: reaches the rows whose own judgement or backoff has come due, and no other.
+    Due,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,11 +123,12 @@ impl Engine {
 
     /// The first moment time alone makes something due: the backstop, a judgement, or the end of a backoff.
     pub fn next_due_ms(&self) -> u64 {
-        let rows = self.rows.iter().filter_map(|e| e.record.as_ref()).filter(|r| r.handed_off_ms.is_none()).flat_map(|r| match &r.awaiting {
-            Some(a) => Some(a.by_ms),
-            None => (r.next_step_ms > 0).then_some(r.next_step_ms),
-        });
-        rows.chain([self.next_backstop_ms]).min().unwrap_or(self.next_backstop_ms)
+        self.next_row_due_ms().map_or(self.next_backstop_ms, |due| due.min(self.next_backstop_ms))
+    }
+
+    /// The first judgement or end of a backoff among the rows' records; the backstop is not one.
+    pub fn next_row_due_ms(&self) -> Option<u64> {
+        self.rows.iter().filter_map(|e| e.record.as_ref().and_then(due_ms)).min()
     }
 
     /// Runs the backstop if its time has come.
@@ -138,7 +141,11 @@ impl Engine {
         if *wake == Wake::Backstop {
             self.next_backstop_ms = now + self.cfg.backstop_ms;
         }
-        let selected: Vec<usize> = (0..self.rows.len()).filter(|&i| wake_reaches(wake, &self.rows[i].row.reads())).collect();
+        let reached = |entry: &Entry| match wake {
+            Wake::Due => entry.record.as_ref().and_then(due_ms).is_some_and(|due| due <= now),
+            _ => wake_reaches(wake, &entry.row.reads()),
+        };
+        let selected: Vec<usize> = (0..self.rows.len()).filter(|&i| reached(&self.rows[i])).collect();
         let starts_before = self.program_starts.load(Ordering::Relaxed);
         let mut report = self.pass(&selected, now);
         report.program_starts = self.program_starts.load(Ordering::Relaxed).saturating_sub(starts_before);
@@ -292,6 +299,17 @@ impl Engine {
     }
 }
 
+/// When a record's judgement or backoff ends; none for a gap handed on.
+fn due_ms(record: &Record) -> Option<u64> {
+    if record.handed_off_ms.is_some() {
+        return None;
+    }
+    match &record.awaiting {
+        Some(a) => Some(a.by_ms),
+        None => (record.next_step_ms > 0).then_some(record.next_step_ms),
+    }
+}
+
 fn trim<T>(items: &mut Vec<T>, kept: usize) -> usize {
     let over = items.len().saturating_sub(kept);
     items.drain(..over);
@@ -301,6 +319,7 @@ fn trim<T>(items: &mut Vec<T>, kept: usize) -> usize {
 fn wake_reaches(wake: &Wake, reads: &Reads) -> bool {
     match wake {
         Wake::Backstop => true,
+        Wake::Due => false,
         Wake::Store(key) => reads.prefixes.iter().any(|p| key.starts_with(p.as_str())),
         Wake::File(path) => reads.files.iter().any(|f| path == f || path.starts_with(&format!("{}/", f.trim_end_matches('/')))),
         Wake::Unit(unit) => reads.units.contains(unit),

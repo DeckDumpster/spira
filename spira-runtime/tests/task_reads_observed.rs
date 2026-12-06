@@ -35,7 +35,7 @@ const NOT_RUN: &[(&str, &str)] = &[
 /// Acts that are not run, by the effects that share a reason. `ACT_INPUTS` names the acts that are.
 const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["reconciler-flow.mail"], "sends mail, and the rig builds no mail environment"),
-    (&["reconciler.record", "reconciler.remedy", "reconciler.mail"], "needs the reconciler host, which the rig does not build"),
+    (&["reconciler.record", "reconciler.remedy", "reconciler.mail", "reconciler.pass"], "needs the reconciler host, which the rig does not build"),
     (&["sentinel-call.unit_start", "sentinel-call.preempt", "sentinel-call.preempt_log", "sentinel-call.metric", "sentinel-call.hold_lift"], "starts and stops units and reads the rune roster, which the rig does not build"),
     (&["sentinel-pass.lc_hold", "sentinel-pass.lc_unhold", "sentinel-pass.lc_close", "sentinel-pass.content_label", "sentinel-pass.recompute_blocked", "sentinel-pass.stop_holder", "sentinel-pass.watchtower", "sentinel-pass.strand", "sentinel-pass.pilgrimage_close", "sentinel-pass.ask", "sentinel-pass.incident_event", "sentinel-pass.reflect", "sentinel-pass.phase_metric"], "acts through units, mail, release binaries or composed verbs the door does not serve"),
     (&["sift.fetch_base"], "judges a branch in a repository the fixture does not hold"),
