@@ -1,11 +1,12 @@
 use super::*;
+use crate::control::store::RECORD_CHUNK;
 
 /// law-hot-reads-answer-in-500ms: an unfiltered `list` reads its rows' readiness by key in
 /// batched reads, never by ranging `readiness/`, and the rows are the ones a read by key answers.
 #[test_id(tjgd74j)]
 #[test]
 fn a_whole_table_list_reads_readiness_by_key_never_by_range() {
-    const BEADS: usize = 600;
+    const BEADS: usize = RECORD_CHUNK + 1;
     let r = Rig::on(Counting::default(), &clock());
     for i in 0..BEADS {
         r.ok(&["create-bead", &format!("sp-{i:04}"), "--repo", "spira", "--ready"]);
@@ -16,15 +17,18 @@ fn a_whole_table_list_reads_readiness_by_key_never_by_range() {
         ..Default::default()
     };
     let seed = state_store::Txn::new().put(
-        &keys::readiness("sp-0500"),
+        &keys::readiness("sp-0150"),
         state_store::Object::new(crate::control::records::encode(&blocked).unwrap()),
     );
     r.s.contract().txn(&seed, &r.req()).unwrap();
 
     r.s.contract().backend().take();
+    r.s.contract().backend().take_widths();
     let (rc, out) = r.lc(&["list", "--live"]);
     assert_eq!(rc, 0, "{out}");
     let reads = r.s.contract().backend().take();
+    let widths = r.s.contract().backend().take_widths();
+    assert!(widths.iter().all(|(_, n)| *n <= RECORD_CHUNK), "a read asked for more than a chunk: {widths:?}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), BEADS);
@@ -32,7 +36,7 @@ fn a_whole_table_list_reads_readiness_by_key_never_by_range() {
     let readiness_keys = reads.iter().filter(|(k, key, _)| k.starts_with("get") && key.starts_with(keys::READINESS)).count();
     assert!(readiness_keys <= BEADS, "{readiness_keys} readiness keys read for {BEADS} rows");
 
-    let probe = ["sp-0000", "sp-0002", "sp-0007", "sp-0014", "sp-0500", "sp-0599"];
+    let probe = ["sp-0000", "sp-0002", "sp-0007", "sp-0014", "sp-0150", "sp-0200"];
     let (rc, by_key) = r.lc(&["list", "--ids", &probe.join(",")]);
     assert_eq!(rc, 0, "{by_key}");
     let by_key: serde_json::Value = serde_json::from_str(&by_key).unwrap();
