@@ -89,6 +89,8 @@ pub trait Lib {
     fn file_incident(&self, f: &crate::model::IncidentFiling) -> Result<String, String>;
     /// Closes a filed incident with `evidence` through the lifecycle machine.
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String>;
+    /// Calls a mender to judge the dead gate the case at `case_path` records; Ok(the bead that calls it).
+    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String>;
     fn ask_rebase_loop(&self, args: &[&str]);
     fn ask_red_recurring(&self, id: &str, branch: &str, repo: &str, class: &str, first_at: &str);
     fn ask_rebase_refused(&self, id: &str, branch: &str, repo: &str, reason: &str);
@@ -143,6 +145,8 @@ pub enum ImageCheck {
 
 /// The harness programs the pass runs as subprocesses (DESIGN.md §2.5).
 pub trait Tools {
+    /// The host's pressure readings now: one `cpu|memory|io <psi line>` per line.
+    fn pressure(&self) -> String;
     /// `round-vm image-check --tree <tree> --rev <rev>`: is the testenv image `rev` needs in this host's store.
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck;
     /// gate.sh <branch> <repo> with SPIRA_GATE_LOCK_WAIT / SPIRA_GATE_BEAD → (status, transcript).

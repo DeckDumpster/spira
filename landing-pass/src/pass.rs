@@ -9,6 +9,7 @@ use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
 use crate::util::{first_line, tail_bytes, tail_lines};
+use spira_config::gate_death;
 use std::cell::{Cell, RefCell};
 
 /// A hold other than manual stops the gate; unknown kinds fail closed.
@@ -24,6 +25,13 @@ const DEAD_GATES_RED: u32 = 2;
 /// A NO_VERDICT that names no host-side cause: the gate ran the branch and never finished.
 fn is_dead_gate_reason(reason: &str) -> bool {
     matches!(reason, "died" | "timeout" | "unspecified") || reason == crate::model::DIED_TWICE
+}
+
+/// What a mender said of a gate that died twice, or why there is nothing to execute.
+enum DeathVerdict {
+    Branch { diagnosis: String, evidence: String },
+    Host { diagnosis: String, evidence: String },
+    Unjudged(String),
 }
 
 pub struct Pass<'a> {
@@ -827,6 +835,9 @@ impl<'a> Pass<'a> {
             self.log(&format!("CHECK6 {id}: lifecycle already refused GatePass for {br} at {tip} — not offered again"));
             return Err(Flow::Next);
         }
+        if let Some(flow) = self.resume_diagnosis(w, br, id, &tip) {
+            return Err(flow);
+        }
         if !self.s.gate_worker && !self.budget_allows(bead, &repo.name, id) {
             return Err(Flow::BudgetCut);
         }
@@ -860,16 +871,22 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.files.forget_marked(br);
+        self.note_gate_run(br, &tip, &g);
         if g.outcome != GateOutcome::Pass {
             let reason = g.reason_or("unspecified");
             self.log(&format!("CHECK6 {id}: certification gate {} on {br} in {name} ({reason})", g.outcome.word()));
             let moved = matches!(g.outcome, GateOutcome::Fail | GateOutcome::NoVerdict)
                 && self.git.rev_parse(&repo.path, br).unwrap_or_default() != tip;
-            let dead_run = (g.outcome == GateOutcome::NoVerdict && !moved && is_dead_gate_reason(&reason))
-                .then(|| if reason == crate::model::DIED_TWICE { DEAD_GATES_RED.max(self.files.note_dead(br)) } else { self.files.note_dead(br) })
-                .filter(|n| *n >= DEAD_GATES_RED);
-            if reason == crate::model::DIED_TWICE && dead_run.is_some() && !moved {
-                self.lib.event("gate.died-twice", id, &format!("{id}: the gate died at its cap twice on {tip}"), &tail_lines(&g.out, 3));
+            let dead_count = (g.outcome == GateOutcome::NoVerdict && !moved && is_dead_gate_reason(&reason))
+                .then(|| if reason == crate::model::DIED_TWICE { DEAD_GATES_RED.max(self.files.note_dead(br)) } else { self.files.note_dead(br) });
+            if let Some(n) = dead_count {
+                self.files.note_death(br, n, &self.death_of(&tip, &g));
+            }
+            if let Some(k) = dead_count.filter(|n| *n >= DEAD_GATES_RED) {
+                return match self.open_diagnosis(w, br, id, &tip) {
+                    Ok(()) => Flow::Next,
+                    Err(e) => self.conclude_death(w, br, id, &tip, &g, k, DeathVerdict::Unjudged(format!("no mender could be called: {e}"))),
+                };
             }
             if g.outcome == GateOutcome::Fail {
                 self.files.note_gate_judged(br);
@@ -880,7 +897,6 @@ impl<'a> Pass<'a> {
             } else {
                 match g.outcome {
                     GateOutcome::Fail => drop(self.lc_certify_red(id, &tip, &reason, &g)),
-                    GateOutcome::NoVerdict if dead_run.is_some() => drop(self.lc_certify(id, &tip, "red", "timeout")),
                     GateOutcome::NoVerdict => drop(self.lc_certify(id, &tip, "infra", "")),
                     _ => {}
                 }
@@ -891,61 +907,11 @@ impl<'a> Pass<'a> {
                     self.log(&format!("CHECK6 {id}: held — the base fails its own gate (suite {})", g.suite));
                     self.base_fail(w, br, id, bead, &tip, &g);
                 }
-                GateOutcome::NoVerdict if dead_run.is_none() && reason == "gate-not-found" && self.awaiting_first_cut(br) => {
+                GateOutcome::NoVerdict if reason == "gate-not-found" && self.awaiting_first_cut(br) => {
                     self.log(&format!("CHECK6 {id}: {br} has no per-bead gate and no round yet — not counted or escalated until the batcher has passed it over {}s", self.s.unrounded_grace));
                 }
-                GateOutcome::NoVerdict if dead_run.is_none() => {
-                    self.lib.noverdict(id, br, name, &reason, g.outcome.word(), &g.out);
-                    let mut held = false;
-                    if !moved {
-                        let base_sha = self.base_sha(w);
-                        if reason == "base-untestable" && !base_sha.is_empty() {
-                            self.files.hold_for_base(br, &tip, &base_sha, self.clock.now() + self.s.noverdict_class_window.max(0) as u64);
-                            self.log(&format!("CHECK6 {id}: {br} at {tip} not gated again until the tip or {} moves — base-untestable at {base_sha}", w.base));
-                        } else {
-                            self.files.back_off(br, &tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
-                        }
-                        let seen = self.files.note_exhaust(br, &tip, &reason);
-                        if seen.len() >= self.s.noverdict_max.max(1) as usize {
-                            held = self.stop_regating_unjudged(w, br, id, &tip, &seen, &g.out);
-                        }
-                    }
-                    regate.set(!moved && !held);
-                }
-                _ => {
-                    let (closed, st) = self.handed_on_now(id);
-                    if !closed && st != "REWORK" {
-                        self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not reopening {br}"));
-                        return Flow::Next;
-                    }
-                    let n = self.count_or_q(&repo.path, &format!("{}..{br}", w.base));
-                    let (red_step, red_message) = g.red_at();
-                    let red_part = match (red_step.as_str(), red_message.as_str()) {
-                        ("", "") => String::new(),
-                        (st, m) => format!("\nFailed step: {}\nMessage: {m}", if st.is_empty() { "-" } else { st }),
-                    };
-                    let why = match dead_run {
-                        Some(k) => format!("{name}'s certification gate could not finish this branch: it died {k} times running ({reason}) while no other branch's gate did, so the branch is the cause. Look at the phase and test the tail below was in."),
-                        None => format!("branch {br} failed {name}'s certification gate."),
-                    };
-                    let note = format!(
-                        "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n\n\n{}",
-                        tail_lines(&g.out, 20)
-                    );
-                    let cause = crate::model::red_cause("cert-gate-red", &reason);
-                    if !closed {
-                        self.record_rework(id, &cause, &note);
-                        return Flow::Next;
-                    }
-                    self.lib.reopen(id, &cause, &note);
-                    self.out.progress(&format!("reopened {id} — failed the certification gate"));
-                    self.lib.event(
-                        "bead.reopened",
-                        id,
-                        &format!("reopened {id} — {br} failed {name}'s certification gate"),
-                        &tail_lines(&g.out, 3),
-                    );
-                }
+                GateOutcome::NoVerdict => regate.set(self.no_verdict_path(w, br, id, &tip, &g, &reason, moved)),
+                _ => return self.reopen_red(w, br, id, &g, &reason, format!("branch {br} failed {}'s certification gate.", w.repo.name)),
             }
             return Flow::Next;
         }
@@ -969,6 +935,197 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.out.progress(&format!("certified {br} in {name} — gate passed, round and CI are the remaining judges"));
+        Flow::Next
+    }
+
+    /// What one dead gate left, for the mender who is asked whose fault the death was.
+    fn death_of(&self, tip: &str, g: &GateRun) -> gate_death::Death {
+        gate_death::Death {
+            at: self.clock.now(),
+            tip: tip.to_string(),
+            reason: g.reason_or("unspecified"),
+            ran: g.ran.clone(),
+            phases: gate_death::phases_of(&g.out),
+            pressure: self.tools.pressure(),
+            tail: tail_lines(&g.out, 20),
+        }
+    }
+
+    fn note_gate_run(&self, br: &str, tip: &str, g: &GateRun) {
+        let reason = g.reason_or("-");
+        if reason == "cancelled" {
+            return;
+        }
+        let line = gate_death::gate_run_line(self.clock.now(), br, tip, g.outcome.word(), &reason, &g.ran);
+        let _ = gate_death::append_ledger(&gate_death::ledger_gate_runs(&self.s.run), &line);
+    }
+
+    /// The second dead gate in a row records nothing against the branch: it opens a case and
+    /// calls a mender. The tip is not gated again until the answer lands or the deadline passes.
+    fn open_diagnosis(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Result<(), String> {
+        let now = self.clock.now();
+        let path = gate_death::case_path(&self.s.run, br, tip);
+        let case = gate_death::Case {
+            kind: gate_death::CASE_KIND.into(),
+            repo: w.repo.name.clone(),
+            branch: br.to_string(),
+            bead: id.to_string(),
+            tip: tip.to_string(),
+            started: now,
+            deadline: now + self.s.mender_deadline.max(1) as u64,
+            deaths: self.files.deaths(br),
+            gate_runs: gate_death::ledger_gate_runs(&self.s.run).display().to_string(),
+            sccache: gate_death::ledger_sccache(&self.s.run).display().to_string(),
+        };
+        gate_death::write_case(&path, &case)?;
+        match self.lib.start_death_diagnosis(&case, &path) {
+            Ok(called) => {
+                self.files.back_off(br, tip, case.deadline);
+                self.log(&format!("CHECK6 {id}: {br} at {tip} died twice — {called} asked to judge whose fault it was, nothing recorded until it answers or {}", crate::util::iso_utc(case.deadline)));
+                Ok(())
+            }
+            Err(e) => {
+                gate_death::remove(&path);
+                Err(e)
+            }
+        }
+    }
+
+    /// Picks up the case of a tip whose gate died twice: the mender's answer, or the deadline.
+    /// None when this tip has no case; a case for a tip the branch has left is dropped, as a
+    /// verdict on a moved tip is not recorded.
+    fn resume_diagnosis(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Option<Flow> {
+        let path = gate_death::case_path(&self.s.run, br, tip);
+        if let Ok(rd) = std::fs::read_dir(gate_death::dir(&self.s.run)) {
+            for e in rd.flatten().filter(|e| e.path().to_string_lossy().ends_with(".case.json") && e.path() != path) {
+                if gate_death::read_case(&e.path()).is_ok_and(|c| c.branch == br) {
+                    self.log(&format!("CHECK6 {id}: {br} moved while its dead gate was being judged — that verdict is not recorded"));
+                    gate_death::remove(&e.path());
+                }
+            }
+        }
+        if !path.exists() {
+            return None;
+        }
+        let Ok(case) = gate_death::read_case(&path) else {
+            gate_death::remove(&path);
+            return None;
+        };
+        let verdict = match gate_death::read_answer(&path) {
+            Some(a) => match a.kind {
+                gate_death::Kind::Branch => DeathVerdict::Branch { diagnosis: a.diagnosis, evidence: a.evidence },
+                gate_death::Kind::Host => DeathVerdict::Host { diagnosis: a.diagnosis, evidence: a.evidence },
+                gate_death::Kind::Unsure => DeathVerdict::Unjudged(format!("the mender could not tell: {}", a.diagnosis)),
+            },
+            None if self.clock.now() > case.deadline => DeathVerdict::Unjudged("the mender gave no answer by its deadline".into()),
+            None => {
+                self.log(&format!("CHECK6 {id}: {br} at {tip}: its dead gate is still being judged — not gated again"));
+                return Some(Flow::Next);
+            }
+        };
+        gate_death::remove(&path);
+        let last = case.deaths.last();
+        let g = GateRun {
+            rc: crate::model::GATE_NOVERDICT,
+            outcome: GateOutcome::NoVerdict,
+            out: last.map(|d| d.tail.clone()).unwrap_or_default(),
+            reason: Some(last.map_or_else(|| "died".to_string(), |d| d.reason.clone())),
+            suite: "-".into(),
+            ran: last.map_or_else(|| "-".to_string(), |d| d.ran.clone()),
+        };
+        Some(self.conclude_death(w, br, id, tip, &g, case.deaths.len().max(2) as u32, verdict))
+    }
+
+    /// Executes and records what the mender said of a gate that died twice.
+    #[allow(clippy::too_many_arguments)]
+    fn conclude_death(&self, w: &Walk, br: &str, id: &str, tip: &str, g: &GateRun, k: u32, verdict: DeathVerdict) -> Flow {
+        let reason = g.reason_or("unspecified");
+        let (word, said) = match &verdict {
+            DeathVerdict::Branch { diagnosis, evidence } => ("branch", format!("{diagnosis} (evidence: {evidence})")),
+            DeathVerdict::Host { diagnosis, evidence } => ("host", format!("{diagnosis} (evidence: {evidence})")),
+            DeathVerdict::Unjudged(why) => ("no verdict", why.clone()),
+        };
+        if reason == crate::model::DIED_TWICE {
+            self.lib.event("gate.died-twice", id, &format!("{id}: the gate died at its cap twice on {tip}: {word} — {said}"), &tail_lines(&g.out, 3));
+        }
+        let moved = self.git.rev_parse(&w.repo.path, br).unwrap_or_default() != tip;
+        if moved {
+            self.log(&format!("CHECK6 {id}: {br} moved during the diagnosis — verdict on {tip} not recorded"));
+            return Flow::Next;
+        }
+        match verdict {
+            DeathVerdict::Branch { diagnosis, evidence } => {
+                let _ = self.lc_certify(id, tip, "red", "timeout");
+                let why = format!(
+                    "{}'s certification gate could not finish this branch: it died {k} times running ({reason}). A mender judged the branch the cause: {diagnosis}\nEvidence it relied on: {evidence}\nLook at the phase and test the tail below was in.",
+                    w.repo.name
+                );
+                self.reopen_red(w, br, id, g, &reason, why)
+            }
+            DeathVerdict::Host { .. } => {
+                let _ = self.lc_certify(id, tip, "infra", "");
+                self.lib.note(id, &format!("{}'s gate died twice on {tip} ({reason}); a mender judged the host the cause, so nothing is charged: {said}", w.repo.name));
+                self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+                Flow::Next
+            }
+            DeathVerdict::Unjudged(_) => {
+                let _ = self.lc_certify(id, tip, "infra", "");
+                self.lib.note(id, &format!("{}'s gate died twice on {tip} ({reason}) and no mender judged it: {said}", w.repo.name));
+                self.no_verdict_path(w, br, id, tip, g, &reason, false);
+                Flow::Next
+            }
+        }
+    }
+
+    /// A gate that ended without a verdict and is not charged to the branch: counted, backed off,
+    /// and escalated once the same reason has come `noverdict_max` times. True when it may be gated again now.
+    fn no_verdict_path(&self, w: &Walk, br: &str, id: &str, tip: &str, g: &GateRun, reason: &str, moved: bool) -> bool {
+        let name = &w.repo.name;
+        self.lib.noverdict(id, br, name, reason, g.outcome.word(), &g.out);
+        let mut held = false;
+        if !moved {
+            let base_sha = self.base_sha(w);
+            if reason == "base-untestable" && !base_sha.is_empty() {
+                self.files.hold_for_base(br, tip, &base_sha, self.clock.now() + self.s.noverdict_class_window.max(0) as u64);
+                self.log(&format!("CHECK6 {id}: {br} at {tip} not gated again until the tip or {} moves — base-untestable at {base_sha}", w.base));
+            } else {
+                self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+            }
+            let seen = self.files.note_exhaust(br, tip, reason);
+            if seen.len() >= self.s.noverdict_max.max(1) as usize {
+                held = self.stop_regating_unjudged(w, br, id, tip, &seen, &g.out);
+            }
+        }
+        !moved && !held
+    }
+
+    /// Reopens the bead for a red verdict on `tip`, the note carrying `why` and the gate's tail.
+    #[allow(clippy::too_many_arguments)]
+    fn reopen_red(&self, w: &Walk, br: &str, id: &str, g: &GateRun, reason: &str, why: String) -> Flow {
+        let name = &w.repo.name;
+        let (closed, st) = self.handed_on_now(id);
+        if !closed && st != "REWORK" {
+            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not reopening {br}"));
+            return Flow::Next;
+        }
+        let n = self.count_or_q(&w.repo.path, &format!("{}..{br}", w.base));
+        let (red_step, red_message) = g.red_at();
+        let red_part = match (red_step.as_str(), red_message.as_str()) {
+            ("", "") => String::new(),
+            (st, m) => format!("\nFailed step: {}\nMessage: {m}", if st.is_empty() { "-" } else { st }),
+        };
+        let note = format!(
+            "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n\n\n{}",
+            tail_lines(&g.out, 20)
+        );
+        let cause = crate::model::red_cause("cert-gate-red", reason);
+        if !closed {
+            self.record_rework(id, &cause, &note);
+            return Flow::Next;
+        }
+        self.lib.reopen(id, &cause, &note);
+        self.out.progress(&format!("reopened {id} — failed the certification gate"));
+        self.lib.event("bead.reopened", id, &format!("reopened {id} — {br} failed {name}'s certification gate"), &tail_lines(&g.out, 3));
         Flow::Next
     }
 

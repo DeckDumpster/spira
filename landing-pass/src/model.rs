@@ -117,6 +117,11 @@ pub struct Settings {
     /// `SPIRA_GATE_BACKOFF` (default 300s): after the host could not give a gate room, the
     /// same tip is not queued again for this long.
     pub gate_backoff: i64,
+    /// `SPIRA_MENDER_DEADLINE_SECS`: how long a mender has to judge a gate's death.
+    pub mender_deadline: i64,
+    /// `SPIRA_MENDER_LABEL` and `SPIRA_SCOPE_LABEL`: the labels that call a mender to the bead.
+    pub mender_label: String,
+    pub scope_label: String,
     /// `SPIRA_UNROUNDED_NOVERDICT_GRACE_SECS` (default 3600s): a SUBMITTED bead in no round is
     /// not escalated for a missing per-bead gate until the batcher has passed it over this long.
     pub unrounded_grace: i64,
@@ -170,6 +175,9 @@ impl Settings {
             noverdict_max: 3,
             noverdict_class_window: 86_400,
             gate_backoff: 300,
+            mender_deadline: 300,
+            mender_label: "mender-failure".into(),
+            scope_label: String::new(),
             unrounded_grace: 3600,
             rebase_decompose_files: 4,
             rebase_generated_files: String::new(),

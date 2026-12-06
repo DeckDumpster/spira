@@ -206,6 +206,8 @@ struct FakeLib {
     incident_out: RefCell<Option<Result<String, i32>>>,
     push_err: RefCell<Option<String>>,
     close_err: RefCell<Option<String>>,
+    cases: RefCell<Vec<PathBuf>>,
+    diagnosis_out: RefCell<Option<Result<String, String>>>,
 }
 
 impl FakeLib {
@@ -240,6 +242,11 @@ impl Lib for FakeLib {
             Some(Ok(printed)) => Ok(printed.lines().map(str::trim).next_back().unwrap_or("").to_string()),
             None => Ok("sp-inc1".into()),
         }
+    }
+    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, path: &Path) -> Result<String, String> {
+        self.rec(format!("diagnose {} {}", case.bead, case.tip));
+        self.cases.borrow_mut().push(path.to_path_buf());
+        self.diagnosis_out.borrow().clone().unwrap_or_else(|| Ok("sp-mend1".into()))
     }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
         self.rec(format!("close_incident {id} {evidence}"));
@@ -337,6 +344,7 @@ impl Lib for FakeLib {
 
 #[derive(Default)]
 struct FakeTools {
+    pressure: RefCell<String>,
     gates: RefCell<HashMap<String, (i32, String)>>,
     gate_calls: RefCell<Vec<(String, String, String)>>,
     confine: RefCell<HashMap<String, (i32, String)>>,
@@ -381,6 +389,9 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn pressure(&self) -> String {
+        self.pressure.borrow().clone()
+    }
     fn image_check(&self, _: &Path, rev: &str) -> ImageCheck {
         self.image_checks.borrow_mut().push(rev.into());
         self.image.borrow().clone()
@@ -1001,21 +1012,145 @@ fn retip(h: &H, br: &str, tip: &str) {
 
 const DIED: &str = "build:68-129,test:77-215\ngate: VERDICT=NO_VERDICT reason=died branch=b repo=spira suite=- ran=300s\n";
 
-#[test_id(tx6pabm)]
-#[test]
-fn a_gate_that_dies_twice_on_one_bead_is_that_beads_red_with_the_gates_output() {
-    let h = H::new(LandMode::Queue);
+fn case_of(h: &H, br: &str, tip: &str) -> (PathBuf, spira_config::gate_death::Case) {
+    let path = spira_config::gate_death::case_path(&h.s.run, br, tip);
+    let case = spira_config::gate_death::read_case(&path).unwrap_or_else(|e| panic!("no case for {br} at {tip}: {e}"));
+    (path, case)
+}
+
+/// The mender's answer, left through the same function its verb calls.
+fn answer(h: &H, br: &str, tip: &str, kind: spira_config::gate_death::Kind, diagnosis: &str, evidence: &str) -> Result<(), String> {
+    let (path, _) = case_of(h, br, tip);
+    spira_config::gate_death::write_answer(&path, h.clock.t.get(), kind, diagnosis, evidence)
+}
+
+/// A branch whose gate has died twice, the second death awaiting its mender's answer.
+fn died_twice(h: &H) {
     h.closed("sp-a", "t1");
     h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, DIED.into()));
     h.run();
+    retip(h, "spira/sp-a", "t2");
+    h.run();
+}
+
+#[test_id(tanscal)]
+#[test]
+fn a_gate_that_dies_twice_on_one_bead_records_nothing_and_asks_a_mender_with_both_deaths() {
+    let h = H::new(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, DIED.into()));
+    *h.tools.pressure.borrow_mut() = "cpu some avg10=1.00 avg60=2.00 avg300=3.00 total=1".into();
+    h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 infra"], "one dead gate is still infrastructure");
-    assert!(!h.lib.has("reopen"));
+    assert!(h.lib.calls.borrow().iter().all(|c| !c.starts_with("diagnose")));
     retip(&h, "spira/sp-a", "t2");
+    h.run();
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 infra"], "the second death records nothing yet");
+    assert!(!h.lib.has("reopen"));
+    assert_eq!(h.lib.count("diagnose sp-a t2"), 1, "{:?}", h.lib.calls.borrow());
+    let (_, case) = case_of(&h, "spira/sp-a", "t2");
+    assert_eq!(case.deaths.len(), 2);
+    assert!(case.deaths.iter().all(|d| d.phases == "build:68-129,test:77-215" && d.pressure.contains("avg300=3.00")), "{:?}", case.deaths);
+}
+
+#[test_id(t8sfu4o)]
+#[test]
+fn a_branch_verdict_records_red_and_reopens_with_the_diagnosis_and_the_gates_tail() {
+    let h = H::new(LandMode::Queue);
+    died_twice(&h);
+    answer(&h, "spira/sp-a", "t2", spira_config::gate_death::Kind::Branch, "the test hangs at its second await", "phases show test:77-215 on both runs while sccache was healthy").unwrap();
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 infra", "sp-a t2 red"]);
     let reopen = h.lib.find("reopen sp-a cert-gate-red");
-    assert!(reopen.contains("test:77-215"), "the dead gate's own tail: {reopen}");
-    assert!(reopen.contains("could not finish") && reopen.contains("2 times"), "{reopen}");
+    assert!(reopen.contains("the test hangs at its second await") && reopen.contains("sccache was healthy"), "{reopen}");
+    assert!(reopen.contains("test:77-215") && reopen.contains("2 times"), "the gate's tail: {reopen}");
+    assert!(!reopen.contains("so the branch is the cause"), "{reopen}");
+    h.run();
+    assert_eq!(h.lib.count("reopen sp-a"), 1, "the verdict is applied once");
+}
+
+#[test_id(trix3p6)]
+#[test]
+fn a_host_verdict_records_infra_without_reopening_and_backs_the_tip_off() {
+    let h = H::new(LandMode::Queue);
+    died_twice(&h);
+    answer(&h, "spira/sp-a", "t2", spira_config::gate_death::Kind::Host, "sccache was wedged for both runs", "the wedge ledger shows wedged across both windows").unwrap();
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 infra", "sp-a t2 infra"]);
+    assert!(!h.lib.has("reopen"));
+    assert_eq!(h.lib.count("noverdict"), 1, "only the first death was counted as no-verdict: {:?}", h.lib.calls.borrow());
+    assert!(h.lib.find("note sp-a").contains("sccache was wedged"), "{:?}", h.lib.calls.borrow());
+    let files = Files::new(&h.s.run);
+    assert!(files.backing_off("spira/sp-a", "t2", "", h.clock.t.get() + h.s.gate_backoff as u64 - 1));
+    assert!(!files.backing_off("spira/sp-a", "t2", "", h.clock.t.get() + h.s.gate_backoff as u64));
+}
+
+#[test_id(tdvyatc)]
+#[test]
+fn an_unsure_answer_a_missed_deadline_and_a_session_that_cannot_start_each_take_the_no_verdict_path() {
+    use spira_config::gate_death::Kind;
+    for how in ["unsure", "deadline", "unstartable"] {
+        let mut h = H::new(LandMode::Queue);
+        h.s.noverdict_max = 2;
+        h.closed("sp-a", "t1");
+        h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, DIED.into()));
+        if how == "unstartable" {
+            *h.lib.diagnosis_out.borrow_mut() = Some(Err("no session".into()));
+        }
+        h.run();
+        h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+        h.run();
+        match how {
+            "unsure" => {
+                answer(&h, "spira/sp-a", "t1", Kind::Unsure, "cannot tell", "").unwrap();
+                h.run();
+            }
+            "deadline" => {
+                h.clock.t.set(h.clock.t.get() + h.s.mender_deadline as u64 + 1);
+                h.run();
+            }
+            _ => {}
+        }
+        assert!(!h.lib.has("reopen"), "{how}: {:?}", h.lib.calls.borrow());
+        assert!(h.lc.certified.borrow().iter().all(|c| c.ends_with("infra")), "{how}: {:?}", h.lc.certified.borrow());
+        assert_eq!(h.lc.certified.borrow().len(), 2, "{how}");
+        assert_eq!(h.lib.count("noverdict sp-a spira died NO_VERDICT"), 2, "{how}: {:?}", h.lib.calls.borrow());
+        assert_eq!(h.lib.count("incident gate-unjudged"), 1, "{how}: the second no-verdict on the tip reaches noverdict_max: {:?}", h.lib.calls.borrow());
+        assert!(Files::new(&h.s.run).backing_off("spira/sp-a", "t1", "", h.clock.t.get()), "{how}");
+    }
+}
+
+#[test_id(tldrx2u)]
+#[test]
+fn a_branch_or_host_answer_with_no_evidence_is_refused_and_the_tip_stays_undecided() {
+    use spira_config::gate_death::Kind;
+    let h = H::new(LandMode::Queue);
+    died_twice(&h);
+    for kind in [Kind::Branch, Kind::Host] {
+        let refused = answer(&h, "spira/sp-a", "t2", kind, "it died", "  ").unwrap_err();
+        assert!(refused.contains("evidence"), "{refused}");
+    }
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 infra"]);
+    assert!(!h.lib.has("reopen"));
+    assert!(h.logged("is still being judged"));
+}
+
+#[test_id(tuizm8k)]
+#[test]
+fn a_tip_that_moves_while_the_mender_works_has_no_verdict_recorded() {
+    use spira_config::gate_death::Kind;
+    let h = H::new(LandMode::Queue);
+    died_twice(&h);
+    let (path, _) = case_of(&h, "spira/sp-a", "t2");
+    answer(&h, "spira/sp-a", "t2", Kind::Branch, "hangs", "phases").unwrap();
+    retip(&h, "spira/sp-a", "t3");
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (0, "gate: VERDICT=PASS reason=ok branch=b repo=spira suite=-\n".into()));
+    h.run();
+    assert!(!h.lib.has("reopen"));
+    assert!(!h.lc.certified.borrow().iter().any(|c| c.ends_with("red")), "{:?}", h.lc.certified.borrow());
+    assert!(!path.exists(), "the case for the old tip is dropped");
 }
 
 #[test_id(t5x2p8q)]
@@ -1032,17 +1167,26 @@ fn a_red_fence_is_recorded_on_the_lifecycle_and_quoted_on_the_bead_by_name_and_m
     assert!(note.contains("Failed step: fixture-config") && note.contains(&format!("Message: {msg}")), "{note}");
 }
 
-#[test_id(tlges2z)]
+#[test_id(ttn0k2i)]
 #[test]
-fn a_gate_the_worker_saw_die_twice_is_the_beads_red_on_the_first_filing() {
+fn a_gate_the_worker_saw_die_twice_asks_a_mender_on_the_first_filing_and_records_nothing() {
     let h = H::new(LandMode::Queue);
     h.closed("sp-a", "t1");
     let twice = "gate-worker: the gate died at its cap on 2 runs: ran=298s phases=build:203\ngate: VERDICT=NO_VERDICT reason=died-twice branch=b repo=spira suite=-\n";
     h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, twice.into()));
     h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(!h.lib.has("reopen"));
+    assert_eq!(h.lib.count("diagnose sp-a t1"), 1);
+    let (_, case) = case_of(&h, "spira/sp-a", "t1");
+    assert_eq!(case.deaths[0].phases, "build:203");
+    assert_eq!(h.lib.count("event gate.died-twice"), 0, "the page waits for the verdict");
+    answer(&h, "spira/sp-a", "t1", spira_config::gate_death::Kind::Branch, "the build step hangs", "phases=build:203 on a quiet host").unwrap();
+    h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 red"]);
     assert!(h.lib.find("reopen sp-a cert-gate-red").contains("build:203"));
-    assert!(h.lib.count("event gate.died-twice sp-a") == 1, "the second death pages once");
+    assert_eq!(h.lib.count("event gate.died-twice sp-a"), 1, "the page quotes the verdict: {:?}", h.lib.calls.borrow());
+    assert!(h.lib.find("event gate.died-twice").contains("the build step hangs"));
 }
 
 #[test_id(t2e55q1)]
@@ -1071,6 +1215,8 @@ fn a_dead_gate_with_a_pass_for_another_bead_between_is_that_beads_red() {
     h.tools.gates.borrow_mut().insert("spira/sp-b".into(), (0, "gate: VERDICT=PASS reason=ok branch=b repo=spira suite=-\n".into()));
     h.run();
     retip(&h, "spira/sp-a", "t3");
+    h.run();
+    answer(&h, "spira/sp-a", "t3", spira_config::gate_death::Kind::Branch, "the test hangs", "its phase ran to the cap on a healthy host").unwrap();
     h.run();
     assert!(h.lc.certified.borrow().iter().any(|c| c == "sp-a t3 red"));
 }
@@ -2093,6 +2239,9 @@ struct Injecting<'a> {
 }
 
 impl Tools for Injecting<'_> {
+    fn pressure(&self) -> String {
+        self.t.pressure()
+    }
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
         self.t.image_check(tree, rev)
     }

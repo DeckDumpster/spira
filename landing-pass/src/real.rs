@@ -184,6 +184,9 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         noverdict_max: num("noverdict_max", 3).max(1) as u32,
         noverdict_class_window: num("noverdict_class_window", 86_400).max(0),
         gate_backoff: num("gate_backoff", 300).max(0),
+        mender_deadline: num("mender_deadline", 300).max(1),
+        mender_label: g("mender_label"),
+        scope_label: g("scope_label"),
         unrounded_grace: num("unrounded_grace", 3600).max(0),
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
@@ -408,6 +411,23 @@ impl<'a> Lib for RealLib<'a> {
     }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
         spira_store::lifecycle_row::close(id, evidence, "landing", None)
+    }
+    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String> {
+        let (title, body) = death_call(case, case_path);
+        let labels = death_labels(&self.s, &case.repo);
+        let reference = format!("gate-death:{}:{}", case.repo, case.tip);
+        match incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
+            e.reference = Some(reference.clone());
+            e.cause = "gate-death".into();
+            e.repo = Some(case.repo.clone());
+            e.actor = Some("landing".into());
+            e.kind = "bug".into();
+            e.priority = "1".into();
+            e.labels = labels.clone();
+        })? {
+            Some(id) => Ok(id),
+            None => Err("the intake filed nothing".into()),
+        }
     }
     /// lib.sh `spira_ask_rebase_loop` — ported natively (sp-31hjr; was the S7 seam). Mail
     /// send **concierge**, kind note — every call, never deduped: the repetition is
@@ -1222,6 +1242,13 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn pressure(&self) -> String {
+        ["cpu", "memory", "io"]
+            .iter()
+            .filter_map(|k| std::fs::read_to_string(format!("/proc/pressure/{k}")).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
@@ -1723,6 +1750,27 @@ mod store_tests {
         assert_eq!(lc.unhold("sp-a", "wait").as_deref(), Ok("applied"));
         assert_eq!(s.seen.lock().unwrap()[0], "unhold sp-a wait landing-pass");
     }
+}
+
+/// The labels that call a mender to the bead, and the repository it works in.
+pub(crate) fn death_labels(s: &Settings, repo: &str) -> String {
+    [s.scope_label.as_str(), s.mender_label.as_str()].into_iter().filter(|l| !l.is_empty()).map(str::to_string).chain([format!("repo:{repo}")]).collect::<Vec<_>>().join(",")
+}
+
+/// The bead that calls a mender: its title and its body, which names the case as `spec:`.
+pub(crate) fn death_call(case: &spira_config::gate_death::Case, case_path: &Path) -> (String, String) {
+    let title = format!("judge {}'s dead gate on {} at {}", case.repo, case.bead, case.tip);
+    let body = format!(
+        "{}'s certification gate died twice running on {} ({} at {}) and has judged nothing. Say whether the branch or the host killed it.\n\nspec: {}\nKind: {}\nDeadline: unix {}; an answer after it is not read.\nAnswer with `work mender gate-death verdict <spec> branch|host|unsure --evidence <what you relied on>`, the diagnosis on stdin.\n",
+        case.repo,
+        case.bead,
+        case.branch,
+        case.tip,
+        case_path.display(),
+        spira_config::gate_death::CASE_KIND,
+        case.deadline
+    );
+    (title, body)
 }
 
 pub(crate) fn incident_tune(f: &IncidentFiling, env: &mut incident::intake::Env) {
