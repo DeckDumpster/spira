@@ -3,15 +3,17 @@
 //! stands in for the lifecycle store and the mailboxes.
 //!
 //! The sweep never lifts an `ask` or a `poison`: it routes them to someone who can decide.
-//! A missing timestamp is never old — a hold with no recorded `since` gets no time-based
-//! action, because treating it as ancient would act on beads it cannot account for.
+//! A tripped breaker and a poison hold are first given to an agent to diagnose
+//! ([`Env::diagnosis`]); the sweep acts on its verdict, and sends today's message only when none
+//! arrives, saying why. A missing timestamp is never old — a hold with no recorded `since` gets
+//! no time-based action, because treating it as ancient would act on beads it cannot account for.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use spira_config::hold_diagnosis::Answer;
 
 pub const ASK_RESURFACE_SECS: u64 = 24 * 3600;
-pub const POISON_DIAGNOSE_SECS: u64 = 24 * 3600;
 pub const MANUAL_REMIND_SECS: u64 = 72 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,31 +95,92 @@ impl Breaker {
 
     /// The first run of `claims` consecutive exits, oldest first, whose ends fit the window.
     pub fn tripped(&self, exits: &[Exit]) -> Option<Vec<Exit>> {
+        self.tripped_after(exits, None)
+    }
+
+    /// [`Breaker::tripped`] over the runs whose last exit ended after `handled`.
+    pub fn tripped_after(&self, exits: &[Exit], handled: Option<u64>) -> Option<Vec<Exit>> {
         exits
             .windows(self.claims)
-            .find(|w| w[self.claims - 1].ended_at.saturating_sub(w[0].ended_at) <= self.window_secs)
+            .find(|w| w[self.claims - 1].ended_at.saturating_sub(w[0].ended_at) <= self.window_secs && handled.is_none_or(|h| w[self.claims - 1].ended_at > h))
             .map(<[Exit]>::to_vec)
     }
 }
 
+/// What the agent is asked to diagnose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Breaker { exits: Vec<Exit>, window_secs: u64 },
+    Poison,
+}
+
+/// Why no verdict was read, and the session that was to give it when one ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoVerdict {
+    pub reason: String,
+    pub session: Option<String>,
+}
+
+impl NoVerdict {
+    pub fn line(&self) -> String {
+        match &self.session {
+            Some(s) => format!("No agent verdict was read: {} (diagnosing session {s}).", self.reason),
+            None => format!("No agent verdict was read: {}.", self.reason),
+        }
+    }
+}
+
+/// Where the one diagnosis of a hold stands. A hold has one for its life: a session already
+/// started or answered is never started again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Diagnosis {
+    /// A session was started by this call.
+    Started(String),
+    /// A session is live and its deadline has not passed.
+    Pending,
+    Answered(Answer),
+    Missing(NoVerdict),
+}
+
+/// A session started for a hold, as the report says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Started {
+    pub key: String,
+    pub bead: String,
+    pub session: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    TripBreaker { exits: Vec<Exit>, window_secs: u64 },
+    /// The breaker's question to the Concierge and the ask hold; `no_verdict` says why no agent's verdict replaced it.
+    TripBreaker { exits: Vec<Exit>, window_secs: u64, no_verdict: Option<NoVerdict> },
     LiftWait { until: u64 },
     RaiseAsk,
     ResurfaceAsk { delivered_at: u64, mailbox: String },
-    DiagnosePoison,
+    /// The poison note to the Concierge; `no_verdict` says why no agent's verdict replaced it.
+    DiagnosePoison { no_verdict: Option<NoVerdict> },
     RemindManual,
+    /// The act an agent's verdict names.
+    Execute { subject: Subject, answer: Answer },
+    /// The fallback is off and no verdict came: nothing is sent, and this is the fault.
+    NoVerdictFault { subject: Subject, no_verdict: NoVerdict },
 }
 
 impl Action {
     pub fn name(&self) -> &'static str {
         match self {
             Action::TripBreaker { .. } => "trip-breaker",
+            Action::Execute { answer, .. } => match answer.kind {
+                spira_config::hold_diagnosis::Kind::Split => "execute-split",
+                spira_config::hold_diagnosis::Kind::MissingInput => "execute-missing-input",
+                spira_config::hold_diagnosis::Kind::Harness => "execute-harness",
+                spira_config::hold_diagnosis::Kind::Rewrite => "execute-rewrite",
+            },
+            Action::NoVerdictFault { .. } => "no-verdict-fault",
             Action::LiftWait { .. } => "lift-wait",
             Action::RaiseAsk => "raise-ask",
             Action::ResurfaceAsk { .. } => "resurface-ask",
-            Action::DiagnosePoison => "diagnose-poison",
+            Action::DiagnosePoison { .. } => "diagnose-poison",
             Action::RemindManual => "remind-manual",
         }
     }
@@ -145,9 +208,8 @@ pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u
             }
         },
         Kind::Poison => {
-            let since = hold.since?;
-            let done = last_acted.is_some_and(|t| t >= since);
-            (age? >= POISON_DIAGNOSE_SECS && !done).then_some(Action::DiagnosePoison)
+            let done = last_acted.is_some_and(|t| hold.since.is_none_or(|s| t >= s));
+            (!done).then_some(Action::DiagnosePoison { no_verdict: None })
         }
         Kind::Operator => {
             let due = match last_acted {
@@ -184,6 +246,11 @@ pub trait Env {
     /// ask on it is live, so a tripped bead is not tripped again.
     fn exits(&mut self, bead: &str) -> Result<Vec<Exit>, String>;
     fn act(&mut self, hold: &Hold, action: &Action) -> Result<(), String>;
+    /// The one diagnosis of this hold: starts a session when the hold has none, otherwise says
+    /// where its session stands. Never starts a second one.
+    fn diagnosis(&mut self, hold: &Hold, subject: &Subject) -> Diagnosis;
+    /// Whether today's message may stand in for a verdict that did not come.
+    fn fallback_allowed(&self) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +280,9 @@ pub struct Report {
     /// Keys of every hold seen this pass.
     pub seen: BTreeSet<String>,
     pub skipped: Vec<String>,
+    pub started: Vec<Started>,
+    /// Each use of today's message in place of a verdict: the key and why.
+    pub fallbacks: Vec<(String, NoVerdict)>,
 }
 
 /// Visits every hold once. `shadow` records what would be done and does none of it.
@@ -237,7 +307,14 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
                     report.skipped.push(format!("{key}: no-progress breaker unconfigured, wait not lifted"));
                     continue;
                 }
-                (Some(b), Ok(exits)) => b.tripped(&exits).map(|t| (t, b.window_secs())),
+                (Some(b), Ok(exits)) => {
+                    let handled = state.acted.get(&key).copied();
+                    match b.tripped_after(&exits, handled) {
+                        Some(t) => Some((t, b.window_secs())),
+                        None if handled.is_some() && b.tripped(&exits).is_some() => continue,
+                        None => None,
+                    }
+                }
                 (Some(_), Err(e)) => {
                     report.skipped.push(format!("{key}: history unreadable: {e}"));
                     continue;
@@ -245,18 +322,50 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
             },
             _ => None,
         };
-        let action = match tripped {
-            Some((exits, window_secs)) => Some(Action::TripBreaker { exits, window_secs }),
+        let candidate = match tripped {
+            Some((exits, window_secs)) => Some(Action::TripBreaker { exits, window_secs, no_verdict: None }),
             None => decide(now, hold, ask, state.acted.get(&key).copied()),
         };
-        let Some(action) = action else { continue };
+        let Some(candidate) = candidate else { continue };
         report.wanted.insert(key.clone());
+        let subject = match &candidate {
+            Action::TripBreaker { exits, window_secs, .. } => Some(Subject::Breaker { exits: exits.clone(), window_secs: *window_secs }),
+            Action::DiagnosePoison { .. } => Some(Subject::Poison),
+            _ => None,
+        };
+        let mut fallback = None;
+        let action = match subject {
+            Some(subject) if !shadow => match env.diagnosis(hold, &subject) {
+                Diagnosis::Started(session) => {
+                    report.started.push(Started { key, bead: hold.bead.clone(), session });
+                    continue;
+                }
+                Diagnosis::Pending => continue,
+                Diagnosis::Answered(answer) => Action::Execute { subject, answer },
+                Diagnosis::Missing(no_verdict) if env.fallback_allowed() => {
+                    fallback = Some(no_verdict.clone());
+                    match candidate {
+                        Action::TripBreaker { exits, window_secs, .. } => Action::TripBreaker { exits, window_secs, no_verdict: Some(no_verdict) },
+                        _ => Action::DiagnosePoison { no_verdict: Some(no_verdict) },
+                    }
+                }
+                Diagnosis::Missing(no_verdict) => {
+                    let why = no_verdict.line();
+                    report.taken.push(Taken { key, bead: hold.bead.clone(), kind: hold.kind, action: Action::NoVerdictFault { subject, no_verdict }, outcome: Outcome::Failed(why) });
+                    continue;
+                }
+            },
+            _ => candidate,
+        };
         let outcome = if shadow {
             Outcome::Shadowed
         } else {
             match env.act(hold, &action) {
                 Ok(()) => {
                     state.acted.insert(key.clone(), now);
+                    if let Some(no_verdict) = fallback {
+                        report.fallbacks.push((key.clone(), no_verdict));
+                    }
                     Outcome::Done
                 }
                 Err(e) => Outcome::Failed(e),

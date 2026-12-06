@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=reconciler
+DOC=SPIRA_HOLD_DIAGNOSIS_FALLBACK — 1 lets the hold sweep send its earlier message when no agent verdict arrives; 0 sends nothing and reports each missing verdict as a fault.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_HOLD_DIAGNOSIS_FALLBACK:=1}"
+SPIRA_CONF_DEFAULT_EOF

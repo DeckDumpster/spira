@@ -501,6 +501,7 @@ Use when: Mender persona only.
 Arguments:
   diagnose|outcome <path> ... (text on stdin)
   death <log|pressure|gates|sccache|verdict> <case> ... (verdict: diagnosis on stdin)
+  hold <read|verdict> <case> ... (verdict: diagnosis on stdin)
 Checks:
   - the broker's allow row for your persona names this verb
 

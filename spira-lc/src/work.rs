@@ -2216,14 +2216,14 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("search", ANY),
     ("open-items", ANY),
     // Writes to other beads.
-    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden"]),
+    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden", "reconciler"]),
     ("label-add", &["groomer", "batcher", "mimir"]),
     ("label-remove", &["groomer", "batcher"]),
     ("dep-add", &["ops", "groomer", "batcher", "czar", "warden"]),
     ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
-    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden"]),
+    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden", "reconciler"]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
@@ -2270,6 +2270,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("mender diagnose", &["mender"]),
     ("mender outcome", &["mender"]),
     ("mender death", &["mender"]),
+    ("mender hold", &["warden"]),
 ];
 
 /// A request's own arguments with the client's reserved trailer split off: `... [--stdin
@@ -4789,6 +4790,20 @@ mod tests {
             plan("sp", "mender", "-", &call(&["outcome", "s", "return", "--checks", "x"], "mender")).unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
+    }
+
+    #[test_id(t2529uy)]
+    #[test]
+    fn the_hold_diagnosis_verbs_are_the_wardens_and_the_sweep_may_file_and_note_but_not_run_them() {
+        for sub in ["read", "verdict"] {
+            assert!(gate("mender", &v(&["hold", sub, "s", "--actor", "warden"])).is_ok(), "{sub}");
+            for other in ["mender", "builder", "reconciler"] {
+                assert_eq!(gate("mender", &v(&["hold", sub, "s", "--actor", other])).unwrap_err().0, REFUSED, "{sub} by {other}");
+            }
+        }
+        assert!(gate("file", &v(&["t", "--for", "groomer", "--repo", "r", "--actor", "reconciler"])).is_ok());
+        assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "reconciler"])).is_ok());
+        assert_eq!(gate("reopen", &v(&["sp-x1", "--actor", "reconciler"])).unwrap_err().0, REFUSED);
     }
 
     #[test_id(tkt551o)]
