@@ -6,6 +6,8 @@ use spira_config::bounded::Counted as _;
 use std::process::Command;
 use regex::bytes::Regex;
 
+use crate::lex::cover::{Covered, Shape};
+use crate::lex::rust;
 use crate::{lines, trim_lead, Entry, Finding, LintError, Rule, Tree};
 
 pub struct LiteralLint;
@@ -128,6 +130,12 @@ fn is_comment(line: &[u8]) -> bool {
 
 /// Hits in one file: (1-based line, line text with leading whitespace stripped).
 pub fn scan(content: &[u8], names: &[String]) -> Vec<(usize, String)> {
+    hits(content, names, false)
+}
+
+/// In Rust a marker comment also excuses the statement or element it annotates, and an
+/// identity fallback is read across the whole statement.
+fn hits(content: &[u8], names: &[String], is_rust: bool) -> Vec<(usize, String)> {
     if names.is_empty() {
         return Vec::new();
     }
@@ -136,12 +144,29 @@ pub fn scan(content: &[u8], names: &[String]) -> Vec<(usize, String)> {
         return Vec::new();
     }
     let ls = lines(content);
+    let cl = rust::classify(content);
+    let rust_view = is_rust.then(|| {
+        let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
+        (covered, Shape::new(&cl), cl.without_comments())
+    });
     let mut out = Vec::new();
+    let mut start = 0;
     for (i, l) in ls.iter().enumerate() {
-        if is_comment(l) || (marked(&ls, i) && !ask_fallback(l)) {
+        let from = start;
+        start += l.len() + 1;
+        if is_comment(l) {
             continue;
         }
-        if re.is_match(l) {
+        let flagged = re.find_iter(l).any(|m| {
+            let at = from + m.start();
+            let (covers, falls_back) = rust_view.as_ref().map_or((false, false), |(covered, shape, code)| {
+                let (a, b) = shape.element(at);
+                let first = cl.line_of(shape.first_code(a)) - 1;
+                (covered.has(at) || marked(&ls, first), ask_fallback(&code[a..b]))
+            });
+            ask_fallback(l) || falls_back || !(marked(&ls, i) || covers)
+        });
+        if flagged {
             out.push((i + 1, trim_lead(l)));
         }
     }
@@ -208,7 +233,7 @@ impl Rule for LiteralLint {
             if !is_text(content) {
                 continue;
             }
-            for (line, text) in scan(content, &names) {
+            for (line, text) in hits(content, &names, e.path.ends_with(".rs")) {
                 out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
             }
         }

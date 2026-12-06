@@ -25,6 +25,8 @@ pub mod lex;
 pub mod record;
 pub mod rules;
 pub mod rust_test;
+#[cfg(test)]
+mod rustfmt_tests;
 
 /// One file in the walk.
 pub struct Entry {

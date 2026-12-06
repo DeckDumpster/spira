@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::lex::cover::Covered;
 use crate::lex::{rust, shell};
 use crate::rules::call_deadline::parse_count_allow;
 use crate::{Entry, Finding, LintError, Rule, Tree};
@@ -217,6 +218,7 @@ fn elements(rest: &str) -> Vec<&str> {
     out
 }
 
+/// Hits as byte offsets.
 fn rust_hits(text: &str, tainted: &BTreeSet<String>, refused: Refused) -> Vec<(usize, &'static str)> {
     static CMD: OnceLock<Regex> = OnceLock::new();
     static SQL: OnceLock<Regex> = OnceLock::new();
@@ -236,14 +238,12 @@ fn rust_hits(text: &str, tainted: &BTreeSet<String>, refused: Refused) -> Vec<(u
             names_store_literally(arg, refused) || is_program(arg, tainted, refused)
         };
         if hit {
-            out.push((line_at(text, m.start()), "invokes dolt or bd directly"));
+            out.push((m.start(), "invokes dolt or bd directly"));
         }
     }
     let sql = re(&SQL, r#"mysql://|\bmysql_async\b|\bsqlx::mysql\b|\buse\s+mysql\b|\bmysql::"#);
-    for (i, l) in text.lines().enumerate().filter(|_| refused == Refused::Store) {
-        if sql.is_match(l) {
-            out.push((i + 1, "connects to the dolt server over MySQL"));
-        }
+    if refused == Refused::Store {
+        out.extend(sql.find_iter(text).map(|m| (m.start(), "connects to the dolt server over MySQL")));
     }
     out
 }
@@ -288,6 +288,28 @@ fn shell_hits(src: &[u8], refused: Refused) -> Vec<(usize, &'static str)> {
     for (i, l) in String::from_utf8_lossy(src).lines().enumerate() {
         if refused == Refused::Store && !l.trim_start().starts_with('#') && sql.is_match(l) {
             out.push((i + 1, "connects to the dolt server over MySQL"));
+        }
+    }
+    out
+}
+
+/// Rust hits (byte offsets into `text`) as line numbers, dropping and logging each one whose
+/// statement a `<key><why>` comment covers.
+pub(crate) fn uncovered<T>(rule: &str, key: &str, path: &str, src: &[u8], text: &str, hits: Vec<(usize, T)>) -> Vec<(usize, T)> {
+    let cl = rust::classify(src);
+    let covered = Covered::new(&cl, |c| String::from_utf8_lossy(c).contains(key));
+    let lines: Vec<&[u8]> = src.split(|b| *b == b'\n').collect();
+    let mut out = Vec::new();
+    for (at, hit) in hits {
+        let n = line_at(text, at);
+        let on_line = lines.get(n - 1).is_some_and(|l| String::from_utf8_lossy(l).contains(key));
+        match covered.by(at).filter(|_| !on_line) {
+            Some(c) => {
+                let c = String::from_utf8_lossy(c);
+                let reason = c.split_once(key).map_or("", |(_, r)| r).trim().trim_matches(|c| c == '"' || c == '\'');
+                eprintln!("{rule}: considered {path}:{n}: {reason}");
+            }
+            None => out.push((n, hit)),
         }
     }
     out
@@ -345,7 +367,8 @@ fn violations(tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let texts: Vec<String> = files.iter().map(|(_, _, t)| t.clone()).collect();
         let tainted = tainted_names(&texts, *refused);
         for (path, src, text) in files {
-            out.extend(scan(path, src, rust_hits(text, &tainted, *refused)));
+            let hits = uncovered(NAME, OVERRIDE, path, src, text, rust_hits(text, &tainted, *refused));
+            out.extend(scan(path, src, hits));
         }
     }
     Ok(out)

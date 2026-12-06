@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 use regex::Regex;
 
+use crate::lex::cover::Covered;
+use crate::lex::rust;
 use crate::{Entry, Finding, LintError, Rule, SyncCell, Tree};
 
 pub struct FfxVocabulary {
@@ -141,17 +143,41 @@ fn phrase_re() -> &'static Regex {
 
 /// Every FFX term in `text`, as the term lowercased (`Sin` as written).
 pub fn terms_in(text: &str) -> Vec<String> {
+    terms_at(text).into_iter().map(|(_, t)| t).collect()
+}
+
+/// [`terms_in`], each with its byte offset in `text`.
+fn terms_at(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    for (_, w) in words(text) {
+    for (at, w) in words(text) {
         let lower = w.to_ascii_lowercase();
         if TERMS.iter().any(|(t, _)| *t == lower) {
-            out.push(lower);
+            out.push((at, lower));
         } else if CASED.iter().any(|(t, _)| *t == w) {
-            out.push(w.to_string());
+            out.push((at, w.to_string()));
         }
     }
     for m in phrase_re().find_iter(text) {
-        out.push(if m.as_str().to_ascii_lowercase().contains("keys") { "sending_keys".into() } else { "the Sending".into() });
+        let term = if m.as_str().to_ascii_lowercase().contains("keys") { "sending_keys" } else { "the Sending" };
+        out.push((m.start(), term.into()));
+    }
+    out
+}
+
+/// The unmarked terms of one file's content, each with its line. In Rust a marker comment also
+/// excuses the statement or element it annotates, however many lines that is.
+fn content_terms(path: &str, src: &[u8]) -> Vec<(usize, String)> {
+    let cl = rust::classify(src);
+    let covered = path.ends_with(".rs").then(|| Covered::new(&cl, |c| c.windows(LINE_MARKER.len()).any(|w| w == LINE_MARKER.as_bytes())));
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, raw) in src.split(|b| *b == b'\n').enumerate() {
+        let line = String::from_utf8_lossy(raw);
+        if !line.contains(LINE_MARKER) {
+            let kept = terms_at(&line).into_iter().filter(|(at, _)| !covered.as_ref().is_some_and(|c| c.has(start + at)));
+            out.extend(kept.map(|(_, t)| (i + 1, t)));
+        }
+        start += raw.len() + 1;
     }
     out
 }
@@ -173,11 +199,8 @@ impl FfxVocabulary {
             if src.contains(&0) {
                 continue;
             }
-            let text = String::from_utf8_lossy(src);
-            for (i, line) in text.lines().enumerate() {
-                for t in line_terms(line) {
-                    hits.push((e.path.clone(), i + 1, t));
-                }
+            for (line, t) in content_terms(&e.path, src) {
+                hits.push((e.path.clone(), line, t));
             }
         }
         Ok((hits, files.len()))
