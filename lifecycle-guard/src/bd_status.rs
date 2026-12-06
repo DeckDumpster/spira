@@ -48,7 +48,9 @@ struct Res {
     match_head: Regex,
     status_flag: Regex,
     status_flag_bare: Regex,
+    status_flag_chain: Regex,
     status_value_line: Regex,
+    operands: Regex,
     status_var: Regex,
     other_states: Regex,
     list_call: Regex,
@@ -75,6 +77,8 @@ fn res() -> &'static Res {
             match_head: Regex::new(r"\bmatch\b").unwrap(),
             status_flag: Regex::new(&format!(r#""--status=(?:{BD_STATUSES})|"--status"\s*,\s*"(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
             status_flag_bare: Regex::new(r#""--status"(?:\.into\(\)|\.to_string\(\))?\s*[,)]\s*(?:\S.*)?$"#).unwrap(),
+            status_flag_chain: Regex::new(&format!(r#""--status"(?:\.into\(\)|\.to_string\(\))?\)\.(?:arg|push)\("(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
+            operands: Regex::new(r"&&|\|\|").unwrap(),
             status_value_line: Regex::new(&format!(r#"^\s*(?:\.arg\(|\.push\()?"(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
             status_var: Regex::new(r#""list".*"--status"\s*,\s*&?[a-z_]*status|"--status"\s*,\s*&?[a-z_]*statuses|"list".*"--status"\s*,\s*[A-Z][A-Z_]*\b|"--status"\.into\(\)\s*,\s*[a-z_]*status"#).unwrap(),
             other_states: Regex::new(r#""(?:queued|completed|merged|success|failure|waiting|pending|requested|cancelled)""#).unwrap(),
@@ -341,14 +345,15 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         };
         let flag_next = r.status_flag_bare.is_match(n)
             && lines.get(idx + 1).is_some_and(|l| r.status_value_line.is_match(&l.text));
-        if r.other_states.is_match(n) {
-            // A line that also names a GitHub run/PR state ("queued", "merged", …) is about
-            // that state, not a bead's.
-        } else if has_status && compares_status(r, n) {
+        // An operand that names a GitHub run/PR state ("queued", "merged", …) compares that
+        // state, not a bead's; it speaks for no other operand of the statement.
+        let compares = r.operands.split(n).any(|o| r.status_tok.is_match(o) && !r.other_states.is_match(o) && compares_status(r, o));
+        if compares {
             push("compare", r.lit.find(n), "a bd status compared to decide; read the bead's state from spira-lc (show/list/state) instead".into());
+        } else if r.other_states.is_match(n) {
         } else if !heads.is_empty() && r.arm.is_match(n) {
             push("match", r.lit.find(n), "a match arm on a bd status; read the bead's state from spira-lc (show/list/state) instead".into());
-        } else if r.status_flag.is_match(n) || flag_next || r.status_var.is_match(n) || r.list_call.is_match(n) {
+        } else if r.status_flag.is_match(n) || r.status_flag_chain.is_match(n) || flag_next || r.status_var.is_match(n) || r.list_call.is_match(n) {
             push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or spira_config::nonwork for a non-work bead".into());
         } else if r.assignee.is_match(n) && r.assignee_cond.is_match(n) {
             push("assignee", r.assignee.find(n), "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());

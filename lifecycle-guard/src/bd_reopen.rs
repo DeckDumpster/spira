@@ -5,11 +5,11 @@
 //! builder's ready set.
 //!
 //! The shell half is `direct-write` (shell.rs). Same shape as `bd_close.rs`: by logical line over
-//! the masked source with short literals restored, a gh line excluded, test code and the
+//! the masked source with short literals restored, a gh vector excluded, test code and the
 //! machine's own door out of scope. A vector handed to the machine itself — `LcClient::call_stdin`,
 //! or the `spira-lc`/`spira-claim` program by name — is not bd's (`bd_close::machine_door`).
 
-use crate::bd_close::{gh_close, in_scope, without_doors};
+use crate::bd_close::{in_scope, is_gh, without_doors};
 use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
 use crate::logical;
@@ -59,7 +59,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             continue;
         }
         let judged = without_doors(n);
-        let (callee, at) = if let Some(m) = reopen_arg().find(&judged).filter(|_| !gh_close().is_match(n)) {
+        let (callee, at) = if let Some(m) = reopen_arg().find_iter(&judged).find(|m| !is_gh(n, m)) {
             ("reopen", m.start() + m.as_str().rfind("\"reopen\"").unwrap_or(0))
         } else if let Some(m) = clearing_assign().find(n) {
             ("assign", m.start())

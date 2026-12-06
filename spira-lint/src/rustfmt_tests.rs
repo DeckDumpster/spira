@@ -272,6 +272,58 @@ r##"fn f(u: &str, instance: &str) -> &str {
 "##,
 ];
 
+const TIMEOUT_ARG: [&str; 2] = [
+r##"fn f(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain: &Path) {
+    let _ = Command::new("timeout").arg("--signal=KILL").arg("--kill-after=1").arg("30").arg(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain).status();
+}
+"##,
+r##"fn f(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain: &Path) {
+    let _ = Command::new("timeout")
+        .arg("--signal=KILL")
+        .arg("--kill-after=1")
+        .arg("30")
+        .arg(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain)
+        .status();
+}
+"##,
+];
+const POINTER_FRAGMENT: [&str; 2] = [
+r##"fn f(v: &Value) {
+if a0 { if a1 { if a2 { if a3 { if a4 { if a5 { if a6 { if a7 { if a8 { if a9 { if a10 { seen(the_document_the_reconciler_was_handed.pointer("/status/conditions/0/type/and/more")); } } } } } } } } } } }
+}
+"##,
+r##"fn f(v: &Value) {
+    if a0 {
+        if a1 {
+            if a2 {
+                if a3 {
+                    if a4 {
+                        if a5 {
+                            if a6 {
+                                if a7 {
+                                    if a8 {
+                                        if a9 {
+                                            if a10 {
+                                                seen(
+                                                    the_document_the_reconciler_was_handed.pointer(
+                                                        "/status/conditions/0/type/and/more",
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"##,
+];
+
 /// A fixture with the names these rules refuse restored: spelt with an `X` here, so that the
 /// rules do not find them in this file.
 fn real(src: &str) -> String {
@@ -380,4 +432,18 @@ fn registry_readers_sees_a_read_wrapped_over_lines() {
 #[test]
 fn state_from_text_counts_each_parse_not_each_line() {
     assert_eq!(both("state-from-text", "a/src/lib.rs", STATE_FROM_TEXT), [2, 2]);
+}
+
+#[test_id(t2wlo5s)]
+#[test]
+fn call_deadline_reads_a_wrapped_timeout_programs_duration() {
+    assert_eq!(both("call-deadline", "a/src/lib.rs", TIMEOUT_ARG), [1, 1]);
+}
+
+#[test_id(twl1v21)]
+#[test]
+fn compile_time_path_reads_the_call_a_deeply_wrapped_literal_is_handed_to() {
+    let other = POINTER_FRAGMENT.map(|src| src.replace(".pointer(", ".opened("));
+    assert_eq!(both("compile-time-path", "a/src/lib.rs", [&other[0], &other[1]]), [1, 1]);
+    assert_eq!(both("compile-time-path", "a/src/lib.rs", POINTER_FRAGMENT), [0, 0]);
 }

@@ -59,9 +59,18 @@ pub(crate) fn without_doors(line: &str) -> String {
     machine_door().replace_all(line, |c: &regex::Captures<'_>| " ".repeat(c[0].len())).into_owned()
 }
 
-pub(crate) fn gh_close() -> &'static Regex {
+/// Whether the argument vector that `m` (a close or reopen match in `line`) sits in is gh's. A
+/// bracketed vector speaks for itself; a `.arg(` chain is judged with its whole statement.
+pub(crate) fn is_gh(line: &str, m: &regex::Match<'_>) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#""(?:pr|issue|run)""#).unwrap())
+    let names = R.get_or_init(|| Regex::new(r#""(?:pr|issue|run)""#).unwrap());
+    let vector = if m.as_str().starts_with('[') {
+        let end = line[m.start()..].find(']').map_or(line.len(), |p| m.start() + p);
+        &line[m.start()..end]
+    } else {
+        line
+    };
+    names.is_match(vector)
 }
 
 /// The machine, this analyser, and the doors: `bd.rs`, and `content.rs`, the cockpit's
@@ -89,12 +98,13 @@ pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     findings
 }
 
-/// A const or static list in which `close` follows another name is a table of verb names, not
-/// an argument vector: only flags and their values ever precede a bd verb.
+/// A const or static list in which `close` follows another name, with no flag anywhere before
+/// it, is a table of verb names, not an argument vector: only flags and their values ever
+/// precede a bd verb.
 fn is_verb_table(line: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"^(?:#\[[^\]]*\] )*(?:pub(?:\([a-z]+\))? )?(?:const|static) [A-Z0-9_]+:[^=]*=[^"]*(?:"[^"]*", )*"[a-z][^"]*", "close""#).unwrap()
+        Regex::new(r#"^(?:#\[[^\]]*\] )*(?:pub(?:\([a-z]+\))? )?(?:const|static) [A-Z0-9_]+:[^=]*=[^"]*(?:"[^"-][^"]*", )*"[a-z][^"]*", "close""#).unwrap()
     })
     .is_match(line)
 }
@@ -118,7 +128,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             continue;
         }
         let judged = without_doors(&without_slice_pattern(&line.text));
-        let Some(m) = close_arg().find(&judged).filter(|_| !gh_close().is_match(&line.text)) else {
+        let Some(m) = close_arg().find_iter(&judged).find(|m| !is_gh(&line.text, m)) else {
             continue;
         };
         out.push(Finding {

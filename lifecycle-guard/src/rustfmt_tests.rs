@@ -178,3 +178,31 @@ fn a_wrapped_hold_label_is_still_refused() {
 fn a_wrapped_status_read_is_still_refused() {
     assert_eq!(counts(bd_status::scan_text, "x/src/a.rs", STATUS_READ), [2, 2]);
 }
+
+/// A flag and its value stay one query when chained or wrapped, a suppression speaks only for
+/// its own operand or vector, and only a list of verb names is a table.
+#[test_id(t379ffp)]
+#[test]
+fn a_suppression_or_exemption_reaches_no_further_than_its_own_code() {
+    let found = |scan: fn(&str, &str) -> Vec<Finding>, src: &str| scan("x/src/a.rs", src).len();
+    let chained = [
+        "fn a() { cmd.arg(\"--status\").arg(\"open\"); }\n",
+        "fn a() {\n    cmd.arg(\"--status\")\n        .arg(\"open\");\n}\n",
+    ];
+    assert_eq!(chained.map(|s| found(bd_status::scan_text, s)), [1, 1]);
+    let other = "fn a(a: &Bead, pr: &str) -> bool { a.status == \"closed\" || pr == \"merged\" }\n";
+    assert_eq!(found(bd_status::scan_text, other), 1);
+    let gh = "fn a() { gh.call(&[\"issue\", \"close\", n]); }\n";
+    assert_eq!(found(bd_close::scan_text, gh), 0);
+    let beside_gh = "fn a() { both(&[\"pr\", \"view\"], &[\"close\", id]); }\n";
+    assert_eq!(found(bd_close::scan_text, beside_gh), 1);
+    let table = "const VERBS: &[&str] = &[\"unclaim\", \"close\", \"reopen\"];\n";
+    assert_eq!(found(bd_close::scan_text, table), 0);
+    for argv in [
+        "const A: &[&str] = &[\"-C\", \"db\", \"close\", ID];\n",
+        "const A: &[&str] = &[\"close\", ID];\n",
+        "const A: &[&str] = &[\"--json\", \"close\", ID];\n",
+    ] {
+        assert_eq!(found(bd_close::scan_text, argv), 1, "{argv}");
+    }
+}
