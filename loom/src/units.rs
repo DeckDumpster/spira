@@ -22,7 +22,6 @@ pub struct Sources {
     pub metrics_endpoint: Option<String>,
     pub path: String,
     pub budget: Duration,
-    pub desired_dir: String,
     pub units_install: String,
     pub installed: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<String>>>>,
 }
@@ -827,23 +826,8 @@ pub async fn sync_history(endpoint: Option<String>, hist: &tokio::sync::Mutex<Hi
     }
 }
 
-/// The unit set the reconciler declares: the Composite's Units resource, else the installer's enable manifest.
+/// The unit set the reconciler's units row reads: what the active release's installer enables.
 async fn declared_units(src: &Sources, path: &str) -> Result<BTreeSet<String>, String> {
-    use spira_desired_state::resource::{parse_resource, KindSpec};
-    let composite = spira_desired_state::store::FsStore::new(&src.desired_dir).read_current()?;
-    let from_composite: BTreeSet<String> = composite
-        .iter()
-        .flat_map(|c| c.resources.values())
-        .filter_map(|r| parse_resource(&r.raw).ok())
-        .filter_map(|r| match r.spec {
-            KindSpec::Units(u) => Some(u.units.into_iter().map(|u| u.name)),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    if !from_composite.is_empty() {
-        return Ok(from_composite);
-    }
     if let Some(held) = src.installed.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(held);
     }
@@ -1173,7 +1157,6 @@ mod tests {
         fn new(body: &str) -> Self {
             let dir = testkit::TempDir::new("loom-installer");
             testkit::write_exe(dir.path().join("units-install"), &format!("#!/bin/sh\necho start >> '{d}/starts'\n{}\n", body.replace("{DIR}", &dir.path().display().to_string()).replace("{B}", system_paths::BIN), d = dir.path().display()));
-            std::fs::create_dir(dir.path().join("desired")).unwrap();
             InstallerFixture { dir, installed: Default::default() }
         }
 
@@ -1184,7 +1167,6 @@ mod tests {
                 metrics_endpoint: None,
                 path: String::new(),
                 budget: Duration::from_secs(5),
-                desired_dir: self.dir.path().join("desired").display().to_string(),
                 units_install: self.dir.path().join("units-install").display().to_string(),
                 installed: self.installed.clone(),
             }
@@ -1192,22 +1174,6 @@ mod tests {
 
         fn starts(&self) -> usize {
             std::fs::read_to_string(self.dir.path().join("starts")).map_or(0, |t| t.lines().count())
-        }
-
-        fn publish_composite(&self, unit: &str) {
-            use spira_desired_state::{producer::{Fragment, Provenance}, resource::{Metadata, RawResource, API_VERSION}};
-            let mut u = toml::map::Map::new();
-            u.insert("name".into(), toml::Value::String(unit.into()));
-            u.insert("enabled".into(), toml::Value::Boolean(true));
-            u.insert("active".into(), toml::Value::Boolean(true));
-            let mut spec = toml::map::Map::new();
-            spec.insert("units".into(), toml::Value::Array(vec![toml::Value::Table(u)]));
-            let fragment = Fragment {
-                producer: Provenance { producer: "t".into(), version: "1".into(), time: "2026-09-25T00:00:00Z".into() },
-                resources: vec![RawResource { api_version: API_VERSION.into(), kind: "Units".into(), metadata: Metadata { name: "units".into() }, spec: toml::Value::Table(spec) }],
-            };
-            let composite = spira_desired_state::compose::compose(&[fragment]).unwrap();
-            spira_desired_state::store::FsStore::new(self.dir.path().join("desired")).write_version(&composite, &[], "2026-09-25T00:00:00Z").unwrap();
         }
     }
 
@@ -1245,20 +1211,9 @@ mod tests {
         assert_eq!(f.starts(), 3);
     }
 
-    #[test_id(t2txn1d)]
-    #[tokio::test]
-    async fn a_composite_appearing_later_wins_over_the_held_set() {
-        let f = InstallerFixture::new("echo old.service");
-        let src = f.sources();
-        assert_eq!(declared_units(&src, "").await.unwrap(), BTreeSet::from(["old.service".to_string()]));
-        f.publish_composite("new.service");
-        assert_eq!(declared_units(&src, "").await.unwrap(), BTreeSet::from(["new.service".to_string()]));
-        assert_eq!(f.starts(), 1);
-    }
-
     #[test_id(tz26stj)]
     #[tokio::test]
-    async fn a_held_set_and_a_fresh_installer_answer_render_the_same_rows_and_a_later_composite_wins_through_take() {
+    async fn a_held_set_and_a_fresh_installer_answer_render_the_same_rows() {
         let f = InstallerFixture::new("echo a.service");
         let h = History::default();
         let fresh = take(&f.sources(), NOW, &h).await;
@@ -1266,9 +1221,5 @@ mod tests {
         assert_eq!(f.starts(), 1);
         assert_eq!(format!("{:?}", fresh.errors), format!("{:?}", held.errors));
         assert_eq!(fresh.rows.len(), held.rows.len());
-        f.publish_composite("b.service");
-        let later = take(&f.sources(), NOW, &h).await;
-        assert!(later.errors.iter().all(|e| !e.contains("declared units")), "{:?}", later.errors);
-        assert_eq!(f.starts(), 1);
     }
 }

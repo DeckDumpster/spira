@@ -109,7 +109,8 @@ impl Settings {
         "SPIRA_ASK_LABEL",
         "SPIRA_WIKI",
         "SPIRA_SCOPE_LABEL",
-        "SPIRA_DESIRED_DIR",
+        "SPIRA_FLOW_VELOCITY_FLOOR",
+        "SPIRA_FLOW_DWELL_LIMIT_SECS",
         "SPIRA_ROUND_VM_STATE_DIR",
         "SPIRA_VIEW_SESSION",
         "SPIRA_GH_API",
@@ -181,6 +182,13 @@ impl Settings {
         }
         let run_dir = PathBuf::from(get("SPIRA_RUN")?);
         let secs = |key: &str| -> Result<u64, String> { num(key, &get(key)?) };
+        fn optional<T: std::str::FromStr>(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<Option<T>, String> {
+            let raw = get(key)?;
+            match raw.trim() {
+                "" => Ok(None),
+                v => v.parse::<T>().map(Some).map_err(|_| format!("{key} is not a valid value: {raw:?}")),
+            }
+        }
         let home_repo = get("SPIRA_HOME_REPO")?;
         if home_repo.is_empty() {
             return Err("SPIRA_HOME_REPO is empty — no task can tell which repo is the home one".into());
@@ -254,7 +262,8 @@ impl Settings {
             cr_open_hour: get("SPIRA_CR_OPEN_HOUR")?,
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             scope_label: get("SPIRA_SCOPE_LABEL")?,
-            desired_dir: PathBuf::from(get("SPIRA_DESIRED_DIR")?),
+            velocity_floor: optional::<f64>(&get, "SPIRA_FLOW_VELOCITY_FLOOR")?,
+            dwell_limit: optional::<u64>(&get, "SPIRA_FLOW_DWELL_LIMIT_SECS")?,
             export_bin: "tsd-lifecycle-export".into(),
             host_slot_dir: Some(get("SPIRA_ROUND_VM_STATE_DIR")?).filter(|d| !d.trim().is_empty()).map(PathBuf::from),
             batches_on_store: match get("SPIRA_LC_LIFECYCLE_ON_STORE")?.trim() {
@@ -503,12 +512,12 @@ mod tests {
     #[test]
     fn each_reconciler_flow_key_reaches_its_own_field() {
         let base = lookup("7");
-        let keys = ["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_DESIRED_DIR"];
-        let distinct = move |k: &str| keys.iter().position(|x| *x == k).map_or_else(|| base(k), |i| Ok(if i >= 7 { format!("v{i}") } else { (31 + i).to_string() }));
+        let keys = ["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_FLOW_VELOCITY_FLOOR", "SPIRA_FLOW_DWELL_LIMIT_SECS"];
+        let distinct = move |k: &str| keys.iter().position(|x| *x == k).map_or_else(|| base(k), |i| Ok(match i { 7 => "v7".to_string(), 8 => "8.5".to_string(), 9 => "90".to_string(), _ => (31 + i).to_string() }));
         let s = Settings::from_lookup(&distinct).unwrap();
         let f = &s.reconciler_flow;
         assert_eq!((f.interval_ms, f.window_hours, f.baseline_hours, f.grace_secs, f.unobservable_grace_secs, f.rework_window_hours, f.sentinel_timer_secs), (31_000, 32.0, 33.0, 34, 35, 36.0, 37));
-        assert_eq!((s.world.scope_label.as_str(), s.world.desired_dir.to_str(), s.world.export_bin.as_str()), ("v7", Some("v8"), "tsd-lifecycle-export"));
+        assert_eq!((s.world.scope_label.as_str(), s.world.velocity_floor, s.world.dwell_limit, s.world.export_bin.as_str()), ("v7", Some(8.5), Some(90), "tsd-lifecycle-export"));
     }
 
     #[test_id(t37yx8u)]

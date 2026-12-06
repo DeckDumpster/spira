@@ -879,3 +879,9 @@ gate_judge_model
 runtime_reconciler_backstop_secs
 reconciler_step_budget
 reconciler_ineffectual_handoff
+cockpit_dashboards
+disk_paths
+flow_velocity_floor
+flow_dwell_limit_secs
+reconciler_cancel_wait_secs
+reconciler_hold_sweep_secs

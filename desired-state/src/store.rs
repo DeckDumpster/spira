@@ -52,13 +52,6 @@ struct FoundDocument {
     doc: StoredDocument,
 }
 
-/// Where a host's composite and version history live: the registered key `SPIRA_DESIRED_DIR`,
-/// the one place this path is computed so `spira compose`/`spira apply` and every reader of
-/// the materialised composite agree on it. A config that cannot be resolved is a refusal.
-pub fn default_dir() -> Result<PathBuf, String> {
-    spira_config::process::cfg("SPIRA_DESIRED_DIR").map(PathBuf::from)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterializeOutcome {
     Unchanged { version: u64 },

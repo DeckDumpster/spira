@@ -67,9 +67,7 @@ pub struct Config {
     pub victorialogs_url: String,
     /// The `broker` the forge batch pages read CI detail through. Overridable in tests.
     pub broker: String,
-    /// The materialised desired-state directory, from `SPIRA_DESIRED_DIR`: the declared unit set the units page scopes to.
-    pub desired_dir: String,
-    /// The `units-install` that lists the enable manifest when no Composite declares units.
+    /// The `units-install` that lists the enable manifest: the declared unit set the units page scopes to.
     pub units_install: String,
     /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
     pub transitions: Result<spira_runtime::tasks::e::watch_transitions::Config, String>,
@@ -105,7 +103,6 @@ impl Config {
                 Some(b) => b,
                 None => spira_config::release_env::tool("broker")?,
             },
-            desired_dir: cfg("SPIRA_DESIRED_DIR").map_err(|e| format!("loom: {e}"))?,
             units_install: match std::env::var("SPIRA_UNITS_INSTALL").ok().filter(|s| !s.is_empty()) {
                 Some(u) => u,
                 None => spira_config::release_env::tool("units-install")?,
@@ -136,7 +133,6 @@ impl Config {
             format!("SPIRA_METRICS_ENDPOINT={}\n", self.metrics_endpoint.clone().unwrap_or_default()),
             format!("SPIRA_VICTORIALOGS_URL={}\n", self.victorialogs_url),
             format!("SPIRA_BROKER={}\n", self.broker),
-            format!("SPIRA_DESIRED_DIR={}\n", self.desired_dir),
             format!("SPIRA_UNITS_INSTALL={}\n", self.units_install),
             format!("WATCH_TRANSITIONS={:?}\n", self.transitions),
             format!("DEADMAN_SECS={}\n", self.deadman_secs),
@@ -1184,7 +1180,6 @@ pub(crate) mod in_process_tests {
             metrics_endpoint: None,
             victorialogs_url: String::new(),
             broker: String::new(),
-            desired_dir: String::new(),
             units_install: String::new(),
             transitions: Err("not pinned in this test".into()),
             deadman_secs: 300,
@@ -1198,7 +1193,7 @@ pub(crate) mod in_process_tests {
         let starts = d.join("starts");
         testkit::write_exe(d.join("units-install"), &format!("#!/bin/sh\necho start >> '{}'\necho a.service\n", starts.display()));
         std::fs::create_dir(d.join("desired")).unwrap();
-        let cfg = Config { cache: Duration::ZERO, systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("units-install").display().to_string(), ..test_config() };
+        let cfg = Config { cache: Duration::ZERO, systemctl: d.join("no-systemctl").display().to_string(), units_install: d.join("units-install").display().to_string(), ..test_config() };
         let source = HostUnitsSource::following(cfg.clone(), Box::new(|| Err("no manager in this test".into())));
         let loom = Arc::new(Loom::with_units(cfg, Arc::new(|_| Ok(Default::default())), Arc::new(source)));
         for _ in 0..5 {
@@ -1305,7 +1300,7 @@ pub(crate) mod in_process_tests {
     async fn a_host_take_with_a_failed_read_is_unsettled() {
         let d = testkit::TempDir::new("loom-units-unsettled");
         std::fs::create_dir(d.join("desired")).unwrap();
-        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..test_config() };
+        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..test_config() };
         let taken = HostUnitsSource::following(cfg, Box::new(|| Err("none".into()))).take().await;
         assert!(!taken.settled);
         assert!(taken.snap.errors.iter().any(|e| e.starts_with("unit list:")), "{:?}", taken.snap.errors);

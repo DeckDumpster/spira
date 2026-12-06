@@ -1287,7 +1287,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let (rc, out) = tool_output("spira", &args, &[]);
         print!("{out}");
         if rc != 0 {
-            eprintln!("install: phase desired state failed — spira compose exited {rc}; the reconciler has no composite to converge to");
+            eprintln!("install: phase desired state failed — spira compose exited {rc}; the section specs were not published");
             return ExitCode::from(2);
         }
         changes += 1;

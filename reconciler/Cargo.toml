@@ -12,11 +12,12 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["mail/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "spira-desired-state/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["mail/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-ctrl/integration", "spira-desired-state/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
 libc = "0.2"
 spira-ctrl = { path = "../spira-ctrl" }
 reconciler-engine = { path = "../reconciler-engine" }
