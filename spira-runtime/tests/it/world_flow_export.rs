@@ -287,6 +287,16 @@ fn a_window_holding_landings_across_a_runtime_restart_counts_them_and_raises_not
     assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
 }
 
+#[test_id(tirswnx)]
+#[test]
+fn the_snapshot_names_the_instant_the_first_landing_leaves_the_window() {
+    let dir = testkit::TempDir::new("world-flow-slides");
+    let snap = snapshot_at(&world_answering_dwell(&dir, "w", dwell_answer(&[NOW - 1500, NOW - 80_000], true)), INCIDENT_PARAMS);
+    assert_eq!(snap.slides_at, Some(NOW + 300), "the half-hour window drops the landing 1500 s old in 300 s");
+    let none = snapshot_at(&world_answering_dwell(&dir, "n", dwell_answer(&[], true)), INCIDENT_PARAMS);
+    assert_eq!(none.slides_at, None, "no sample, nothing for time alone to move");
+}
+
 #[test_id(tw3h5r4)]
 #[test]
 fn a_landing_index_that_does_not_reach_the_window_reads_unobservable_and_mails_no_gap() {
