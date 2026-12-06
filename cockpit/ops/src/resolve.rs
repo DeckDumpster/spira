@@ -165,6 +165,10 @@ fn close_failed(id: &str, db: &Path, r: &BdResult) -> String {
 /// Records the answer the operator gave in chat, then closes the ask's bead. The record is
 /// written first because closing the bead of an OPEN ask withdraws it, which is terminal.
 pub fn answer_from_chat(id: &str, words: &str, account: &str, db: &Path, closer: &dyn Closer) -> Outcome {
+    // Checked here as well as in `parse`, which sees only the `-` of a text read from stdin.
+    if words.trim().is_empty() || account.trim().is_empty() {
+        return Outcome::Failed("resolve: --chat-answer and --account may not be empty; nothing was changed. Exit: pass his words and what you did".into());
+    }
     match look(id, db, closer) {
         Err(refused) => return refused,
         Ok((false, _)) => {
@@ -181,7 +185,7 @@ Exit: put the question to the operator in a new ask and record his answer on tha
         (3, out) => {
             return Outcome::Failed(format!(
                 "resolve: ask {id} would not take the answer ({}); nothing was changed. \
-Exit: a closed ask is not answered again: put it to the operator in a new ask and record his answer on that one",
+Exit: `spira-lc show-ask {id}`: while it reads OPEN, run this again; a closed ask is not answered again, so put it to the operator in a new ask and record his answer on that one",
                 out.trim()
             ))
         }
@@ -526,7 +530,7 @@ mod tests {
     fn a_chat_answer_on_a_closed_ask_is_refused_and_nothing_else_is_written() {
         let c = ChatAsk { code: 3, ..Default::default() };
         let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c) else { panic!("a closed ask took an answer") };
-        assert!(s.contains("nothing was changed") && s.contains("Exit:"), "{s}");
+        assert!(s.contains("nothing was changed") && s.contains("while it reads OPEN, run this again"), "{s}");
         assert_eq!(c.writes.borrow().len(), 1, "only the refused close-ask");
     }
 
@@ -537,6 +541,17 @@ mod tests {
         let Outcome::Failed(s) = answer_from_chat("sp-ask1", "yes", "did it", Path::new("db"), &c) else { panic!() };
         assert!(s.contains("Exit:"), "{s}");
         assert_eq!(c.writes.borrow().len(), 1);
+    }
+
+    #[test_id(thiv6jj)]
+    #[test]
+    fn an_empty_chat_answer_or_account_is_refused_before_any_write() {
+        for (words, account) in [("", "did it"), ("yes", " \n")] {
+            let c = ChatAsk::default();
+            let Outcome::Failed(s) = answer_from_chat("sp-ask1", words, account, Path::new("db"), &c) else { panic!() };
+            assert!(s.contains("nothing was changed") && s.contains("Exit:"), "{s}");
+            assert!(c.writes.borrow().is_empty());
+        }
     }
 
     #[test_id(t8xs7ii)]

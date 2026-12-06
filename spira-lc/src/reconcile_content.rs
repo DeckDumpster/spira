@@ -75,6 +75,13 @@ fn ask_reason(state: &str, quote: &str) -> String {
     format!("ask {}: {quote}", state.to_lowercase())
 }
 
+fn with_account(reason: String, account: Option<&str>) -> String {
+    match account.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(account) => format!("{reason}\n{account}"),
+        None => reason,
+    }
+}
+
 const ACTOR: &str = "reconcile-content";
 
 /// An open ask whose work bead ended in `state`.
@@ -496,22 +503,19 @@ pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str, account: Optio
     if state == "OPEN" {
         return Ok(true);
     }
-    let mut reason = ask_reason(&state, &s(&ask, "quote"));
-    if let Some(account) = account.filter(|a| !a.trim().is_empty()) {
-        reason = format!("{reason}\n{account}");
-    }
-    bd.close(id, &reason)?;
+    bd.close(id, &with_account(ask_reason(&state, &s(&ask, "quote")), account))?;
     Ok(true)
 }
 
 /// The store close owed for ask `id` once its ask row is closed: `None` when there is no ask.
-pub fn owed_ask_close(m: &mut dyn Machine, id: &str) -> Result<Option<(String, String)>, String> {
+/// `said` is a closer's reason the record does not carry.
+pub fn owed_ask_close(m: &mut dyn Machine, id: &str, said: Option<&str>) -> Result<Option<(String, String)>, String> {
     let Some(ask) = shown_ask(m, id)? else { return Ok(None) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Err("the ask is still open".into());
     }
-    Ok(Some((id.to_string(), ask_reason(&state, &s(&ask, "quote")))))
+    Ok(Some((id.to_string(), with_account(ask_reason(&state, &s(&ask, "quote")), said))))
 }
 
 /// Close epic `id` in bd with `reason` when every child is terminal; refused otherwise.

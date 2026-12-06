@@ -1573,11 +1573,12 @@ pub fn close(
     }
     let mut owed_ask = None;
     if rowless {
-        let a = close_ask_row(&id, &reason, &actor, m);
-        if a.code != APPLIED {
-            return a;
-        }
-        let settled = match crate::reconcile_content::owed_ask_close(m, &id) {
+        // An ask this close did not itself withdraw has a record that never saw `reason`.
+        let said = match close_ask_row(&id, &reason, &actor, m) {
+            Ok(already_closed) => already_closed.then_some(reason.as_str()),
+            Err(a) => return a,
+        };
+        let settled = match crate::reconcile_content::owed_ask_close(m, &id, said) {
             Ok(Some(owed)) => {
                 owed_ask = Some(owed);
                 Ok(())
@@ -1603,12 +1604,14 @@ pub fn close(
 }
 
 /// A bead with no bead row may be an ask: its own machine records the close. Exit 1 (no ask
-/// row either: an alert, an insight) and 3 (already closed) are nothing to record.
-fn close_ask_row(id: &str, reason: &str, actor: &str, m: &mut dyn Machine) -> Answer {
+/// row either: an alert, an insight) and 3 (already closed) are nothing to record; `Ok(true)`
+/// is the latter.
+fn close_ask_row(id: &str, reason: &str, actor: &str, m: &mut dyn Machine) -> Result<bool, Answer> {
     let args: Vec<String> = ["close-ask", id, "--exit", "withdrawn", "--quote", reason, "--actor", actor].iter().map(|x| x.to_string()).collect();
     match m.call(&args) {
-        (0 | 1 | REFUSED, _) => Answer::code(APPLIED),
-        (rc, out) => Answer { code: rc, stderr: format!("spira-lc close: {id} is closed but its ask row was not: {}\n", out.trim()), ..Default::default() },
+        (0 | 1, _) => Ok(false),
+        (REFUSED, _) => Ok(true),
+        (rc, out) => Err(Answer { code: rc, stderr: format!("spira-lc close: {id} is closed but its ask row was not: {}\n", out.trim()), ..Default::default() }),
     }
 }
 
