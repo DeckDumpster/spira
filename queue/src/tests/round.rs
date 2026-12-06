@@ -226,11 +226,35 @@ fn round_land_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered()
 /// A [`RoundBus`](crate::round_bus::RoundBus) on the throwaway broker at `socket`.
 #[cfg(feature = "integration")]
 fn bus_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {
+    bus_waiting(socket, spira_pub::CONNECT_DEADLINE, false)
+}
+
+/// A bus whose publisher is up before the first round event: the connect is waited for, not timed.
+#[cfg(feature = "integration")]
+fn bus_up_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {
+    bus_waiting(socket, std::time::Duration::from_secs(3600), true)
+}
+
+#[cfg(feature = "integration")]
+fn bus_waiting(socket: &std::path::Path, connect_deadline: std::time::Duration, connected: bool) -> crate::round_bus::RoundBus {
     let socket = socket.to_path_buf();
     crate::round_bus::RoundBus::with(move || {
         let clock = std::sync::Arc::new(ports::VirtualClock::new(0));
-        spira_pub::Publisher::with("queue", spira_pub::Options::new(&socket, clock, Box::new(ports::SeededRng::new(1))))
+        let mut options = spira_pub::Options::new(&socket, clock, Box::new(ports::SeededRng::new(1)));
+        options.connect_deadline = connect_deadline;
+        let publisher = spira_pub::Publisher::with("queue", options)?;
+        if connected {
+            publisher.connect()?;
+        }
+        Ok(publisher)
     })
+}
+
+/// The retained clear `RoundBus::announce` sends after an ending: a zero-byte message on `topic`.
+#[cfg(feature = "integration")]
+fn assert_cleared(sub: &mut testkit::broker::Subscriber, topic: &str) {
+    let m = sub.recv();
+    assert_eq!((m.topic.as_str(), m.payload.len()), (topic, 0), "{}", String::from_utf8_lossy(&m.payload));
 }
 
 /// The next round message: its topic and event.
@@ -259,7 +283,7 @@ fn a_round_subscriber_sees_open_then_green_then_land() {
     let broker = testkit::broker::Broker::up();
     let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["round/#"]);
     let mut t = round_world();
-    t.rounds = bus_on(broker.socket());
+    t.rounds = bus_up_on(broker.socket());
 
     let (batch, codes) = a_green_round(&t);
 
@@ -268,6 +292,7 @@ fn a_round_subscriber_sees_open_then_green_then_land() {
     assert!(seen.iter().all(|(topic, _)| *topic == format!("round/spira/{batch}")), "{seen:?}");
     let kinds: Vec<&str> = seen.iter().map(|(_, e)| e["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["open", "green", "land"]);
+    assert_cleared(&mut sub, &format!("round/spira/{batch}"));
     let land = &seen[2].1;
     assert_eq!((land["by"].as_str(), land["at"].as_u64(), land["fields"]["head"].as_str()), (Some("batcher"), Some(1000), Some("merged-tb")), "{land}");
 }
@@ -12111,7 +12136,7 @@ fn a_round_emptied_by_an_eject_is_published_closed_and_logs_no_new_line() {
     let broker = testkit::broker::Broker::up();
     let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["round/#"]);
     let mut t = round_world();
-    t.rounds = bus_on(broker.socket());
+    t.rounds = bus_up_on(broker.socket());
     assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
     let batch = batch_of(&t);
 
@@ -12119,6 +12144,7 @@ fn a_round_emptied_by_an_eject_is_published_closed_and_logs_no_new_line() {
 
     let kinds: Vec<String> = (0..3).map(|_| next_round(&mut sub).1["kind"].as_str().unwrap().to_string()).collect();
     assert_eq!(kinds, ["open", "eject", "abandon"]);
+    assert_cleared(&mut sub, &format!("round/spira/{batch}"));
     assert!(!marker(&t, &batch, "event").exists(), "nothing of a closed round is left to republish");
     assert!(!t.landing_log().contains("ROUND-ABANDON"), "{}", t.landing_log());
 }
