@@ -44,8 +44,8 @@ builds that session and `cockpit/remote/cockpit` dials it from another machine o
 Healing is done by `layout ensure`, run as `cockpit-ensure.service`. The scheduler's `cockpit.ensure` task
 decides when. Once a minute it reads, without starting a program: the tmux server processes, their direct
 children and the tmux clients (pid and start time, from `/proc`); whether `<run>/cockpit.down` exists; the
-modification times of `<release>/bin/lc-view` and `<release>/bin/layout`; and the six configuration values
-for pane sizes, mouse, clipboard and the idle-client limit. It starts the unit on its
+modification times of `<release>/bin/lc-view` and `<release>/bin/layout`; and the four configuration values
+for the ops pane width, mouse, clipboard and the idle-client limit. It starts the unit on its
 first tick, when that observation differs from the one the last start ran against, or when the last start
 is older than the idle-client limit. So a killed pane, a new client, a new release or a changed setting
 each cause one pass, and a failed pass is not repeated until something observed moves.

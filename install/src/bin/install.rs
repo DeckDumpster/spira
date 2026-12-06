@@ -2123,8 +2123,11 @@ mod dependency_fetch_tests {
         dependencies(true).expect("a release carrying no vendor/ directory installs its dependencies");
         let retired = [concat!("ae", "rc"), concat!("spira-", "sendmail")];
         let named = |n: &str| retired.iter().any(|w| n.contains(w));
-        let found: Vec<_> = walk(&home).into_iter().filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy()))).collect();
-        assert!(found.is_empty(), "{found:?}");
+        let find = || walk(&home).into_iter().filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy()))).collect::<Vec<_>>();
+        assert!(find().is_empty(), "{:?}", find());
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::write(home.join(".local/bin").join(retired[0]), "").unwrap();
+        assert_eq!(find().len(), 1, "the walk finds a planted retired name");
     }
 
     fn walk(dir: &Path) -> Vec<PathBuf> {

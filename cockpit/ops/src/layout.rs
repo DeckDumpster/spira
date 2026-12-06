@@ -1522,6 +1522,19 @@ mod tests {
         );
     }
 
+    #[test_id(tymvpvo)]
+    #[test]
+    fn up_kills_a_pane_still_tagged_mail_before_it_cuts_the_health_pane() {
+        let dir = testkit::TempDir::new("layout-up-retired-mail");
+        let fake = FakeTmux::new(&dir).answer("#{@cockpit} #{pane_id}", "%1\nhealth %2\nmail %3\n").answer("-d -h -f", "%4\n");
+        let mut conf = conf_with("", "");
+        conf.run = dir.path().to_path_buf();
+        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
+        let calls = fake.calls();
+        let kills: Vec<&String> = calls.iter().filter(|c| c.starts_with("kill-pane")).collect();
+        assert_eq!(kills, ["kill-pane -t %2", "kill-pane -t %3"], "{calls:?}");
+    }
+
     // covers: UC-cockpit-observability-42
     #[test_id(tg2jyl4)]
     #[test]
