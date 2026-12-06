@@ -1,24 +1,6 @@
-//! # reconciler — the row engine it hosts
-//!
-//! The `reconciler` task also hosts the reconciler's one row engine
-//! (`reconciler_engine::table::Engine`). The rows come from `Settings::reconciler_rows`; the
-//! service registers none, so until a row is registered a pass runs no row.
-//!
-//! ## Wakes
-//!
-//! - A change under a prefix, file or forge kind a registered row declares wakes the task as one
-//!   under its own reads does, and a `unit.ran` as it already does for every unit. Each tick asks
-//!   one probe, `reconciler.pass`, naming what woke it; a `unit.ran` a row reads asks one too.
-//! - The backstop is the task's own period, `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`. The engine
-//!   runs every row at the first tick that finds a backstop period gone since its last backstop,
-//!   or a row's judgement or backoff due. The first tick after a start runs no row.
-//! - A row's judgement or backoff falling due is a deadline the task arms.
-//! - A task with no row registered, or in `Observe` mode, asks nothing: a pass steps rows, and a step is a write.
-//!
-//! ## Act
-//!
-//! The pass runs on the effect pool. The engine is built at its first pass, after one read of
-//! `reconciler/rows/` through `spira-lc`; every record put or delete is a call on that thread.
+//! The row engine the `reconciler` task hosts: each tick and each `unit.ran` a row reads asks one
+//! `reconciler.pass` probe naming what woke it. The backstop is the task's own period. A task with
+//! no row registered, or in `Observe` mode, asks nothing: a pass steps rows, and a step is a write.
 
 use std::collections::BTreeSet;
 

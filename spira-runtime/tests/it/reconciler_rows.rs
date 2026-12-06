@@ -94,6 +94,7 @@ struct Rig {
     gap: Arc<AtomicU64>,
     steps: Arc<Mutex<Vec<String>>>,
     rows: Vec<(String, Reads)>,
+    mode: runtime::Mode,
 }
 
 fn prefix(p: &str) -> Reads {
@@ -105,13 +106,14 @@ impl Rig {
         let dir = testkit::TempDir::new("reconciler-rows");
         let socket = dir.path().join("lc.sock");
         let door = MemoryDoor::serve_file(&socket, &dir.path().join("control.db")).expect("the control store opens");
-        Rig { _dir: dir, socket, _door: door, clock: VirtualClock::new(NOW), gap: Arc::new(AtomicU64::new(5)), steps: Arc::default(), rows: rows.into_iter().map(|(n, r)| (n.to_string(), r)).collect() }
+        Rig { _dir: dir, socket, _door: door, clock: VirtualClock::new(NOW), gap: Arc::new(AtomicU64::new(5)), steps: Arc::default(), rows: rows.into_iter().map(|(n, r)| (n.to_string(), r)).collect(), mode: runtime::Mode::Act }
     }
 
     fn settings(&self) -> Settings {
         let (gap, steps, rows) = (self.gap.clone(), self.steps.clone(), self.rows.clone());
         let mut s = fixture();
         s.lc_socket = self.socket.clone();
+        s.task_modes.insert(spira_runtime::watchers::reconciler::NAME.into(), self.mode);
         s.reconciler_rows = RowSource::new(move || rows.iter().map(|(name, reads)| Box::new(TestRow { name: name.clone(), reads: reads.clone(), gap: gap.clone(), steps: steps.clone() }) as Box<dyn Row>).collect());
         s
     }
@@ -238,4 +240,28 @@ fn a_missing_or_zero_engine_key_stops_the_runtime_starting_and_names_the_key() {
         assert!(zero.is_err_and(|e| e.contains(key)), "{key} zero");
     }
     assert!(Settings::from_lookup(&base).is_ok());
+}
+
+#[test_id(tqaobgo)]
+#[test]
+fn a_stepped_row_is_judged_at_its_horizon_with_no_wake_and_its_record_goes_when_its_gap_reads_zero() {
+    let rig = Rig::new(vec![("alpha", prefix("alpha/"))]);
+    let mut d = rig.runtime(vec![(NOW + 10_000, store_write("w1", "alpha/key"))]);
+    d.run_until(NOW + 30_000).unwrap();
+    assert_eq!((rig.stepped(), rig.kept()), (vec!["alpha".to_string()], vec!["alpha".to_string()]));
+    rig.gap.store(0, Ordering::SeqCst);
+    d.run_until(NOW + 10_000 + HORIZON_MS - 1_000).unwrap();
+    assert_eq!(rig.kept(), ["alpha"], "nothing looks at the row before its judge's time");
+    d.run_until(NOW + 10_000 + HORIZON_MS + 5_000).unwrap();
+    assert_eq!(rig.kept(), Vec::<String>::new(), "the deadline the pass armed ran the row, and a gap of zero leaves no record");
+}
+
+#[test_id(tcug7ap)]
+#[test]
+fn a_task_in_observe_mode_steps_no_row() {
+    let mut rig = Rig::new(vec![("alpha", prefix("alpha/"))]);
+    rig.mode = runtime::Mode::Observe;
+    let mut d = rig.runtime(vec![(NOW + 10_000, store_write("w1", "alpha/key"))]);
+    d.run_until(NOW + backstop_ms() + 60_000).unwrap();
+    assert_eq!(rig.stepped(), Vec::<String>::new());
 }

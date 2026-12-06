@@ -138,11 +138,13 @@ pub struct RowHost {
     client: LcClient,
     incidents: Mutex<Option<Box<dyn Incidents>>>,
     running: Mutex<Option<Running>>,
+    /// Why the rows cannot be registered; it cannot change without a new start, so every pass says it.
+    refused: Mutex<Option<String>>,
 }
 
 impl RowHost {
     pub fn new(cfg: EngineConfig, source: RowSource, clock: Arc<dyn Clock>, client: LcClient, incidents: Box<dyn Incidents>) -> RowHost {
-        RowHost { cfg, source, clock, client, incidents: Mutex::new(Some(incidents)), running: Mutex::new(None) }
+        RowHost { cfg, source, clock, client, incidents: Mutex::new(Some(incidents)), running: Mutex::new(None), refused: Mutex::new(None) }
     }
 
     fn start(&self) -> Result<Running, String> {
@@ -150,7 +152,11 @@ impl RowHost {
         let incidents = self.incidents.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("the incident intake was spent by a start that failed")?;
         let mut engine = Engine::new(self.cfg, self.clock.clone(), Box::new(records), incidents);
         for row in self.source.rows() {
-            engine.register(row).map_err(|e| e.to_string())?;
+            if let Err(e) = engine.register(row) {
+                let why = format!("reconciler rows refused: {e}");
+                *self.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.clone());
+                return Err(why);
+            }
         }
         Ok(Running { engine, anchor: None })
     }
@@ -158,6 +164,9 @@ impl RowHost {
     /// Runs the wakes, then every row if a backstop period has passed since the last backstop, or
     /// just the rows whose judgement or backoff is due. The first tick after a start only starts the period.
     pub fn pass(&self, input: &PassIn) -> Result<PassOut, String> {
+        if let Some(why) = self.refused.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Err(why);
+        }
         let mut guard = self.running.lock().unwrap_or_else(|p| p.into_inner());
         if guard.is_none() {
             *guard = Some(self.start()?);
@@ -222,6 +231,6 @@ pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
             base.forge.push(kind);
         }
     }
-    base.keys = true;
+    base.keys = base.keys || !s.reconciler_rows.reads().is_empty();
     base
 }
