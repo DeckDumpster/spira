@@ -1341,7 +1341,7 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &str) -> Option<(i32, String)
     Some((
         REFUSED,
         format!(
-            "refused: work done: {bead_id} holds a draft the filer would refuse: a Depends line carries only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line.\n{}\nFix the note with `work note` and run `work done` again",
+            "refused: work done: {bead_id} holds a draft the filer would refuse: a Depends line carries only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
             found.join("\n")
         ),
     ))
@@ -4499,6 +4499,20 @@ mod tests {
         assert_eq!(code, REFUSED);
         assert!(msg.contains("draft \"First\"") && msg.contains("Correction to") && msg.contains("work done"), "{msg}");
         assert!(!msg.contains("Second"), "{msg}");
+    }
+
+    #[test_id(t9tuvqx)]
+    #[test]
+    fn an_information_note_after_a_draft_closes_at_done_and_prose_is_still_refused() {
+        let draft = "### Draft: T\n\nbody\nOpen: q; default: d";
+        let info = "### Request notes: x\n\nrow a\nrow b";
+        let first = format!("{draft}\n");
+        let notes = [info.to_string(), draft.replace("body", "corrected")].iter().fold(first, |held, text| ::bead::with_drafts(&held, text).unwrap_or_else(|| format!("{held}\n{text}")));
+        assert!(notes.ends_with(info), "{notes}");
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None);
+        let (code, msg) = skuld_draft_notes_refusal("sp-r", &format!("{draft}\nCorrection: twelve, not eleven.\n")).expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(msg.contains("after its Open: line comes `Correction: twelve, not eleven.`") && msg.contains("Resend the whole draft") && msg.contains("### <name>"), "{msg}");
     }
 
     #[test_id(tn2wq8d)]
