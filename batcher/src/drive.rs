@@ -948,7 +948,7 @@ fn settle_flips<R: RoundRunner, O: RoundOps>(
             flips.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(",")
         );
         if let Err(e) = ops.disable_flips(&flips) {
-            ops.incident("unattributed", &[e.clone()]);
+            ops.incident("unattributed", std::slice::from_ref(&e));
             return Ok(Some(RoundEnd::Blocked(NotAFlip::fault(e).reason())));
         }
     }
