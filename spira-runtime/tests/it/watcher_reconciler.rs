@@ -4,10 +4,11 @@ use reconciler::{Mail, Observation, Reminder, ReminderPlan};
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
-use spira_runtime::watchers::reconciler::*;
+use spira_runtime::watchers::standing::suspension_reminders::*;
+use spira_runtime::watchers::standing::LookIn;
 
 fn registration() -> runtime::Registration {
-    Reconciler { values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration()
+    SuspensionReminders { values: Default::default() }.registration()
 }
 
 fn reminder() -> Reminder {
@@ -20,12 +21,11 @@ fn passes_then(passes: &[u64], next: u64) -> TaskRig {
     let clock = now.clone();
     let mut r = TaskRig::new(1, registration()).unwrap()
         .double(OBSERVE, move |input| {
-            let asked: ObserveIn = serde_json::from_str(input).unwrap();
+            let asked: LookIn = serde_json::from_str(input).unwrap();
             let due = if asked.reminded.contains("susp-1") { vec![] } else { vec![reminder()] };
             let reminders = ReminderPlan { live: ["susp-1".to_string()].into(), due };
             Ok(serde_json::to_string(&Observation { now_secs: *clock.lock().unwrap(), reminders, ..Observation::default() }).unwrap())
         })
-        .double(RECORD, |i| Ok(i.into()))
         .double(MAIL, |i| Ok(i.into()));
     for at in passes {
         *now.lock().unwrap() = *at;
@@ -64,7 +64,7 @@ fn a_repinned_cap_reaches_the_observation_the_next_tick_asks_for() {
     rig.reopen(build("3")).unwrap();
     rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     let asked = rig.requested().iter().find(|r| r.name == OBSERVE).expect("the tick asked for an observation");
-    let input: ObserveIn = serde_json::from_str(&asked.input).unwrap();
+    let input: LookIn = serde_json::from_str(&asked.input).unwrap();
     assert_eq!(input.values["SPIRA_MAX_DWARVES"], "3");
 }
 
@@ -77,8 +77,7 @@ fn a_mail_lost_at_a_restart_is_forgotten_and_the_next_pass_sends_it_again() {
     let mut rig = TaskRig::new(1, registration())
         .unwrap()
         .hanging(MAIL)
-        .double(OBSERVE, move |_| Ok(if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { first.clone() } else { later.clone() }))
-        .double(RECORD, |i| Ok(i.into()));
+        .double(OBSERVE, move |_| Ok(if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { first.clone() } else { later.clone() }));
     rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     rig.clock.advance(1);
     let reminded = |rig: &TaskRig| rig.journaled().iter().rev().find(|e| e.stream.0 == STREAM && e.kind.tag == STATE).map(|e| serde_json::from_str::<Book>(&e.kind.body).unwrap().reminded.contains("susp-1"));

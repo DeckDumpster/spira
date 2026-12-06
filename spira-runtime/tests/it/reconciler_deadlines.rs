@@ -3,12 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use reconciler::Observation;
+use reconciler_engine::table::Parts;
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::{StoreChanged, STORE_STREAM};
-use spira_runtime::watchers::reconciler::*;
+use spira_runtime::row_host::{PassIn, PassOut, RowSource};
+use spira_runtime::watchers::reconciler::{NAME, TICK, STREAM};
+use spira_runtime::watchers::reconciler_rows::PASS;
 
 const DAY_MS: u64 = 86_400_000;
 const LOOK_WINDOW_MS: u64 = 11_000;
@@ -21,24 +23,27 @@ fn rig() -> TaskRig {
     rig_arming(None, false)
 }
 
-/// The observation carries `due_secs` as `armed` seconds after the pass, on the first pass alone with `first_only`.
+/// A pass arms its deadline `armed` seconds after it, on the first pass alone with `first_only`.
 fn rig_arming(armed: Option<u64>, first_only: bool) -> TaskRig {
-    let s = spira_runtime::settings::fixture();
-    let reg = Reconciler { values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration();
+    let mut s = spira_runtime::settings::fixture();
+    s.task_modes.insert(NAME.into(), runtime::Mode::Act);
+    s.reconciler_rows = RowSource::new(|| {
+        let row = Parts::named("kept").desired(|| None).observe(|| reconciler_engine::table::Observation::Unknown("none".into())).gap(|_, _| 0.0).step("kept", |_| unreachable!()).judge(|_, _| reconciler_engine::table::Judgement::Effective).reads(reconciler_engine::table::Reads::backstop_only());
+        row.build().into_iter().collect()
+    });
+    let reg = spira_runtime::watchers::reconciler_rows::hosting(&s);
     let rig = TaskRig::new(1, reg.with_wake(spira_runtime::wake(row(), &s))).unwrap().with_sweep();
     let seen = Arc::new(Mutex::new(0u64));
-    rig.double(OBSERVE, move |input| {
-        let asked: ObserveIn = serde_json::from_str(input).unwrap();
+    rig.double(PASS, move |input| {
+        let asked: PassIn = serde_json::from_str(input).unwrap();
         *seen.lock().unwrap() += 1;
-        let now_secs = asked.at / 1000;
-        Ok(serde_json::to_string(&Observation { now_secs, due_secs: armed.filter(|_| !first_only || *seen.lock().unwrap() == 1).map(|a| now_secs + a), ..Observation::default() }).unwrap())
+        let due = armed.filter(|_| !first_only || *seen.lock().unwrap() == 1).map(|a| asked.at + a * 1000);
+        Ok(serde_json::to_string(&PassOut { due, ..PassOut::default() }).unwrap())
     })
-    .double(RECORD, |i| Ok(i.into()))
-    .double(MAIL, |i| Ok(i.into()))
 }
 
 fn looks(rig: &TaskRig) -> Vec<u64> {
-    rig.requested().iter().filter(|q| q.name == OBSERVE).map(|q| q.at).collect()
+    rig.requested().iter().filter(|q| q.name == PASS).map(|q| q.at).collect()
 }
 
 fn started() -> TaskRig {

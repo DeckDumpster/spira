@@ -2,4 +2,4 @@
 
 [[scope]]
 path = "reconciler/src/lib.rs"
-functions = ["held", "observe"]
+functions = ["held", "observe_reminders", "observe_holds"]

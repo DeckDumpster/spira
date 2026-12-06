@@ -399,7 +399,9 @@ pub static CORE: &[Task] = &[
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::MAIL, reconciler_rows::PASS], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input)), (reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
+    Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| spira_branch_files(s).into_iter().chain([spira_config::hold_diagnosis::dir(&s.world.run_dir)]).collect(), units: |_| vec![], forge: &[], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
+    Task { name: standing::suspension_reminders::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
     Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Backstop, "finds a velocity, dwell or backlog gap that only time creates and a store write never reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
@@ -871,6 +873,21 @@ mod tests {
         assert_eq!(backstop_violations([&stripped].into_iter()), [format!("{}: no backstop duty", reconciler::NAME)]);
     }
 
+    #[test_id(trui6vw)]
+    #[test]
+    fn no_effect_is_declared_by_two_tasks_and_the_engines_row_alone_keeps_a_backstop_over_all_registered_tasks() {
+        let mut owners: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        for t in all() {
+            for e in t.effects.iter().filter(|e| **e != WATCH_PUBLISH && !e.starts_with("unit.")) {
+                owners.entry(e).or_default().push(t.name);
+            }
+        }
+        let shared: Vec<_> = owners.iter().filter(|(_, o)| o.len() > 1).collect();
+        assert!(shared.is_empty(), "an effect with two actuators: {shared:?}");
+        let holders: Vec<&str> = all().filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop)).map(|t| t.name).collect();
+        assert!(holders.contains(&reconciler::NAME), "the engine's row keeps the backstop: {holders:?}");
+    }
+
     /// How long after boot a row may take its first look from a `Due` it armed at boot.
     const BOOT_WINDOW_MS: u64 = 300_000;
 
@@ -1191,7 +1208,7 @@ mod tests {
         let mut table: Vec<(&str, std::path::PathBuf)> = vec![
             (a::sentinel_call::NAME, run.join("holds/standing/h1/record")),
             (a::sentinel_call::NAME, run.join("capacity-pause.d/pause")),
-            (reconciler::NAME, run.join("hold-diagnosis/sp-a-poison-1.answer.json")),
+            (standing::hold_sweep::NAME, run.join("hold-diagnosis/sp-a-poison-1.answer.json")),
             (a::sentinel_call::NAME, run.join("worktree/wt1/marker")),
             (a::sift::NAME, s.world.wiki.join("wiki/projects/p/identity.md")),
             (a::gate_worker::NAME, run.join("gate-admission/lease")),
@@ -1216,10 +1233,10 @@ mod tests {
             }
             let reg = registry().unwrap();
             let land = spira_config::git_refs::ref_watch_paths(root, &spira_config::repos::landref(&reg, "planted").unwrap())[0].join("tip");
-            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME, reconciler::NAME] {
+            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME] {
                 table.push((name, land.clone()));
             }
-            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME, reconciler::NAME] {
+            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME, standing::hold_sweep::NAME] {
                 table.push((name, common.join("refs/heads/spira/sp-x")));
             }
             table.push((d::watch_skew::NAME, common.join("refs/tags/spira-release-x")));
@@ -1511,13 +1528,14 @@ mod tests {
             e if e == f::intake_gh_closeout::OBSERVE => r#"{"halted":false,"pending":{"Ok":0},"rev":""}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
             e if e == wake_audit::READS => "[]".into(),
+            e if e == reconciler_rows::PASS => serde_json::to_string(&crate::row_host::PassOut::default()).unwrap(),
+            e if e == standing::hold_sweep::OBSERVE || e == standing::suspension_reminders::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),
             e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),
             e if e == publish_backlog::OBSERVE => r#"{"repos":[]}"#.into(),
             e if e == deploy_verdict::OBSERVE => r#"{"repos":[]}"#.into(),
             e if e == overrides::APPLY => String::new(),
             e if e == readiness_dependents::LOOK => r#"{"through":1,"keys":[]}"#.into(),
             e if e == view::OBSERVE => r#"{"seed":false,"live":[],"error":null,"dismissed":{"ids":[],"absent":{}}}"#.into(),
-            e if e == reconciler::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),
             e if e == heartbeat::PING => String::new(),
             e if e == e::watch_off_box::OBSERVE => serde_json::to_string(&e::watch_off_box::Snapshot::NoDestination).unwrap(),
             _ => return runtime::Outcome::Failed("scripted".into()),
@@ -1649,7 +1667,7 @@ mod tests {
         }
         s.view.enabled = true;
         let mut causes = 0;
-        for t in CORE {
+        for t in CORE.iter().filter(|t| t.name != reconciler::NAME) {
             let (declared, problems) = run_row_once_per_cause(t, &s);
             causes += declared;
             assert!(problems.is_empty(), "{problems:?}");

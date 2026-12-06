@@ -3,7 +3,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use reconciler::Observation;
 use reconciler_engine::table::Parts;
 use runtime::changes::ScriptedChanges;
 use runtime::host::{EffectRunner, Submit, VirtualDriver};
@@ -14,7 +13,7 @@ use runtime::{EffectSpec, Engine, ForgeChanged, ForgeKind, MemJournal, FORGE_STR
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks;
 use spira_runtime::row_host::{PassIn, PassOut, RowSource};
-use spira_runtime::watchers::reconciler::{NAME, OBSERVE};
+use spira_runtime::watchers::reconciler::NAME;
 use spira_runtime::watchers::reconciler_rows::PASS;
 
 const MIN_AGE_MS: u64 = 17_000;
@@ -38,7 +37,6 @@ impl Forge {
 impl EffectRunner for Forge {
     fn run(&self, _key: &str, spec: &EffectSpec) -> Result<String, String> {
         match spec.name.as_str() {
-            OBSERVE => Ok(serde_json::to_string(&Observation::default()).unwrap()),
             PASS => {
                 let asked: PassIn = serde_json::from_str(&spec.input).unwrap();
                 for repo in &asked.stranded {

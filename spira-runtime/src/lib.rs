@@ -399,14 +399,9 @@ impl Effects {
         serde_json::to_string(&host.pass(&input)?).map_err(|e| e.to_string())
     }
 
-    /// One structural pass: the reads, in this process, as a serialised `Observation`.
-    fn reconcile_observe(&self, input: &str) -> Result<String, String> {
+    /// The reconciler configuration a standing duty reads under, over the host this process is.
+    fn standing_config(&self, input: &watchers::standing::LookIn) -> Result<reconciler::Config, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let input: watchers::reconciler::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        if self.reconciling.swap(true, Ordering::SeqCst) {
-            return Err("a reconciler pass is still running".into());
-        }
-        let _passing = Passing(&self.reconciling);
         let at = input.at / 1000;
         let run = self.world.run_dir.clone();
         let pinned = |k: &str| input.values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
@@ -415,15 +410,32 @@ impl Effects {
         let min_age = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?.trim().parse().unwrap_or(0);
         let mut host = reconcile_host::RuntimeHost::new(self.world.clone(), self.forge.clone(), self.mail.clone(), r.home.clone().into(), pinned("SPIRA_RUNES")?, min_age, at, enabled, self.landrefs.clone());
         host.bus = self.bus.clone();
-        let mut cfg = reconciler::Config::from_lookup(&pinned, match self.seams.clone() {
+        let cfg = reconciler::Config::from_lookup(&pinned, match self.seams.clone() {
             Some(s) => s,
             None => reconciler::Seams::production()?,
         }, run, r.home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host));
-        cfg = cfg.with_memo(self.memo.clone());
+        let mut cfg = cfg.with_memo(self.memo.clone());
         cfg.skip_units = own_skip_units(&instance);
-        cfg.stranded_due = input.stranded;
-        let observation = reconciler::observe(&cfg, &input.reminded);
-        serde_json::to_string(&observation).map_err(|e| e.to_string())
+        Ok(cfg)
+    }
+
+    /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
+    fn standing_observe(&self, input: &str, read: impl FnOnce(&reconciler::Config, &watchers::standing::LookIn) -> reconciler::Observation) -> Result<String, String> {
+        let input: watchers::standing::LookIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if self.reconciling.swap(true, Ordering::SeqCst) {
+            return Err("a standing duty's look is still running".into());
+        }
+        let _passing = Passing(&self.reconciling);
+        let cfg = self.standing_config(&input)?;
+        serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
+    }
+
+    fn hold_sweep_observe(&self, input: &str) -> Result<String, String> {
+        self.standing_observe(input, |cfg, _| reconciler::observe_holds(cfg))
+    }
+
+    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String> {
+        self.standing_observe(input, |cfg, input| reconciler::observe_reminders(cfg, &input.reminded))
     }
 
     /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
@@ -450,9 +462,9 @@ impl Effects {
         }
     }
 
-    fn reconcile_record(&self, input: &str) -> Result<String, String> {
+    fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let rec: watchers::reconciler::Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let rec: watchers::standing::hold_sweep::Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let endpoint = r.values.get("SPIRA_METRICS_ENDPOINT").cloned().filter(|e| !e.trim().is_empty());
         let store = tsd::store::Pusher::new(endpoint);
         let now_iso = reconciler_engine::clock::iso_of(rec.at / 1000);
@@ -464,11 +476,11 @@ impl Effects {
         Ok(format!("{} events", rec.events.len()))
     }
 
-    fn reconcile_mail(&self, key: &str, input: &str) -> Result<String, String> {
-        let job: watchers::reconciler::MailJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String> {
+        let job: watchers::standing::suspension_reminders::MailJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
         self.once(key, || {
             reconcile_host::send_mail(self.mail.as_deref(), &job.mail).inspect_err(|e| self.log_line(&format!("reconciler: {} failed: {e}", job.what)))?;
-            self.log_line(&format!("reconciler: {}", job.what));
+            self.log_line(&format!("suspension-reminders: {}", job.what));
             Ok(job.what.clone())
         })
     }

@@ -35,7 +35,7 @@ const NOT_RUN: &[(&str, &str)] = &[
 /// Acts that are not run, by the effects that share a reason. `ACT_INPUTS` names the acts that are.
 const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["reconciler-flow.mail"], "sends mail, and the rig builds no mail environment"),
-    (&["reconciler.record", "reconciler.mail", "reconciler.pass"], "needs the reconciler host, which the rig does not build"),
+    (&["reconciler.pass", "hold-sweep.record"], "needs the reconciler host, which the rig does not build"),
     (&["sentinel-call.unit_start", "sentinel-call.preempt", "sentinel-call.preempt_log", "sentinel-call.metric", "sentinel-call.hold_lift"], "starts and stops units and reads the rune roster, which the rig does not build"),
     (&["sentinel-pass.lc_hold", "sentinel-pass.lc_unhold", "sentinel-pass.lc_close", "sentinel-pass.content_label", "sentinel-pass.recompute_blocked", "sentinel-pass.stop_holder", "sentinel-pass.watchtower", "sentinel-pass.strand", "sentinel-pass.pilgrimage_close", "sentinel-pass.ask", "sentinel-pass.incident_event", "sentinel-pass.reflect", "sentinel-pass.phase_metric"], "acts through units, mail, release binaries or composed verbs the door does not serve"),
     (&["sift.fetch_base"], "judges a branch in a repository the fixture does not hold"),
@@ -63,7 +63,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("asks.verify.observe", "composed verb", "reads the content store, which the door does not hold"),
     ("asks.moot.observe", "composed verb", "reads the content store, which the door does not hold"),
     ("reconcile.content.observe", "composed verb", "its second pass reads the content store, which the door does not hold"),
-    ("reconciler.observe", "no reconciler configured", "needs the reconciler's host, which the rig does not build"),
+    ("hold-sweep.observe", "no reconciler configured", "needs the reconciler's host, which the rig does not build"),
     ("sift.observe", "spira_landref", "reads each repository's land ref, and the fixture holds no repository"),
     ("batcher.local.observe", "tsd-write", "launches a release binary, which a unit test does not"),
     ("hel.reap_terminal.observe", "cannot read", "reads a worktree directory the fixture does not hold"),
@@ -120,7 +120,7 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
 
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
-    "deploy.verdict", "asks", "design-asks", "readiness-dependents", "reconciler",
+    "deploy.verdict", "asks", "design-asks", "readiness-dependents", "reconciler", "hold-sweep",
     "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",

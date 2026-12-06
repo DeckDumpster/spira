@@ -2365,16 +2365,23 @@ pub struct Observation {
     pub due_secs: Option<u64>,
 }
 
-/// One pass's reads: the suspensions due for a reminder, and the hold sweep (which acts as it
-/// reads). `reminded` is the set of reminders already sent.
-pub fn observe(cfg: &Config, reminded: &std::collections::BTreeSet<String>) -> Observation {
+/// The suspensions due a reminder. `reminded` is the set of reminders already sent.
+pub fn observe_reminders(cfg: &Config, reminded: &std::collections::BTreeSet<String>) -> Observation {
     if let Some(why) = held(cfg) {
         log_print(cfg, &why);
         return Observation { now_secs: cfg.now_secs, halted: true, ..Observation::default() };
     }
     let reminders = plan_reminders(cfg, &load_ctrl(cfg), reminded);
-    let holds = sweep_holds(cfg);
-    Observation { now_secs: cfg.now_secs, halted: false, reminders, holds, due_secs: cfg.next_deadline() }
+    Observation { now_secs: cfg.now_secs, halted: false, reminders, holds: HoldsReport::default(), due_secs: cfg.next_deadline() }
+}
+
+/// The hold sweep, which acts as it reads.
+pub fn observe_holds(cfg: &Config) -> Observation {
+    if let Some(why) = held(cfg) {
+        log_print(cfg, &why);
+        return Observation { now_secs: cfg.now_secs, halted: true, ..Observation::default() };
+    }
+    Observation { now_secs: cfg.now_secs, halted: false, reminders: ReminderPlan::default(), holds: sweep_holds(cfg), due_secs: cfg.next_deadline() }
 }
 
 #[cfg(test)]
