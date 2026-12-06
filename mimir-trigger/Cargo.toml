@@ -1,5 +1,6 @@
 [package]
 name = "mimir-trigger"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "mimir-trigger — evaluate the Mimir trigger conditions (landing volume, time gap, invalid-closed rows) and file a sweep bead when one fires, with idempotent dedup."

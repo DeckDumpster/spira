@@ -1,5 +1,6 @@
 [package]
 name = "spira-store"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "spira-store — the lifecycle store client: LcClient, typed state reads, row writes, planning-write recognition."

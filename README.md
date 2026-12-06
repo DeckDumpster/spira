@@ -175,3 +175,7 @@ dwarf take it, or work by hand on a branch. The repository carries mechanism (ru
 check refuses) and no inventory: no repository name, host, person or path of the installation that runs it,
 which the `inventory` lint rule enforces. Tests run inside the test sandbox or a container, never directly
 against the host's installation. [Development](docs/development.md) has the rules and the recipes.
+
+## Licence
+
+Spira is licensed under the [Apache License 2.0](LICENSE); the copyright holder is named in [NOTICE](NOTICE). The licence applies from the first release cut after it landed. The published tags `spira-0.1.13` and earlier are not moved or re-cut. Every release tarball carries `LICENSE` and `NOTICE`.

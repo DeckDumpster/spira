@@ -1,5 +1,6 @@
 [package]
 name = "cockpit-collect"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false

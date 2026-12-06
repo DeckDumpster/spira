@@ -1,5 +1,6 @@
 [package]
 name = "gate-diag"
+license.workspace = true
 version = "0.1.0"
 edition = "2021"
 description = "gate-diag — diagnostic output and machine-readable results for a finished batch run (sp-ubw2o, replaces spira/gate-diag.sh)."

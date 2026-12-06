@@ -78,6 +78,10 @@ jobs:
           printf 'path=%s\n' "$tarball" >> "$GITHUB_OUTPUT"
           tar -tzf "$tarball" | grep -q '/vendor/bin/aerc$' || {
             printf 'release: %s carries no vendor/bin/aerc\n' "$tarball" >&2; exit 1; }
+          tar -tzf "$tarball" | grep -q '/LICENSE$' || {
+            printf 'release: %s carries no LICENSE\n' "$tarball" >&2; exit 1; }
+          tar -tzf "$tarball" | grep -q '/NOTICE$' || {
+            printf 'release: %s carries no NOTICE\n' "$tarball" >&2; exit 1; }
 
       - name: Create GitHub release (draft)
         # Draft: acceptance downloads and tests this tarball before it is published.

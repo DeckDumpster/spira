@@ -1,5 +1,6 @@
 [package]
 name = "tsd-lifecycle-export"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "tsd-lifecycle-export — the one writer of the bead-stage family (held in the metrics store): projects the control store's lifecycle event log into it."

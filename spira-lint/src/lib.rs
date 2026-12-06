@@ -301,6 +301,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "bare-unit-name",
     "test-real-clock",
     "registry-readers",
+    "workspace-license",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -720,6 +721,7 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
     all.extend(rules::wall_clock_budget::rules().into_iter().map(|r| ("spira-lint/src/rules/wall_clock_budget.rs", r)));
     all.extend(rules::wiki_add_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/wiki_add_fence.rs", r)));
     all.extend(rules::workflow_config::rules().into_iter().map(|r| ("spira-lint/src/rules/workflow_config.rs", r)));
+    all.extend(rules::workspace_license::rules().into_iter().map(|r| ("spira-lint/src/rules/workspace_license.rs", r)));
     all
 }
 

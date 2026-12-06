@@ -1,5 +1,6 @@
 [package]
 name = "czar-pass"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "czar-pass --lint-default: refuse a czar default that disables or relaxes a check."
