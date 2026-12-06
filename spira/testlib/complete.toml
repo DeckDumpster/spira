@@ -739,6 +739,8 @@ world_stop_label = "world-stop"
 hotfix_alert_hours = 4
 no_progress_breaker_claims = 4
 no_progress_breaker_window_minutes = 180
+hold_diagnosis_deadline_secs = 77
+hold_diagnosis_fallback = false
 
 [repo.spira]
 path = "/fixture/userhome/spira/harness"

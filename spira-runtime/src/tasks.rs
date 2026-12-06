@@ -264,10 +264,11 @@ fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String
     spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new()).map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
-/// The refs its groups read (the land refs and the `spira/` branches), and the suspension declarations.
+/// The refs its groups read (the land refs and the `spira/` branches), the suspension declarations, and the directory a diagnosing agent's verdict lands in.
 fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
     let mut files = land_ref_files(s);
-    for path in spira_branch_files(s).into_iter().chain(s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from)) {
+    let verdicts = spira_config::hold_diagnosis::dir(&s.world.run_dir);
+    for path in spira_branch_files(s).into_iter().chain(s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from)).chain([verdicts]) {
         if !files.contains(&path) {
             files.push(path);
         }

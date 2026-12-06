@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=reconciler
+DOC=SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS — Seconds the hold sweep waits for the diagnosing agent's verdict on a tripped no-progress breaker or a poison hold; past it, the sweep sends the message it sent before the agent existed, with the reason there is no verdict.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS:=900}"
+SPIRA_CONF_DEFAULT_EOF

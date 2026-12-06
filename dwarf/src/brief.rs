@@ -927,6 +927,17 @@ mod tests {
         assert!(p.contains("run the crates' suites"), "{p}");
     }
 
+    #[test_id(t3ej6ya)]
+    #[test]
+    fn the_warden_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {
+        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())], ..Default::default() };
+        let p = render_prompt(include_str!("../../spira/runes/warden.md"), &t, None);
+        assert!(p.contains("\n## A held item\n") && p.contains("work mender hold read <spec>") && p.contains("work mender hold verdict <spec> split|missing-input|harness|rewrite"), "{p}");
+        let rune = include_str!("../../spira/runes/warden.rune");
+        let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
+        assert!(tools.split(',').any(|r| r == "Bash(work mender hold *)"), "{tools}");
+    }
+
     // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
     #[test_id(tytwlku)]
     #[test]

@@ -885,3 +885,5 @@ flow_velocity_floor
 flow_dwell_limit_secs
 reconciler_cancel_wait_secs
 reconciler_hold_sweep_secs
+hold_diagnosis_deadline_secs
+hold_diagnosis_fallback

@@ -167,6 +167,11 @@ pub struct Config {
     pub instance: String,
     pub reminders_path: PathBuf,
     pub breaker: Result<(u32, u32), String>,
+    pub hold_diagnosis_deadline_secs: u64,
+    /// Whether the earlier message may stand in for a diagnosis verdict that did not come.
+    pub hold_diagnosis_fallback: bool,
+    pub warden_label: String,
+    pub scope_label: String,
     /// Reads with an in-process form; `None` launches the programs `seams` names.
     pub host: Option<Arc<dyn Host>>,
     /// The lifecycle store's client for a pass with no host; `None` resolves the configured one
@@ -242,6 +247,10 @@ pub trait Host: Send + Sync {
         None
     }
     fn send_mail(&self, mail: &Mail) -> Result<(), String>;
+    /// Files an incident-lane bead; the id.
+    fn file_incident(&self, _title: &str, _body: &str, _reference: &str, _cause: &str, _repo: &str, _labels: &str) -> Result<String, String> {
+        Err("this host files no incident".into())
+    }
     /// What a ref names in `repo`, read without running git.
     fn ref_sha(&self, _repo: &Path, _name: &str) -> Ref {
         Ref::Unknown
@@ -361,6 +370,10 @@ impl Config {
         "SPIRA_STRANDED_RUNNER_MIN_AGE",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
         "SPIRA_RECONCILER_HOLD_SWEEP_SECS",
+        "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
+        "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
+        "SPIRA_WARDEN_LABEL",
+        "SPIRA_SCOPE_LABEL",
     ];
 
     pub fn from_process(seams: Seams) -> Result<Config, String> {
@@ -424,6 +437,10 @@ impl Config {
             instance: get("SPIRA_INSTANCE")?,
             reminders_path: paths::reminders(&spira_run),
             breaker,
+            hold_diagnosis_deadline_secs: parsed::<u64>(get, "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
+            hold_diagnosis_fallback: get("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
+            warden_label: get("SPIRA_WARDEN_LABEL")?,
+            scope_label: get("SPIRA_SCOPE_LABEL")?,
             host: None,
             lc_client: None,
             skip_units: Vec::new(),
@@ -631,6 +648,31 @@ impl Config {
         match &self.host {
             Some(h) => h.send_mail(mail),
             None => send_mail_in_process(mail),
+        }
+    }
+
+    /// Files what the hold sweep asks for: an incident-lane bead (the diagnosing session's call, or an incident), or a request to a persona.
+    pub fn file_bead(&self, f: &hold_sweep::Filing) -> Result<String, String> {
+        use hold_sweep::FilingKind;
+        let incident = |reference: &str, cause: &str, labels: &str| match &self.host {
+            Some(h) => h.file_incident(f.title, f.body, reference, cause, f.repo, labels),
+            None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| {
+                e.reference = Some(reference.to_string());
+                e.cause = cause.to_string();
+                e.repo = Some(f.repo.to_string());
+                e.actor = Some("reconciler".into());
+                e.kind = "bug".into();
+                e.priority = "1".into();
+                e.labels = labels.to_string();
+            })
+            .and_then(|id| id.ok_or_else(|| "the intake filed nothing".to_string())),
+        };
+        match &f.kind {
+            FilingKind::Diagnosis { labels, reference } => incident(reference, "hold-diagnosis", labels),
+            FilingKind::Incident { reference } => incident(reference, "hold-harness-defect", ""),
+            FilingKind::Request { persona } => self
+                .lc(&["work", "-", "file", f.title, "--for", persona, "--repo", f.repo, "--body-file", "-", "--stdin", f.body, "--actor", "reconciler"])
+                .map(|out| out.trim().to_string()),
         }
     }
 }
@@ -2589,17 +2631,37 @@ pub struct HoldsReport {
     pub wanted: Vec<String>,
     pub skipped: Vec<String>,
     pub taken: Vec<StepTaken>,
+    /// `<key> <session>` for each diagnosing session the pass started.
+    #[serde(default)]
+    pub started: Vec<String>,
+    /// `<key> <why>` for each use of the earlier message in place of a verdict.
+    #[serde(default)]
+    pub fallbacks: Vec<String>,
 }
 
 pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     let state_path = cfg.spira_run.join("reconciler-holds.json");
     let mut state = holds::load_state(&state_path);
-    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs {
+    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs) {
         return HoldsReport::default();
     }
     let lc = |argv: &[&str]| cfg.lc(argv);
     let send = |m: &Mail| cfg.send_mail(m);
-    let mut live = hold_sweep::Live { lc: &lc, send: &send, mail_root: cfg.mail_root.clone(), actor: "reconciler".to_string(), now: cfg.now_secs };
+    let file = |f: &hold_sweep::Filing| cfg.file_bead(f);
+    let arm = |at: u64| cfg.arm(at);
+    let mut live = hold_sweep::Live {
+        lc: &lc,
+        send: &send,
+        file: &file,
+        arm: &arm,
+        mail_root: cfg.mail_root.clone(),
+        run: cfg.spira_run.clone(),
+        actor: "reconciler".to_string(),
+        now: cfg.now_secs,
+        deadline_secs: cfg.hold_diagnosis_deadline_secs,
+        fallback: cfg.hold_diagnosis_fallback,
+        call_labels: [cfg.scope_label.as_str(), cfg.warden_label.as_str()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(","),
+    };
     let shadow = is_shadowed(&cfg.shadow_kinds, "holds");
     let breaker = cfg.breaker.clone().and_then(|(claims, minutes)| holds::Breaker::new(claims, minutes));
     let mut report = HoldsReport { ran: true, ..HoldsReport::default() };
@@ -2619,6 +2681,8 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
             report.visited = r.visited;
             report.wanted = r.wanted.into_iter().collect();
             report.skipped = r.skipped;
+            report.started = r.started.iter().map(|s| format!("{} {}", s.key, s.session)).collect();
+            report.fallbacks = r.fallbacks.iter().map(|(k, n)| format!("{k} {}", n.line())).collect();
             report.taken = r
                 .taken
                 .iter()
@@ -2657,6 +2721,16 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
     for note in &report.skipped {
         acts.push(Act::Log(format!("reconciler: holds: skipped {note}")));
     }
+    for started in &report.started {
+        let (key, session) = started.split_once(' ').unwrap_or((started, ""));
+        acts.push(Act::Log(format!("reconciler: {key} → diagnosing session started: {session}")));
+        event(&mut acts, "diagnose", key, session, 1.0, None);
+    }
+    for fallback in &report.fallbacks {
+        let (key, why) = fallback.split_once(' ').unwrap_or((fallback, ""));
+        acts.push(Act::Log(format!("reconciler: {key} → hold diagnosis fell back to the earlier message: {why}")));
+        event(&mut acts, "fallback", key, why, 1.0, None);
+    }
     for t in &report.taken {
         let desc = &t.desc;
         match &t.outcome {
@@ -2669,7 +2743,12 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
                 acts.push(Act::Log(format!("reconciler: {} → remedy held (shadow): {desc}", t.key)));
                 event(&mut acts, "shadow", &t.key, desc, 1.0, None);
             }
-            StepOutcome::Failed(e) => acts.push(Act::Log(format!("reconciler: {} → {desc} failed: {e}", t.key))),
+            StepOutcome::Failed(e) => {
+                acts.push(Act::Log(format!("reconciler: {} → {desc} failed: {e}", t.key)));
+                if t.desc.starts_with("no-verdict-fault") {
+                    event(&mut acts, "fault", &t.key, e, 1.0, None);
+                }
+            }
         }
     }
     if !report.taken.is_empty() {
@@ -4771,6 +4850,10 @@ mod tests {
             instance: "prod".into(),
             reminders_path: PathBuf::from(system_paths::DEV_NULL),
             breaker: Err("not configured".into()),
+            hold_diagnosis_deadline_secs: 900,
+            hold_diagnosis_fallback: true,
+            warden_label: "warden-sweep".into(),
+            scope_label: String::new(),
             host: None,
             lc_client: None,
             skip_units: Vec::new(),

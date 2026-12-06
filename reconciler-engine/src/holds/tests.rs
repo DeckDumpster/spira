@@ -59,14 +59,17 @@ fn a_delivered_ask_is_resurfaced_once_after_24h_and_not_before() {
     assert_eq!(decide(NOW, &h, Some(&stale), Some(NOW - H)), None, "already resurfaced for this delivery");
 }
 
-#[test_id(tzm6lwu)]
+#[test_id(trnvx1q)]
 #[test]
-fn a_poison_is_diagnosed_past_24h_once_and_a_missing_timestamp_is_never_old() {
+fn a_poison_is_diagnosed_at_its_first_sighting_and_once_per_hold() {
     let at = |age: u64| hold(Kind::Poison, Some(NOW - age), None);
-    assert_eq!(decide(NOW, &at(POISON_DIAGNOSE_SECS - 1), None, None), None);
-    assert_eq!(decide(NOW, &at(POISON_DIAGNOSE_SECS), None, None), Some(Action::DiagnosePoison));
-    assert_eq!(decide(NOW, &at(POISON_DIAGNOSE_SECS), None, Some(NOW - H)), None, "once per hold");
-    assert_eq!(decide(NOW, &hold(Kind::Poison, None, None), None, None), None);
+    let wanted = Some(Action::DiagnosePoison { no_verdict: None });
+    assert_eq!(decide(NOW, &at(0), None, None), wanted);
+    assert_eq!(decide(NOW, &at(24 * H), None, None), wanted);
+    assert_eq!(decide(NOW, &at(24 * H), None, Some(NOW - H)), None, "once per hold");
+    assert_eq!(decide(NOW, &at(24 * H), None, Some(NOW - 25 * H)), wanted, "a hold placed again is a new one");
+    assert_eq!(decide(NOW, &hold(Kind::Poison, None, None), None, None), wanted);
+    assert_eq!(decide(NOW, &hold(Kind::Poison, None, None), None, Some(NOW)), None);
 }
 
 #[test_id(t46s3z6)]
@@ -86,11 +89,14 @@ struct Fake {
     acts: Vec<(String, &'static str)>,
     fail: bool,
     exits: Vec<Exit>,
+    diagnosis: Diagnosis,
+    fallback: bool,
+    asked: Vec<(String, Subject)>,
 }
 
 impl Fake {
     fn new(holds: Vec<Hold>) -> Fake {
-        Fake { holds: Ok(holds), asks: Ok(BTreeMap::new()), acts: Vec::new(), fail: false, exits: Vec::new() }
+        Fake { holds: Ok(holds), asks: Ok(BTreeMap::new()), acts: Vec::new(), fail: false, exits: Vec::new(), diagnosis: Diagnosis::Missing(NoVerdict { reason: "no session".into(), session: None }), fallback: true, asked: Vec::new() }
     }
 }
 
@@ -110,6 +116,13 @@ impl Env for Fake {
         }
         self.acts.push((hold.bead.clone(), action.name()));
         Ok(())
+    }
+    fn diagnosis(&mut self, hold: &Hold, subject: &Subject) -> Diagnosis {
+        self.asked.push((hold.bead.clone(), subject.clone()));
+        self.diagnosis.clone()
+    }
+    fn fallback_allowed(&self) -> bool {
+        self.fallback
     }
 }
 
@@ -139,6 +152,7 @@ fn the_sweep_visits_every_kind_and_acts_on_the_ones_at_threshold() {
         vec![
             ("a-silent".to_string(), "raise-ask"),
             ("m-old".to_string(), "remind-manual"),
+            ("p-new".to_string(), "diagnose-poison"),
             ("p-old".to_string(), "diagnose-poison"),
             ("w-due".to_string(), "lift-wait"),
         ]
@@ -295,4 +309,87 @@ fn an_unconfigured_breaker_refuses_to_lift_a_wait_but_still_sweeps_other_holds()
     let report = sweep(NOW, &mut env, &mut SweepState::default(), false, None).unwrap();
     assert_eq!(env.acts, vec![("a-silent".to_string(), "raise-ask")], "{report:?}");
     assert!(report.skipped.iter().any(|n| n.contains("w-due") && n.contains("unconfigured")), "{report:?}");
+}
+
+fn answer(kind: spira_config::hold_diagnosis::Kind) -> Answer {
+    Answer { kind, detail: "the detail".into(), default: String::new(), diagnosis: "why".into(), evidence: "notes".into() }
+}
+
+fn tripped_wait() -> Fake {
+    let mut env = Fake::new(vec![hold(Kind::Wait, Some(NOW - 7200), Some("snooze-until:100 no-progress: stuck"))]);
+    env.exits = exits_at(&[0, 1, 2, 3]);
+    env
+}
+
+#[test_id(tjfqbij)]
+#[test]
+fn a_trip_whose_session_has_not_answered_acts_on_nothing_and_a_session_just_started_is_reported() {
+    let mut env = tripped_wait();
+    env.diagnosis = Diagnosis::Started("sp-diag".into());
+    let mut state = SweepState::default();
+    let report = sweep(NOW, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert!(env.acts.is_empty() && report.taken.is_empty() && state.acted.is_empty(), "{report:?}");
+    assert_eq!(report.started, vec![Started { key: "holds:sp-x:wait".into(), bead: "sp-x".into(), session: "sp-diag".into() }]);
+    env.diagnosis = Diagnosis::Pending;
+    let report = sweep(NOW + 600, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert!(env.acts.is_empty() && report.started.is_empty() && state.acted.is_empty());
+}
+
+#[test_id(tvl9qv7)]
+#[test]
+fn an_answered_trip_executes_the_verdict_and_is_not_tripped_or_lifted_again() {
+    let mut env = tripped_wait();
+    env.diagnosis = Diagnosis::Answered(answer(spira_config::hold_diagnosis::Kind::Split));
+    let mut state = SweepState::default();
+    sweep(NOW + 1000, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert_eq!(env.acts, vec![("sp-x".to_string(), "execute-split")]);
+    env.acts.clear();
+    env.asked.clear();
+    sweep(NOW + 1600, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert!(env.acts.is_empty() && env.asked.is_empty(), "{:?} {:?}", env.acts, env.asked);
+    env.exits = exits_at(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    for e in &mut env.exits[4..] {
+        e.ended_at += 10_000_000;
+    }
+    sweep(NOW + 20_000_000, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert_eq!(env.asked.len(), 1, "exits after the handled trip trip it anew");
+}
+
+#[test_id(tped4nj)]
+#[test]
+fn a_poison_hold_is_given_to_the_agent_at_its_first_sighting() {
+    let mut env = Fake::new(vec![hold(Kind::Poison, Some(NOW - 10), None)]);
+    env.diagnosis = Diagnosis::Answered(answer(spira_config::hold_diagnosis::Kind::Harness));
+    sweep(NOW, &mut env, &mut SweepState::default(), false, Some(breaker())).unwrap();
+    assert_eq!((env.asked[0].1.clone(), env.acts), (Subject::Poison, vec![("sp-x".to_string(), "execute-harness")]));
+}
+
+#[test_id(t085c3n)]
+#[test]
+fn no_verdict_sends_todays_message_with_the_reason_and_records_the_fallback() {
+    let mut env = Fake::new(vec![hold(Kind::Poison, Some(NOW - 10), None)]);
+    let report = sweep(NOW, &mut env, &mut SweepState::default(), false, Some(breaker())).unwrap();
+    assert_eq!(env.acts, vec![("sp-x".to_string(), "diagnose-poison")]);
+    assert_eq!(report.fallbacks, vec![("holds:sp-x:poison".to_string(), NoVerdict { reason: "no session".into(), session: None })]);
+}
+
+#[test_id(t3bma5i)]
+#[test]
+fn with_the_fallback_off_no_verdict_is_a_fault_and_nothing_is_sent() {
+    let mut env = tripped_wait();
+    env.fallback = false;
+    let mut state = SweepState::default();
+    let report = sweep(NOW, &mut env, &mut state, false, Some(breaker())).unwrap();
+    assert!(env.acts.is_empty() && state.acted.is_empty() && report.fallbacks.is_empty());
+    assert_eq!(report.taken.len(), 1);
+    assert!(matches!(&report.taken[0].outcome, Outcome::Failed(why) if why.contains("no session")), "{report:?}");
+    assert_eq!(report.taken[0].action.name(), "no-verdict-fault");
+}
+
+#[test_id(tqv7eh4)]
+#[test]
+fn a_shadowed_sweep_starts_no_session() {
+    let mut env = tripped_wait();
+    sweep(NOW, &mut env, &mut SweepState::default(), true, Some(breaker())).unwrap();
+    assert!(env.asked.is_empty());
 }

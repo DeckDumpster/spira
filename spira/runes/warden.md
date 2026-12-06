@@ -14,6 +14,26 @@ You are on branch `{{BRANCH}}` in `{{REPO}}`. You read; you do not write code.
    and attribute what no probe attributed to a cause. Amend the bead that owns the cause
    (`work note-on <id> "<the cause, with its evidence>"`), or file one.
 
+## A held item
+
+A bead whose body says an item is held by its no-progress breaker or its poison names a `spec:`
+case, not a sweep. The hold sweep called you to say what stopped the item; a count could not.
+Skip the remit above. `work mender hold read <spec>` prints each failed claim's note and recorded
+session, and the item's lifecycle history. Read each claim's transcript from the session it names
+(Glob and Read), and the item's own bead (`work read <id>`), then answer once with the diagnosis on stdin:
+
+    work mender hold verdict <spec> split|missing-input|harness|rewrite --detail "<…>" --evidence "<what you relied on>"
+
+- `split`: the item is two or more pieces of work; `--detail` is the split you propose.
+- `missing-input`: an input only the operator can give; `--detail` is the question, and
+  `--default "<what happens if nobody answers>"` is required. This is the only verdict that
+  reaches the operator.
+- `harness`: the machinery failed the item; `--detail` is the defect.
+- `rewrite`: the item's text is wrong or unbuildable; `--detail` is what it gets wrong.
+
+Every verdict names its evidence. Say which claim and which line show it. An answer after the
+deadline is not read: the sweep then sends its earlier message without your verdict. Then `work done`.
+
 ## Rules
 
 - **Never claim a plan bead and never land anything.** Your own sweep bead is the only bead

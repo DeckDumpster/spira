@@ -576,11 +576,11 @@ pub fn collect_body(args: &[String], read_file: impl Fn(&str) -> Result<String, 
     Ok((out, body))
 }
 
-/// `mender diagnose|outcome` and `mender death verdict` always carry their text on stdin; a lone `-` is dropped, since the
+/// `mender diagnose|outcome` and `mender death verdict` and `mender hold verdict` always carry their text on stdin; a lone `-` is dropped, since the
 /// mender tool takes no such argument.
 pub fn collect_mender_body(args: &[String], read_stdin: impl FnOnce() -> Result<String, String>) -> Result<(Vec<String>, Option<String>), String> {
-    let death_verdict = args.first().map(String::as_str) == Some("death") && args.get(1).map(String::as_str) == Some("verdict");
-    if !death_verdict && !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
+    let verdict = matches!(args.first().map(String::as_str), Some("death" | "hold")) && args.get(1).map(String::as_str) == Some("verdict");
+    if !verdict && !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
         return Ok((args.to_vec(), None));
     }
     let rest: Vec<String> = args.iter().filter(|a| a.as_str() != "-").cloned().collect();
@@ -1007,6 +1007,15 @@ mod tests {
             let (a, b) = collect_mender_body(&v(&["death", sub, "s"]), || panic!("stdin not wanted")).unwrap();
             assert_eq!((a, b), (v(&["death", sub, "s"]), None));
         }
+    }
+
+    #[test_id(t42vjs2)]
+    #[test]
+    fn a_mender_hold_verdict_carries_its_diagnosis_on_stdin_and_the_hold_read_carries_none() {
+        let (a, b) = collect_mender_body(&v(&["hold", "verdict", "s", "split", "--detail", "d", "--evidence", "e"]), || Ok("why".to_string())).unwrap();
+        assert_eq!((a, b.as_deref()), (v(&["hold", "verdict", "s", "split", "--detail", "d", "--evidence", "e"]), Some("why")));
+        let (a, b) = collect_mender_body(&v(&["hold", "read", "s"]), || panic!("stdin not wanted")).unwrap();
+        assert_eq!((a, b), (v(&["hold", "read", "s"]), None));
     }
 
     #[test_id(t9njotm)]

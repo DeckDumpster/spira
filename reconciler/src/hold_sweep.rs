@@ -8,20 +8,45 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::Mail;
-use reconciler_engine::holds::{Action, AskMail, Env, Exit, Hold, Kind};
+use reconciler_engine::holds::{Action, AskMail, Diagnosis, Env, Exit, Hold, Kind, NoVerdict, Subject};
 use serde_json::Value;
+use spira_config::hold_diagnosis::{self as diagnosis, Answer, Case, Claim};
 
 /// Mailboxes a question can be delivered to: an out-of-class ask is rerouted to the Concierge.
 const ASK_MAILBOXES: [&str; 2] = ["operator", "concierge"];
 const HISTORY_TAIL: usize = 8;
+const HISTORY_LINES: usize = 60;
 const BREAKER_DEFAULT: &str = "drop or split the bead; it cannot progress with unchanged inputs";
+
+/// A bead the sweep files: the diagnosing session's call, an incident, or a request to a persona.
+pub enum FilingKind<'a> {
+    Diagnosis { labels: &'a str, reference: &'a str },
+    Incident { reference: &'a str },
+    Request { persona: &'a str },
+}
+
+pub struct Filing<'a> {
+    pub kind: FilingKind<'a>,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub repo: &'a str,
+}
 
 pub struct Live<'a> {
     pub lc: &'a dyn Fn(&[&str]) -> Result<String, String>,
     pub send: &'a dyn Fn(&Mail) -> Result<(), String>,
+    /// Files a bead and answers its id.
+    pub file: &'a dyn Fn(&Filing) -> Result<String, String>,
+    /// Asks to be woken at an epoch second.
+    pub arm: &'a dyn Fn(u64),
     pub mail_root: PathBuf,
+    pub run: PathBuf,
     pub actor: String,
     pub now: u64,
+    pub deadline_secs: u64,
+    pub fallback: bool,
+    /// The labels that call the diagnosing persona to a bead.
+    pub call_labels: String,
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
@@ -216,7 +241,183 @@ fn history_tail(history_json: &str) -> String {
     out
 }
 
+fn applied_events(history_json: &str) -> Result<Vec<Value>, String> {
+    let v: Value = serde_json::from_str(history_json.trim()).map_err(|e| format!("spira-lc history: not JSON: {e}"))?;
+    let events = v.as_array().ok_or("spira-lc history: not a JSON array")?;
+    Ok(events.iter().filter(|e| !text(e, "applied").is_some_and(|a| a == "0" || a == "false")).cloned().collect())
+}
+
+fn evidence_text(e: &Value) -> String {
+    match field(e, "evidence") {
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+/// The claims since the item's last Submit or answer, each with the note it ended on and the
+/// evidence its Claim event recorded. A breaker counts the claims that ended in a no-progress
+/// snooze; a poison counts every attempt.
+pub fn claims_of(history_json: &str, breaker: bool) -> Result<Vec<Claim>, String> {
+    let (mut claims, mut open): (Vec<Claim>, Option<Claim>) = (Vec::new(), None);
+    for e in applied_events(history_json)? {
+        let name = text(&e, "event").unwrap_or_default();
+        let body = match field(&e, "evidence") {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            Some(other) => other.clone(),
+            None => Value::Null,
+        }
+        .get(&name)
+        .cloned()
+        .unwrap_or(Value::Null);
+        match name.as_str() {
+            "Submit" | "Reply" | "AskWithdrawn" => {
+                claims.clear();
+                open = None;
+            }
+            "Claim" => {
+                if let Some(c) = open.take().filter(|_| !breaker) {
+                    claims.push(c);
+                }
+                open = Some(Claim { ended_at: epoch(&e, "at").unwrap_or(0), note: "(no note recorded)".into(), session: evidence_text(&e) });
+            }
+            "Hold" if text(&e, "actor").is_some_and(|a| a == NO_PROGRESS_ACTOR) => {
+                let detail = text(&body, "detail").unwrap_or_default();
+                let no_progress = spira_store::lc_state::snooze_until(&detail).is_some() && !spira_store::lc_state::is_checkpoint(&detail);
+                if let Some(mut c) = open.take().filter(|_| no_progress || !breaker) {
+                    c.ended_at = epoch(&e, "at").unwrap_or(c.ended_at);
+                    c.note = detail;
+                    claims.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(c) = open.filter(|_| !breaker) {
+        claims.push(c);
+    }
+    Ok(claims)
+}
+
+fn history_lines(history_json: &str) -> String {
+    let Ok(events) = applied_events(history_json) else { return "(history unreadable)\n".into() };
+    let start = events.len().saturating_sub(HISTORY_LINES);
+    events[start..]
+        .iter()
+        .map(|e| format!("  #{} at {} {} {}->{} actor={} {}\n", text(e, "seq").unwrap_or_default(), text(e, "at").unwrap_or_default(), text(e, "event").unwrap_or_default(), text(e, "from_state").unwrap_or_default(), text(e, "to_state").unwrap_or_default(), text(e, "actor").unwrap_or_default(), evidence_text(e)))
+        .collect()
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("").trim()
+}
+
 impl Live<'_> {
+    fn trigger(&self, hold: &Hold, subject: &Subject) -> (&'static str, String) {
+        match subject {
+            Subject::Breaker { exits, .. } => ("breaker", exits.last().map(|x| x.ended_at).unwrap_or(0).to_string()),
+            Subject::Poison => ("poison", hold.since.unwrap_or(0).to_string()),
+        }
+    }
+
+    fn repo_of(&self, bead: &str) -> Result<String, String> {
+        let row: Value = serde_json::from_str(self.lc(&["show", bead])?.trim()).map_err(|e| format!("spira-lc show {bead}: not JSON: {e}"))?;
+        text(&row, "repo").filter(|r| !r.is_empty()).ok_or_else(|| format!("spira-lc show {bead}: the row names no repo"))
+    }
+
+    fn start(&self, hold: &Hold, subject: &Subject, path: &Path, id: &str, trigger: &str) -> Result<String, String> {
+        let history = self.lc(&["history", &hold.bead, "--machine", "bead"])?;
+        let repo = self.repo_of(&hold.bead)?;
+        let deadline = self.now + self.deadline_secs;
+        let case = Case {
+            kind: diagnosis::CASE_KIND.into(),
+            bead: hold.bead.clone(),
+            repo: repo.clone(),
+            trigger: trigger.into(),
+            id: id.into(),
+            started: self.now,
+            deadline,
+            reason: hold.detail.clone().unwrap_or_default(),
+            claims: claims_of(&history, matches!(subject, Subject::Breaker { .. }))?,
+            history: history_lines(&history),
+            session: String::new(),
+        };
+        diagnosis::write_case(path, &case)?;
+        let title = format!("diagnose {} held by its {trigger}", hold.bead);
+        let body = format!(
+            "{} is held ({trigger}). Read its failed claims' notes and transcripts and its lifecycle history, and say which of four things is true: the item must be split, an input is missing, the harness has a defect, or the item is wrongly written.\n\nspec: {}\nKind: {}\nDeadline: unix {deadline}; an answer after it is not read.\nRead the case with `work mender hold read <spec>`. Answer once with `work mender hold verdict <spec> split|missing-input|harness|rewrite --detail <the split | the question | the defect | what the item gets wrong> [--default <what happens if nobody answers; missing-input only>] --evidence <what you relied on>`, the diagnosis on stdin.\n",
+            hold.bead,
+            path.display(),
+            diagnosis::CASE_KIND
+        );
+        let reference = format!("hold-diagnosis:{}:{trigger}:{id}", hold.bead);
+        let session = (self.file)(&Filing { kind: FilingKind::Diagnosis { labels: &self.call_labels, reference: &reference }, title: &title, body: &body, repo: &repo }).inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })?;
+        diagnosis::write_case(path, &Case { session: session.clone(), ..case })?;
+        (self.arm)(deadline + 1);
+        Ok(session)
+    }
+
+    fn diagnose(&self, hold: &Hold, subject: &Subject) -> Diagnosis {
+        let (trigger, id) = self.trigger(hold, subject);
+        let path = diagnosis::case_path(&self.run, &hold.bead, trigger, &id);
+        if !path.exists() {
+            return match self.start(hold, subject, &path, &id, trigger) {
+                Ok(session) => Diagnosis::Started(session),
+                Err(e) => Diagnosis::Missing(NoVerdict { reason: format!("the diagnosing session could not be started: {e}"), session: None }),
+            };
+        }
+        let case = match diagnosis::read_case(&path) {
+            Ok(c) => c,
+            Err(e) => return Diagnosis::Missing(NoVerdict { reason: format!("the case could not be read: {e}"), session: None }),
+        };
+        let session = Some(case.session.clone()).filter(|s| !s.is_empty());
+        match diagnosis::read_answer(&path) {
+            Ok(Some(answer)) => Diagnosis::Answered(answer),
+            Err(e) => Diagnosis::Missing(NoVerdict { reason: format!("the verdict could not be read: {e}"), session }),
+            Ok(None) if self.now > case.deadline => Diagnosis::Missing(NoVerdict { reason: format!("no verdict by the deadline ({}s after the session was called)", self.deadline_secs), session }),
+            Ok(None) => {
+                (self.arm)(case.deadline + 1);
+                Diagnosis::Pending
+            }
+        }
+    }
+
+    fn execute(&self, hold: &Hold, subject: &Subject, answer: &Answer) -> Result<(), String> {
+        let bead = hold.bead.as_str();
+        let (trigger, id) = self.trigger(hold, subject);
+        let repo = self.repo_of(bead)?;
+        let account = format!("{}\n\nDiagnosis:\n{}\n\nEvidence:\n{}\n", answer.detail, answer.diagnosis, answer.evidence);
+        let note = format!("hold diagnosis ({trigger}, {id}): {} — {}", answer.kind.word(), first_line(&answer.detail));
+        self.lc(&["work", "-", "note-on", bead, &note, "--actor", &self.actor])?;
+        let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
+        let request = |persona: &str, verb: &str| {
+            let title = format!("{verb} {bead}: {}", first_line(&answer.detail));
+            let body = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
+            (self.file)(&Filing { kind: FilingKind::Request { persona }, title: &title, body: &body, repo: &repo }).map(drop)
+        };
+        match answer.kind {
+            diagnosis::Kind::Split => request("groomer", "split"),
+            diagnosis::Kind::Rewrite => request("skuld", "rewrite"),
+            diagnosis::Kind::Harness => {
+                let title = format!("{bead} held by its {trigger}: harness defect — {}", first_line(&answer.detail));
+                let body = format!("item: {bead}\n\ndefect: {account}");
+                (self.file)(&Filing { kind: FilingKind::Incident { reference: &reference }, title: &title, body: &body, repo: &repo }).map(drop)
+            }
+            diagnosis::Kind::MissingInput => {
+                let body = format!(
+                    "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's failed claims and its history and found an input missing. Diagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
+                    answer.detail, answer.diagnosis, answer.evidence, answer.default
+                );
+                (self.send)(&Mail { mailbox: "operator".into(), subject: format!("An input a held item needs: {}", first_line(&answer.detail)), kind: "question".into(), default: Some(answer.default.clone()), class: Some("design".into()), bead: Some(bead.into()), body })?;
+                self.lc(&["hold", bead, "ask", &answer.detail, &self.actor])
+                    .map(drop)
+                    .map_err(|e| format!("the diagnosis question WAS delivered (do not ask again), but the ask hold on {bead} was not applied: {e}"))
+            }
+        }
+    }
+
     fn lc(&self, args: &[&str]) -> Result<String, String> {
         (self.lc)(args)
     }
@@ -265,13 +466,40 @@ impl Env for Live<'_> {
         exits_from_history(&self.lc(&["history", bead, "--machine", "bead"])?)
     }
 
+    fn diagnosis(&mut self, hold: &Hold, subject: &Subject) -> Diagnosis {
+        self.diagnose(hold, subject)
+    }
+
+    fn fallback_allowed(&self) -> bool {
+        self.fallback
+    }
+
     fn act(&mut self, hold: &Hold, action: &Action) -> Result<(), String> {
+        let done = self.act_on(hold, action);
+        if done.is_ok() {
+            let subject = match action {
+                Action::TripBreaker { exits, window_secs, .. } => Some(Subject::Breaker { exits: exits.clone(), window_secs: *window_secs }),
+                Action::DiagnosePoison { .. } => Some(Subject::Poison),
+                Action::Execute { subject, .. } => Some(subject.clone()),
+                _ => None,
+            };
+            if let Some(subject) = subject {
+                let (trigger, id) = self.trigger(hold, &subject);
+                diagnosis::remove(&diagnosis::case_path(&self.run, &hold.bead, trigger, &id));
+            }
+        }
+        done
+    }
+}
+
+impl Live<'_> {
+    fn act_on(&mut self, hold: &Hold, action: &Action) -> Result<(), String> {
         let bead = hold.bead.as_str();
         let reason = hold.detail.as_deref().unwrap_or("(no reason recorded)");
         let age_h = |t: Option<u64>, now: u64| t.map(|s| format!("{}h", now.saturating_sub(s) / 3600)).unwrap_or_else(|| "unknown".into());
         let now = self.now;
         match action {
-            Action::TripBreaker { exits, window_secs } => {
+            Action::TripBreaker { exits, window_secs, no_verdict } => {
                 let evidence: String = exits
                     .iter()
                     .map(|x| format!("  epoch {} no-progress (unjudged-no-progress): {}\n", x.ended_at, x.note))
@@ -280,8 +508,9 @@ impl Env for Live<'_> {
                 let n = exits.len();
                 let question = format!("{n} claims ended without progress inside {}m; last: {last}", window_secs / 60);
                 let mins = window_secs / 60;
+                let missing = no_verdict.as_ref().map(|n| format!("{}\n\n", n.line())).unwrap_or_default();
                 let body = format!(
-                    "bead: {bead}\n\n## Question\n{bead} had {n} claims end without progress inside {mins}m. Each claim ended without a Submit and nothing it did moved the branch:\n{evidence}The last dwarf's final word: {last}\n\nThe lifecycle has stopped re-calling it. Which input should change so it can progress, or should the bead be split or dropped?\n\n## Default\n{BREAKER_DEFAULT}\n\n## Class basis\nOnly the operator can change an input the dwarf was blocked on, or split or drop the bead; the lifecycle will not re-call it until then.\n"
+                    "bead: {bead}\n\n## Question\n{bead} had {n} claims end without progress inside {mins}m. Each claim ended without a Submit and nothing it did moved the branch:\n{evidence}The last dwarf's final word: {last}\n\n{missing}The lifecycle has stopped re-calling it. Which input should change so it can progress, or should the bead be split or dropped?\n\n## Default\n{BREAKER_DEFAULT}\n\n## Class basis\nOnly the operator can change an input the dwarf was blocked on, or split or drop the bead; the lifecycle will not re-call it until then.\n"
                 );
                 self.send_question(bead, &format!("NO-PROGRESS BREAKER: {bead} had {n} claims end without progress inside {mins}m"), &body)?;
                 self.lc(&["hold", bead, "ask", &question, &self.actor])
@@ -302,18 +531,21 @@ impl Env for Live<'_> {
                 &format!("HOLD SWEEP: {bead} has waited {}h for an answer", now.saturating_sub(*delivered_at) / 3600),
                 &format!("bead: {bead}\nquestion: {reason}\n\nThe question was delivered {}h ago and the bead is still held on it. This is the one reminder; the sweep does not lift an ask.\n", now.saturating_sub(*delivered_at) / 3600),
             ),
-            Action::DiagnosePoison => {
+            Action::DiagnosePoison { no_verdict } => {
+                let missing = no_verdict.as_ref().map(|n| format!("{}\n\n", n.line())).unwrap_or_default();
                 let history = self.lc(&["history", bead, "--machine", "bead"]).map(|h| history_tail(&h)).unwrap_or_else(|e| format!("(history unreadable: {e})\n"));
                 let show = self.lc(&["show", bead]).unwrap_or_else(|e| format!("(show unreadable: {e})")).lines().map(|l| format!("row: {l}\n")).collect::<String>();
                 self.send(
                     "concierge",
                     &format!("HOLD SWEEP: {bead} poisoned for {} with no new tip — diagnose", age_h(hold.since, now)),
                     &format!(
-                        "bead: {bead}\npoisoned by {}\nreason: {reason}\n\nlast {HISTORY_TAIL} lifecycle events:\n{history}\ncurrent row:\n{show}\nUnpoison it (spira-lc unhold {bead} poison) or drop it. The sweep never lifts a poison.\n",
+                        "{missing}bead: {bead}\npoisoned by {}\nreason: {reason}\n\nlast {HISTORY_TAIL} lifecycle events:\n{history}\ncurrent row:\n{show}\nUnpoison it (spira-lc unhold {bead} poison) or drop it. The sweep never lifts a poison.\n",
                         hold.actor.as_deref().unwrap_or("unknown")
                     ),
                 )
             }
+            Action::Execute { subject, answer } => self.execute(hold, subject, answer),
+            Action::NoVerdictFault { .. } => Ok(()),
             Action::RemindManual => {
                 let placer = hold.actor.as_deref().filter(|a| self.mailbox_exists(a)).unwrap_or("concierge");
                 self.send(
@@ -510,13 +742,36 @@ mod tests {
         assert!(!trips(&events));
     }
 
+    fn nofile(_: &Filing) -> Result<String, String> {
+        Err("no filing in this test".into())
+    }
+
+    fn noarm(_: u64) {}
+
+    fn live<'a>(lc: &'a dyn Fn(&[&str]) -> Result<String, String>, send: &'a dyn Fn(&Mail) -> Result<(), String>) -> Live<'a> {
+        Live { lc, send, file: &nofile, arm: &noarm, mail_root: PathBuf::from("nonexistent"), run: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000, deadline_secs: 900, fallback: true, call_labels: String::new() }
+    }
+
+    fn exits_of(notes: &[&str]) -> Vec<Exit> {
+        notes.iter().enumerate().map(|(i, n)| Exit { ended_at: i as u64 + 1, note: (*n).into() }).collect()
+    }
+
+    fn missing(reason: &str) -> Option<NoVerdict> {
+        Some(NoVerdict { reason: reason.into(), session: Some("sp-diag".into()) })
+    }
+
     fn actions() -> Vec<Action> {
+        let breaker = Subject::Breaker { exits: exits_of(&["gave up", "blocked on x"]), window_secs: 10_800 };
+        let verdict = |kind| Action::Execute { subject: breaker.clone(), answer: Answer { kind, detail: "which schema?".into(), default: "drop it".into(), diagnosis: "the item names no schema".into(), evidence: "every claim note".into() } };
         vec![
-            Action::TripBreaker { exits: vec![Exit { ended_at: 1, note: "gave up".into() }, Exit { ended_at: 2, note: "blocked on x".into() }], window_secs: 10_800 },
+            Action::TripBreaker { exits: exits_of(&["gave up", "blocked on x"]), window_secs: 10_800, no_verdict: None },
+            Action::TripBreaker { exits: exits_of(&["gave up", "blocked on x"]), window_secs: 10_800, no_verdict: missing("no verdict by the deadline") },
             Action::RaiseAsk,
             Action::ResurfaceAsk { delivered_at: 1_000, mailbox: "concierge".into() },
-            Action::DiagnosePoison,
+            Action::DiagnosePoison { no_verdict: None },
+            Action::DiagnosePoison { no_verdict: missing("the verdict could not be read") },
             Action::RemindManual,
+            verdict(diagnosis::Kind::MissingInput),
         ]
     }
 
@@ -531,7 +786,7 @@ mod tests {
         let lc = |a: &[&str]| -> Result<String, String> {
             match a[0] {
                 "history" => Ok(HISTORY.into()),
-                "show" => Ok("○ sp-k1qi8v · Fix the thing   [P2 · open]\nParent: sp-p4rent\nDepends on: sp-d3pend (blocks)\n".into()),
+                "show" => Ok(r#"{"bead_id":"sp-k1qi8v","repo":"spira"}"#.into()),
                 _ => Ok(String::new()),
             }
         };
@@ -541,7 +796,7 @@ mod tests {
                 sent.borrow_mut().push(Mail { mailbox: m.mailbox.clone(), subject: m.subject.clone(), kind: m.kind.clone(), default: m.default.clone(), class: m.class.clone(), bead: m.bead.clone(), body: m.body.clone() });
                 Ok(())
             };
-            let mut live = Live { lc: &lc, send: &send, mail_root: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000 };
+            let mut live = live(&lc, &send);
             live.act(&held("sp-k1qi8v"), &action).unwrap();
             let sent = sent.borrow();
             assert_eq!(sent.len(), 1, "{}", action.name());
@@ -562,7 +817,7 @@ mod tests {
             body.replace(m.body.clone());
             Ok(())
         };
-        let mut live = Live { lc: &lc, send: &send, mail_root: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000 };
+        let mut live = live(&lc, &send);
         live.act(&held("sp-k1qi8v"), &Action::RemindManual).unwrap();
         assert!(body.borrow().contains("lift it (spira-lc unhold sp-k1qi8v manual <actor> --reason <why>)"), "{}", body.borrow());
     }
@@ -576,7 +831,7 @@ mod tests {
             Ok(String::new())
         };
         let send = |_: &Mail| -> Result<(), String> { Err("mail: lint: refused".into()) };
-        let mut live = Live { lc: &lc, send: &send, mail_root: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000 };
+        let mut live = live(&lc, &send);
         let err = live.act(&held("sp-k1qi8v"), &actions()[0]).unwrap_err();
         assert!(err.contains("refused"), "{err}");
         assert!(calls.borrow().iter().all(|c| !c.starts_with("hold ")), "{:?}", calls.borrow());
@@ -587,8 +842,252 @@ mod tests {
     fn a_breaker_hold_that_fails_after_the_question_was_delivered_says_so() {
         let lc = |_: &[&str]| -> Result<String, String> { Err("store down".into()) };
         let send = |_: &Mail| -> Result<(), String> { Ok(()) };
-        let mut live = Live { lc: &lc, send: &send, mail_root: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000 };
+        let mut live = live(&lc, &send);
         let err = live.act(&held("sp-k1qi8v"), &actions()[0]).unwrap_err();
         assert!(err.contains("WAS delivered") && err.contains("store down"), "{err}");
+    }
+
+    use reconciler_engine::holds::{sweep, Breaker, Outcome, Report, SweepState};
+    use std::cell::RefCell;
+
+    const BEAD: &str = "sp-k1qi8v";
+    const T0: u64 = 1_000_000;
+
+    /// A sweep over a real case directory with the store, mail and filing doubled and recorded.
+    struct Rig {
+        run: testkit::TempDir,
+        history: String,
+        kind: Kind,
+        calls: RefCell<Vec<String>>,
+        mail: RefCell<Vec<Mail>>,
+        filed: RefCell<Vec<(String, String, String, String)>>,
+        armed: RefCell<Vec<u64>>,
+        filing_refused: bool,
+        state: SweepState,
+    }
+
+    impl Rig {
+        fn breaker() -> Rig {
+            let mut events = Vec::new();
+            for cycle in 0..4u64 {
+                no_progress_cycle(&mut events, T0 + cycle * 2000);
+            }
+            Rig::with(Kind::Wait, format!("[{}]", events.join(",")))
+        }
+
+        fn poison() -> Rig {
+            let events = vec![
+                ev(1, "Claim", "dwarf", T0, "{}"),
+                ev(2, "Hold", "sentinel", T0 + 100, r#"{"kind":"Poison","cause":"attempts-exhausted","detail":"3 attempts"}"#),
+            ];
+            Rig::with(Kind::Poison, format!("[{}]", events.join(",")))
+        }
+
+        fn with(kind: Kind, history: String) -> Rig {
+            Rig { run: testkit::TempDir::new("hold-sweep-diagnosis"), history, kind, calls: RefCell::default(), mail: RefCell::default(), filed: RefCell::default(), armed: RefCell::default(), filing_refused: false, state: SweepState::default() }
+        }
+
+        fn pass(&mut self, now: u64, fallback: bool) -> Report {
+            let lc = |a: &[&str]| -> Result<String, String> {
+                self.calls.borrow_mut().push(a.join(" "));
+                match a[0] {
+                    "list" if a.contains(&self.kind.as_str()) => Ok(format!(r#"[{{"bead_id":"{BEAD}"}}]"#)),
+                    "list" => Ok("[]".into()),
+                    "history" => Ok(self.history.clone()),
+                    "show" => Ok(format!(r#"{{"bead_id":"{BEAD}","repo":"spira"}}"#)),
+                    _ => Ok(String::new()),
+                }
+            };
+            let send = |m: &Mail| -> Result<(), String> {
+                self.mail.borrow_mut().push(Mail { mailbox: m.mailbox.clone(), subject: m.subject.clone(), kind: m.kind.clone(), default: m.default.clone(), class: m.class.clone(), bead: m.bead.clone(), body: m.body.clone() });
+                Ok(())
+            };
+            let file = |f: &Filing| -> Result<String, String> {
+                if self.filing_refused {
+                    return Err("intake down".into());
+                }
+                let kind = match &f.kind {
+                    FilingKind::Diagnosis { labels, .. } => format!("diagnosis[{labels}]"),
+                    FilingKind::Incident { reference } => format!("incident[{reference}]"),
+                    FilingKind::Request { persona } => format!("request[{persona}]"),
+                };
+                self.filed.borrow_mut().push((kind, f.title.into(), f.body.into(), f.repo.into()));
+                Ok(format!("sp-filed{}", self.filed.borrow().len()))
+            };
+            let arm = |at: u64| self.armed.borrow_mut().push(at);
+            let mut live = Live { lc: &lc, send: &send, file: &file, arm: &arm, mail_root: self.run.join("mail"), run: self.run.path().to_path_buf(), actor: "reconciler".into(), now, deadline_secs: 900, fallback, call_labels: "scope-x,warden-x".into() };
+            let mut state = std::mem::take(&mut self.state);
+            let report = sweep(now, &mut live, &mut state, false, Some(Breaker::new(4, 180).unwrap())).unwrap();
+            self.state = state;
+            report
+        }
+
+        fn case(&self) -> PathBuf {
+            let mut cases: Vec<PathBuf> = fs::read_dir(diagnosis::dir(self.run.path())).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".case.json")).collect();
+            assert_eq!(cases.len(), 1, "{cases:?}");
+            cases.remove(0)
+        }
+
+        fn answer(&self, now: u64, kind: diagnosis::Kind) {
+            diagnosis::write_answer(&self.case(), now, kind, "the detail of it", "drop the item", "what the claims show", "claim 2's note").unwrap();
+        }
+
+        fn mailboxes(&self) -> Vec<String> {
+            self.mail.borrow().iter().map(|m| m.mailbox.clone()).collect()
+        }
+
+        fn placed_ask(&self) -> bool {
+            self.calls.borrow().iter().any(|c| c.starts_with("hold ") && c.contains(" ask "))
+        }
+    }
+
+    fn rigs() -> Vec<Rig> {
+        vec![Rig::breaker(), Rig::poison()]
+    }
+
+    #[test_id(t8x7a12)]
+    #[test]
+    fn a_first_sighting_starts_one_session_with_the_claims_and_history_and_sends_nothing() {
+        for mut rig in rigs() {
+            let report = rig.pass(T0 + 20_000, true);
+            assert_eq!(report.started.len(), 1, "{report:?}");
+            assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+            let filed = rig.filed.borrow();
+            assert_eq!(filed.len(), 1);
+            assert_eq!(filed[0].0, "diagnosis[scope-x,warden-x]");
+            let case = diagnosis::read_case(&rig.case()).unwrap();
+            assert_eq!((case.bead.as_str(), case.repo.as_str(), case.session.as_str(), case.deadline), (BEAD, "spira", "sp-filed1", T0 + 20_000 + 900));
+            assert!(!case.claims.is_empty() && !case.history.is_empty());
+            assert!(filed[0].2.contains(&format!("spec: {}", rig.case().display())), "{}", filed[0].2);
+            assert_eq!(*rig.armed.borrow(), vec![case.deadline + 1]);
+        }
+    }
+
+    #[test_id(trkmsyl)]
+    #[test]
+    fn a_breaker_case_carries_the_no_progress_claims_each_with_its_note_and_session() {
+        let rig = Rig::breaker();
+        let claims = claims_of(&rig.history, true).unwrap();
+        assert_eq!(claims.len(), 4);
+        assert!(claims.iter().all(|c| c.note.contains("needs the Concierge")), "{claims:?}");
+        assert!(claims[0].session.contains("Claim"), "{claims:?}");
+    }
+
+    #[test_id(t5tolnb)]
+    #[test]
+    fn a_second_pass_over_a_hold_with_a_live_or_answered_session_starts_no_second_one() {
+        for mut rig in rigs() {
+            rig.pass(T0 + 20_000, true);
+            rig.pass(T0 + 20_600, true);
+            assert_eq!(rig.filed.borrow().len(), 1, "a live session is not started again");
+            rig.answer(T0 + 20_700, diagnosis::Kind::Split);
+            rig.pass(T0 + 20_800, true);
+            rig.pass(T0 + 21_400, true);
+            let diagnoses = rig.filed.borrow().iter().filter(|f| f.0.starts_with("diagnosis")).count();
+            assert_eq!(diagnoses, 1, "an answered one is not started again");
+            assert_eq!(rig.filed.borrow().iter().filter(|f| f.0.starts_with("request")).count(), 1, "and its verdict is executed once");
+        }
+    }
+
+    fn answered(rig: &mut Rig, kind: diagnosis::Kind) -> Report {
+        rig.pass(T0 + 20_000, true);
+        rig.answer(T0 + 20_100, kind);
+        rig.pass(T0 + 20_200, true)
+    }
+
+    #[test_id(txtj65z)]
+    #[test]
+    fn a_split_verdict_goes_to_the_groomer_with_the_split_and_mails_and_holds_nothing_more() {
+        for mut rig in rigs() {
+            let report = answered(&mut rig, diagnosis::Kind::Split);
+            assert!(matches!(report.taken[0].outcome, Outcome::Done), "{report:?}");
+            assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+            let filed = rig.filed.borrow();
+            let request = filed.iter().find(|f| f.0 == "request[groomer]").expect("a groom request");
+            assert!(request.1.contains(BEAD) && request.2.contains("the detail of it") && request.2.contains("what the claims show") && request.2.contains("claim 2's note"), "{request:?}");
+            assert!(rig.calls.borrow().iter().any(|c| c.starts_with(&format!("work - note-on {BEAD} ")) && c.contains("split")), "the verdict is recorded on the item: {:?}", rig.calls.borrow());
+        }
+    }
+
+    #[test_id(t878ec5)]
+    #[test]
+    fn a_harness_verdict_raises_an_incident_naming_the_item_and_the_defect_and_mails_nothing() {
+        for mut rig in rigs() {
+            answered(&mut rig, diagnosis::Kind::Harness);
+            assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+            let filed = rig.filed.borrow();
+            let incident = filed.iter().find(|f| f.0.starts_with("incident[hold-diagnosis:")).expect("an incident");
+            assert!(incident.1.contains(BEAD) && incident.2.contains(BEAD) && incident.2.contains("the detail of it") && incident.2.contains("claim 2's note"), "{incident:?}");
+        }
+    }
+
+    #[test_id(tgqbthy)]
+    #[test]
+    fn a_rewrite_verdict_files_a_skuld_request_naming_the_item_and_what_it_gets_wrong() {
+        for mut rig in rigs() {
+            answered(&mut rig, diagnosis::Kind::Rewrite);
+            assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+            let filed = rig.filed.borrow();
+            let request = filed.iter().find(|f| f.0 == "request[skuld]").expect("a Skuld request");
+            assert!(request.1.contains(BEAD) && request.2.contains("the detail of it"), "{request:?}");
+        }
+    }
+
+    #[test_id(tdcx9ln)]
+    #[test]
+    fn a_missing_input_verdict_is_one_operator_question_with_the_default_and_the_diagnosis_and_holds_on_it() {
+        for mut rig in rigs() {
+            answered(&mut rig, diagnosis::Kind::MissingInput);
+            assert_eq!(rig.mailboxes(), vec!["operator"]);
+            let mail = &rig.mail.borrow()[0];
+            assert_eq!((mail.kind.as_str(), mail.default.as_deref(), mail.bead.as_deref()), ("question", Some("drop the item"), Some(BEAD)));
+            assert!(mail.body.contains("the detail of it") && mail.body.contains("what the claims show") && mail.body.contains("## Default"), "{}", mail.body);
+            assert!(rig.placed_ask());
+            assert!(rig.filed.borrow().iter().all(|f| f.0.starts_with("diagnosis")), "no request or incident beside the question");
+        }
+    }
+
+    #[test_id(t3lgr4i)]
+    #[test]
+    fn a_hold_with_no_verdict_by_its_deadline_gets_todays_message_with_the_reason_added() {
+        for (mut rig, today) in [(Rig::breaker(), "NO-PROGRESS BREAKER"), (Rig::poison(), "poisoned for")] {
+            rig.pass(T0 + 20_000, true);
+            let report = rig.pass(T0 + 20_000 + 901, true);
+            assert_eq!(report.fallbacks.len(), 1, "{report:?}");
+            let mail = rig.mail.borrow();
+            assert_eq!(mail.len(), 1);
+            assert_eq!(mail[0].mailbox, "concierge");
+            assert!(mail[0].subject.contains(today), "{}", mail[0].subject);
+            assert!(mail[0].body.contains("No agent verdict was read: no verdict by the deadline") && mail[0].body.contains("sp-filed1"), "{}", mail[0].body);
+        }
+    }
+
+    #[test_id(tac2bqt)]
+    #[test]
+    fn a_verdict_that_cannot_be_read_and_a_session_that_cannot_start_each_say_so_in_todays_message() {
+        let mut rig = Rig::poison();
+        rig.pass(T0 + 20_000, true);
+        fs::write(rig.case().to_string_lossy().replace(".case.json", ".answer.json"), "{").unwrap();
+        rig.pass(T0 + 20_100, true);
+        assert!(rig.mail.borrow()[0].body.contains("the verdict could not be read"), "{}", rig.mail.borrow()[0].body);
+        let mut rig = Rig::breaker();
+        rig.filing_refused = true;
+        rig.pass(T0 + 20_000, true);
+        assert!(rig.mail.borrow()[0].body.contains("the diagnosing session could not be started: intake down"), "{}", rig.mail.borrow()[0].body);
+        assert!(!diagnosis::dir(rig.run.path()).join("x").exists() && fs::read_dir(diagnosis::dir(rig.run.path())).map(|d| d.count()).unwrap_or(0) == 0, "a case with no session is not kept");
+    }
+
+    #[test_id(tqxwqd2)]
+    #[test]
+    fn with_the_fallback_off_a_missing_verdict_sends_no_message_and_is_a_fault_every_pass() {
+        for mut rig in rigs() {
+            rig.pass(T0 + 20_000, false);
+            for at in [901, 1500] {
+                let report = rig.pass(T0 + 20_000 + at, false);
+                assert!(matches!(&report.taken[0].outcome, Outcome::Failed(why) if why.contains("no verdict by the deadline")), "{report:?}");
+                assert!(report.fallbacks.is_empty());
+            }
+            assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+        }
     }
 }
