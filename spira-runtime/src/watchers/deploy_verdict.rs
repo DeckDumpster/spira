@@ -336,6 +336,16 @@ impl Handler for DeployVerdict {
     }
 }
 
+/// A deploy verdict that needs the operator is delivered to the operator's mailbox.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
+        let note = Note { subject: "NOT LIVE [r] 012345678".into(), body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into() };
+        hosted.run(OPERATOR_NOTE, &serde_json::to_string(&note).map_err(|e| e.to_string())?).map(|_| ())
+    };
+    vec![Declared { delivers: Delivery::Mail { mailbox: "operator" }, drive }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

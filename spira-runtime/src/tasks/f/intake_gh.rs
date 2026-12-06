@@ -1416,6 +1416,12 @@ pub fn run_publish(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     e.issue_publish(&s.input)
 }
 
+/// An issue that changed is retained on `issue/<repo>/<n>`.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Topic { family: "issue/<repo>/<n>", sample: "issue/probe/1" }, drive: |h, _| crate::compose::publish_topic(h, PUBLISH, "issue/probe/1") }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

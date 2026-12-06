@@ -25,6 +25,7 @@ fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
 
 mod boot_stagger;
 mod check_config;
+mod composition;
 mod concierge_wake_one_try;
 mod cr_cadence_restart;
 mod deploy_verdict_wakes;

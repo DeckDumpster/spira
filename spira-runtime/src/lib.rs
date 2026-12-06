@@ -10,6 +10,7 @@ pub mod api_budget;
 pub mod broker_host;
 pub mod forge;
 pub mod classes;
+pub mod compose;
 pub mod duty_rows;
 pub mod held_inputs;
 pub mod hunk;
@@ -235,6 +236,8 @@ pub fn start_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runt
 #[derive(Default)]
 pub struct Effects {
     pub heartbeat_url: String,
+    /// How every publisher this runs reaches the broker.
+    pub dial: compose::Dial,
     pub world: world::World,
     pub forge: forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
@@ -301,7 +304,7 @@ impl Effects {
     }
 
     fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
-        let build = || spira_pub::Publisher::new("intake.gh").inspect_err(|e| eprintln!("intake.gh: nothing will be published: {e}")).ok().map(resident_topics::ResidentTopics::new);
+        let build = || self.dial.publisher("intake.gh").inspect_err(|e| eprintln!("intake.gh: nothing will be published: {e}")).ok().map(resident_topics::ResidentTopics::new);
         self.issue_topics.get_or_init(build).as_ref()
     }
 
@@ -322,7 +325,7 @@ impl Effects {
     /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.
     pub(crate) fn heimdall_alarms(&self, input: &str) -> Result<String, String> {
         let alarms: heimdall::alarm::Alarms = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let build = || spira_pub::Publisher::new("heimdall").inspect_err(|e| eprintln!("heimdall alarm topics: {e}")).ok().map(heimdall::alarm::Announcer::new);
+        let build = || self.dial.publisher("heimdall").inspect_err(|e| eprintln!("heimdall alarm topics: {e}")).ok().map(heimdall::alarm::Announcer::new);
         let cleared = match self.heimdall_alarms.get_or_init(build) {
             Some(announcer) => announcer.deliver(&alarms),
             None => {
@@ -339,7 +342,7 @@ impl Effects {
     }
 
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
-        let build = || pr_topics::source_publisher().inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
+        let build = || pr_topics::source_publisher(&self.dial).inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
         self.watch_topics.get_or_init(build).as_ref()
     }
 
