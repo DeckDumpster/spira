@@ -16,11 +16,12 @@ struct World {
     steps: Steps,
     clock: VirtualClock,
     records: MemRecords,
+    incidents: MemIncidents,
 }
 
 impl World {
     fn new() -> World {
-        World { gaps: Gaps::default(), steps: Steps::default(), clock: VirtualClock::new(0), records: MemRecords::default() }
+        World { gaps: Gaps::default(), steps: Steps::default(), clock: VirtualClock::new(0), records: MemRecords::default(), incidents: MemIncidents::default() }
     }
 
     fn set(&self, row: &str, gap: f64) {
@@ -46,8 +47,8 @@ impl World {
     }
 
     fn engine(&self, budget: usize) -> Engine {
-        let cfg = EngineConfig { backstop_ms: 300_000, step_budget: budget, handoff: 2 };
-        Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(self.records.clone()))
+        let cfg = EngineConfig { backstop_ms: 300_000, step_budget: budget, handoff: 2, grace_ms: 600_000 };
+        Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(self.records.clone()), Box::new(self.incidents.clone()))
     }
 
     fn with_rows(&self, budget: usize, names: &[&str]) -> Engine {
@@ -180,6 +181,7 @@ fn a_step_judged_not_to_have_shrunk_the_gap_waits_double_the_backoff() {
 fn each_further_ineffectual_step_doubles_the_backoff_again() {
     let w = World::new();
     let mut e = w.with_rows(3, &["r"]);
+    e.cfg.handoff = 9;
     w.set("r", 8.0);
     let mut now = 0;
     let mut waits = Vec::new();
@@ -279,40 +281,171 @@ fn the_backstop_runs_once_per_period_through_tick() {
     assert_eq!(e.next_due_ms(), 600_000);
 }
 
+/// One round of a standing gap: a pass when the backoff ends, then a pass when the judge's time comes.
+fn round(w: &World, e: &mut Engine, now: u64) -> u64 {
+    w.clock.advance_to(now);
+    e.wake(&Wake::Backstop);
+    w.clock.advance_to(now + HORIZON);
+    e.wake(&Wake::Backstop);
+    e.record_of("r").map(|r| r.next_step_ms).unwrap_or(now)
+}
+
 #[test_id(tluqtm9)]
 #[test]
-fn the_handoff_hook_fires_when_ineffectual_steps_reach_the_configured_count() {
+fn a_gap_whose_steps_stay_ineffectual_raises_one_incident_naming_each_step_and_judgement() {
     let w = World::new();
     let mut e = w.with_rows(3, &["r"]);
-    let handed = Arc::new(Mutex::new(Vec::new()));
-    let sink = handed.clone();
-    e.on_handoff(move |name, record| sink.lock().unwrap().push((name.to_string(), record.ineffectual)));
     w.set("r", 8.0);
     let mut now = 0;
     for _ in 0..2 {
-        w.clock.advance_to(now);
-        e.wake(&Wake::Backstop);
-        w.clock.advance_to(now + HORIZON);
-        e.wake(&Wake::Backstop);
-        now = e.record_of("r").unwrap().next_step_ms;
+        now = round(&w, &mut e, now);
     }
-    assert_eq!(*handed.lock().unwrap(), [("r".to_string(), 2)]);
+    let raised = w.incidents.raised();
+    assert_eq!(raised.len(), 1);
+    assert_eq!(raised[0].reference, "reconciler:r");
+    for needle in ["row: r", "unit: resource-of-r", "first seen: 0ms", "1. 0ms step", "2. ", "measured 8, ineffectual", "expecting 4"] {
+        assert!(raised[0].body.contains(needle), "{needle} missing from\n{}", raised[0].body);
+    }
+    assert_eq!(w.stepped().len(), 2);
+}
+
+#[test_id(tcvqafx)]
+#[test]
+fn a_handed_off_gap_takes_no_further_step_and_raises_no_second_incident_while_it_stands() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["r"]);
+    w.set("r", 8.0);
+    let mut now = 0;
+    for _ in 0..2 {
+        now = round(&w, &mut e, now);
+    }
+    w.stepped();
+    for k in 1..=10 {
+        w.clock.advance_to(now + k * 300_000);
+        let report = e.wake(&Wake::Backstop);
+        assert_eq!(report.standing, ["r"]);
+        assert!(report.stepped.is_empty() && report.handed_off.is_empty());
+    }
+    assert!(w.stepped().is_empty());
+    assert_eq!(w.incidents.raised().len(), 1);
+    assert_eq!(e.record_of("r").unwrap().measurements.len() as u64, 4, "the evidence stops growing once it is handed on");
+}
+
+#[test_id(tl63ibv)]
+#[test]
+fn a_gap_that_reopens_after_reading_zero_is_raised_on_the_same_reference() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["r"]);
+    w.set("r", 8.0);
+    let mut now = 0;
+    for _ in 0..2 {
+        now = round(&w, &mut e, now);
+    }
+    w.set("r", 0.0);
+    w.clock.advance_to(now);
+    e.wake(&Wake::Backstop);
+    assert!(e.record_of("r").is_none());
+    w.set("r", 8.0);
+    for _ in 0..2 {
+        now = round(&w, &mut e, now + 1);
+    }
+    let refs: Vec<_> = w.incidents.raised().into_iter().map(|r| r.reference).collect();
+    assert_eq!(refs, ["reconciler:r", "reconciler:r"]);
+}
+
+#[test_id(t4u7fql)]
+#[test]
+fn a_handoff_the_intake_refuses_is_retried_on_the_next_pass_and_no_step_is_taken_meanwhile() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["r"]);
+    w.set("r", 8.0);
+    w.incidents.fail(true);
+    let mut now = 0;
+    for _ in 0..2 {
+        now = round(&w, &mut e, now);
+    }
+    w.stepped();
+    w.clock.advance_to(now);
+    let report = e.wake(&Wake::Backstop);
+    assert_eq!(report.handoff_errors.len(), 1);
+    assert!(report.stepped.is_empty() && w.incidents.raised().is_empty());
+    w.incidents.fail(false);
+    w.clock.advance_to(now + 1);
+    assert_eq!(e.wake(&Wake::Backstop).handed_off, ["r"]);
+    assert_eq!(w.incidents.raised().len(), 1);
+}
+
+#[test_id(t3nah14)]
+#[test]
+fn a_row_with_no_declared_step_hands_its_gap_on_once_past_grace_and_never_steps() {
+    let w = World::new();
+    let mut e = w.engine(3);
+    e.register_parts(w.parts("r").no_step("resource-of-r")).unwrap();
+    w.set("r", 8.0);
+    w.clock.advance_to(0);
+    assert!(e.wake(&Wake::Backstop).handed_off.is_empty());
+    w.clock.advance_to(599_999);
+    assert!(e.wake(&Wake::Backstop).handed_off.is_empty());
+    w.clock.advance_to(600_000);
+    assert_eq!(e.wake(&Wake::Backstop).handed_off, ["r"]);
+    w.clock.advance_to(1_200_000);
+    assert!(e.wake(&Wake::Backstop).handed_off.is_empty());
+    assert!(w.stepped().is_empty());
+    let raised = w.incidents.raised();
+    assert_eq!(raised.len(), 1);
+    assert!(raised[0].body.contains("declares no step"), "{}", raised[0].body);
+}
+
+#[test_id(tr0uydw)]
+#[test]
+fn a_gap_measured_more_often_than_a_record_keeps_says_in_its_incident_how_many_readings_it_omits() {
+    let w = World::new();
+    let mut e = w.engine(3);
+    e.register_parts(w.parts("r").no_step("resource-of-r")).unwrap();
+    w.set("r", 8.0);
+    for n in 0..=120u64 {
+        w.clock.advance_to(n * 5_000);
+        e.wake(&Wake::Backstop);
+    }
+    let raised = w.incidents.raised();
+    assert_eq!(raised.len(), 1);
+    let kept = e.record_of("r").unwrap().measurements.len();
+    assert_eq!(kept, MEASUREMENTS_KEPT);
+    assert!(raised[0].body.contains(&format!("({} earlier measurements omitted)", 121 - MEASUREMENTS_KEPT)), "{}", raised[0].body);
+}
+
+fn offends(source: &str) -> bool {
+    source.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| ["mail", "alarm"].iter().any(|w| l.to_lowercase().contains(w)))
+}
+
+#[test_id(tdzvohn)]
+#[test]
+fn the_engine_registers_no_mail_and_no_alarm_effect() {
+    assert!(offends("use mail::send;"), "the matcher must see a planted mail effect");
+    assert!(offends("incident::alarm(x);"), "the matcher must see a planted alarm effect");
+    assert!(!Engine::effects().iter().any(|e| offends(e)), "{:?}", Engine::effects());
+    let dir = testkit::manifest_dir().join("src/table");
+    for file in ["../table.rs", "config.rs", "handoff.rs", "record.rs", "row.rs"] {
+        let source = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert!(!offends(&source), "{file} names a mail or alarm effect");
+    }
 }
 
 #[test_id(t0ckvxa)]
 #[test]
-fn the_three_keys_are_read_with_no_fallback_and_refuse_zero() {
+fn the_four_keys_are_read_with_no_fallback_and_refuse_zero() {
     let all = |key: &str| -> Result<String, String> {
         Ok(match key {
             BACKSTOP_KEY => "7",
             STEP_BUDGET_KEY => "4",
             HANDOFF_KEY => "5",
+            GRACE_KEY => "9",
             _ => return Err(format!("{key} unset")),
         }
         .to_string())
     };
     let cfg = EngineConfig::from_lookup(&all).unwrap();
-    assert_eq!(cfg, EngineConfig { backstop_ms: 7_000, step_budget: 4, handoff: 5 });
+    assert_eq!(cfg, EngineConfig { backstop_ms: 7_000, step_budget: 4, handoff: 5, grace_ms: 9_000 });
     for key in EngineConfig::KEYS {
         let without = |k: &str| if k == *key { Err(format!("{k} unset")) } else { all(k) };
         assert!(EngineConfig::from_lookup(&without).unwrap_err().contains(key));

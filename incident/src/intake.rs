@@ -652,6 +652,16 @@ pub fn file_payload_with_id(title: &str, body: &[u8], tune: impl FnOnce(&mut Env
     file_event(&env, &bd, &crate::real::RealMailer, &crate::real::RealClock, title, body).map_err(|why| format!("incident file {title:?}: {why}"))
 }
 
+/// The reconciler engine's way out for a gap its steps do not close: each raise is one event on the
+/// given reference, so a repeat is a recurrence on the same bead.
+pub struct ReconcilerIntake;
+
+impl reconciler_engine::table::Incidents for ReconcilerIntake {
+    fn raise(&mut self, reference: &str, title: &str, body: &str) -> Result<(), String> {
+        file_payload_with(title, body.as_bytes(), |env| env.reference = Some(reference.to_string()))
+    }
+}
+
 impl Env {
     pub fn repo_override_ref(&self) -> Option<String> {
         self.reference.clone()

@@ -54,6 +54,10 @@ pub trait Row: Send {
     fn resource(&self) -> String;
     /// The owner's own verb, idempotent, sized by `gap`.
     fn step(&mut self, gap: f64) -> Stepped;
+    /// False for a row whose owner declares no step: its gap is handed on once it has stood past grace.
+    fn declares_step(&self) -> bool {
+        true
+    }
     /// Whether the gap read now is the shrinkage `awaiting` expected.
     fn judge(&self, awaiting: &Awaiting, gap_now: f64) -> Judgement;
     fn reads(&self) -> Reads;
@@ -125,7 +129,7 @@ pub struct Parts {
     desired: Option<DesiredFn>,
     observe: Option<ObserveFn>,
     gap: Option<GapFn>,
-    step: Option<(String, StepFn)>,
+    step: Option<(String, Option<StepFn>)>,
     judge: Option<JudgeFn>,
     reads: Option<Reads>,
 }
@@ -151,7 +155,13 @@ impl Parts {
     }
 
     pub fn step(mut self, resource: &str, f: impl FnMut(f64) -> Stepped + Send + 'static) -> Parts {
-        self.step = Some((resource.to_string(), Box::new(f)));
+        self.step = Some((resource.to_string(), Some(Box::new(f))));
+        self
+    }
+
+    /// The owner declares no step for `resource`: the engine hands its gap on once it has stood past grace.
+    pub fn no_step(mut self, resource: &str) -> Parts {
+        self.step = Some((resource.to_string(), None));
         self
     }
 
@@ -192,7 +202,7 @@ struct Built {
     observe: ObserveFn,
     gap: GapFn,
     resource: String,
-    step: StepFn,
+    step: Option<StepFn>,
     judge: JudgeFn,
     reads: Reads,
 }
@@ -213,8 +223,14 @@ impl Row for Built {
     fn resource(&self) -> String {
         self.resource.clone()
     }
+    fn declares_step(&self) -> bool {
+        self.step.is_some()
+    }
     fn step(&mut self, gap: f64) -> Stepped {
-        (self.step)(gap)
+        match self.step.as_mut() {
+            Some(step) => step(gap),
+            None => unreachable!("the engine takes no step for a row that declares none"),
+        }
     }
     fn judge(&self, awaiting: &Awaiting, gap_now: f64) -> Judgement {
         (self.judge)(awaiting, gap_now)
