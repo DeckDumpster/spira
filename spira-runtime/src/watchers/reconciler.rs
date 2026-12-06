@@ -104,7 +104,11 @@ fn spec<T: Serialize>(name: &str, key: String, input: &T, deadline_ms: u64) -> E
 
 impl Reconciler {
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, self).with_rows(Self::row_codec())
+    }
+
+    pub fn row_codec() -> runtime::event::RowCodec {
+        runtime::row_codec!(STREAM, STATE, ROW_PARTS)
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {

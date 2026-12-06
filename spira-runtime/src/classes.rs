@@ -238,6 +238,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("reconciler-flow.status", Store),
     ("reconciler.mail", Store),
     ("reconciler.observe", Host),
+    ("reconciler.pass", Store),
     ("reconciler.record", Host),
     ("reconciler.remedy", Host),
     ("reconcile.section.publish", Store),

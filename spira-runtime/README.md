@@ -245,6 +245,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `view` | cadence | flips the cockpit between the review view and the wiki view | none |
 | `reconciler` | five prefixes, cadence | the structural pass: checks, remedies, mail | none; mail and store rows |
 | `reconciler-flow` | `lifecycle/`, `planning/`, cadence | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
+| `reconciler.rows` | the prefixes, files, units and forge kinds its rows declare; its backstop | the row engine's rows; none are registered yet | the rows' steps; `reconciler/rows/` records |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions
 are bounded to 16 KiB; lines are cut at 1 KiB and those past the bound are counted as "and N more". A

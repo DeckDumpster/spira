@@ -113,7 +113,7 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let catchup = spira_runtime::sources::forge_catchup::Handles::default();
     let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
     let units = (backend.completions(), runtime::unit_catch_up::CatchUp::new(backend.units(), spira_runtime::tasks::declared_units(&settings), Arc::new(marks)));
-    let forge = spira_runtime::sources::forge_hook::Admit { repos, kinds: spira_runtime::tasks::forge_kinds(), catchup: catchup.clone() };
+    let forge = spira_runtime::sources::forge_hook::Admit { repos, kinds: spira_runtime::tasks::forge_kinds(&settings), catchup: catchup.clone() };
     let _sources = spira_runtime::sources::real(&|k: &str| spira_config::process::cfg(k), units, clock.clone(), store, settings.world.ctx_status_dir.clone(), spira_runtime::tasks::watched_files(&settings), forge)?.start(tx.clone());
     let repin = Arc::new(spira_runtime::repin::Repin::new(settings.clone(), Arc::new(|keys: &[String]| spira_config::process::fresh(keys)), Arc::new(|k: &str| spira_config::process::cfg(k))));
     let control = spira_runtime::status::Control::new(board.clone(), spira_runtime::control_submit(tx), clock.clone()).with_repin(repin.clone()).with_forge_catchup(catchup.status.clone());
@@ -121,5 +121,6 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     notifier.ready();
     let opts = ServeOpts { kick: Some(kick), max_sleep_ms: max_sleep.map(|d| d.as_millis() as u64), sink: Some(sink), pool: None, before_turn: Some(Arc::new(move |engine| repin.apply(engine))), turn_budget: None };
     let units = backend.units();
-    serve_with(engine, clock, Arc::new(Effects { heartbeat_url: settings.heartbeat_url.clone(), world: settings.world.clone(), forge: settings.forge.clone(), mail: Some(Arc::new(mail_env)), reconciler: Some(settings.reconciler.clone()), concierge_mail: Some(Arc::new(concierge_mail)), units: Some(units), board: Some(board), forge_catchup: Some(catchup), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), ..Effects::default() }), settings.pool_caps, rx, opts).await.map_err(|e| Stamped::from(e.to_string()))
+    let rows_clock: Arc<dyn runtime::ports::Clock> = clock.clone();
+    serve_with(engine, clock, Arc::new(Effects { heartbeat_url: settings.heartbeat_url.clone(), world: settings.world.clone(), forge: settings.forge.clone(), mail: Some(Arc::new(mail_env)), reconciler: Some(settings.reconciler.clone()), row_host: Some(Arc::new(spira_runtime::row_host::RowHost::new(settings.reconciler_table, settings.reconciler_rows.clone(), rows_clock, spira_store::lc_call::LcClient::socket(&settings.lc_socket), Box::new(incident::intake::ReconcilerIntake)))), concierge_mail: Some(Arc::new(concierge_mail)), units: Some(units), board: Some(board), forge_catchup: Some(catchup), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), ..Effects::default() }), settings.pool_caps, rx, opts).await.map_err(|e| Stamped::from(e.to_string()))
 }
