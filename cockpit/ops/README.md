@@ -1,7 +1,7 @@
 # cockpit-ops
 
 `cockpit-ops` is the operator's on-screen surface. The cockpit is a tmux layout: one window with the
-operator's session pane top-left, an optional mail pane below it, and a full-height ops pane down the right.
+operator's session pane filling the left column and a full-height ops pane down the right.
 This crate builds that layout from nothing, heals it while it runs, draws the ops pane, and provides the
 two tools an agent uses to answer or close a bead an operator is waiting on. It is called by the root
 `cockpit.sh` script, by the `cockpit-ensure.service` unit, and by tmux itself (the ops pane's command). Its
@@ -68,8 +68,7 @@ Configuration keys read:
 | `SPIRA_RELEASE` | all | The release every pane's `PATH` is built from; `layout` refuses without it |
 | `SPIRA_RUN` | all | The run directory for markers, logs and the pane's view state |
 | `COCKPIT_CWD` | `layout`, `rebuild` | Working directory of new sessions and panes |
-| `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT` | `layout` | Width of the ops pane and height of the mail pane, in percent |
-| `COCKPIT_MAIL` | `layout`, `rebuild` | The mail pane's command; empty, or a program not on `PATH`, means no mail pane |
+| `COCKPIT_RIGHT_PCT` | `layout` | Width of the ops pane, in percent |
 | `COCKPIT_CLIENT_IDLE_SECS` | `layout` | Seconds after which an idle tmux client is detached; 0 disables it |
 | `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD` | `layout` | Whether `ensure` turns tmux `mouse` and `set-clipboard` on |
 | `COCKPIT_SESSIONS` | `rebuild` | The sessions `rebuild` creates; the first one holds the dashboards |
@@ -81,8 +80,8 @@ Configuration keys read:
 Environment-only seams: `TMUX_BIN` (the tmux program), `LAYOUT_BIN`, `WATCHD_BIN`, `COCKPIT_CONCIERGE` (the
 path of `concierge.sh`), `CONCIERGE_SOCKET` (default `concierge`), and `SPIRA_DEV_RENDERER`.
 
-What runs where. The layout starts exactly two dashboard programs: `lc-view tui 15` in the ops pane and
-the `COCKPIT_MAIL` command in the mail pane; the session pane runs `concierge.sh here`. No pane, unit or
+What runs where. The layout starts exactly one dashboard program, `lc-view tui 15` in the ops pane; the
+session pane runs `concierge.sh here`. No pane, unit or
 script starts the `health` program; it prints the ops pane's tree and can be run by hand, and
 its library modules are what other crates use.
 
@@ -96,7 +95,7 @@ Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/coc
 | The change stamp's modification time | `<run>/cockpit.moved` |
 | Whether the down marker exists | `<run>/cockpit.down` |
 | The modification times of two binaries | `<release>/bin/lc-view` and `<release>/bin/layout` |
-| Six configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT`, `COCKPIT_MAIL`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
+| Four configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
 
 It starts the unit on its first tick, when that observation differs from the one the last start ran
 against, or when the last start is older than `COCKPIT_CLIENT_IDLE_SECS` (never when that is 0). A failed
@@ -126,14 +125,14 @@ records and the installed hooks.
 A dashboard pane is identified by its `@cockpit` tag, never by its index, because tmux renumbers panes when
 one dies. The tag is derived from what the pane is running: `pane_role` reads the pane's process and its
 direct children from `/proc` and matches the executable name by position in argv (`lc-view` or `health` for
-the ops pane, the basename of the `COCKPIT_MAIL` program for the mail pane). A substring of the whole
+the ops pane). A substring of the whole
 command line is never used, so a session whose prompt merely mentions a dashboard program is not taken for
 one. The command tmux recorded when the pane was created is not used either: it survives a respawn, so a
 pane whose program was swapped would keep its old role. The session pane is the first untagged pane.
 
 `layout up` requires the target session to exist. It re-derives every tag, reopens the session pane with
 `concierge.sh here` if none is left, kills every tagged pane, then splits the ops pane off the whole window
-(so it gets the full height) and the mail pane below the session pane. Every pane command carries a prefix
+(so it gets the full height); the session pane keeps the whole left column. Every pane command carries a prefix
 that sets `SPIRA_RELEASE`, `PATH` and `XDG_RUNTIME_DIR`, because a tmux pane inherits the server's
 environment, not the caller's. It then marks the window `@cockpit_up`, installs resize hooks that keep the
 ops pane at `COCKPIT_RIGHT_PCT`, and applies the mouse and clipboard options. The ops pane is never
@@ -153,11 +152,12 @@ and the global hooks. From that single read it:
 3. detaches clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`;
 4. writes only the options that differ from the configured mouse, clipboard and window-size settings;
 5. judges each cockpit window with `window_is_healthy`: tags match what runs, one ops pane at full height, a
-   session pane, a mail pane when wanted, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/lc-view`,
+   session pane, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/lc-view`,
    the binary it runs.
 
-A healthy window gets no further tmux call beyond its resize hooks. An unhealthy one is repaired pane by
-pane: duplicate ops panes closed, a missing ops or mail pane cut back in, a short ops pane rebuilt at full
+A healthy window gets no further tmux call beyond its resize hooks. A pane still tagged `mail`, from a
+cockpit built before the mail pane left, is killed, and the session pane takes its rows. An unhealthy window is repaired pane by
+pane: duplicate ops panes closed, a missing ops pane cut back in, a short ops pane rebuilt at full
 height, a stale one respawned. If the session pane itself is gone, `ensure` runs `up`, at most once per
 cooldown. If no cockpit window exists anywhere and there is no down marker, it runs `rebuild`, also once
 per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
@@ -177,7 +177,7 @@ per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
 5. Linking. The `SPIRA_VIEW` program is run with `build` then `sync`, which creates the `cockpit` session as
    linked windows of `brain:0` and `hunk:0`.
 6. Verify. Each property is checked and printed as `ok` or `FAIL`: the server answers, every session
-   exists, the session, ops and (if configured) mail panes exist, `cockpit` links both windows, the ops pane
+   exists, the session and ops panes exist, `cockpit` links both windows, the ops pane
    has rendered at least one non-blank line (polled up to 60 seconds), and the session pane is composed.
 7. Watchers. `watchd status` is printed.
 
@@ -256,7 +256,7 @@ Messages are quoted from the code; `<...>` marks a value filled in at run time.
 | `layout ensure`: a window's repair failed | Nothing printed; the log gets `<window>: REPAIR FAILED — <error>` | 0 | The next `ensure` tries again |
 | `layout ensure`: the from-nothing rebuild failed | Nothing printed; the log gets `rebuild FAILED — <error>` | 0 | The next `ensure` after 60 seconds |
 | `rebuild`: unknown argument | `rebuild: unknown argument '<arg>'` | 64 | A listed argument |
-| `rebuild`: `SPIRA_VIEW`, `COCKPIT_SESSIONS` or `COCKPIT_MAIL` does not resolve | `rebuild: <configuration error>` | 2 | The key resolving |
+| `rebuild`: `SPIRA_VIEW` or `COCKPIT_SESSIONS` does not resolve | `rebuild: <configuration error>` | 2 | The key resolving |
 | `rebuild`: tmux reports the socket file name too long | `rebuild: the socket path is unusable — 'tmux list-sessions' says the file name is too long.` then `rebuild: that is TMUX_TMPDIR, not the server. Nothing here can fix it; shorten the path.` | 2 | A shorter `TMUX_TMPDIR` |
 | `rebuild`: the wedged server has live descendants and `--force` was not given | `rebuild: REFUSING to kill pid <pid> — it still holds <n> live process(es).` followed by three lines naming `ps --ppid <pid> -o pid,etime,args` and `--force` | 3 | `rebuild --force`, or the descendants exiting |
 | `rebuild`: the server outlived KILL | `rebuild: pid <pid> survived KILL — cannot continue` | 1 | The process being gone |

@@ -101,8 +101,7 @@ cursor as lines arrive; a log that shrank is read again from its start. `--from-
    other exit or a timeout is degraded with the first line of its stderr, and an empty assertion asserts
    nothing. A unit degraded for `SPIRA_NOTIFY_AGE` goes into a second ask. While the world is halted, an
    inactive unit is not counted.
-3. Mail health (`mail_health::check`): the age of the oldest unread message in each registered mailbox,
-   and whether the operator's reply path works.
+3. Mail health (`mail_health::check`): the age of the oldest unread message in each registered mailbox.
 
 Before a watcher is added to an ask, `sop_run::attempt` looks for a standard operating procedure that
 matches the evidence and names a tool. It runs the tool at most twice per incident

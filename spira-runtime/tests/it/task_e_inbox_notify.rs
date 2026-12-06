@@ -261,17 +261,12 @@ impl MailWorld {
         for sub in ["mail/concierge/new", "mail/concierge/cur", "mail/ops/new", "mail/ops/cur"] {
             std::fs::create_dir_all(w.dir.path().join(sub)).unwrap();
         }
-        w.accounts("reply-tool");
         Arc::new(w)
     }
 
     fn config(&self) -> watchd::mail_health::Config {
         let d = self.dir.path();
-        watchd::mail_health::Config { mail_root: d.join("mail"), run_dir: d.join("run"), readers: vec!["concierge".into(), "ops".into()], unread_age_s: 1800, accounts_conf: d.join("accounts.conf") }
-    }
-
-    fn accounts(&self, outgoing: &str) {
-        std::fs::write(self.dir.path().join("accounts.conf"), format!("outgoing = {outgoing}\n")).unwrap();
+        watchd::mail_health::Config { mail_root: d.join("mail"), run_dir: d.join("run"), readers: vec!["concierge".into(), "ops".into()], unread_age_s: 1800 }
     }
 
     /// An unread message whose mtime is `at_s` on the rig's clock.
@@ -345,18 +340,6 @@ fn each_unread_mailbox_is_checked_once_when_its_oldest_message_comes_due() {
     assert_eq!(checks(&r), [0, 30 * MIN, 40 * MIN]);
 }
 
-#[test_id(two0353)]
-#[test]
-fn a_rewritten_accounts_conf_is_checked_on_the_next_tick() {
-    let w = MailWorld::new("inbox-accounts");
-    let mut r = mail_rig(&w, passing());
-    r.advance(CADENCE_MS).unwrap();
-    w.accounts("reply-tool --changed");
-    r.advance(CADENCE_MS).unwrap();
-    r.advance(CADENCE_MS).unwrap();
-    assert_eq!(checks(&r), [0, 2 * CADENCE_MS]);
-}
-
 #[test_id(t6jthuh)]
 #[test]
 fn a_check_that_could_not_run_is_asked_every_tick_until_it_succeeds() {
@@ -381,29 +364,13 @@ fn a_restart_does_not_repeat_a_check_whose_inputs_did_not_move() {
     assert_eq!(checks(&r), [0]);
 }
 
-#[test_id(tbiwa32)]
-#[test]
-fn a_raised_reply_path_alarm_is_checked_every_tick_until_it_clears_and_journals_nothing_more() {
-    let w = MailWorld::new("inbox-fault");
-    let state = w.config().run_dir.join("mail-health");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("outbound"), "reply-tool --check failed\n").unwrap();
-    let mut r = mail_rig(&w, passing());
-    let journal = r.trace().len();
-    r.advance(2 * CADENCE_MS).unwrap();
-    assert_eq!((checks(&r), r.trace().len()), (vec![0, CADENCE_MS, 2 * CADENCE_MS], journal));
-    std::fs::remove_file(state.join("outbound")).unwrap();
-    r.advance(3 * CADENCE_MS).unwrap();
-    assert_eq!(checks(&r).len(), 3);
-}
-
 #[test_id(tpd00aq)]
 #[test]
 fn the_next_due_time_still_ahead_is_reported_to_the_engine() {
     let stream = StreamKey(STREAM.into());
     let event = |id: &str, tag: &str, body: String, cause: Option<&str>| Event { id: EventId(id.into()), stream: stream.clone(), kind: EventKind::new(tag, &body), at: 200_000, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) };
     let asked = event("q", EFFECT_REQUESTED, serde_json::json!({ "spec": EffectSpec::probe(OBSERVE, "", 1000), "deadline_at": 0 }).to_string(), None);
-    let mail = MailInputs { fingerprint: "f".into(), due: vec![100, 1900, 2400], reply_fault: false };
+    let mail = MailInputs { fingerprint: "f".into(), due: vec![100, 1900, 2400] };
     let answer = event("a", EFFECT_SUCCEEDED, serde_json::to_string(&Snapshot { mail: Some(mail), ..caught_up() }).unwrap(), Some("q"));
     let mut view = Projection::default();
     view.push(&asked);

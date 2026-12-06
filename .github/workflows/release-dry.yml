@@ -11,7 +11,6 @@ on:
       - '.github/actions/release-toolchain/**'
       - '.github/actions/nix/**'
       - '.github/workflows/acceptance-daily.yml'
-      - 'spira/build-aerc.sh'
       - 'spira/build-tarball.sh'
       - 'flake.nix'
       - 'flake.lock'
@@ -30,7 +29,7 @@ jobs:
       - name: Build
         run: make build
 
-      - name: Build tarball and assert aerc is in it
+      - name: Build tarball
         run: |
           tarball=$(bash spira/build-tarball.sh build \
             --workspace . \
@@ -38,8 +37,6 @@ jobs:
             --name spira-dry \
             --repo-name dry \
             --release-repo "$GITHUB_REPOSITORY")
-          tar -tzf "$tarball" | grep -q '/vendor/bin/aerc$' || {
-            printf 'dry run: %s carries no vendor/bin/aerc\n' "$tarball" >&2; exit 1; }
           tar -tzf "$tarball" | grep -q '/LICENSE$' || {
             printf 'dry run: %s carries no LICENSE\n' "$tarball" >&2; exit 1; }
           tar -tzf "$tarball" | grep -q '/NOTICE$' || {

@@ -369,12 +369,12 @@ pub fn plan_row(id: &str) -> String {
     format!("{{\"id\":\"{id}\",\"title\":\"t\",\"priority\":2,\"issue_type\":\"task\",\"status\":\"open\",\"labels\":[\"spira\",\"plan\"],\"created_at\":\"2020-01-01T00:00:00Z\",\"updated_at\":\"2020-01-01T00:00:00Z\"}}")
 }
 
-pub const IDLE_TASK_PROGRAMS: [&str; 5] = ["mail-health.sh", "bash", "bead.sh", "schema.sh", "spira-sendmail"];
+pub const IDLE_TASK_PROGRAMS: [&str; 4] = ["mail-health.sh", "bash", "bead.sh", "schema.sh"];
 pub const DATE_RUNS_PER_OPEN_EPOCH: usize = 4;
 pub const QUIET_STRETCH_CONFIG_VALIDATIONS: usize = 0;
 pub const ENSURE_UNIT: &str = spira_runtime::tasks::g::cockpit_ensure::UNIT;
 pub const STATUTE_PAGE: &str = "wiki/notes/common-law.md";
-pub const LOGGED_PROGRAMS: [&str; 26] = [
+pub const LOGGED_PROGRAMS: [&str; 25] = [
     "drift.sh",
     "tsd-query.sh",
     "yield.sh",
@@ -385,7 +385,6 @@ pub const LOGGED_PROGRAMS: [&str; 26] = [
     "bash",
     "bead.sh",
     "schema.sh",
-    "spira-sendmail",
     "spira-config",
     "target-reap",
     "watchd",

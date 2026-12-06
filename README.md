@@ -70,7 +70,7 @@ supplier:
 - **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
   unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
   `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
-  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `aerc`, `hunk`, `go`, `tailscale`,
+  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`,
   `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `clang` and `terraform`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
   `spira-config deps provided host` prints the programs `deps.toml` marks this way.
@@ -158,7 +158,7 @@ holds its own `README.md`. The grouping is that of the group documents.
 | [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
 | [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
-| [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `aerc` (example mail client configuration, not a crate) |
+| [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
 | [Intake](docs/components/intake.md) | `gh-intake`, `kit-bump`, `filings-collect`, `runtime-watch` |
 | [Simulator](docs/components/simulator.md) | `sim`, and the crate at `spira/sim` |
 | [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |

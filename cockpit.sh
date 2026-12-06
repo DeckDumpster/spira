@@ -128,17 +128,10 @@ cockpit_intact() {
     for s in $SESSIONS cockpit; do
         tmux has-session -t "=$s" 2>/dev/null || return 1
     done
-    # Both dashboards must be TAGGED AND PRESENT. A window with three panes but no @cockpit
-    # tags is a split somebody made by hand, not a cockpit, and healing it is the right move.
+    # The health pane must be TAGGED AND PRESENT: a window with panes but no @cockpit tag is a
+    # split somebody made by hand, not a cockpit, and healing it is the right move.
     local tags; tags="$(tmux list-panes -t "${DASH_SESSION}:0" -F '#{@cockpit}' 2>/dev/null)"
     printf '%s\n' "$tags" | grep -qx health || return 1
-    # The mail pane is part of the layout only when its program is installed, the same test
-    # rebuild's verify applies. (A `panel` tag was checked here once; that pane was retired,
-    # so the heal path was never taken and every run rebuilt and respawned both dashboards.)
-    local mail="${COCKPIT_MAIL:-}"
-    if [ -n "$mail" ] && command -v "${mail%% *}" >/dev/null 2>&1; then
-        printf '%s\n' "$tags" | grep -qx mail || return 1
-    fi
     return 0
 }
 

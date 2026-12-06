@@ -169,7 +169,7 @@ bead = "sp-unusla"
 [[use_case]]
 id = "UC-cockpit-observability-42"
 tier = "T1"
-statement = "`up` builds session, mail (below, left) and a full-height health pane; `ensure` respawns a closed mail pane; with no mail client, or one not installed, there is no mail pane"
+statement = "`up` builds the session pane and a full-height health pane and nothing else; `ensure` treats that two-pane window as healthy and closes a pane tagged mail left by a cockpit built before the mail pane was removed"
 
 [[use_case]]
 id = "UC-cockpit-observability-43"

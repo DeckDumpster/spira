@@ -43,8 +43,6 @@ const BOOT: &str = "boot";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conf {
     pub right_pct: u32,
-    pub bottom_pct: u32,
-    pub mail: Option<String>,
     pub mouse: bool,
     pub clipboard: bool,
     pub idle_secs: i64,
@@ -98,7 +96,7 @@ pub fn observe_at(conf: &cockpit_ops::layout::Conf) -> Result<Observation, Strin
         down: conf.down_marker().exists(),
         health_mtime_ns: mtime_ns(&bin.join(cockpit_ops::layout::HEALTH_BIN)),
         layout_mtime_ns: mtime_ns(&bin.join("layout")),
-        conf: Conf { right_pct: conf.right_pct, bottom_pct: conf.bottom_pct, mail: conf.mail_cmd.clone(), mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
+        conf: Conf { right_pct: conf.right_pct, mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
     })
 }
 
@@ -176,7 +174,7 @@ pub(crate) mod tests {
             down: false,
             health_mtime_ns: Some(5),
             layout_mtime_ns: Some(6),
-            conf: Conf { right_pct: 33, bottom_pct: 28, mail: Some("mutt".into()), mouse: true, clipboard: true, idle_secs: 21_600 },
+            conf: Conf { right_pct: 33, mouse: true, clipboard: true, idle_secs: 21_600 },
         }
     }
 
@@ -211,7 +209,7 @@ pub(crate) mod tests {
     fn each_moved_input_starts_the_unit_once_and_is_then_held() {
         let base = obs();
         type Move = (&'static str, fn(&mut Observation));
-        let moved: [Move; 10] = [
+        let moved: [Move; 9] = [
             ("the socket rebound", |o| o.socket = Some("7:8.10".into())),
             ("the server gone", |o| o.socket = None),
             ("a hook stamped a change", |o| o.moved_ns = Some(5)),
@@ -220,7 +218,6 @@ pub(crate) mod tests {
             ("layout mtime", |o| o.layout_mtime_ns = Some(8)),
             ("layout binary removed", |o| o.layout_mtime_ns = None),
             ("right pct", |o| o.conf.right_pct = 40),
-            ("mail", |o| o.conf.mail = None),
             ("mouse", |o| o.conf.mouse = false),
         ];
         for (what, change) in moved {
@@ -274,8 +271,7 @@ pub(crate) mod tests {
             run: run.clone(),
             cwd: String::new(),
             right_pct: 41,
-            bottom_pct: 17,
-            mail_cmd: Some("neomutt".into()),
+           
             idle_secs: 99,
             mouse_on: false,
             clipboard_on: false,
@@ -285,7 +281,7 @@ pub(crate) mod tests {
         };
         let before = observe_at(&conf).unwrap();
         assert_eq!((before.down, before.health_mtime_ns, before.layout_mtime_ns), (false, None, None));
-        assert_eq!(before.conf, Conf { right_pct: 41, bottom_pct: 17, mail: Some("neomutt".into()), mouse: false, clipboard: false, idle_secs: 99 });
+        assert_eq!(before.conf, Conf { right_pct: 41, mouse: false, clipboard: false, idle_secs: 99 });
         std::fs::write(conf.down_marker(), "").unwrap();
         std::fs::write(release.join("bin/lc-view"), "").unwrap();
         let after = observe_at(&conf).unwrap();
@@ -305,7 +301,7 @@ pub(crate) mod tests {
         let _env = testkit::env(&[("TMUX_TMPDIR", Some(socks.to_str().unwrap()))]);
         let tmux_dir = cockpit_hooks::socket_dir();
         std::fs::create_dir_all(&tmux_dir).unwrap();
-        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run: run.clone(), cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
+        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run: run.clone(), cwd: String::new(), right_pct: 41, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
         let listener = UnixListener::bind(tmux_dir.join("default")).unwrap();
         let first = observe_at(&conf).unwrap();
         assert!(first.socket.is_some() && first.moved_ns.is_none(), "{first:?}");

@@ -2,8 +2,8 @@
 
 The cockpit is everything the operator looks at and types into. The harness runs without anyone watching, so
 its state has to be put somewhere a person can read at a glance, and the questions it raises have to wait
-somewhere that does not scroll away. This group holds those surfaces: a tmux layout with a session pane, a
-mail pane and an ops pane; the collector and the ops document that feed the panes; the status line under
+somewhere that does not scroll away. This group holds those surfaces: a tmux layout with a session pane and
+an ops pane; the collector and the ops document that feed the panes; the status line under
 each client session; the tools that answer or close a question; and two review flows (code review draws and
 design review) that go through an external web reader.
 
@@ -26,18 +26,17 @@ window carries the tagged dashboard panes). If intact, it starts the Concierge i
 attaches. If not, it runs `rebuild`, which builds everything from an empty server and verifies each
 property. `cockpit.sh status` only reports; `cockpit.sh resume` also lifts a reboot drain.
 
-The window `rebuild` produces has three panes, and these are the only programs the layout starts:
+The window `rebuild` produces has two panes, and these are the only programs the layout starts:
 
 | Pane | Position | Runs | Started by |
 |---|---|---|---|
-| Session pane | Top-left | `concierge.sh here`: a nested tmux client attached to the Concierge's server | `rebuild`, `layout up`, or `cockpit.sh` when the pane is found detached |
-| Mail pane | Bottom-left, optional | The `COCKPIT_MAIL` command, when its program is installed | `layout up`; respawned by `layout ensure` |
+| Session pane | Left column | `concierge.sh here`: a nested tmux client attached to the Concierge's server | `rebuild`, `layout up`, or `cockpit.sh` when the pane is found detached |
 | Ops pane | Full-height right column | `lc-view tui 15` | `layout up`; respawned by `layout ensure` |
 
 One other terminal program in this group is built and shipped but started by nothing: `health` (a text
 rendering of `<run>/cockpit.env`). It occupies no pane and runs only when someone starts it by hand.
 
-Dashboard panes are found by a tmux pane option, `@cockpit`, set to `health` (the ops pane) or `mail`, never
+Dashboard panes are found by a tmux pane option, `@cockpit`, set to `health` (the ops pane), never
 by index. A separate `cockpit` session links the first windows of the `brain` and `hunk` sessions so one
 attached client can switch between the Concierge and the diff reviewer; `cockpit/remote/cockpit-remote`
 builds that session and `cockpit/remote/cockpit` dials it from another machine over SSH.
@@ -45,8 +44,8 @@ builds that session and `cockpit/remote/cockpit` dials it from another machine o
 Healing is done by `layout ensure`, run as `cockpit-ensure.service`. The scheduler's `cockpit.ensure` task
 decides when. Once a minute it reads, without starting a program: the tmux server processes, their direct
 children and the tmux clients (pid and start time, from `/proc`); whether `<run>/cockpit.down` exists; the
-modification times of `<release>/bin/lc-view` and `<release>/bin/layout`; and the six configuration values
-for pane sizes, the mail command, mouse, clipboard and the idle-client limit. It starts the unit on its
+modification times of `<release>/bin/lc-view` and `<release>/bin/layout`; and the four configuration values
+for the ops pane width, mouse, clipboard and the idle-client limit. It starts the unit on its
 first tick, when that observation differs from the one the last start ran against, or when the last start
 is older than the idle-client limit. So a killed pane, a new client, a new release or a changed setting
 each cause one pass, and a failed pass is not repeated until something observed moves.
@@ -128,13 +127,13 @@ the status file is more than 60 seconds old the line says so instead of showing 
 
 ## Answering and closing asks
 
-An ask reaches the operator as mail and as a row in the ops pane's `decide` section. There are three ways it
-is ended from the cockpit as it runs:
+An ask reaches the operator as mail and as a row in the ops pane's `decide` section. There are two ways it
+is answered or closed from the cockpit as it runs. The operator answers the Concierge in the session pane;
+the mail is read with `mail read operator` or any Maildir client on `<mail>/operator`:
 
 | Path | Tool | Effect |
 |---|---|---|
-| The operator answers by mail | The mail client; `aerc/accept-default.sh` replies with the ask's stated default in one key | The reply lifts the hold |
-| The Concierge relays an answer given in conversation | `reply <bead> "<text>"` | Comment on the bead, threaded mail answer, hold lifted, a live dwarf on the bead is told |
+| The Concierge relays the operator's answer, or the ask's stated default | `reply <bead> "<text>"` | Comment on the bead, threaded mail answer, hold lifted, a live dwarf on the bead is told |
 | The ask no longer applies | `resolve <bead> "<reason>"` | The ask bead is closed with its evidence and its hold withdrawn. Refused for a work bead |
 
 The scheduler closes asks on its own in two cases, reusing the `resolve` library: an ask whose stated
@@ -169,7 +168,6 @@ comment threads survive edits.
 | `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
 | `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
 | `cockpit/remote/` | The `cockpit` session that links the Concierge and the diff reviewer, and the dialer for it | This document |
-| `aerc/` | Example mail client configuration and the accept-default key | This document |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,
 `concierge.sh start`). Neither has a timer; each is started by a scheduler task.

@@ -51,8 +51,6 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
         run: dir.path().to_path_buf(),
         cwd: dir.path().display().to_string(),
         right_pct: 33,
-        bottom_pct: 28,
-        mail_cmd: None,
         idle_secs: 600,
         mouse_on: true,
         clipboard_on: true,
@@ -76,5 +74,50 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
     for change in [&["rename-session", "-t", "cockpit", "renamed"][..], &["set-option", "-pu", "-t", &health, "@cockpit"][..]] {
         assert!(touches_the_stamp(&moved, || assert!(tmux.ok(change))), "{change:?} left the stamp alone");
     }
+    let _ = tmux.ok(&["kill-server"]);
+}
+
+#[test_id(tsefloy)]
+#[test]
+fn ensure_over_a_real_tmux_closes_a_mail_pane_and_the_session_pane_takes_its_rows() {
+    let dir = testkit::TempDir::new("ensure-real-tmux-mail");
+    let sock = dir.join("tmux.sock");
+    let wrapper = dir.join("tmux-wrapper");
+    testkit::write_exe(&wrapper, &format!("#!/bin/sh\nexec tmux -S {} -f /dev/null \"$@\"\n", sock.display()));
+    let tmux = Tmux::with_bin(wrapper.to_str().unwrap());
+    let health_sh = dir.join("health.sh");
+    fs::write(&health_sh, "sleep 60\n").unwrap();
+
+    assert!(tmux.ok(&["new-session", "-d", "-s", "cockpit", "-x", "200", "-y", "50", "sleep 60"]));
+    let session = tmux.run(&["display-message", "-p", "#{pane_id}"]).expect("session pane").trim().to_string();
+    let health = tmux
+        .run(&["split-window", "-P", "-F", "#{pane_id}", "-d", "-h", "-f", "-l", "33%", &format!("sh {}", health_sh.display())])
+        .expect("split");
+    let mail = tmux.run(&["split-window", "-P", "-F", "#{pane_id}", "-d", "-v", "-l", "28%", "-t", &session, "sleep 60"]).expect("split");
+    assert!(tmux.ok(&["set-option", "-p", "-t", health.trim(), "@cockpit", "health"]));
+    assert!(tmux.ok(&["set-option", "-p", "-t", mail.trim(), "@cockpit", "mail"]));
+    assert!(tmux.ok(&["set-option", "-w", "@cockpit_up", "1"]));
+    let rows = |pane: &str| tmux.run(&["display-message", "-p", "-t", pane, "#{pane_height}"]).and_then(|h| h.trim().parse::<u32>().ok());
+    assert!(rows(&session).unwrap() < 50, "the mail pane takes rows from the session pane");
+
+    let conf = Conf {
+        spira_release: String::new(),
+        cock: dir.path().to_path_buf(),
+        run: dir.path().to_path_buf(),
+        cwd: dir.path().display().to_string(),
+        right_pct: 33,
+        idle_secs: 0,
+        mouse_on: true,
+        clipboard_on: true,
+        spira_repo: String::new(),
+        spira_conf: None,
+        runtime_dir: None,
+    };
+    let layout = Layout { tmux: Tmux::with_bin(wrapper.to_str().unwrap()), conf, pane_facts: None };
+    let me = std::env::current_exe().unwrap();
+    layout.ensure(&me, &me).expect("ensure");
+    let panes = tmux.run(&["list-panes", "-F", "#{pane_id}"]).expect("panes");
+    assert!(!panes.lines().any(|p| p == mail.trim()), "{panes}");
+    assert_eq!(rows(&session), Some(50), "the session pane fills the left column");
     let _ = tmux.ok(&["kill-server"]);
 }

@@ -100,7 +100,6 @@ impl Default for Real {
 // one source of config). Every other name `env()` is called with has no `spira/conf.d`
 // entry and keeps reading the captured `conf.sh` snapshot, exactly as before.
 const RESOLVED_KEYS: &[&str] = &[
-    "COCKPIT_MAIL",
     "COCKPIT_SESSIONS",
     "SPIRA_RUNES_OVERLAY",
     "SPIRA_DB",

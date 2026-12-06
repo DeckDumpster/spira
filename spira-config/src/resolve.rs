@@ -408,7 +408,6 @@ impl Resolved {
 /// harness happens to sit" is exactly what broke the eleven tests `conf.sh`'s own comment
 /// describes.
 pub const EXPORT_KEYS: &[&str] = &[
-    "COCKPIT_BOTTOM_PCT",
     "COCKPIT_CLIENT_IDLE_SECS",
     "COCKPIT_CLIPBOARD",
     "COCKPIT_CWD",

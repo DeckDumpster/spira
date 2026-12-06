@@ -255,7 +255,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
 | UC-cockpit-observability-41 | Pane identity comes from the process a pane actually runs, not from argv text that merely mentions `health.sh`. `ensure` untags an impostor, logs it, and never kills the session pane. | COR, REC | T1 predicate cert + T2 one tmux case (bCI) |
-| UC-cockpit-observability-42 | `up` builds session, mail (below, left) and a full-height health pane. `ensure` respawns a closed mail pane. With no mail client, or one that is not installed, there is no mail pane. | REC, CFG | T1 (scripted tmux, order of commands asserted) |
+| UC-cockpit-observability-42 | `up` builds the session pane and a full-height health pane and nothing else. `ensure` treats that two-pane window as healthy and closes a pane tagged `mail` left by a cockpit built before the mail pane was removed. | REC, CFG | T1 (scripted tmux, order of commands asserted) |
 | UC-cockpit-observability-43 | `ensure` detaches ghost clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`, keeps the live client's height, and logs the tty. It does not move the operator's active pane when there is nothing to repair. | REC, COR | T1 selector cert + T2 one PTY case |
 | UC-cockpit-observability-44 | The health pane command carries `SPIRA_CONF`. Mouse mode is on by default, can be switched off with off/no/0, and never fails the caller. | CFG | T1 cert (command builder, shimmed tmux) |
 | UC-cockpit-observability-45 | A copy of the `layout` binary refuses `ensure` and names the installed path. | REC, CON | T1 cert (pinned socket) |

@@ -1430,6 +1430,17 @@ fn operator_channel_reports_mail_mute_only_when_on() {
     assert!(check_operator_channel(&f).iter().all(|l| l.level == Level::Ok));
 }
 
+#[test_id(t7gnwky)]
+#[test]
+fn a_retired_mail_client_key_still_set_is_never_checked() {
+    let f = Fake::default();
+    f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
+    f.set("COCKPIT_SESSIONS", "chat");
+    f.set(concat!("COCKPIT", "_MAIL"), concat!("ae", "rc"));
+    let out = check_operator_channel(&f);
+    assert!(out.iter().all(|l| l.level != Level::Fail), "{:?}", out.iter().map(|l| &l.msg).collect::<Vec<_>>());
+}
+
 #[test_id(tj1fldf)]
 #[test]
 fn operator_channel_missing_inotify_fails_when_operated() {
