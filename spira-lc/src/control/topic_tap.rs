@@ -675,4 +675,21 @@ mod tests {
         assert_eq!((row.publishers.len(), row.resident.len()), (NAMES, NAMES));
         assert_eq!(row.publishers.iter().next().map(String::as_str), Some("p04"));
     }
+
+    #[test_id(to07vxq)]
+    #[test]
+    fn an_unacknowledged_clear_keeps_its_name_and_hold_and_is_offered_again_next_session() {
+        let mut registry = Registry { loaded: true, ..Registry::default() };
+        let long_gone = Instant::now() - FLUSH;
+        for n in 0..6 {
+            registry.presence.insert(format!("g{n}"), Presence { up: false, gone_since: Some(long_gone), families: Vec::new() });
+        }
+        assert_eq!(registry.take_clears(4).len(), 4);
+        assert_eq!(registry.take_clears(4), ["publisher/g4", "publisher/g5"], "names being cleared are not offered twice");
+        registry.cleared("g0");
+        assert!(!registry.presence.contains_key("g0"));
+        registry.clearing.clear();
+        assert_eq!(registry.take_clears(10).len(), 5, "the session broke: the five unacknowledged are due again at once");
+        assert!(registry.presence.values().all(|p| p.gone_since == Some(long_gone)));
+    }
 }
