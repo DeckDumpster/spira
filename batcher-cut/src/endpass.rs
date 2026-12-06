@@ -131,6 +131,15 @@ pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, Stri
         .collect())
 }
 
+/// What the settled row of `red` says: the members it returned, else why it named none.
+pub fn says_of(failures: Vec<Failure>, red: &str) -> Result<batcher::drive::MenderSays, String> {
+    let f = failures.into_iter().find(|f| f.suite == red).ok_or_else(|| format!("no mender outcome of {red}"))?;
+    Ok(match (f.outcome, f.members.is_empty()) {
+        (Outcome::Returned, false) => batcher::drive::MenderSays::Returned { members: f.members, diagnosis: f.diagnosis },
+        (outcome, _) => batcher::drive::MenderSays::Silent { why: format!("its mender said {outcome:?}: {}", f.diagnosis) },
+    })
+}
+
 /// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
 /// a mender, else the settled outcomes once the last row settles or its deadline passes.
 pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Vec<Failure>>, String> {
@@ -553,5 +562,25 @@ mod tests {
         let unnamed = wait(&mut f, 300).unwrap();
         assert!(unnamed[0].members.is_empty());
         assert_eq!(with_owners(unnamed, &owners)[0].members, ["sp-a"]);
+    }
+
+    #[test_id(taygcwf)]
+    #[test]
+    fn only_a_return_naming_members_is_a_verdict_and_every_other_outcome_is_silence() {
+        let f = |suite: &str, outcome, members: &[&str]| Failure {
+            suite: suite.into(),
+            outcome,
+            diagnosis: "why".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        };
+        let says = |fs| says_of(fs, "workspace-build");
+        assert_eq!(
+            says(vec![f("workspace-build", Outcome::Returned, &["m2"])]),
+            Ok(batcher::drive::MenderSays::Returned { members: vec!["m2".into()], diagnosis: "why".into() })
+        );
+        for silent in [f("workspace-build", Outcome::Unsure, &["m2"]), f("workspace-build", Outcome::Returned, &[])] {
+            assert!(matches!(says(vec![silent]), Ok(batcher::drive::MenderSays::Silent { .. })));
+        }
+        assert!(says(vec![f("spira-lint", Outcome::Returned, &["m2"])]).is_err());
     }
 }

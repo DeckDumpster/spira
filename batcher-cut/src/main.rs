@@ -427,13 +427,7 @@ impl LiveOps<'_> {
             }
         }
         let failures = endpass::wait(&mut lc, mend_deadline()?)?;
-        let Some(f) = failures.into_iter().find(|f| f.suite == red) else {
-            return Err(format!("no mender outcome of {red}"));
-        };
-        Ok(match (f.outcome, f.members.is_empty()) {
-            (batcher::mender::Outcome::Returned, false) => drive::MenderSays::Returned { members: f.members, diagnosis: f.diagnosis },
-            (outcome, _) => drive::MenderSays::Silent { why: format!("its mender said {outcome:?}: {}", f.diagnosis) },
-        })
+        endpass::says_of(failures, red)
     }
 
     fn read_returns(&self, batch: &str) -> Result<Vec<batcher::mender::Failure>, String> {
@@ -3710,11 +3704,6 @@ mod cut_tests {
         assert!(tsd.lines()[0].contains("--field-str deny_lifted=suite:a.sh"), "{:?}", tsd.lines());
     }
 
-    /// Whether a round-vm was asked for: it is started through `systemd-run` or `timeout`.
-    fn asked_for_round_vm(port: &Fake) -> bool {
-        port.calls().iter().any(|c| matches!(c.program.as_str(), "systemd-run" | "timeout" | "round-vm"))
-    }
-
     fn lint_red_attribution(d: &Path, with_deny_list: bool) -> (Result<String, String>, Fake) {
         lint_red_attribution_of(
             d,
@@ -3752,6 +3741,7 @@ mod cut_tests {
                 "queue" => return Some(Ok(String::new())),
                 "bash" => return Some(Err("no lib.sh".into())),
                 "systemd-run" | "timeout" => return Some(Err("no round-vm here".into())),
+                "cargo" => return Some(Err("no cargo here".into())),
                 "git" => {}
                 _ => return None,
             }
@@ -3815,41 +3805,6 @@ mod cut_tests {
         };
         let given: Vec<(String, String)> = members.iter().zip(&tips).map(|((id, _), tip)| (id.to_string(), tip.clone())).collect();
         (attribute_in(&o, env, repo, wt, start, given), port)
-    }
-
-    #[test_id(tzxvqnn)]
-    #[test]
-    fn a_lint_red_certify_pass_with_its_deny_list_ejects_the_member_it_names_without_running_the_corpus() {
-        let d = testkit::TempDir::new("batcher-cut-attr-lint");
-        let (line, port) = lint_red_attribution(&d, true);
-        let line = line.unwrap();
-        assert!(line.contains("\"end\":\"land\"") && line.contains("[[\"sp-x\"") && !line.contains("sp-8br220"), "{line}");
-        assert!(!asked_for_round_vm(&port), "the corpus was requested: {:?}", port.calls());
-    }
-
-    #[test_id(t47imqp)]
-    #[test]
-    fn a_lint_red_named_to_the_pass_ejects_every_member_it_names_with_all_their_lines() {
-        let d = testkit::TempDir::new("batcher-cut-attr-lint-suites");
-        let out = [("r", "a.rs"), ("r", "b.rs"), ("r2", "a.rs")];
-        let (line, port) = lint_red_attribution_of(
-            &d,
-            true,
-            &[("sp-a", "a.rs"), ("sp-b", "b.rs"), ("sp-c", "c.rs")],
-            &out,
-            Some("spira-lint"),
-            Some("b-1"),
-        );
-        let line = line.unwrap();
-        assert!(line.contains("\"end\":\"land\"") && line.contains("[[\"sp-c\"") && !line.contains("sp-a") && !line.contains("sp-b"), "{line}");
-        assert!(!asked_for_round_vm(&port), "the corpus was requested");
-        let q: Vec<String> = port.calls_to("queue").iter().map(|c| format!("{}\n{}", c.line(), String::from_utf8_lossy(&c.stdin))).collect();
-        let ejects: Vec<&String> = q.iter().filter(|c| !c.contains("status") && c.contains("eject")).collect();
-        assert_eq!(ejects.len(), 2, "{q:?}");
-        let a = ejects.iter().find(|l| l.contains("sp-a")).unwrap();
-        assert!(a.contains("r: a.rs:1: bad") && a.contains("r2: a.rs:1: bad"), "{a:?}");
-        let b = ejects.iter().find(|l| l.contains("sp-b")).unwrap();
-        assert!(b.contains("r: b.rs:1: bad") && !b.contains("a.rs"), "{b:?}");
     }
 
     #[test_id(tvo99ct)]

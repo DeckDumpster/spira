@@ -2194,7 +2194,8 @@ fn ask_mender<R: RoundRunner, O: RoundOps>(
     red: &str,
     members: &[Member],
 ) -> MenderSays {
-    let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
+    let probe_dir = ops.probe_dir();
+    let graph = probe_dir.as_ref().and_then(|_| ops.package_graph());
     let mut serve = || {
         if let Some(dir) = &probe_dir {
             serve_probe_requests(runner, dir, members, graph.as_ref());
@@ -11175,5 +11176,20 @@ pub(crate) mod tests {
         f.bisects = true;
         let end = unsure_round(f, Ops::default(), three(), "spira-lint");
         assert!(matches!(end, RoundEnd::Unconverged { .. }), "{end:?}");
+    }
+
+    #[test_id(t7zndcl)]
+    #[test]
+    fn a_fence_red_naming_one_member_ejects_nobody_when_the_mender_is_unsure() {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(Box::new(|tree| {
+            (tree.len() >= 3).then(|| FilterRed {
+                name: "fence-x".into(),
+                named: vec![("m2".into(), "member=m2 fence-x: a.rs:1: x".into())],
+                ..Default::default()
+            })
+        }));
+        f.bisects = true;
+        unsure_round(f, Ops::default(), three(), "fence-x");
     }
 }
