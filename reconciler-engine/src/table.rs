@@ -12,7 +12,7 @@ use spira_otel::metrics::MetricsSink;
 use runtime::ports::Clock;
 
 mod config;
-mod metrics;
+pub mod metrics;
 mod record;
 mod row;
 

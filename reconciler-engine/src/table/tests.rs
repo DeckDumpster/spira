@@ -410,6 +410,7 @@ mod metrics {
         assert_eq!(sum(&got, "spira_reconciler_judgements", Some(("outcome", "ineffectual"))), 1.0);
         assert_eq!(sum(&got, "spira_reconciler_backed_off", row), 1.0);
         assert_eq!(sum(&got, "spira_reconciler_handoffs", row), 0.0);
+        assert_eq!(sum(&got, "spira_reconciler_passes", Some(("trigger", "event"))), 2.0);
         assert!(sum(&got, "spira_reconciler_pass_store_calls", Some(("trigger", "event"))) >= 2.0);
         assert!(sum(&got, "spira_reconciler_pass_bytes_written", Some(("trigger", "event"))) > 0.0);
     }
@@ -445,5 +446,28 @@ mod metrics {
         w.set("r", 3.0);
         assert_eq!(e.wake(&Wake::Store("r/x".into())).program_starts, 2);
         assert_eq!(sum(&cap.samples(7), "spira_reconciler_pass_program_starts", None), 2.0);
+    }
+
+    #[test_id(tobke3n)]
+    #[test]
+    fn a_row_driven_to_handoff_pushes_a_handoff_under_its_label_and_every_series_is_on_the_board() {
+        let w = World::new();
+        let cap = Capture::start();
+        let mut e = engine_pushing(&w, &cap, &["r1"]);
+        w.set("r1", 8.0);
+        for _ in 0..2 {
+            e.wake(&Wake::Backstop);
+            w.clock.advance(HORIZON + 1);
+            e.wake(&Wake::Backstop);
+            w.clock.advance(BACKOFF_CAP_MS);
+        }
+        let got = cap.samples(40);
+        assert!(sum(&got, "spira_reconciler_handoffs", Some(("row", "r1"))) >= 1.0);
+        let names: BTreeSet<&str> = got.iter().map(|s| s.name.as_str()).collect();
+        let board = std::fs::read_to_string(testkit::manifest_dir().join("../spira/metrics/grafana/dashboards/reconciler-goodput.json")).unwrap();
+        for series in crate::table::metrics::SERIES {
+            assert!(names.contains(series), "{series} was pushed");
+            assert!(board.contains(series), "{series} is read by the board");
+        }
     }
 }

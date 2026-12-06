@@ -4,6 +4,21 @@ use spira_otel::metrics::{MetricsSink, Point};
 
 use super::{Judgement, PassReport};
 
+/// Every series a pass pushes; the Reconciler board row reads each.
+pub const SERIES: &[&str] = &[
+    "spira_reconciler_gap_open",
+    "spira_reconciler_gap_size",
+    "spira_reconciler_backed_off",
+    "spira_reconciler_steps",
+    "spira_reconciler_handoffs",
+    "spira_reconciler_judgements",
+    "spira_reconciler_passes",
+    "spira_reconciler_pass_program_starts",
+    "spira_reconciler_pass_store_calls",
+    "spira_reconciler_pass_bytes_written",
+    "spira_reconciler_found_by_timer",
+];
+
 pub(super) fn push(sink: &MetricsSink, report: &PassReport, backstop: bool, backed_off: impl Fn(&str) -> bool) {
     let count = |name, value: usize| Point::Count { name, value: value as u64 };
     let judged = |name: &str, outcome| report.judged.iter().filter(|(n, j)| n == name && *j == outcome).count();

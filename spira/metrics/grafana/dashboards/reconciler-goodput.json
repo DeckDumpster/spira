@@ -4,190 +4,62 @@
   "schemaVersion": 39,
   "version": 1,
   "editable": false,
-  "time": {
-    "from": "now-24h",
-    "to": "now"
-  },
+  "time": { "from": "now-24h", "to": "now" },
   "refresh": "1m",
-  "tags": [
-    "spira"
-  ],
+  "tags": ["spira"],
   "templating": {
     "list": [
-      {
-        "name": "DS_VM",
-        "type": "datasource",
-        "query": "prometheus",
-        "label": "data source"
-      }
+      { "name": "DS_VM", "type": "datasource", "query": "prometheus", "label": "data source" }
     ]
   },
-  "annotations": {
-    "list": []
-  },
+  "annotations": { "list": [] },
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
       "title": "steps and would-steps per hour",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(spira_goodput_pass_steps[1h]))",
-          "legendFormat": "steps",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(spira_goodput_pass_would_steps[1h]))",
-          "legendFormat": "would-steps",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(spira_goodput_pass_judged[1h]))",
-          "legendFormat": "judged",
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(spira_goodput_pass_standby[1h]))",
-          "legendFormat": "standby",
-          "refId": "D"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum(sum_over_time(spira_goodput_pass_steps[1h]))", "legendFormat": "steps", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum(sum_over_time(spira_goodput_pass_would_steps[1h]))", "legendFormat": "would-steps", "refId": "B" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum(sum_over_time(spira_goodput_pass_judged[1h]))", "legendFormat": "judged", "refId": "C" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum(sum_over_time(spira_goodput_pass_standby[1h]))", "legendFormat": "standby", "refId": "D" }
       ]
     },
     {
       "id": 2,
       "type": "timeseries",
       "title": "refusals per hour by reason",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (reason) (sum_over_time(spira_goodput_pass_refusals[1h]))",
-          "legendFormat": "{{reason}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (reason) (sum_over_time(spira_goodput_pass_refusals[1h]))", "legendFormat": "{{reason}}", "refId": "A" }
       ]
     },
     {
       "id": 3,
       "type": "timeseries",
       "title": "Exhausted and NoLever passes per hour by section",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (section) (sum_over_time(spira_goodput_pass_exhausted[1h]))",
-          "legendFormat": "exhausted {{section}}",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (section) (sum_over_time(spira_goodput_pass_no_lever[1h]))",
-          "legendFormat": "no lever {{section}}",
-          "refId": "B"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (section) (sum_over_time(spira_goodput_pass_exhausted[1h]))", "legendFormat": "exhausted {{section}}", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (section) (sum_over_time(spira_goodput_pass_no_lever[1h]))", "legendFormat": "no lever {{section}}", "refId": "B" }
       ]
     },
     {
       "id": 4,
       "type": "timeseries",
       "title": "pass duration",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max_over_time(spira_component_duration_seconds{component=\"reconciler\",operation=\"goodput-pass\"}[$__interval])",
-          "legendFormat": "goodput-pass",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_component_duration_seconds{component=\"reconciler\",operation=\"goodput-pass\"}[$__interval])", "legendFormat": "goodput-pass", "refId": "A" }
       ]
     },
     {
@@ -195,272 +67,117 @@
       "type": "row",
       "title": "Reconciler",
       "collapsed": false,
-      "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 24,
-        "h": 1
-      },
+      "gridPos": { "x": 0, "y": 16, "w": 24, "h": 1 },
       "panels": []
     },
     {
       "id": 6,
       "type": "timeseries",
       "title": "open gaps now by row",
-      "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 17, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max by (row) (last_over_time(spira_reconciler_gap_open[$__interval]))",
-          "legendFormat": "{{row}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max by (row) (last_over_time(spira_reconciler_gap_open[$__interval]))", "legendFormat": "{{row}}", "refId": "A" }
       ]
     },
     {
       "id": 7,
       "type": "timeseries",
       "title": "open gap size by row",
-      "gridPos": {
-        "x": 12,
-        "y": 17,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 17, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max by (row) (last_over_time(spira_reconciler_gap_size[$__interval]))",
-          "legendFormat": "{{row}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max by (row) (last_over_time(spira_reconciler_gap_size[$__interval]))", "legendFormat": "{{row}}", "refId": "A" }
       ]
     },
     {
       "id": 8,
       "type": "timeseries",
       "title": "steps taken per hour by row",
-      "gridPos": {
-        "x": 0,
-        "y": 25,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 25, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (row) (sum_over_time(spira_reconciler_steps[1h]))",
-          "legendFormat": "{{row}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (row) (sum_over_time(spira_reconciler_steps[1h]))", "legendFormat": "{{row}}", "refId": "A" }
       ]
     },
     {
       "id": 9,
       "type": "timeseries",
       "title": "steps judged per hour by outcome",
-      "gridPos": {
-        "x": 12,
-        "y": 25,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 25, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (row, outcome) (sum_over_time(spira_reconciler_judgements[1h]))",
-          "legendFormat": "{{row}} {{outcome}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (row, outcome) (sum_over_time(spira_reconciler_judgements[1h]))", "legendFormat": "{{row}} {{outcome}}", "refId": "A" }
       ]
     },
     {
       "id": 10,
       "type": "timeseries",
       "title": "rows backed off",
-      "gridPos": {
-        "x": 0,
-        "y": 33,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 33, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max by (row) (last_over_time(spira_reconciler_backed_off[$__interval]))",
-          "legendFormat": "{{row}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max by (row) (last_over_time(spira_reconciler_backed_off[$__interval]))", "legendFormat": "{{row}}", "refId": "A" }
       ]
     },
     {
       "id": 11,
       "type": "timeseries",
       "title": "gaps handed to Ops per hour by row",
-      "gridPos": {
-        "x": 12,
-        "y": 33,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 33, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (row) (sum_over_time(spira_reconciler_handoffs[1h]))",
-          "legendFormat": "{{row}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (row) (sum_over_time(spira_reconciler_handoffs[1h]))", "legendFormat": "{{row}}", "refId": "A" }
       ]
     },
     {
       "id": 12,
       "type": "timeseries",
       "title": "program starts per pass by trigger",
-      "gridPos": {
-        "x": 0,
-        "y": 41,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 41, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_program_starts[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))",
-          "legendFormat": "{{trigger}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_program_starts[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))", "legendFormat": "{{trigger}}", "refId": "A" }
       ]
     },
     {
       "id": 13,
       "type": "timeseries",
       "title": "store calls per pass by trigger",
-      "gridPos": {
-        "x": 12,
-        "y": 41,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 41, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_store_calls[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))",
-          "legendFormat": "{{trigger}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_store_calls[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))", "legendFormat": "{{trigger}}", "refId": "A" }
       ]
     },
     {
       "id": 14,
       "type": "timeseries",
       "title": "bytes written per pass by trigger",
-      "gridPos": {
-        "x": 0,
-        "y": 49,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 0, "y": 49, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_bytes_written[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))",
-          "legendFormat": "{{trigger}}",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum by (trigger) (sum_over_time(spira_reconciler_pass_bytes_written[1h])) / sum by (trigger) (sum_over_time(spira_reconciler_passes[1h]))", "legendFormat": "{{trigger}}", "refId": "A" }
       ]
     },
     {
       "id": 15,
       "type": "timeseries",
       "title": "found by the timer, not by an event, per hour",
-      "gridPos": {
-        "x": 12,
-        "y": 49,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
+      "datasource": { "type": "prometheus", "uid": "${DS_VM}" },
+      "gridPos": { "x": 12, "y": 49, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(spira_reconciler_found_by_timer{trigger=\"backstop\"}[1h]))",
-          "legendFormat": "found by the timer",
-          "refId": "A"
-        }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "sum(sum_over_time(spira_reconciler_found_by_timer{trigger=\"backstop\"}[1h]))", "legendFormat": "found by the timer", "refId": "A" }
       ]
     }
   ]
