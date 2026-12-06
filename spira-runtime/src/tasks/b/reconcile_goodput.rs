@@ -452,6 +452,15 @@ mod tests {
         Snapshot { section_snapshot: serde_json::json!({"sections": [], "intents": []}), next_expiry_ms, ..Snapshot::default() }
     }
 
+    #[test_id(toywgn2)]
+    #[test]
+    fn the_goodput_loop_shadows_the_kinds_a_row_owns_whatever_the_config_says() {
+        let shadow = shadow(&cfg());
+        for kind in ["DwarfFleet", "Host"] {
+            assert!(shadow.iter().any(|k| k == kind), "{kind} in {shadow:?}");
+        }
+    }
+
     #[test_id(twinicj)]
     #[test]
     fn the_first_freshness_or_horizon_to_lapse_in_the_snapshot_runs_the_observe_then_and_not_before() {

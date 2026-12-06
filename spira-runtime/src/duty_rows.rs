@@ -40,15 +40,23 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
         cfg.skip_units = skip.clone();
         Ok(cfg)
     }));
-    Ok(RowSource::linked(move |links| {
+    let described = move |links: &crate::row_host::Links| -> Result<Vec<Box<dyn Row>>, String> {
         let stranded = links.stranded.clone();
         let world = World { config: config.0.clone(), stranded_due: Arc::new(move || stranded.lock().unwrap_or_else(|p| p.into_inner()).clone()) };
-        let mut rows: Vec<Box<dyn Row>> = duties(&world, judge_after_ms).unwrap_or_default().into_iter().filter_map(|parts| parts.build().ok()).collect();
+        let mut rows = duties(&world, judge_after_ms)?.into_iter().map(|parts| parts.build().map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
         let calls = links.calls.clone();
         let fleet = fleet_row_over(store_view::shared, ceiling, || live_dwarves_now(None), move |_| {
             calls.fetch_add(1, Ordering::SeqCst);
         }, judge_after_ms);
-        rows.extend(fleet.build().ok());
-        rows
+        rows.push(fleet.build().map_err(|e| e.to_string())?);
+        Ok(rows)
+    };
+    described(&Default::default()).map_err(|e| format!("the duty rows cannot be described: {e}"))?;
+    let described = AssertUnwindSafe(described);
+    Ok(RowSource::linked(move |links| {
+        described.0(links).unwrap_or_else(|e| {
+            eprintln!("spira-runtime: the duty rows cannot be described: {e}");
+            Vec::new()
+        })
     }))
 }
