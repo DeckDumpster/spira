@@ -114,7 +114,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("watch.backup_age", &["watch.backup_age.observe", "watch.backup_age.mail"]),
     ("watch.store_unit", &["watch.store_unit.observe", "watch.store_unit.mail", "watch.publish"]),
     ("watch.pass_rate", &["watch.pass_rate.observe", "watch.pass_rate.mail"]),
-    ("watch.throughput", &["watch.throughput.observe", "watch.throughput.file", "watch.throughput.clear", "watch.publish"]),
+    ("watch.throughput", &["watch.throughput.observe", "watch.throughput.file", "watch.throughput.clear", "watch.throughput.close", "watch.publish"]),
     ("watch.transitions", &["watch.transitions.observe", "watch.transitions.log_append", "watch.publish"]),
     ("intake.gh", &["intake.gh.observe", "intake.gh.file_work", "intake.gh.file_untrusted", "intake.gh.note_seen", "intake.gh.close_promoted", "intake.gh.digest", "intake.gh.unverifiable", "intake.gh.publish", "watch.publish"]),
     ("trigger.groom", &["trigger.groom.observe", "trigger.groom.file"]),

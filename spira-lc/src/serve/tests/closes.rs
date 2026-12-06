@@ -39,6 +39,17 @@ fn close_reads_its_reason_from_the_request_body_and_writes_bd_on_the_server() {
     assert!(w.lc(&["show", "sp-a"]).1.contains("DROPPED"));
 }
 
+#[test_id(ticx58l)]
+#[test]
+fn a_cleared_close_reads_back_as_the_typed_cause_cleared_in_show() {
+    let (w, c) = (World::new(), Content::default());
+    filed(&w, "sp-a");
+    let (code, _, err) = over(&w, &c, &["close", "sp-a", "--reason-file", "-", "--cleared", "--actor", "watch.throughput"], Some("the stall ended\n"));
+    assert_eq!(code, 0, "{err}");
+    let shown: serde_json::Value = serde_json::from_str(&w.lc(&["show", "sp-a"]).1).unwrap();
+    assert_eq!((shown["bead"]["state"].as_str(), shown["bead"]["reason"].as_str()), (Some("DROPPED"), Some("cleared")), "{shown}");
+}
+
 #[test_id(t6327cx)]
 #[test]
 fn close_ask_closes_the_ask_and_settles_its_decision_bead() {

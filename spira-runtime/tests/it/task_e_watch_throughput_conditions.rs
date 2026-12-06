@@ -17,7 +17,7 @@ fn config() -> Config {
 }
 
 fn stalled_repo(repo: &str) -> RepoLanding {
-    RepoLanding { repo: repo.into(), hourly: vec![0; 24], last_landing: NOW - 3_600, waiting: 1, oldest: Some(Waiting { bead: format!("sp-{repo}"), since: Some(NOW - 3_600) }), undated: None, beads: vec![] }
+    RepoLanding { repo: repo.into(), hourly: vec![0; 24], last_landing: NOW - 3_600, waiting: 1, oldest: Some(Waiting { bead: format!("sp-{repo}"), since: Some(NOW - 3_600) }), undated: None, beads: vec![], last: None }
 }
 
 fn stalled(repos: &[&str]) -> Snapshot {

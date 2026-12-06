@@ -3131,7 +3131,7 @@ mod tests {
         assert_eq!(ejected.row.ejected_red_tip, None);
     }
 
-    const ALL_DROP_REASONS: [DropReason; 2] = [DropReason::ClosedNoBranch, DropReason::Unwanted];
+    const ALL_DROP_REASONS: [DropReason; 3] = [DropReason::ClosedNoBranch, DropReason::Unwanted, DropReason::Cleared];
     const ALL_HOLD_CAUSES: [HoldCause; 6] = [
         HoldCause::AttemptsExhausted,
         HoldCause::OperatorQuestion,

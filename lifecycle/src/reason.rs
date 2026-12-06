@@ -127,6 +127,8 @@ pub enum DropReason {
     ClosedNoBranch,
     /// The operator decided the bead should not be done.
     Unwanted,
+    /// The detector that filed the bead saw its condition end.
+    Cleared,
 }
 
 impl DropReason {
@@ -134,6 +136,7 @@ impl DropReason {
         match self {
             DropReason::ClosedNoBranch => "closed-no-branch",
             DropReason::Unwanted => "unwanted",
+            DropReason::Cleared => "cleared",
         }
     }
 
@@ -142,6 +145,7 @@ impl DropReason {
         Some(match s {
             "closed-no-branch" => DropReason::ClosedNoBranch,
             "unwanted" => DropReason::Unwanted,
+            "cleared" => DropReason::Cleared,
             _ => return None,
         })
     }
@@ -224,7 +228,7 @@ mod tests {
         GateRedReason::Timeout,
         GateRedReason::Confine,
     ];
-    const ALL_DROP: [DropReason; 2] = [DropReason::ClosedNoBranch, DropReason::Unwanted];
+    const ALL_DROP: [DropReason; 3] = [DropReason::ClosedNoBranch, DropReason::Unwanted, DropReason::Cleared];
     const ALL_HOLD_CAUSE: [HoldCause; 8] = [
         HoldCause::AttemptsExhausted,
         HoldCause::OperatorQuestion,

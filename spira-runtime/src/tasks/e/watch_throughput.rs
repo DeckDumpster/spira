@@ -65,7 +65,8 @@ pub const STATE: EventKindTag = "watch.throughput.state";
 pub const OBSERVE: &str = "watch.throughput.observe";
 pub const FILE: &str = "watch.throughput.file";
 pub const CLEAR: &str = "watch.throughput.clear";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, WATCH_PUBLISH];
+pub const CLOSE: &str = "watch.throughput.close";
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, CLOSE, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_THROUGHPUT_STALL_SECS", "SPIRA_THROUGHPUT_ABANDON_COUNT", "SPIRA_THROUGHPUT_ABANDON_WINDOW", "SPIRA_THROUGHPUT_RATIO_MIN_PCT", "SPIRA_THROUGHPUT_RATIO_MIN_RUNS", "SPIRA_THROUGHPUT_PASSED_GRACE", "SPIRA_ACTIVATION_STORE_BOUND", "SPIRA_ID_PREFIX"];
 pub const CADENCE_MS: u64 = 60_000;
 const DEADLINE_MS: u64 = 60_000;
@@ -141,6 +142,18 @@ pub struct RepoLanding {
     /// The waiting bead ids.
     #[serde(default)]
     pub beads: Vec<String>,
+    /// The newest commit on the landing ref that names a bead.
+    #[serde(default)]
+    pub last: Option<LastLanding>,
+}
+
+/// The landing a stall episode ends on, as the landing ref reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastLanding {
+    pub commit: String,
+    pub bead: String,
+    pub landref: String,
+    pub at: u64,
 }
 
 /// A bead waiting to land, and the epoch second it entered its current state.
@@ -211,8 +224,19 @@ impl Filing {
     /// The incident's dedup reference: one per repo and stall episode, an episode being the
     /// stretch since one landing.
     pub fn reference(&self) -> String {
-        format!("incident:throughput-stall:{}:{}", self.repo, self.last_landing)
+        Self::episode_reference(&self.repo, self.last_landing)
     }
+
+    fn episode_reference(repo: &str, last_landing: u64) -> String {
+        format!("incident:throughput-stall:{repo}:{last_landing}")
+    }
+}
+
+/// An episode's incident to close: its reference, and the reading that ended the episode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closing {
+    pub reference: String,
+    pub evidence: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +250,8 @@ pub struct Carry {
     pub restarting: Option<crate::watchers::Activation>,
     /// Repo → the last landing of the stall episode already filed.
     pub stalled: BTreeMap<String, u64>,
+    /// Reference → an ended episode's close, until the store has taken it.
+    pub closing: BTreeMap<String, Closing>,
     /// What holds the stall conditions while the work plane is halted; empty when it is not.
     pub halted: String,
     /// The last time a halt was seen: no wait counts from before it.
@@ -295,6 +321,14 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
     let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
     let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; incident filed for the ops lane", l.repo, l.waiting);
     Filing { repo: l.repo.clone(), last_landing: l.last_landing, title, body, line }
+}
+
+fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
+    let reading = match l.and_then(|l| l.last.as_ref()) {
+        Some(g) => format!("landing {} naming {} on {} at {}", g.commit, g.bead, g.landref, crate::watchers::iso8601(g.at)),
+        None => "no landing named a bead".to_string(),
+    };
+    Closing { reference: Filing::episode_reference(repo, episode), evidence: format!("moot: the landing stall on {repo} ended\n{reading}") }
 }
 
 fn is_stalled(l: &RepoLanding, now_ms: u64, cfg: &Config) -> bool {
@@ -400,7 +434,13 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     next.restarting = None;
 
     next.waiting_on.clear();
-    next.stalled.retain(|repo, _| snap.landings.iter().any(|l| l.repo == *repo && is_stalled(l, now_ms, cfg)));
+    let ended: Vec<(String, u64)> = carry.stalled.iter().filter(|(repo, episode)| !snap.landings.iter().any(|l| l.repo == **repo && l.last_landing == **episode && is_stalled(l, now_ms, cfg))).map(|(r, e)| (r.clone(), *e)).collect();
+    for (repo, episode) in ended {
+        next.stalled.remove(&repo);
+        let c = cleared(&repo, episode, snap.landings.iter().find(|l| l.repo == repo));
+        next.closing.insert(c.reference.clone(), c);
+    }
+    acts.extend(next.closing.values().map(|c| EffectSpec::keyed(CLOSE, format!("{NAME}:close:{}", c.reference), serde_json::to_string(c).unwrap_or_default(), FILE_DEADLINE_MS)));
     for l in snap.landings.iter().filter(|l| is_stalled(l, now_ms, cfg)) {
         if next.stalled.get(&l.repo) == Some(&l.last_landing) {
             continue;
@@ -463,7 +503,7 @@ impl WatchThroughput {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("restarting"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("restarting"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Map { name: "closing", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
 
 impl Handler for WatchThroughput {
     fn interests(&self) -> &[EventKindTag] {
@@ -496,6 +536,12 @@ impl Handler for WatchThroughput {
             acts.extend(watch_topics::stand(TAG, &mut next.published, &next.conditions, ev.at));
             return pattern::commands(STATE, &carry, &next, acts);
         }
+        if let Some(c) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == CLOSE).and_then(|s| serde_json::from_str::<Closing>(&s.input).ok()) {
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let mut next = carry.clone();
+            next.closing.remove(&c.reference);
+            return pattern::commands(STATE, &carry, &next, vec![]);
+        }
         let Some(mut snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else { return vec![] };
         snap.blocked.extend(dependency::batcher_blocks(view));
         let cfg = match &self.config {
@@ -515,6 +561,12 @@ impl Handler for WatchThroughput {
 
 /// The incident for one stall episode, filed express at P0 against the home repo, keyed so a
 /// refiling of the same episode bumps the existing bead rather than opening another.
+pub fn close(input: &str) -> Result<String, String> {
+    let c: Closing = serde_json::from_str(input).map_err(|e| format!("{CLOSE}: {e}"))?;
+    let bd = incident::real::RealBd::from_env()?;
+    incident::clear::close_cleared(&incident::clear::Real(bd), &c.reference, &c.evidence)
+}
+
 pub fn file(input: &str) -> Result<String, String> {
     let f: Filing = serde_json::from_str(input).map_err(|e| format!("{FILE}: {e}"))?;
     let reference = f.reference();
