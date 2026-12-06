@@ -386,6 +386,16 @@ impl Handler for ReconcilerFlow {
     }
 }
 
+/// A flow alert is delivered to the Concierge's mailbox.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
+        let note = Mail { subject: "probe".into(), body: "probe".into() };
+        hosted.run(MAIL, &serde_json::to_string(&note).map_err(|e| e.to_string())?).map(|_| ())
+    };
+    vec![Declared { delivers: Delivery::Mail { mailbox: "concierge" }, drive }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

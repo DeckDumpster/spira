@@ -110,8 +110,8 @@ const FAMILIES: &[&str] = &["pr/+/+"];
 
 /// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
 /// must announce the same families.
-pub fn source_publisher() -> Result<Publisher, spira_pub::PubError> {
-    let publisher = Publisher::new(SOURCE)?;
+pub fn source_publisher(dial: &crate::compose::Dial) -> Result<Publisher, spira_pub::PubError> {
+    let publisher = dial.publisher(SOURCE)?;
     publisher.resident_for(FAMILIES);
     Ok(publisher)
 }
@@ -156,10 +156,15 @@ impl PrTopics {
 /// The one publisher, built at first use; with no broker configured nothing is published.
 #[derive(Default)]
 pub struct PrPublishers {
+    dial: crate::compose::Dial,
     source: Mutex<Option<Option<Arc<PrTopics>>>>,
 }
 
 impl PrPublishers {
+    pub fn dialing(dial: crate::compose::Dial) -> PrPublishers {
+        PrPublishers { dial, source: Mutex::default() }
+    }
+
     /// The publisher, in place of the one built from the configured broker.
     pub fn install(&self, topics: PrTopics) -> Arc<PrTopics> {
         let topics = Arc::new(topics);
@@ -169,7 +174,7 @@ impl PrPublishers {
 
     fn get(&self) -> Option<Arc<PrTopics>> {
         let mut held = self.source.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
-        let build = || source_publisher().inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
+        let build = || source_publisher(&self.dial).inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
         held.get_or_insert_with(build).clone()
     }
 
@@ -182,6 +187,16 @@ impl PrPublishers {
     pub fn publish(&self, _task: &str, input: &str) -> Result<String, String> {
         self.get().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
     }
+}
+
+/// Each task that reads a pull request publishes `pr/<repo>/<n>` to the broker.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    use crate::tasks::a::{publish, queue_step};
+    vec![
+        Declared { delivers: Delivery::Topic { family: "pr/<repo>/<n>", sample: "pr/probe/1" }, drive: |h, _| crate::compose::publish_topic(h, queue_step::PR_TOPIC, "pr/probe/1") },
+        Declared { delivers: Delivery::Topic { family: "pr/<repo>/<n>", sample: "pr/probe/2" }, drive: |h, _| crate::compose::publish_topic(h, publish::PR_TOPIC, "pr/probe/2") },
+    ]
 }
 
 #[cfg(test)]
