@@ -10,9 +10,8 @@
 //! change under `planning/` or `lifecycle/`, and so does a due the pass armed: the reset a
 //! rate-limited answer names, the 3 h deferral alarm, a read a failed call or the lookup cap left
 //! undone, and a refused or failed filing (`RETRY_MS` on). A run woken by a store change alone
-//! reads no GitHub list: the probe is `offline`, decides from the store and the held pages, and
-//! asks GitHub only for a reopened issue whose beads are all terminal; the due the last read
-//! asked for is carried as `look_at` so such a run does not lose it. While the
+//! is `offline`: it reads no list and asks GitHub only for a reopened issue whose beads are all
+//! terminal. While the
 //! world is halted the snapshot carries `halted` and `decide` returns no effects (a per-task read
 //! standing in for the S14 halt gate).
 //!
@@ -240,7 +239,7 @@ pub struct Snapshot {
     /// Carried-open numbers this read's pages lack, as far as GitHub answered for them.
     #[serde(default)]
     pub closed: Vec<Closed>,
-    /// Read from the store and the held pages alone: no trust answer, no closed lookup, no page asked for.
+    /// Read from the store and the held pages: no list, trust or closed read.
     #[serde(default)]
     pub offline: bool,
 }
@@ -280,7 +279,7 @@ pub struct Carry {
     pub untrusted: BTreeMap<String, Vec<u64>>,
     /// Per slug, each number and hidden accept actor the operator has been told of.
     pub warned: BTreeMap<String, Vec<(u64, String)>>,
-    /// When the pass that read GitHub last asked to run again, ms; a store-woken pass keeps it.
+    /// The due a pass armed, ms; an offline pass keeps it because any tick clears the engine's.
     pub look_at: Option<u64>,
 }
 
@@ -1015,8 +1014,8 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
     let probed = probe(&targets, &http, &held, &api, &input, now, &now_secs, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()));
     crate::api_budget::flush(Some(get(cfg, "SPIRA_METRICS_ENDPOINT")).filter(|u| !u.is_empty()));
-    let Probed { pages, store, accept, hidden, reopens, closed } = probed?;
-    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed, offline: input.offline }).map_err(|e| e.to_string())
+    let probed = probed?;
+    serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline)).map_err(|e| e.to_string())
 }
 
 /// Where the last 200 answer of each open-issue page is kept, beside the run state, so a restart
@@ -1101,6 +1100,12 @@ struct Probed {
     hidden: Vec<(String, String, bool)>,
     reopens: Vec<Reopened>,
     closed: Vec<Closed>,
+}
+
+impl Probed {
+    fn snapshot(self, halted: bool, targets: Vec<Target>, now: u64, offline: bool) -> Snapshot {
+        Snapshot { halted, targets, store: self.store, now, pages: self.pages, accept: self.accept, contributor_hidden: self.hidden, reopens: self.reopens, closed: self.closed, offline }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2861,7 +2866,7 @@ mod topic_tests {
                 let held = DiskPages(w.dir.path().join(PAGES_DIR));
                 let by_ref = |ext_ref: &str| Ok(w.store.lock().unwrap().iter().filter(|(_, r)| r == ext_ref).map(|(id, r)| gh_intake::store::KnownRef { id: id.clone(), ext_ref: r.clone(), labels: vec![] }).collect());
                 let p = probe(&targets, &*w, &held, "https://api.example", &input, 1_000, &|| 0, &by_ref, &*w)?;
-                serde_json::to_string(&Snapshot { halted: false, targets, store: p.store, now: 1_000, pages: p.pages, accept: p.accept, contributor_hidden: p.hidden, reopens: p.reopens, closed: p.closed, offline: input.offline }).map_err(|e| e.to_string())
+                serde_json::to_string(&p.snapshot(false, targets, 1_000, input.offline)).map_err(|e| e.to_string())
             });
             for e in EFFECTS.iter().filter(|e| **e != OBSERVE) {
                 rig = rig.double(e, |_| Ok(String::new()));
@@ -2933,6 +2938,11 @@ mod topic_tests {
             assert!(reads.iter().any(|u| u.contains("/issues/1/events")), "{reads:?}"); // not a path: a URL fragment
             assert!(!reads.iter().any(|u| u == LIST), "{reads:?}");
             assert_eq!(asked(&rig, FILE_WORK), 1, "the reopen is filed");
+            let after = world.requests().len();
+            world.store.lock().unwrap().push(("sp-c".into(), "github:o/r#1".into()));
+            world.lifecycle.lock().unwrap().insert("sp-c".into(), ("WORKING".into(), 70));
+            store_changed(&mut rig, 3, "lifecycle/sp-c");
+            assert_eq!(world.requests().len(), after, "the new bead in flight asks nothing more: {:?}", world.requests());
         }
 
         #[test_id(txui21z)]
@@ -2946,6 +2956,25 @@ mod topic_tests {
             issue_delivered(&mut rig, 1);
             rig.advance(60_000).unwrap();
             assert_eq!(world.list_reads(), before + 1);
+        }
+
+                #[test_id(t6ako00)]
+                #[test]
+        fn a_failed_filing_is_retried_at_its_due_whatever_store_changes_come_before_it() {
+            let world = World::new(&[(1, false)]);
+            let (rig, _) = reading(&world);
+            let failed = Arc::new(AtomicUsize::new(0));
+            let f = failed.clone();
+            let mut rig = rig.double(FILE_WORK, move |_| if f.fetch_add(1, Ordering::SeqCst) == 0 { Err("could not create a bead".into()) } else { Ok(String::new()) });
+            world.opens(&[(1, false), (2, false)]);
+            issue_delivered(&mut rig, 2);
+            let lists = world.list_reads();
+            rig.advance(RETRY_MS / 2).unwrap();
+            rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() }.kind()).unwrap();
+            rig.advance(RETRY_MS / 4).unwrap();
+            assert_eq!((world.list_reads(), failed.load(Ordering::SeqCst)), (lists, 1), "the store change before the due reads no list");
+            rig.advance(RETRY_MS).unwrap();
+            assert_eq!((world.list_reads(), failed.load(Ordering::SeqCst)), (lists + 1, 2), "the due still reads the list and files again");
         }
     }
 }
