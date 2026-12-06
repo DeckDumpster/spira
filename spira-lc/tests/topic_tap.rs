@@ -378,6 +378,9 @@ fn a_pr_family_names_the_runtime_resident_before_any_pr_publish() {
     assert_eq!(residents(&rows, "pr/+/+"), json!(["spira-runtime"]));
 }
 
+/// About what production holds: gone records of names resident of no family, sorting before the retired ones.
+const EXTRA_GONE: usize = 320;
+
 #[test_id(tf6w0hn)]
 #[test]
 fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
@@ -394,8 +397,10 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     drop(old);
     broker.restart_clean();
     let retired = ["publisher/pr-notify", "publisher/publish", "publisher/queue.step"];
-    let held = |broker: &Broker| broker.retained("publisher/+").into_iter().map(|(t, _)| t).filter(|t| retired.contains(&t.as_str())).count();
-    assert_eq!(held(&broker), 3, "the gone records persist across a clean restart");
+    let held = |broker: &Broker| broker.retained("publisher/+").into_iter().map(|(t, _)| t).filter(|t| retired.contains(&t.as_str()) || t.starts_with("publisher/dwarf-sp-")).count();
+    let extra: Vec<String> = (0..EXTRA_GONE).map(|n| format!("dwarf-sp-{n:06}")).collect();
+    leave_gone(&broker, &extra.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(held(&broker), 3 + EXTRA_GONE, "the gone records persist");
 
     let heard_at_connect: Vec<(String, String)> = broker.retained("publisher/+");
     let mut clears = Subscriber::to(broker.socket(), &["publisher/+"]);
@@ -404,11 +409,12 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     let families = ["pr/+/+", "pr/spira/+", "pr/deckdumpster/+"];
     let rows = server.listed(|r| families.iter().all(|f| residents(r, f) == json!(["spira-runtime"])));
     assert_eq!(families.map(|f| residents(&rows, f)), [json!(["spira-runtime"]), json!(["spira-runtime"]), json!(["spira-runtime"])], "the server said:\n{}", server.said_so_far());
+    let is_retired = |t: &str| retired.contains(&t) || t.starts_with("publisher/dwarf-sp-");
     let mut cleared = std::collections::BTreeSet::new();
-    while cleared.len() < retired.len() {
+    while cleared.len() < 3 + EXTRA_GONE {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| clears.recv()))
             .unwrap_or_else(|_| panic!("no retained record was cleared (still {cleared:?}); the server said:\n{}", server.said_so_far()));
-        if got.payload.is_empty() && retired.contains(&got.topic.as_str()) {
+        if got.payload.is_empty() && is_retired(&got.topic) {
             cleared.insert(got.topic);
         }
     }
@@ -444,4 +450,20 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     assert_eq!(told.lines.iter().filter(|l| l.contains("publisher/spira-runtime state=gone — blinds")).count(), 1, "{:?}", told.lines);
     clock.advance(60_000);
     assert!(core.flush_due(Mode::Spending).lines.is_empty(), "told once");
+}
+
+#[test_id(txuvn3j)]
+#[test]
+fn a_gone_name_still_resident_of_an_unannounced_family_keeps_its_record() {
+    let broker = Broker::up();
+    let home = Home::new();
+    let server = Server::start(&home, &broker, PINNED_NOW);
+    server.wait_said(SUBSCRIBED, 1);
+    publish_stamped(&broker, "kept/sp-a", &[("spira-publisher", "keeper"), ("spira-resident", "true")]);
+    server.listed(|r| residents(r, "kept/+") == json!(["keeper"]));
+    leave_gone(&broker, &["keeper", "drifter"]);
+    server.wait_said("cleared publisher/drifter", 1);
+    let names: Vec<String> = broker.retained("publisher/+").into_iter().map(|(t, _)| t).collect();
+    assert!(names.contains(&"publisher/keeper".to_string()), "{names:?}");
+    assert!(!names.contains(&"publisher/drifter".to_string()), "{names:?}");
 }
