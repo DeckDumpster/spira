@@ -50,7 +50,7 @@ fn member(w: &dyn World, spec: &Spec, bead: &str, tip: &str) -> Result<Member, S
     Ok(Member { bead: bead.into(), tip: tip.into(), files: files.lines().map(str::to_string).collect(), diff })
 }
 
-fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
+pub(crate) fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
     spec.members.iter().map(|m| member(w, spec, &m.bead, &m.tip)).collect()
 }
 
@@ -158,7 +158,7 @@ pub fn landing(w: &dyn World, spec_path: &str) -> Reply {
     w.git(&spec.repo, &["log", "--format=%h %an %s", "-n", "20", &spec.base])
 }
 
-fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
+pub(crate) fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
     match event(w, spec, serde_json::json!({"Probe": {"record": rec}})) {
         Ok(_) => String::new(),
         Err(e) => format!("\nWARNING: this call was not recorded on the failure: {e}"),

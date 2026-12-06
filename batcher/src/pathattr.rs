@@ -44,14 +44,8 @@ pub enum Fault {
 /// Whose lines a red's evidence implicates: the resolution's alone, else the member's own
 /// commits. A red naming nothing the member or its resolution changed is the member's.
 pub fn fault(evidence: &str, resolution: &ResolutionPaths, member_paths: &[String]) -> Fault {
-    let tokens = named_paths(evidence);
-    let hit = |p: &&String| tokens.iter().any(|t| names(t, p));
-    let in_resolution = resolution.paths.iter().any(|p| hit(&p));
-    let in_member = member_paths
-        .iter()
-        .filter(|p| !resolution.paths.contains(p))
-        .any(|p| hit(&p));
-    if in_resolution && !in_member {
+    let (in_resolution, in_member) = crate::evidence::resolution_split(evidence, &resolution.paths, member_paths);
+    if !in_resolution.is_empty() && in_member.is_empty() {
         Fault::Resolution
     } else {
         Fault::Member

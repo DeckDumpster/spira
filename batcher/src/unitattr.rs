@@ -304,6 +304,23 @@ pub fn assertion_delta(out: &str) -> Vec<String> {
     delta
 }
 
+/// Every member of `diffs` whose diff adds a line whole-line equal to a `delta` line, in round
+/// order, with that line.
+pub fn assertion_hits(delta: &[String], diffs: &[MemberDiff]) -> Vec<(Id, String)> {
+    diffs
+        .iter()
+        .filter_map(|d| {
+            let line = d
+                .added
+                .lines()
+                .filter_map(|l| l.strip_prefix('+'))
+                .map(str::trim)
+                .find(|a| delta.iter().any(|x| x == a))?;
+            Some((d.id.clone(), line.to_string()))
+        })
+        .collect()
+}
+
 /// The one member of `reach` whose diff adds a line whole-line equal to a `delta` line, with
 /// that line; `None` when no member or several do.
 pub fn assertion_owner(
@@ -311,19 +328,12 @@ pub fn assertion_owner(
     diffs: &[MemberDiff],
     reach: &BTreeMap<Id, String>,
 ) -> Option<(Id, String)> {
-    let mut hits: Vec<(Id, String)> = vec![];
-    for d in diffs.iter().filter(|d| reach.contains_key(&d.id)) {
-        let found = d
-            .added
-            .lines()
-            .filter_map(|l| l.strip_prefix('+'))
-            .map(str::trim)
-            .find(|a| delta.iter().any(|x| x == a));
-        if let Some(line) = found {
-            hits.push((d.id.clone(), line.to_string()));
-        }
-    }
-    match hits.as_slice() {
+    let reaching: Vec<MemberDiff> = diffs
+        .iter()
+        .filter(|d| reach.contains_key(&d.id))
+        .cloned()
+        .collect();
+    match assertion_hits(delta, &reaching).as_slice() {
         [only] => Some(only.clone()),
         _ => None,
     }

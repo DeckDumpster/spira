@@ -9,6 +9,7 @@ pub mod attrib;
 pub mod buildattr;
 pub mod core;
 pub mod drive;
+pub mod evidence;
 
 pub mod mender;
 pub mod pathattr;

@@ -40,7 +40,7 @@ pub fn entered_at(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Optio
     let sha = remembered_in(env, wt, id, tip)?;
     let label = fs::read_to_string(remembered_file(env, id, tip)).ok()?.lines().nth(1).unwrap_or_default().trim().to_string();
     let git = Git::new(wt, &env.git_name, &env.git_email);
-    let listed = git.out(["show", "--cc", "--name-only", "--format=", &sha])?;
+    let listed = git.out(batcher::evidence::resolution_paths_args(&sha))?;
     Some(batcher::pathattr::ResolutionPaths { sha, onto_label: label, paths: listed.lines().map(str::to_string).collect() })
 }
 

@@ -1252,6 +1252,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spira-config",
+ "spira-lint",
  "spira-otel",
  "spira-store",
  "spira-test-id",

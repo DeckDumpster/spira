@@ -598,10 +598,7 @@ fn member_paths(members: &[Member], changed: &BTreeMap<Id, Vec<String>>) -> Vec<
         .collect()
 }
 
-/// Whether `changed` holds `path`: the path itself or a file under it.
-fn holds_path(changed: &[String], path: &str) -> bool {
-    !path.is_empty() && changed.iter().any(|c| c == path || c.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
-}
+use batcher::evidence::holds_path;
 
 /// The paths the round's own commits changed, from the round tree `repo`.
 pub fn own_commit_paths(repo: &Path, own_commits: &[String]) -> Vec<String> {
@@ -688,10 +685,10 @@ fn lint_blame(results: &Path, members: &[Member], changed: &BTreeMap<Id, Vec<Str
             }
         };
         let rule_files = || [Some(r.rule_source.as_str()), r.allow_file.as_deref()].into_iter().flatten();
-        let owner = members
-            .iter()
-            .find(|m| holds_path(touched(&m.id), &r.path))
-            .or_else(|| members.iter().find(|m| rule_files().any(|f| holds_path(touched(&m.id), f))));
+        let changed_by: Vec<(&Member, Vec<String>)> = members.iter().map(|m| (m, touched(&m.id).clone())).collect();
+        let rule_names: Vec<&str> = rule_files().collect();
+        let (by_path, by_rule) = batcher::evidence::lint_holders(&changed_by, &r.path, &rule_names);
+        let owner = by_path.first().or(by_rule.first()).map(|m| **m);
         let display = r.to_string();
         match owner {
             Some(m) => {

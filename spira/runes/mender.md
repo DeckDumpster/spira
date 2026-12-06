@@ -22,6 +22,12 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
      tree without those members and the members stacked on them. It answers green, red (with
      the tests that failed) or no verdict (with why, "deadline" if your deadline came first),
      and where the output is kept. A rerun already made in this pass is answered from it.
+   - `work mender attribution <spec>` — what each of the batcher's attribution rules finds for
+     this failure: compiler errors with the members touching or providing what each names, the
+     members changing the image recipe or the code that runs the suites, config key changes,
+     added lines equal to a failed assertion's, lint findings with the members holding their
+     paths, members touching the suite, and members that entered at a conflict resolution. Every
+     match, in round order: evidence you weigh, never a verdict.
    Each call and its answer is recorded on the failure; quote them in your diagnosis. They
    report, they do not decide.
    When you have decided, `work mender triaged <spec>` — this stamps the end of triage, which

@@ -143,7 +143,7 @@ impl ProbeRequest {
 /// One call a mender made to learn who a failure belongs to, and what it was answered.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {
-    /// `paths` or `rerun`.
+    /// `paths`, `attribution` or `rerun`.
     pub call: String,
     /// The members the call removed, stacked dependents included; empty for `paths`.
     #[serde(default)]
