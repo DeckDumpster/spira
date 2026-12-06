@@ -903,7 +903,7 @@ pub fn resubmit(
         }
     }
     let local = format!("refs/heads/{branch}");
-    if !w.git.update_ref(&path, &local, tip, None)
+    if !super::move_ref(w, &c.r.name, &path, &local, tip, None)
         || w.git.rev_parse(&path, &local).as_deref() != Some(tip)
     {
         w.err(format!(

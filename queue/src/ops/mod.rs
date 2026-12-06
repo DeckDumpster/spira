@@ -466,6 +466,16 @@ pub fn round_event(
     w.rounds.announce(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
 }
 
+/// The `update_ref` port, saying the move on `ref/<repo>/<refname>` once it has happened.
+pub(super) fn move_ref(w: &World, repo: &str, path: &Path, refname: &str, new: &str, old: Option<&str>) -> bool {
+    let was = old.map(str::to_string).or_else(|| w.git.rev_parse(path, refname));
+    if !w.git.update_ref(path, refname, new, old) {
+        return false;
+    }
+    w.refs.moved(repo, refname, was.as_deref(), new);
+    true
+}
+
 fn open_ids(w: &World, repo: &str) -> Result<Vec<String>, String> {
     Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
 }

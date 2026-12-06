@@ -2226,6 +2226,7 @@ struct T {
     env: FEnv,
     io: Cap,
     rounds: crate::round_bus::RoundBus,
+    refs: spira_pub::refs::RefBus,
 }
 
 const REPO: &str = "repo";
@@ -2336,6 +2337,7 @@ impl T {
             env: FEnv::default(),
             io: Cap::default(),
             rounds: crate::round_bus::RoundBus::off(),
+            refs: spira_pub::refs::RefBus::off(),
         }
     }
 
@@ -2357,6 +2359,7 @@ impl T {
             env: &self.env,
             io: &self.io,
             rounds: &self.rounds,
+            refs: &self.refs,
         })
     }
 
@@ -2408,6 +2411,7 @@ impl T {
             env: &self.env,
             io: &self.io,
             rounds: &self.rounds,
+            refs: &self.refs,
         };
         crate::dispatch(&w, &cmd)
     }
@@ -5254,6 +5258,55 @@ fn rollback_local_reactivates_the_previous_rounds_release_without_rebuilding() {
     assert!(t
         .out()
         .contains("queue rollback-local: activated release p1, local/main reset to p1"));
+}
+
+// ------------------------------------------------------------------------------ ref/
+
+/// A [`RefBus`](spira_pub::refs::RefBus) on the throwaway broker at `socket`, its connect waited for, not timed.
+#[cfg(feature = "integration")]
+fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
+    let socket = socket.to_path_buf();
+    spira_pub::refs::RefBus::with(move || {
+        let mut options = spira_pub::Options::new(&socket, std::sync::Arc::new(ports::VirtualClock::new(0)), Box::new(ports::SeededRng::new(1)));
+        options.connect_deadline = std::time::Duration::from_secs(3600);
+        spira_pub::Publisher::with("queue-refs", options)
+    })
+}
+
+/// What the broker retains on the land ref's topic once the verb's publisher is gone.
+#[cfg(feature = "integration")]
+fn retained_land_ref(t: &mut T, broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
+    t.refs = spira_pub::refs::RefBus::off();
+    broker.retained("ref/spira/refs/heads/local/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect()
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tzg76xe)]
+#[test]
+fn a_local_land_publishes_the_land_refs_old_and_new_commit_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = T::new(LandMode::QueueLocal);
+    t.refs = refs_on(broker.socket());
+    uncertified_local_repo(&t);
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    assert_eq!(t.run(&["land-local", "--head", "h1", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    assert_eq!(retained_land_ref(&mut t, &broker), [serde_json::json!({"repo": "spira", "ref": "refs/heads/local/main", "old": "b0", "new": "h1"})]);
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tlcaql2)]
+#[test]
+fn a_rollback_publishes_the_land_refs_old_and_new_commit_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = T::new(LandMode::QueueLocal);
+    t.refs = refs_on(broker.socket());
+    fs::write(t.qfile("round-seq"), "2\n").unwrap();
+    t.git.set("refs/archive/rounds/1", "p1");
+    t.git.set("refs/heads/local/main", "h2");
+    release_in_force(&t);
+    fs::create_dir_all(t.s().releases.clone().unwrap().join("p1")).unwrap();
+    assert_eq!(t.run(&["rollback-local"]), 0, "{}", t.err());
+    assert_eq!(retained_land_ref(&mut t, &broker), [serde_json::json!({"repo": "spira", "ref": "refs/heads/local/main", "old": "h2", "new": "p1"})]);
 }
 
 // ------------------------------------------------------------------------------- misc

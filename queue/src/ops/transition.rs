@@ -278,7 +278,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     let archive = format!("refs/archive/{base}");
-    let _ = w.git.update_ref(&path, &archive, &ls_, None);
+    let _ = super::move_ref(w, &name, &path, &archive, &ls_, None);
     let _ = w.git.branch_delete(&path, &base);
     w.lib.notify(
         &c.s.mailbox,
