@@ -2068,7 +2068,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 })
                 .collect();
         }
-        flip_on_full_green(&probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
+        flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
         if actions.is_empty() && kind != "flipped" {
             actions = convict_recurring(runner, ops, f, &tests, &scope, members, probes);
         }
@@ -2087,7 +2087,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 },
             );
             (actions, kind, cleared) = narrow;
-            flip_on_full_green(&probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
+            flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
             if actions.is_empty() && kind == "unattributed" && scope != packages {
                 (actions, kind, cleared) = probe_filter_owners(
                     runner,
@@ -2100,7 +2100,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 );
             }
         }
-        flip_on_full_green(&probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
+        flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
         if actions.is_empty() && probes.exhausted && kind != "flipped" {
             return Ok(FilterEject::Unconverged(unconverged(
                 ops, &f.name, &f.failed, members, probes,
