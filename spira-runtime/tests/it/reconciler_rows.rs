@@ -318,3 +318,15 @@ fn the_host_serve_builds_pushes_each_rows_gap_and_the_backstop_pass_to_the_setti
         assert!(got.iter().any(|x| x.name == "spira_reconciler_gap_open" && x.label("row") == Some(row)), "{row}");
     }
 }
+
+#[test_id(tzzzzzz)]
+#[test]
+fn a_pass_whose_metrics_endpoint_is_unreachable_steps_and_records_as_before() {
+    let rig = Rig::new(vec![("alpha", prefix("alpha/"))]);
+    let mut s = rig.settings();
+    s.metrics_endpoint = Some("127.0.0.1:9".into());
+    let host = RowHost::from_settings(&s, Arc::new(rig.clock.clone()), Box::new(MemIncidents::default()));
+    let woken = vec![spira_runtime::row_host::Woken::Store("alpha/key".into())];
+    let out = host.pass(&spira_runtime::row_host::PassIn { at: NOW, tick: false, woken, stranded: Default::default() }).unwrap();
+    assert_eq!((rig.stepped(), rig.kept(), out.errors), (vec!["alpha".to_string()], vec!["alpha".to_string()], Vec::<String>::new()));
+}
