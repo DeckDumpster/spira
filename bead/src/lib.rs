@@ -187,6 +187,22 @@ fn headed<'a>(notes: &'a str, title: &'a str) -> impl Iterator<Item = (Option<St
     })
 }
 
+/// Where a note of its own starts in a draft's `text`: the first line beginning `### ` after the
+/// draft's `Open:` line. `None` at a draft or amendment heading, or when there is none.
+fn information_note_start(text: &str) -> Option<usize> {
+    let mut opened = false;
+    for (end, line, found) in heading_lines(text) {
+        if found.is_some() {
+            return None;
+        }
+        if opened && line.starts_with("### ") {
+            return Some(end - line.len());
+        }
+        opened |= line.starts_with("Open:");
+    }
+    None
+}
+
 /// The last (heading, body) of each trimmed title in `notes`, drafts and amendments together, in
 /// order of those last occurrences. A heading counts only at the start of a line.
 fn last_headed(notes: &str) -> Vec<(Heading, String)> {
@@ -197,6 +213,11 @@ fn last_headed(notes: &str) -> Vec<(Heading, String)> {
             headed.push((h, String::new()));
         } else if let Some((_, body)) = headed.last_mut() {
             body.push_str(line);
+        }
+    }
+    for (_, body) in headed.iter_mut().filter(|(h, _)| h.survivor.is_none()) {
+        if let Some(at) = information_note_start(body) {
+            body.truncate(at);
         }
     }
     let mut last: Vec<(Heading, String)> = Vec::new();
@@ -241,7 +262,7 @@ pub fn draft_trailer_refusals(notes: &str) -> Vec<String> {
                 }
                 !is_harness_note(l)
             })?;
-            Some(format!("draft \"{title}\": after its Open: line comes `{line}`; a correction is the whole draft again as a new note, never a paragraph after one"))
+            Some(format!("draft \"{title}\": after its Open: line comes `{line}`; a correction is the whole draft again as a new note, never a paragraph after one; a note meant as information starts with a `### <name>` line"))
         })
         .collect()
 }
@@ -440,6 +461,14 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
     let notes = notes.replace("\r\n", "\n");
     let drafts: Vec<Option<usize>> = headed(&notes, title).filter(|(survivor, _)| survivor.is_none()).map(|(_, start)| start).collect();
     let after: Vec<&str> = drafts.iter().flatten().filter_map(|&at| notes[at..].strip_prefix(body)).collect();
+    let past_end = drafts.iter().flatten().find_map(|&at| {
+        let rest = notes[at..].strip_prefix(body)?;
+        let end = information_note_start(&notes[at..])?;
+        (end < notes[at..].len() - rest.len()).then(|| (&notes[at..at + end], notes[at + end..].lines().next().unwrap_or("")))
+    });
+    if let Some((draft, next)) = past_end {
+        return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line; {how}", draft.trim().lines().count(), next.trim_end()));
+    }
     let held = after.iter().any(|rest| {
         let rest = rest.trim_start();
         rest.is_empty() || rest.starts_with("Open:") || rest.starts_with(DRAFT_HEADING) || rest.lines().next().and_then(heading).is_some() || is_harness_note(rest)
@@ -1576,6 +1605,31 @@ mod tests {
         assert!(skuld_fence_binds(true, true, b""));
         assert!(!skuld_fence_binds(false, true, b"bash\0"));
         assert!(SKULD_NEEDS_DRAFT.starts_with("a builder bead the Concierge files needs --drafted-by <request-id>"));
+    }
+
+    #[test_id(tn817gr)]
+    #[test]
+    fn an_information_note_between_a_draft_and_its_resend_is_a_note_of_its_own() {
+        let info = "### Request notes: x\n\nrow a\nrow b";
+        let draft = |body: &str| format!("### Draft: T\n\n{body}\nOpen: q; default: d");
+        let mut notes = String::new();
+        for text in [draft("first body"), info.to_string(), draft("corrected body")] {
+            notes = match with_drafts(&notes, &text) {
+                Some(merged) => merged,
+                None if notes.is_empty() => text,
+                None => format!("{notes}\n{text}"),
+            };
+        }
+        assert_eq!(draft_trailer_refusals(&notes), Vec::<String>::new());
+        assert!(draft_depends_refusals(&notes).is_empty());
+        assert_eq!(draft_body(&notes, "T"), Some(Draft { body: "corrected body".into(), open: Some("Open: q; default: d".into()) }));
+        let held = draft_dispositions(&notes, &serde_json::Map::new());
+        assert_eq!(held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["T"]);
+        let labels = vec!["skuld".to_string()];
+        assert_eq!(skuld_drafted("T", "corrected body", "skuld", "sp-r", &labels, &notes), Ok(()));
+        let swallowed = format!("corrected body\nOpen: q; default: d\n{info}");
+        let err = skuld_drafted("T", &swallowed, "skuld", "sp-r", &labels, &notes).unwrap_err();
+        assert!(err.contains("line 2 of the body") && err.contains("### Request notes: x"), "{err}");
     }
 
     #[test_id(teu5pxv)]

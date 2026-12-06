@@ -140,6 +140,8 @@ Several items are several notes. If something an item rests on cannot be settled
 code and the law, end that note with one line `Open: <the question>; default: <what you
 would take>`. `Open:` is the last line of its note; a correction is the whole draft sent again
 as a new note that replaces the draft of the same heading, never a paragraph after the `Open:` line.
+A note that is not a draft or an amendment starts with a `### <name>` line; it is then a note of
+its own, and a draft's `Open:` line may be followed by it.
 
 Each draft carries one line, `Depends: draft N, …` when it needs another draft of this
 request, or `Depends: none`. The line names only drafts of this request. The Concierge files
