@@ -4,11 +4,15 @@
 //! resource wants, how to see it, how big the gap is, its one idempotent verb and how to judge it.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+use spira_otel::metrics::MetricsSink;
 
 use runtime::ports::Clock;
 
 mod config;
+mod metrics;
 mod record;
 mod row;
 
@@ -36,6 +40,15 @@ pub struct PassReport {
     pub deferred: Vec<String>,
     pub handed_off: Vec<String>,
     pub store_errors: Vec<String>,
+    /// Each ran row that has a gap, with its size.
+    pub gaps: Vec<(String, f64)>,
+    /// Rows whose gap was first seen by this pass.
+    pub new_gaps: Vec<String>,
+    /// Rows a backstop pass found a gap in that no event had woken.
+    pub found_by_timer: Vec<String>,
+    pub store_calls: u64,
+    pub bytes_written: u64,
+    pub program_starts: u64,
 }
 
 type HandoffHook = Box<dyn FnMut(&str, &Record) + Send>;
@@ -53,12 +66,25 @@ pub struct Engine {
     rows: Vec<Entry>,
     next_backstop_ms: u64,
     handoff: Option<HandoffHook>,
+    metrics: Option<MetricsSink>,
+    program_starts: Arc<AtomicU64>,
 }
 
 impl Engine {
     pub fn new(cfg: EngineConfig, clock: Arc<dyn Clock>, store: Box<dyn RecordStore>) -> Engine {
         let next_backstop_ms = clock.now_ms() + cfg.backstop_ms;
-        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, handoff: None }
+        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, handoff: None, metrics: None, program_starts: Arc::default() }
+    }
+
+    /// Pushes each pass's measures to `sink` at its end; the engine reads none of them back.
+    pub fn with_metrics(mut self, sink: MetricsSink) -> Engine {
+        self.metrics = Some(sink);
+        self
+    }
+
+    /// A step that starts a program adds one here, so the pass that took it can report the cost.
+    pub fn program_starts(&self) -> Arc<AtomicU64> {
+        self.program_starts.clone()
     }
 
     pub fn register(&mut self, row: Box<dyn Row>) -> Result<(), RegisterError> {
@@ -109,7 +135,16 @@ impl Engine {
             self.next_backstop_ms = now + self.cfg.backstop_ms;
         }
         let selected: Vec<usize> = (0..self.rows.len()).filter(|&i| wake_reaches(wake, &self.rows[i].row.reads())).collect();
-        self.pass(&selected, now)
+        let starts_before = self.program_starts.load(Ordering::Relaxed);
+        let mut report = self.pass(&selected, now);
+        report.program_starts = self.program_starts.load(Ordering::Relaxed).saturating_sub(starts_before);
+        if *wake == Wake::Backstop {
+            report.found_by_timer = report.new_gaps.clone();
+        }
+        if let Some(sink) = &self.metrics {
+            metrics::push(sink, &report, *wake == Wake::Backstop, |name| self.record_of(name).is_some_and(|r| r.next_step_ms > now));
+        }
+        report
     }
 
     fn pass(&mut self, selected: &[usize], now: u64) -> PassReport {
@@ -162,6 +197,7 @@ impl Engine {
         };
         if gap == 0.0 {
             if entry.record.take().is_some() {
+                report.store_calls += 1;
                 if let Err(e) = self.store.delete(&name) {
                     report.store_errors.push(format!("{name}: {e}"));
                 }
@@ -170,8 +206,10 @@ impl Engine {
             report.satisfied.push(name);
             return None;
         }
+        report.gaps.push((name.clone(), gap));
         let record = entry.record.get_or_insert_with(|| {
             entry.unsaved = true;
+            report.new_gaps.push(name.clone());
             Record::seen(now)
         });
         if record.awaiting.as_ref().is_some_and(|a| now < a.by_ms) {
@@ -214,6 +252,8 @@ impl Engine {
             return;
         }
         let (name, Some(record)) = (entry.row.name().to_string(), entry.record.as_ref()) else { return };
+        report.store_calls += 1;
+        report.bytes_written += serde_json::to_string(record).map_or(0, |b| b.len() as u64);
         match self.store.put(&name, record) {
             Ok(()) => entry.unsaved = false,
             Err(e) => report.store_errors.push(format!("{name}: {e}")),
