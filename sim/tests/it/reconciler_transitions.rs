@@ -87,7 +87,7 @@ impl Transport for Calls {
                 out(json!({ "events": events, "through": 9, "rows": rows }).to_string())
             }
             "list" if argv.get(1).map(String::as_str) == Some("--live") => {
-                let live: Vec<String> = store.records.lock().unwrap().iter().filter(|(_, (s, _))| s != "LANDED").map(|(id, _)| id.clone()).collect();
+                let live: Vec<String> = store.records.lock().unwrap().iter().filter(|(_, (s, _))| !spira_store::lc_state::is_terminal(s)).map(|(id, _)| id.clone()).collect();
                 out(store.rows(live.into_iter()).to_string())
             }
             "list" => out(store.rows(argv[2].split(',').map(String::from)).to_string()),
@@ -272,4 +272,35 @@ fn a_record_filed_and_never_moved_has_no_transition_to_publish() {
     rig.tick(&mut sim, "backstop", BACKSTOP);
     sim.run();
     assert_eq!(rig.republished(), Vec::<String>::new());
+}
+
+#[test_id(tm7hdvv)]
+#[test]
+fn a_bead_dropped_before_it_ever_published_has_that_transition_published() {
+    let rig = Rig::working(&[]);
+    let mut sim = Sim::new(56);
+    rig.at(&mut sim, "filed", MOVED_AT, |s| {
+        s.born.lock().unwrap().push("sp-new".into());
+        s.record("sp-new", "READY", 10, false);
+    });
+    rig.at(&mut sim, "dropped-unheard", 2 * MOVED_AT, |s| {
+        s.born.lock().unwrap().clear();
+        s.record("sp-new", "DROPPED", 20, false);
+    });
+    rig.tick(&mut sim, "backstop", BACKSTOP);
+    sim.run();
+    assert_eq!(rig.store.broker.retained("sp-new"), Some(("DROPPED".to_string(), 20)));
+}
+
+#[test_id(ta3gzsi)]
+#[test]
+fn a_dropped_beads_correction_to_done_is_republished_over_the_terminal_value_held() {
+    let rig = Rig::working(&[]);
+    rig.store.record("sp-a", "DROPPED", 0, true);
+    rig.store.changed.lock().unwrap().clear();
+    let mut sim = Sim::new(57);
+    rig.at(&mut sim, "corrected-unheard", MOVED_AT, |s| s.record("sp-a", "DONE", 10, false));
+    rig.tick(&mut sim, "backstop", BACKSTOP);
+    sim.run();
+    assert_eq!(rig.store.broker.retained("sp-a"), Some(("DONE".to_string(), 10)));
 }

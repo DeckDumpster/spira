@@ -53,6 +53,8 @@ struct Looked {
     held: BTreeMap<String, Said>,
     stale: BTreeSet<String>,
     stepped: String,
+    /// Records seen live, and ended ones still owed their message.
+    followed: BTreeSet<String>,
 }
 
 fn lock(m: &Mutex<Looked>) -> MutexGuard<'_, Looked> {
@@ -63,16 +65,17 @@ fn parse(rows: Vec<Value>) -> Option<Vec<Row>> {
     lc_state::parse_rows(&Value::Array(rows).to_string()).ok()
 }
 
-/// Every record a retained value is owed for: each live one, and each that has ended while its
-/// topic still says it has not. An ended record with nothing retained is not looked for: that
-/// set is the whole of history.
-fn recorded(views: &Projection, held: &BTreeMap<String, Said>) -> Option<Vec<Row>> {
+/// Every record a retained value is owed for: each live one, and each ended one that was
+/// `followed` here, or whose topic holds a state it can still leave (a dropped bead can be
+/// corrected to done). Any other ended record is not looked for: that set is the whole of history.
+fn recorded(views: &Projection, held: &BTreeMap<String, Said>, followed: &BTreeSet<String>) -> Option<Vec<Row>> {
     let live = parse(views.rows(&RowQuery { live: true, ..RowQuery::default() })?.ok()?.value)?;
     let known: BTreeSet<&str> = live.iter().map(|r| r.bead_id.as_str()).collect();
-    let ended: Vec<String> = held.iter().filter(|(id, said)| !known.contains(id.as_str()) && !lc_state::is_terminal(&said.state)).map(|(id, _)| id.clone()).collect();
+    let movable = |state: &str| !lc_state::is_terminal(state) || state == "DROPPED";
+    let ended: BTreeSet<&String> = held.iter().filter(|(_, said)| movable(&said.state)).map(|(id, _)| id).chain(followed).filter(|id| !known.contains(id.as_str())).collect();
     let mut rows = live;
     if !ended.is_empty() {
-        rows.extend(parse(views.ids_answer(&ended).ok()?.value)?);
+        rows.extend(parse(views.ids_answer(&ended.into_iter().cloned().collect::<Vec<_>>()).ok()?.value)?);
     }
     Some(rows)
 }
@@ -96,14 +99,22 @@ pub fn transition_row(
                 .collect();
             let youngest = now_secs() - IN_FLIGHT_SECS;
             let mut want = serde_json::Map::new();
-            for row in recorded(&*projection()?, &held)? {
+            let followed = lock(&wanting).followed.clone();
+            let mut follow = BTreeSet::new();
+            for row in recorded(&*projection()?, &held, &followed)? {
+                let record = Said { state: row.state.clone(), at: row.since };
+                if !lc_state::is_terminal(&row.state) || stale(&record, held.get(&row.bead_id)) {
+                    follow.insert(row.bead_id.clone());
+                }
                 // Filing moves nothing and publishes nothing, so a record at its first version owes no message.
                 let filed_only = row.version.as_deref() == Some("0") && !held.contains_key(&row.bead_id);
                 if !filed_only && row.since.is_none_or(|since| since <= youngest) {
                     want.insert(row.bead_id, json!({ "state": row.state, "at": row.since }));
                 }
             }
-            lock(&wanting).held = held;
+            let mut l = lock(&wanting);
+            (l.held, l.followed) = (held, follow);
+            drop(l);
             Some(Value::Object(want))
         })
         .observe(move || {

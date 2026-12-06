@@ -8,9 +8,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ports::{Rng, SeededRng};
-use rumqttc::{Client, Event, MqttOptions, Packet, QoS, Transport};
+use rumqttc::{Client, ConnectionError, Event, MqttOptions, Packet, QoS, Transport};
 
-use crate::link::sleep_until_readable;
+use crate::link::{nothing_listening, sleep_until_readable, wait_out_refusal};
 use crate::{configured_seed, configured_socket, SocketWatch, CONNECT_DEADLINE, MAX_PAYLOAD};
 
 /// The pause between tries of a broker whose socket has not appeared again.
@@ -95,25 +95,40 @@ impl Retained {
 
 fn listen(socket: &Path, filter: &str, client_id: &str, shared: &Shared) {
     let mut watch = SocketWatch::new(socket);
+    // Whether the broker's socket has just appeared, so a refusal is a not-yet.
+    let mut announced = false;
     loop {
         // Unarmed, the next try is a [`RETRY`] away.
         let _ = watch.arm();
         watch.drain();
-        let ended = session(socket, filter, client_id, shared);
+        let attempt = |_| {
+            let ended = session(socket, filter, client_id, shared);
+            if ended.refused { Err(ended) } else { Ok(ended) }
+        };
+        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
         let was_up = shared.view().synced;
         shared.change(|v| {
-            *v = View { why: ended, ..View::default() };
+            *v = View { why: ended.why, ..View::default() };
         });
         // Once at once, in case only this connection went.
+        announced = false;
         if !was_up {
             sleep_until_readable([watch.fd(), None], Some(RETRY));
+            announced = watch.drain();
         }
     }
 }
 
-/// One connection, from the attempt to its end; answers why it ended.
-fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> String {
-    let Some(path) = socket.to_str() else { return format!("the broker's socket path {} is not UTF-8", socket.display()) };
+/// Why a connection ended.
+struct Ended {
+    why: String,
+    refused: bool,
+}
+
+/// One connection, from the attempt to its end.
+fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Ended {
+    let ended = |why: String| Ended { why, refused: false };
+    let Some(path) = socket.to_str() else { return ended(format!("the broker's socket path {} is not UTF-8", socket.display())) };
     let mut options = MqttOptions::new(client_id, path, 0);
     options.set_transport(Transport::Unix);
     options.set_keep_alive(Duration::ZERO);
@@ -122,7 +137,10 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Str
     let (client, mut connection) = Client::new(options, 8);
     match connection.recv_timeout(CONNECT_DEADLINE) {
         Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => {}
-        other => return format!("no connection to the broker: {other:?}"),
+        other => {
+            let refused = matches!(&other, Ok(Err(ConnectionError::Io(io))) if nothing_listening(io));
+            return Ended { why: format!("no connection to the broker: {other:?}"), refused };
+        }
     }
     // The broker works through one connection in order, so what `filter` holds is sent ahead of
     // a marker published after the subscriptions.
@@ -132,7 +150,7 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Str
         .and_then(|()| client.try_subscribe(end.as_str(), QoS::AtLeastOnce))
         .and_then(|()| client.try_publish(end.as_str(), QoS::AtLeastOnce, false, "end"));
     if let Err(e) = asked {
-        return format!("cannot subscribe to the broker: {e}");
+        return ended(format!("cannot subscribe to the broker: {e}"));
     }
     loop {
         match connection.recv() {
@@ -146,8 +164,8 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Str
                 }
             }),
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => return format!("lost the broker: {e}"),
-            Err(_) => return "lost the broker: the client closed".into(),
+            Ok(Err(e)) => return ended(format!("lost the broker: {e}")),
+            Err(_) => return ended("lost the broker: the client closed".into()),
         }
     }
 }

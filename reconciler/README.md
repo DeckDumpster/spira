@@ -104,7 +104,7 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 
 One more row, `transition-topics` (`rows::transitions`), backs up the store's publisher. Its gap is the number of
 recorded transitions whose retained `bead/<id>/state` value is not their message, judged over every live record and
-every ended one whose topic still says it is live. One step is `spira-lc republish-state` of one bead. A commit
+every ended one this process saw live and has not heard end, or whose topic says live or `DROPPED`. One step is `spira-lc republish-state` of one bead. A commit
 younger than two seconds is still on its way, and the retained values are unknown, not stale, while the broker is not
 mirrored.
 
