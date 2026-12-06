@@ -3293,6 +3293,95 @@ mod tests {
         assert!(lines(&acted).contains(&"reconciler: holds: visited 3, acted 1".to_string()), "{:?}", lines(&acted));
     }
 
+    struct Filings {
+        lc: std::sync::Mutex<Vec<String>>,
+        incidents: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Host for Filings {
+        fn unit_state(&self, _: &str, _: &str) -> Result<String, String> {
+            Ok("active".into())
+        }
+        fn list_enable(&self) -> String {
+            String::new()
+        }
+        fn free_pct(&self, _: &str) -> Option<i64> {
+            Some(90)
+        }
+        fn lc(&self, argv: &[&str]) -> Result<String, String> {
+            self.lc.lock().unwrap().push(argv.join("\u{1f}"));
+            Ok("sp-new\n".into())
+        }
+        fn certified_list(&self, _: &Path) -> String {
+            String::new()
+        }
+        fn config(&self, _: &[&str]) -> String {
+            String::new()
+        }
+        fn stranded_runners(&self, _: &Path) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn send_mail(&self, _: &Mail) -> Result<(), String> {
+            Ok(())
+        }
+        fn file_incident(&self, title: &str, _: &str, reference: &str, cause: &str, repo: &str, labels: &str) -> Result<String, String> {
+            self.incidents.lock().unwrap().push(format!("{title}|{reference}|{cause}|{repo}|{labels}"));
+            Ok("sp-inc".into())
+        }
+    }
+
+    #[test_id(tupoyxk)]
+    #[test]
+    fn a_filing_of_the_hold_sweep_reaches_the_store_or_the_incident_intake_in_the_shape_its_kind_names() {
+        use hold_sweep::{Filing, FilingKind};
+        let host = Arc::new(Filings { lc: Default::default(), incidents: Default::default() });
+        let mut cfg = test_config();
+        cfg.host = Some(host.clone());
+        let file = |kind, title| cfg.file_bead(&Filing { kind, title, body: "the body", repo: "spira" });
+        assert_eq!(file(FilingKind::Request { persona: "groomer" }, "split sp-a").unwrap(), "sp-new");
+        file(FilingKind::Request { persona: "skuld" }, "rewrite sp-a").unwrap();
+        assert_eq!(file(FilingKind::Diagnosis { labels: "scope,warden-x", reference: "ref-1" }, "diagnose sp-a").unwrap(), "sp-inc");
+        file(FilingKind::Incident { reference: "ref-2" }, "sp-a harness").unwrap();
+        let argv = |persona: &str, title: &str| ["work", "-", "file", title, "--for", persona, "--repo", "spira", "--body-file", "-", "--stdin", "the body", "--actor", "reconciler"].join("\u{1f}");
+        assert_eq!(*host.lc.lock().unwrap(), vec![argv("groomer", "split sp-a"), argv("skuld", "rewrite sp-a")]);
+        assert_eq!(*host.incidents.lock().unwrap(), vec!["diagnose sp-a|ref-1|hold-diagnosis|spira|scope,warden-x", "sp-a harness|ref-2|hold-harness-defect|spira|"]);
+    }
+
+    #[test_id(tfdv7ot)]
+    #[test]
+    fn a_fallback_a_fault_and_a_started_session_are_events_a_watcher_reads_and_a_pending_one_is_silent() {
+        let report = HoldsReport {
+            ran: true,
+            visited: 3,
+            started: vec!["holds:sp-a:wait sp-diag".into()],
+            fallbacks: vec!["holds:sp-b:poison No agent verdict was read: no verdict by the deadline.".into()],
+            taken: vec![StepTaken { key: "holds:sp-c:wait".into(), desc: "no-verdict-fault sp-c".into(), outcome: StepOutcome::Failed("no verdict".into()) }],
+            ..HoldsReport::default()
+        };
+        let acts = judge_holds(&test_config().rules(), &mut PendingMap::new(), &report);
+        let events: Vec<(String, String)> = acts.iter().filter_map(|a| if let Act::Event(e) = a { Some((e.event.clone(), e.key.clone())) } else { None }).collect();
+        assert_eq!(events, vec![("diagnose".to_string(), "holds:sp-a:wait".to_string()), ("fallback".into(), "holds:sp-b:poison".into()), ("fault".into(), "holds:sp-c:wait".into())]);
+        let quiet = judge_holds(&test_config().rules(), &mut PendingMap::new(), &HoldsReport { ran: true, visited: 3, ..HoldsReport::default() });
+        assert!(quiet.iter().all(|a| !matches!(a, Act::Event(_))));
+    }
+
+    #[test_id(tdkb8el)]
+    #[test]
+    fn a_pass_inside_the_sweep_interval_still_runs_when_a_verdict_arrived_or_a_deadline_fell() {
+        let dir = scratch_dir("hold-sweep-due");
+        let host = Arc::new(Filings { lc: Default::default(), incidents: Default::default() });
+        let mut cfg = test_config();
+        cfg.host = Some(host);
+        cfg.spira_run = dir.to_path_buf();
+        cfg.now_secs = 10_000;
+        holds::save_state(&cfg.spira_run.join("reconciler-holds.json"), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
+        assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
+        let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
+        let mut c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
+        spira_config::hold_diagnosis::write_case(&case, &c).unwrap();
+        assert!(sweep_holds(&cfg).ran, "its deadline fell after the last pass");
+    }
+
     #[test_id(tdjvxtb)]
     #[test]
     fn a_log_line_lands_in_the_log_file_once_and_not_on_stdout() {

@@ -25,7 +25,7 @@ RUNE_LEASE_MINUTES=35
 RUNE_HEARTBEAT_SECONDS=30
 
 # Reads the machine and writes findings into the graph; no Edit or Write, no git writes.
-RUNE_TOOLS="Bash(work mender hold *),Bash(work read *),Bash(work done *),Bash(systemctl status*),Bash(systemctl show*),Bash(systemctl list-*),Bash(systemctl is-*),Bash(*incident.sh*),Bash(*testenv *),Bash(*mail *),Bash(*bead.sh*),Bash(git log*),Bash(git show*),Bash(git status*),Bash(git diff*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * log*),Bash(git -C * show*),Bash(git -C * status*),Bash(git -C * diff*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls*),Bash(grep *),Bash(awk *),Bash(find *),Bash(wc *),Bash(sort *),Bash(printf *),Bash(echo *),Bash(date*),Read,Glob,Grep,TodoWrite"
+RUNE_TOOLS="Bash(work mender hold *),Bash(systemctl status*),Bash(systemctl show*),Bash(systemctl list-*),Bash(systemctl is-*),Bash(*incident.sh*),Bash(*testenv *),Bash(*mail *),Bash(*bead.sh*),Bash(git log*),Bash(git show*),Bash(git status*),Bash(git diff*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * log*),Bash(git -C * show*),Bash(git -C * status*),Bash(git -C * diff*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls*),Bash(grep *),Bash(awk *),Bash(find *),Bash(wc *),Bash(sort *),Bash(printf *),Bash(echo *),Bash(date*),Read,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace

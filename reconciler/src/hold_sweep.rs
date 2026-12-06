@@ -255,8 +255,7 @@ fn evidence_text(e: &Value) -> String {
     }
 }
 
-/// The claims since the item's last Submit or answer, each with the note it ended on and the
-/// evidence its Claim event recorded. A breaker counts the claims that ended in a no-progress
+/// The claims since the item's last Submit or answer, each with the note it ended on and its holder. A breaker counts the claims that ended in a no-progress
 /// snooze; a poison counts every attempt.
 pub fn claims_of(history_json: &str, breaker: bool) -> Result<Vec<Claim>, String> {
     let (mut claims, mut open): (Vec<Claim>, Option<Claim>) = (Vec::new(), None);
@@ -279,7 +278,7 @@ pub fn claims_of(history_json: &str, breaker: bool) -> Result<Vec<Claim>, String
                 if let Some(c) = open.take().filter(|_| !breaker) {
                     claims.push(c);
                 }
-                open = Some(Claim { ended_at: epoch(&e, "at").unwrap_or(0), note: "(no note recorded)".into(), session: evidence_text(&e) });
+                open = Some(Claim { ended_at: epoch(&e, "at").unwrap_or(0), note: "(no note recorded)".into(), holder: text(&body, "holder").unwrap_or_else(|| "(unrecorded)".into()) });
             }
             "Hold" if text(&e, "actor").is_some_and(|a| a == NO_PROGRESS_ACTOR) => {
                 let detail = text(&body, "detail").unwrap_or_default();
@@ -338,9 +337,11 @@ impl Live<'_> {
             started: self.now,
             deadline,
             reason: hold.detail.clone().unwrap_or_default(),
+            transcript: self.run.join(format!("{}.log", hold.bead)).display().to_string(),
             claims: claims_of(&history, matches!(subject, Subject::Breaker { .. }))?,
             history: history_lines(&history),
             session: String::new(),
+            done: Vec::new(),
         };
         diagnosis::write_case(path, &case)?;
         let title = format!("diagnose {} held by its {trigger}", hold.bead);
@@ -387,15 +388,16 @@ impl Live<'_> {
     fn execute(&self, hold: &Hold, subject: &Subject, answer: &Answer) -> Result<(), String> {
         let bead = hold.bead.as_str();
         let (trigger, id) = self.trigger(hold, subject);
+        let case = diagnosis::case_path(&self.run, bead, trigger, &id);
         let repo = self.repo_of(bead)?;
         let account = format!("{}\n\nDiagnosis:\n{}\n\nEvidence:\n{}\n", answer.detail, answer.diagnosis, answer.evidence);
         let note = format!("hold diagnosis ({trigger}, {id}): {} — {}", answer.kind.word(), first_line(&answer.detail));
-        self.lc(&["work", "-", "note-on", bead, &note, "--actor", &self.actor])?;
+        diagnosis::once(&case, "note", || self.lc(&["work", "-", "note-on", bead, &note, "--actor", &self.actor]).map(drop))?;
         let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
         let request = |persona: &str, verb: &str| {
             let title = format!("{verb} {bead}: {}", first_line(&answer.detail));
             let body = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
-            (self.file)(&Filing { kind: FilingKind::Request { persona }, title: &title, body: &body, repo: &repo }).map(drop)
+            diagnosis::once(&case, "filing", || (self.file)(&Filing { kind: FilingKind::Request { persona }, title: &title, body: &body, repo: &repo }).map(drop))
         };
         match answer.kind {
             diagnosis::Kind::Split => request("groomer", "split"),
@@ -403,17 +405,16 @@ impl Live<'_> {
             diagnosis::Kind::Harness => {
                 let title = format!("{bead} held by its {trigger}: harness defect — {}", first_line(&answer.detail));
                 let body = format!("item: {bead}\n\ndefect: {account}");
-                (self.file)(&Filing { kind: FilingKind::Incident { reference: &reference }, title: &title, body: &body, repo: &repo }).map(drop)
+                diagnosis::once(&case, "filing", || (self.file)(&Filing { kind: FilingKind::Incident { reference: &reference }, title: &title, body: &body, repo: &repo }).map(drop))
             }
             diagnosis::Kind::MissingInput => {
                 let body = format!(
                     "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's failed claims and its history and found an input missing. Diagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
                     answer.detail, answer.diagnosis, answer.evidence, answer.default
                 );
-                (self.send)(&Mail { mailbox: "operator".into(), subject: format!("An input a held item needs: {}", first_line(&answer.detail)), kind: "question".into(), default: Some(answer.default.clone()), class: Some("design".into()), bead: Some(bead.into()), body })?;
-                self.lc(&["hold", bead, "ask", &answer.detail, &self.actor])
-                    .map(drop)
-                    .map_err(|e| format!("the diagnosis question WAS delivered (do not ask again), but the ask hold on {bead} was not applied: {e}"))
+                let question = Mail { mailbox: "operator".into(), subject: format!("An input a held item needs: {}", first_line(&answer.detail)), kind: "question".into(), default: Some(answer.default.clone()), class: Some("design".into()), bead: Some(bead.into()), body };
+                diagnosis::once(&case, "question", || (self.send)(&question))?;
+                self.lc(&["hold", bead, "ask", &answer.detail, &self.actor]).map(drop).map_err(|e| format!("the diagnosis question WAS delivered, but the ask hold on {bead} was not applied (the retry places only the hold): {e}"))
             }
         }
     }
@@ -661,7 +662,7 @@ mod tests {
     /// One claim that ends in the no-progress snooze the dwarf places, as sp-6rejya's history recorded them.
     fn no_progress_cycle(events: &mut Vec<String>, at: u64) {
         let n = events.len();
-        events.push(ev(n + 1, "Claim", "dwarf", at, "{}"));
+        events.push(ev(n + 1, "Claim", "dwarf", at, r#"{"holder":"dwarf-nordri"}"#));
         events.push(ev(n + 2, "Release", "dwarf", at + 60, "null"));
         let hold = format!(r#"{{"kind":"Wait","cause":"unlanded-blocker","detail":"snooze-until:{} no-progress: needs the Concierge"}}"#, at + 1800);
         events.push(ev(n + 3, "Hold", "dwarf", at + 61, &hold));
@@ -796,7 +797,11 @@ mod tests {
                 sent.borrow_mut().push(Mail { mailbox: m.mailbox.clone(), subject: m.subject.clone(), kind: m.kind.clone(), default: m.default.clone(), class: m.class.clone(), bead: m.bead.clone(), body: m.body.clone() });
                 Ok(())
             };
+            let run = testkit::TempDir::new("hold-sweep-lint");
             let mut live = live(&lc, &send);
+            live.run = run.path().to_path_buf();
+            let case = Case { kind: diagnosis::CASE_KIND.into(), bead: "sp-k1qi8v".into(), repo: "spira".into(), trigger: "breaker".into(), id: "2".into(), started: 0, deadline: 0, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
+            diagnosis::write_case(&diagnosis::case_path(run.path(), "sp-k1qi8v", "breaker", "2"), &case).unwrap();
             live.act(&held("sp-k1qi8v"), &action).unwrap();
             let sent = sent.borrow();
             assert_eq!(sent.len(), 1, "{}", action.name());
@@ -863,6 +868,7 @@ mod tests {
         filed: RefCell<Vec<(String, String, String, String)>>,
         armed: RefCell<Vec<u64>>,
         filing_refused: bool,
+        fail_hold: bool,
         state: SweepState,
     }
 
@@ -884,12 +890,15 @@ mod tests {
         }
 
         fn with(kind: Kind, history: String) -> Rig {
-            Rig { run: testkit::TempDir::new("hold-sweep-diagnosis"), history, kind, calls: RefCell::default(), mail: RefCell::default(), filed: RefCell::default(), armed: RefCell::default(), filing_refused: false, state: SweepState::default() }
+            Rig { run: testkit::TempDir::new("hold-sweep-diagnosis"), history, kind, calls: RefCell::default(), mail: RefCell::default(), filed: RefCell::default(), armed: RefCell::default(), filing_refused: false, fail_hold: false, state: SweepState::default() }
         }
 
         fn pass(&mut self, now: u64, fallback: bool) -> Report {
             let lc = |a: &[&str]| -> Result<String, String> {
                 self.calls.borrow_mut().push(a.join(" "));
+                if self.fail_hold && a[0] == "hold" {
+                    return Err("store down".into());
+                }
                 match a[0] {
                     "list" if a.contains(&self.kind.as_str()) => Ok(format!(r#"[{{"bead_id":"{BEAD}"}}]"#)),
                     "list" => Ok("[]".into()),
@@ -957,6 +966,7 @@ mod tests {
             assert_eq!(filed[0].0, "diagnosis[scope-x,warden-x]");
             let case = diagnosis::read_case(&rig.case()).unwrap();
             assert_eq!((case.bead.as_str(), case.repo.as_str(), case.session.as_str(), case.deadline), (BEAD, "spira", "sp-filed1", T0 + 20_000 + 900));
+            assert_eq!(case.transcript, rig.run.join(format!("{BEAD}.log")).display().to_string());
             assert!(!case.claims.is_empty() && !case.history.is_empty());
             assert!(filed[0].2.contains(&format!("spec: {}", rig.case().display())), "{}", filed[0].2);
             assert_eq!(*rig.armed.borrow(), vec![case.deadline + 1]);
@@ -965,12 +975,12 @@ mod tests {
 
     #[test_id(trkmsyl)]
     #[test]
-    fn a_breaker_case_carries_the_no_progress_claims_each_with_its_note_and_session() {
+    fn a_breaker_case_carries_the_no_progress_claims_each_with_its_note_and_holder() {
         let rig = Rig::breaker();
         let claims = claims_of(&rig.history, true).unwrap();
         assert_eq!(claims.len(), 4);
         assert!(claims.iter().all(|c| c.note.contains("needs the Concierge")), "{claims:?}");
-        assert!(claims[0].session.contains("Claim"), "{claims:?}");
+        assert!(claims.iter().all(|c| c.holder == "dwarf-nordri"), "{claims:?}");
     }
 
     #[test_id(t5tolnb)]
@@ -1088,6 +1098,30 @@ mod tests {
                 assert!(report.fallbacks.is_empty());
             }
             assert!(rig.mail.borrow().is_empty() && !rig.placed_ask());
+        }
+    }
+
+    #[test_id(t7wzu5s)]
+    #[test]
+    fn an_act_that_fails_part_way_is_retried_without_repeating_the_steps_it_took() {
+        for (kind, repeated_step) in [(diagnosis::Kind::Split, "note"), (diagnosis::Kind::MissingInput, "mail")] {
+            let mut rig = Rig::breaker();
+            rig.pass(T0 + 20_000, true);
+            rig.answer(T0 + 20_100, kind);
+            rig.filing_refused = kind == diagnosis::Kind::Split;
+            rig.fail_hold = kind == diagnosis::Kind::MissingInput;
+            let first = rig.pass(T0 + 20_200, true);
+            assert!(matches!(first.taken[0].outcome, Outcome::Failed(_)), "{first:?}");
+            rig.filing_refused = false;
+            rig.fail_hold = false;
+            let again = rig.pass(T0 + 20_800, true);
+            assert!(matches!(again.taken[0].outcome, Outcome::Done), "{again:?}");
+            let notes = rig.calls.borrow().iter().filter(|c| c.starts_with("work - note-on")).count();
+            let questions = rig.mail.borrow().len();
+            match repeated_step {
+                "note" => assert_eq!((notes, rig.filed.borrow().iter().filter(|f| f.0.starts_with("request")).count()), (1, 1)),
+                _ => assert_eq!((notes, questions, rig.calls.borrow().iter().filter(|c| c.starts_with("hold ")).count()), (1, 1, 2)),
+            }
         }
     }
 }

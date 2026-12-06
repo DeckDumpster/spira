@@ -9,15 +9,16 @@ fn render(case: &Case) -> String {
         .claims
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("claim {} of {}: ended at unix {}\n  note: {}\n  session: {}\n", i + 1, case.claims.len(), c.ended_at, c.note, c.session))
+        .map(|(i, c)| format!("claim {} of {}: held by {}, ended at unix {}\n  note: {}\n", i + 1, case.claims.len(), c.holder, c.ended_at, c.note))
         .collect();
     format!(
-        "{} on {} ({}), deadline unix {}\nhold reason: {}\n\n{} counted:\n{claims}\nlifecycle history, oldest first:\n{}",
+        "{} on {} ({}), deadline unix {}\nhold reason: {}\nsession log of every claim (a claim's segment carries its holder's name): {}\n\n{} counted:\n{claims}\nlifecycle history, oldest first:\n{}",
         case.trigger,
         case.bead,
         case.repo,
         case.deadline,
         case.reason,
+        case.transcript,
         if case.trigger == "breaker" { "claims the breaker" } else { "attempts the poison" },
         case.history
     )
@@ -68,7 +69,9 @@ mod tests {
             started: 10,
             deadline: 300,
             reason: "4 claims".into(),
-            claims: vec![Claim { ended_at: 5, note: "needs the schema".into(), session: "sess-1".into() }],
+            transcript: "run/sp-a.log".into(),
+            done: vec![],
+            claims: vec![Claim { ended_at: 5, note: "needs the schema".into(), holder: "dwarf-nordri".into() }],
             history: "  #1 Claim\n".into(),
             session: String::new(),
         }
@@ -76,12 +79,12 @@ mod tests {
 
     #[test_id(ta5t301)]
     #[test]
-    fn the_read_verb_shows_each_claims_note_and_session_and_the_history() {
+    fn the_read_verb_shows_each_claims_note_and_holder_the_session_log_and_the_history() {
         let t = testkit::TempDir::new("hold-read");
         let path = diagnosis::case_path(t.path(), "sp-a", "breaker", "9");
         diagnosis::write_case(&path, &case()).unwrap();
         let out = run(&["read", &path.display().to_string()], 20, "").unwrap();
-        assert!(out.contains("needs the schema") && out.contains("sess-1") && out.contains("#1 Claim"), "{out}");
+        assert!(out.contains("needs the schema") && out.contains("dwarf-nordri") && out.contains("run/sp-a.log") && out.contains("#1 Claim"), "{out}");
     }
 
     #[test_id(tn6quw2)]

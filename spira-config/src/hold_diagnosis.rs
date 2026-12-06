@@ -12,8 +12,8 @@ pub const CASE_KIND: &str = "hold-diagnosis";
 pub struct Claim {
     pub ended_at: u64,
     pub note: String,
-    /// The recorded evidence of the claim's own event: the session the claim ran as.
-    pub session: String,
+    /// The dwarf that held the claim; its segment of the item's session log carries this name.
+    pub holder: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,12 +28,17 @@ pub struct Case {
     pub started: u64,
     pub deadline: u64,
     pub reason: String,
+    /// The item's session log, every claim's segment in it; it may not exist.
+    pub transcript: String,
     pub claims: Vec<Claim>,
     /// The item's lifecycle events, one line each, oldest first.
     pub history: String,
     /// The bead that calls the diagnosing session; empty until it is filed.
     #[serde(default)]
     pub session: String,
+    /// The steps of the verdict's act already taken, so a retried act repeats none.
+    #[serde(default)]
+    pub done: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +150,17 @@ pub fn due_since(run: &Path, last_pass: u64, now: u64) -> bool {
     })
 }
 
+/// Runs `step` unless the case at `path` already records it as taken, and records it once it has run.
+pub fn once(path: &Path, name: &str, step: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let mut case = read_case(path)?;
+    if case.done.iter().any(|d| d == name) {
+        return Ok(());
+    }
+    step()?;
+    case.done.push(name.to_string());
+    write_case(path, &case)
+}
+
 /// Removes the case and its answer once the sweep has acted on them.
 pub fn remove(case: &Path) {
     let _ = std::fs::remove_file(case);
@@ -167,7 +183,7 @@ mod tests {
     use super::*;
 
     fn case(deadline: u64) -> Case {
-        Case { kind: CASE_KIND.into(), bead: "sp-a".into(), repo: "r".into(), trigger: "breaker".into(), id: "9".into(), started: 10, deadline, reason: String::new(), claims: vec![], history: String::new(), session: String::new() }
+        Case { kind: CASE_KIND.into(), bead: "sp-a".into(), repo: "r".into(), trigger: "breaker".into(), id: "9".into(), started: 10, deadline, reason: String::new(), transcript: String::new(), done: vec![], claims: vec![], history: String::new(), session: String::new() }
     }
 
     #[test_id(t86lqfy)]
