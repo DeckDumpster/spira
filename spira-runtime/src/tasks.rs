@@ -885,7 +885,9 @@ mod tests {
         let shared: Vec<_> = owners.iter().filter(|(_, o)| o.len() > 1).collect();
         assert!(shared.is_empty(), "an effect with two actuators: {shared:?}");
         let holders: Vec<&str> = all().filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop)).map(|t| t.name).collect();
-        assert!(holders.contains(&reconciler::NAME), "the engine's row keeps the backstop: {holders:?}");
+        assert_eq!(holders, [reconciler::NAME, reconciler_flow::NAME], "the engine's row, and the flow monitor until it is a row");
+        let named: Vec<&str> = all().flat_map(|t| t.effects.iter().copied()).filter(|e| e.starts_with("reconcil")).collect();
+        assert_eq!(named, [reconciler_rows::PASS], "only the engine's row acts under the reconciler's name");
     }
 
     /// How long after boot a row may take its first look from a `Due` it armed at boot.
