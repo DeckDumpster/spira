@@ -10,7 +10,7 @@ use runtime::ports::{Clock, SeededRng, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use spira_pub::{Options, Publisher};
-use spira_runtime::pr_topics::{PrTopics, Told, FAIL_RED, GREEN, OPENED};
+use spira_runtime::pr_topics::{PrTopics, Told, FAIL_RED, GREEN, OPENED, SOURCE};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{publish, queue_step};
 use spira_runtime::{open_engine, start_tasks};
@@ -106,10 +106,10 @@ fn options(socket: &std::path::Path) -> Options {
     Options::new(socket, Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)))
 }
 
-/// The service's effects with `task`'s publisher on `broker`.
-fn effects_publishing(task: &str, broker: &Broker) -> (spira_runtime::Effects, Arc<PrTopics>) {
+/// The service's effects with the pr/# publisher on `broker`.
+fn effects_publishing(broker: &Broker) -> (spira_runtime::Effects, Arc<PrTopics>) {
     let fx = spira_runtime::Effects::default();
-    let topics = fx.pr_topics.install(task, PrTopics::new(Publisher::with(task, options(broker.socket())).unwrap()));
+    let topics = fx.pr_topics.install(PrTopics::new(Publisher::with(SOURCE, options(broker.socket())).unwrap()));
     (fx, topics)
 }
 
@@ -138,7 +138,7 @@ fn a_restarted_notifier_republishes_every_tracked_pr_to_a_broker_that_kept_nothi
     for (task, observe, carry) in [(queue_step::NAME, queue_step::OBSERVE, queue_carry(7, OPENED, "")), (publish::NAME, publish::OBSERVE, publish_carry(7, OPENED, ""))] {
         let broker = Broker::up();
         assert!(broker.retained("pr/#").is_empty());
-        let (fx, topics) = effects_publishing(task, &broker);
+        let (fx, topics) = effects_publishing(&broker);
         // The observe's own answer needs a forge; what it carried is published either way.
         let _ = fx.run("observe", &EffectSpec::probe(observe, carry, 1000));
         topics.flush(FLUSH).unwrap();
@@ -151,7 +151,7 @@ fn a_restarted_notifier_republishes_every_tracked_pr_to_a_broker_that_kept_nothi
 fn a_restarted_notifier_republishes_the_failing_checks_of_a_red_pr() {
     for (task, observe, carry) in [(queue_step::NAME, queue_step::OBSERVE, queue_carry(7, FAIL_RED, "build")), (publish::NAME, publish::OBSERVE, publish_carry(7, FAIL_RED, "build"))] {
         let broker = Broker::up();
-        let (fx, topics) = effects_publishing(task, &broker);
+        let (fx, topics) = effects_publishing(&broker);
         let _ = fx.run("observe", &EffectSpec::probe(observe, carry, 1000));
         topics.flush(FLUSH).unwrap();
         let said = retained(&broker, "pr/r/7");
@@ -161,16 +161,25 @@ fn a_restarted_notifier_republishes_the_failing_checks_of_a_red_pr() {
 
 #[test_id(tkjox4r)]
 #[test]
-fn a_pr_topic_is_published_resident_and_stamped_with_the_publishing_tasks_name() {
+fn a_pr_topic_is_published_resident_and_stamped_with_the_one_source_name_whichever_task_published() {
     use runtime::host::EffectRunner as _;
-    for (task, effect) in [(queue_step::NAME, queue_step::PR_TOPIC), (publish::NAME, publish::PR_TOPIC)] {
+    for effect in [queue_step::PR_TOPIC, publish::PR_TOPIC] {
         let broker = Broker::up();
         let mut watching = Subscriber::to_v5(broker.socket(), &["pr/r/7"]);
-        let (fx, topics) = effects_publishing(task, &broker);
+        let (fx, topics) = effects_publishing(&broker);
         fx.run("publish", &EffectSpec::keyed(effect, "k", r#"{"pr/r/7":{"state":"GREEN","sha":"","at":60,"fail":""}}"#, 1000)).unwrap();
         topics.flush(FLUSH).unwrap();
         let mut stamp = watching.recv().user_properties;
         stamp.sort_unstable();
-        assert_eq!(stamp, [("spira-publisher".to_string(), task.to_string()), ("spira-resident".to_string(), "true".to_string())]);
+        assert_eq!(stamp, [("spira-publisher".to_string(), SOURCE.to_string()), ("spira-resident".to_string(), "true".to_string())]);
     }
+}
+
+#[test_id(tpd67g5)]
+#[test]
+fn the_pr_source_is_up_before_any_task_has_published_or_tracked_anything() {
+    let broker = Broker::up();
+    let (_fx, _topics) = effects_publishing(&broker);
+    let said = retained(&broker, &format!("publisher/{SOURCE}"));
+    assert_eq!(said["state"], "up", "{said}");
 }

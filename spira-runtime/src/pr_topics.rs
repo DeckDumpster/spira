@@ -4,8 +4,7 @@
 //! its publisher at each observe, so a broker that kept nothing gets them again.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,24 +102,33 @@ pub fn act(effect: &str, topics: &Topics) -> Act {
     Act::new(effect, format!("{first}:{:016x}", runtime::event::fnv1a(&input))).with_input(input)
 }
 
-/// One task's publisher: the topics it holds are what a reconnect says again.
+/// The name every task's pr/# publishes go out under: the one resident source of the family,
+/// connected for the life of the process.
+pub const SOURCE: &str = "spira-runtime";
+
+/// The publisher of every task's pr/# topics: the topics each task holds open are what a
+/// reconnect says again.
 pub struct PrTopics {
     topics: ResidentTopics,
-    asked_to_connect: AtomicBool,
+    open: Mutex<BTreeMap<String, Topics>>,
 }
 
 impl PrTopics {
     pub fn new(publisher: Publisher) -> PrTopics {
-        PrTopics { topics: ResidentTopics::new(publisher), asked_to_connect: AtomicBool::new(false) }
+        let topics = ResidentTopics::new(publisher);
+        topics.connect();
+        PrTopics { topics, open: Mutex::new(BTreeMap::new()) }
     }
 
-    /// Takes the open topics an observe was asked with. The first call that has any connects,
-    /// so a restarted process says them again; the publisher reconnects by itself after that.
-    pub fn track(&self, tracked: Topics) {
-        let any = !tracked.is_empty();
-        self.topics.hold(tracked);
-        if any && !self.asked_to_connect.swap(true, Ordering::SeqCst) {
-            self.topics.connect();
+    /// Takes the open topics `task`'s observe was asked with, holds every task's, and says those
+    /// not held before: the publisher is connected already, so a reconnect is not what says them.
+    pub fn track(&self, task: &str, tracked: Topics) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
+        open.insert(task.into(), tracked);
+        let unsaid = self.topics.hold(open.values().flatten().map(|(t, v)| (t.clone(), v.clone())).collect());
+        drop(open);
+        if !unsaid.is_empty() {
+            let _ = self.topics.publish(&serde_json::to_string(&unsaid).unwrap_or_default()); // a refusal is logged by the publisher
         }
     }
 
@@ -135,39 +143,34 @@ impl PrTopics {
     }
 }
 
-/// A publisher per task, each stamped with the task's name and built at its first use; a task
-/// with no broker configured publishes nothing.
+/// The one publisher, built at first use; with no broker configured nothing is published.
 #[derive(Default)]
 pub struct PrPublishers {
-    by_task: Mutex<BTreeMap<String, Option<Arc<PrTopics>>>>,
+    source: Mutex<Option<Option<Arc<PrTopics>>>>,
 }
 
 impl PrPublishers {
-    fn held(&self) -> MutexGuard<'_, BTreeMap<String, Option<Arc<PrTopics>>>> {
-        self.by_task.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: taken only by effects on the pool
-    }
-
-    /// `task`'s publisher, in place of the one built from the configured broker.
-    pub fn install(&self, task: &str, topics: PrTopics) -> Arc<PrTopics> {
+    /// The publisher, in place of the one built from the configured broker.
+    pub fn install(&self, topics: PrTopics) -> Arc<PrTopics> {
         let topics = Arc::new(topics);
-        self.held().insert(task.into(), Some(topics.clone()));
+        *self.source.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(topics.clone())); // loop-safe: taken only by effects on the pool
         topics
     }
 
-    fn of(&self, task: &str) -> Option<Arc<PrTopics>> {
-        let mut held = self.held();
-        let build = || Publisher::new(task).inspect_err(|e| eprintln!("{task}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
-        held.entry(task.into()).or_insert_with(build).clone()
+    fn get(&self) -> Option<Arc<PrTopics>> {
+        let mut held = self.source.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
+        let build = || Publisher::new(SOURCE).inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
+        held.get_or_insert_with(build).clone()
     }
 
     pub fn track(&self, task: &str, tracked: Topics) {
-        if let Some(topics) = self.of(task) {
-            topics.track(tracked);
+        if let Some(topics) = self.get() {
+            topics.track(task, tracked);
         }
     }
 
-    pub fn publish(&self, task: &str, input: &str) -> Result<String, String> {
-        self.of(task).map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
+    pub fn publish(&self, _task: &str, input: &str) -> Result<String, String> {
+        self.get().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
     }
 }
 

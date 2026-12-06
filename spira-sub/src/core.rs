@@ -241,9 +241,34 @@ fn is_gone(value: &Value) -> bool {
     value.get("state").and_then(Value::as_str) == Some("gone")
 }
 
-/// Whether `filter` watches a recorded family that `publisher` keeps alive.
-fn depends_on(record: &[TopicRow], filter: &str, publisher: &str) -> bool {
-    record.iter().any(|row| row.resident.iter().any(|r| r == publisher) && topics::filter_meets_family(filter, &row.family))
+/// What has been heard of the publishers, to judge whether a family still has a live source.
+#[derive(Clone, Copy)]
+struct Liveness<'a> {
+    record: &'a [TopicRow],
+    publishers: &'a BTreeMap<String, Value>,
+    goings: &'a BTreeMap<String, Going>,
+}
+
+impl Liveness<'_> {
+    fn going_key(&self, name: &str) -> (u64, String) {
+        (self.goings.get(&format!("publisher/{name}")).map_or(0, |g| g.heard_ms), name.to_string())
+    }
+
+    fn lives(&self, name: &str) -> bool {
+        self.publishers.get(&format!("publisher/{name}")).is_some_and(|v| !is_gone(v))
+    }
+
+    /// Whether `filter` watches a recorded family whose every resident is gone, `publisher`
+    /// the last to go: one resident going while another lives is not news, and the family's
+    /// last one going is told by that one alone.
+    fn depends_on(&self, filter: &str, publisher: &str) -> bool {
+        let own = self.going_key(publisher);
+        self.record.iter().any(|row| {
+            row.resident.iter().any(|r| r == publisher)
+                && topics::filter_meets_family(filter, &row.family)
+                && row.resident.iter().filter(|r| *r != publisher).all(|r| !self.lives(r) && self.going_key(r) < own)
+        })
+    }
 }
 
 /// Why `filter` is refused.
@@ -450,7 +475,7 @@ fn say_presence(ledger: &mut Ledger, mode: Mode, now: u64, seq: u64, blinds: Vec
 /// Tells of the publisher gone at `topic`, once, each of `subs` that depends on it, does not
 /// itself select it and has not been told.
 #[allow(clippy::too_many_arguments)]
-fn tell_gone(subs: &mut [Sub], topic: &str, value: &Value, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
+fn tell_gone(subs: &mut [Sub], topic: &str, value: &Value, live: Liveness, now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
     if mode == Mode::Nobody {
         return;
     }
@@ -459,7 +484,7 @@ fn tell_gone(subs: &mut [Sub], topic: &str, value: &Value, record: &[TopicRow], 
     let mut blinds = Vec::new();
     let mut first_why = None;
     for sub in subs {
-        if !sub.filter().is_some_and(|f| !topics::filter_selects(f, topic) && depends_on(record, f, publisher)) {
+        if !sub.filter().is_some_and(|f| !topics::filter_selects(f, topic) && live.depends_on(f, publisher)) {
             continue;
         }
         // Told it is back, if not yet confirmed: this going is another one.
@@ -500,7 +525,7 @@ fn tell_back(subs: &mut [Sub], topic: &str, value: &Value, now: u64, mode: Mode,
 fn tell_all_gone(subs: &mut [Sub], publishers: &BTreeMap<String, Value>, goings: &BTreeMap<String, Going>, grace_ms: u64, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
     for (topic, _) in goings.iter().filter(|(_, going)| going.heard_ms.saturating_add(grace_ms) <= now) {
         if let Some(value) = publishers.get(topic) {
-            tell_gone(subs, topic, value, record, now, mode, ledger, out);
+            tell_gone(subs, topic, value, Liveness { record, publishers, goings }, now, mode, ledger, out);
         }
     }
 }
@@ -840,10 +865,14 @@ impl Core {
 
     /// Tells each going whose grace has just run out.
     fn tell_due_goings(&mut self, now: u64, mode: Mode, out: &mut Out) {
-        for (topic, going) in self.goings.iter_mut().filter(|(_, g)| !g.told && g.heard_ms.saturating_add(self.gone_grace_ms) <= now) {
-            going.told = true;
-            if let Some(value) = self.publishers.get(topic) {
-                tell_gone(&mut self.subs, topic, value, &self.topics, now, mode, &mut self.ledger, out);
+        let due: Vec<String> = self.goings.iter().filter(|(_, g)| !g.told && g.heard_ms.saturating_add(self.gone_grace_ms) <= now).map(|(t, _)| t.clone()).collect();
+        for topic in due {
+            if let Some(going) = self.goings.get_mut(&topic) {
+                going.told = true;
+            }
+            if let Some(value) = self.publishers.get(&topic) {
+                let live = Liveness { record: &self.topics, publishers: &self.publishers, goings: &self.goings };
+                tell_gone(&mut self.subs, &topic, value, live, now, mode, &mut self.ledger, out);
             }
         }
     }
@@ -2024,6 +2053,54 @@ mod tests {
     fn outlasted(c: &mut Core, clock: &VirtualClock, topic: &str, mode: Mode) -> Out {
         assert!(c.message(topic, gone().to_string().as_bytes(), true, mode).lines.is_empty(), "not before the grace");
         after_grace(c, clock, mode)
+    }
+
+    /// The record as production writes it once the runtime's publishers share one resident
+    /// name: the names they went by before it are still listed.
+    fn pr_record() -> Vec<TopicRow> {
+        vec![row("pr/+/+", &["publish", "queue.step", "pr-notify", "spira-runtime"])]
+    }
+
+    fn pr_watchers(clock: &VirtualClock) -> Core {
+        let mut c = Core::new(Arc::new(clock.clone()), Saved::default(), GRACE);
+        c.set_topics(pr_record());
+        c.add("pr/#", "", false, Mode::Spending).unwrap();
+        c.add("pr/+/+", "", false, Mode::Spending).unwrap();
+        c
+    }
+
+    #[test_id(tcwrf6r)]
+    #[test]
+    fn pr_publishers_that_connect_only_to_publish_going_at_a_restart_blind_no_one() {
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = pr_watchers(&clock);
+        for name in ["publish", "queue.step", "pr-notify"] {
+            say(&mut c, &format!("publisher/{name}"), json!({"state": "up", "since_ms": 1}));
+        }
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 1}));
+        for name in ["publish", "queue.step", "pr-notify", "spira-runtime"] {
+            say(&mut c, &format!("publisher/{name}"), gone());
+        }
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 2}));
+        let told = after_grace(&mut c, &clock, Mode::Spending);
+        assert!(told.lines.is_empty(), "{:?}", told.lines);
+        assert_eq!(say(&mut c, "pr/r/7", json!({"state": "GREEN"})).lines.len(), 2, "a value after the restart reaches both");
+    }
+
+    #[test_id(tgmmew8)]
+    #[test]
+    fn pr_with_no_live_source_past_the_grace_tells_each_dependent_subscription_once() {
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = pr_watchers(&clock);
+        for name in ["publish", "queue.step", "pr-notify"] {
+            say(&mut c, &format!("publisher/{name}"), gone());
+        }
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 1}));
+        clock.advance(10_000);
+        assert!(c.flush_due(Mode::Spending).lines.is_empty(), "the runtime lives");
+        let told = outlasted(&mut c, &clock, "publisher/spira-runtime", Mode::Spending);
+        assert_eq!(told.lines, ["[publisher] publisher/spira-runtime state=gone — blinds s1 s2"]);
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty(), "told once");
     }
 
     #[test_id(t5iql5n)]
