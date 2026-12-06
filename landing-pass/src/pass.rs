@@ -1079,6 +1079,7 @@ impl<'a> Pass<'a> {
 
     /// A gate that ended without a verdict and is not charged to the branch: counted, backed off,
     /// and escalated once the same reason has come `noverdict_max` times. True when it may be gated again now.
+    #[allow(clippy::too_many_arguments)]
     fn no_verdict_path(&self, w: &Walk, br: &str, id: &str, tip: &str, g: &GateRun, reason: &str, moved: bool) -> bool {
         let name = &w.repo.name;
         self.lib.noverdict(id, br, name, reason, g.outcome.word(), &g.out);

@@ -1245,7 +1245,7 @@ impl Tools for RealTools {
     fn pressure(&self) -> String {
         ["cpu", "memory", "io"]
             .iter()
-            .filter_map(|k| std::fs::read_to_string(format!("/proc/pressure/{k}")).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
+            .filter_map(|k| std::fs::read_to_string(Path::new(system_paths::PROC_PRESSURE).join(k)).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
             .collect::<Vec<_>>()
             .join("\n")
     }
