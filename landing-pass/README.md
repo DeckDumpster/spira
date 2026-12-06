@@ -136,7 +136,12 @@ After `SPIRA_NOVERDICT_MAX` such runs in a row at one tip the pass files one `ga
 stops gating that tip until `SPIRA_NOVERDICT_CLASS_WINDOW` ends, the repository's gate reaches a verdict on
 any branch, or the branch gets a new tip. The bead is not sent back and no attempt is charged, because a
 gate that cannot judge is a fault of the harness. The exception is a gate that died or timed out running
-the branch: two of those in a row at one tip are recorded as a red with cause `timeout`. A back-off names
+the branch: at the second such death in a row (or the gate worker's `died-twice`) nothing is recorded yet. The pass
+writes a case under `run/gate-death/` holding both deaths' phases, the log tail and the host's pressure, calls a
+mender through the intake, and backs the tip off to `SPIRA_MENDER_DEADLINE_SECS`. A later pass reads the answer:
+`branch` records the red with cause `timeout` and reopens the bead with the mender's diagnosis in the note; `host`
+records `infra` with no reopen and no attempt charged; `unsure`, no answer by the deadline, or a mender that
+could not be called take the ordinary no-verdict path above. A tip that moves meanwhile has no verdict recorded. A back-off names
 the release that wrote it; one from another release is removed and the tip is gated again.
 
 A `NO_VERDICT` with reason `certifies-nothing` means the repository declares tests its gate does not run. In
@@ -194,7 +199,7 @@ it if it remains. It then stops the test containers the pass started, by name, r
 | a branch deferred every pass | a live dwarf holds it, or confinement is inconclusive | the dwarf ends; the next pass proceeds |
 | bead reopened with a conflict note | a real rebase conflict | the dwarf resolves it and hands on again |
 | a `gate-unjudged` incident, and a tip no longer gated | the gate ended without a verdict `SPIRA_NOVERDICT_MAX` times running at one tip | read the incident; a new tip, a verdict on any branch of the repository, or the end of the window resumes gating |
-| a bead sent back with cause `timeout` | its gate died or timed out twice running at one tip | read the phase the gate died in; the branch is treated as the cause |
+| a bead sent back with cause `timeout` | its gate died or timed out twice running at one tip and a mender judged the branch the cause | the note carries the mender's diagnosis and evidence; read the phase the gate died in |
 | "landing: budget cut at ..." | the pass could not finish another gate inside `SPIRA_LAND_MAXSEC` | the next pass starts at that repository; a branch deferred repeatedly is escalated |
 | "push failed ... rejected but ... did not move" | the remote refused the push for a reason other than a race | fix the remote's refusal; the branch is tried again next pass |
 | "spira-lc is unreachable ... not landing" | the lifecycle store could not be asked before a `push` landing | restore the store; nothing was landed unrecorded |

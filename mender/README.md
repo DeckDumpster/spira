@@ -24,6 +24,8 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | `rerun <spec> --without <id>[,<id>…]` | Asks the round to run the failing tests without those members (and members stacked on them): green, red or no verdict, with the kept output. Waits for the answer or the mender's deadline; a rerun already made in the pass answers from it. Recorded on the failure. |
 | `triaged <spec>` | Stamps the end of triage. |
 | `diagnose <spec>` | Stores a diagnosis from stdin, kept in case the deadline returns the row. |
+| `death <log\|pressure\|gates\|sccache> <case>` | For a gate that died twice, the case's evidence without judgement: each death's `ran=`, phases and log tail; the host's pressure recorded with each death; the other gate runs near each window; the sccache wedge check's answers near it. |
+| `death verdict <case> <branch\|host\|unsure> [--evidence <text>]` | The one write for a dead gate: the diagnosis on stdin. `branch` and `host` are refused without evidence, and any answer after the case's deadline. |
 | `outcome <spec> <kind> [--checks …] [--ask …] [--member <id>]…` | Records the verdict; the diagnosis is read from stdin. |
 
 Outcome kinds: `mended`, `environment`, `flaky`, `unsure`, `return`.

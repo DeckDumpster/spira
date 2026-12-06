@@ -1239,6 +1239,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "testkit",
 ]
 
 [[package]]
@@ -2682,6 +2683,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "steward"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-store",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "store-persist"
 version = "0.1.0"
 dependencies = [
@@ -3514,6 +3527,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "steward",
  "system-paths",
  "testkit",
  "tsd",

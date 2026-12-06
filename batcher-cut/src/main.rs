@@ -480,6 +480,30 @@ impl LiveOps<'_> {
 }
 
 impl drive::RoundOps for LiveOps<'_> {
+    fn await_mender(&mut self, suite: &str, serve: &mut dyn FnMut()) -> Option<batcher::mender::Failure> {
+        let batch = self.batch?;
+        let waited = batch_pass(self.env, batch).and_then(|pass| {
+            self.mend_pass.set(pass);
+            let deadline = cfg_parse::<i64>("SPIRA_MENDER_DEADLINE_SECS")?;
+            let mut lc = endpass::OneSuite {
+                inner: endpass::LcMenders { env: self.env, batch, pass, serve: Some(serve) },
+                suite,
+            };
+            endpass::wait(&mut lc, deadline)
+        });
+        match waited {
+            Ok(failures) => failures.into_iter().next(),
+            Err(e) => {
+                eprintln!("batcher {}: waiting on the mender of {suite}: {e}", self.repo.name);
+                None
+            }
+        }
+    }
+
+    fn mender_pass(&self) -> Option<u32> {
+        self.batch.map(|_| self.mend_pass.get())
+    }
+
     fn suspects(&self, _suite: &str, members: &[String]) -> Vec<String> {
         batcher::attrib::suspect_order(members, &self.changed)
     }

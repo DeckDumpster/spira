@@ -39,6 +39,7 @@ members = [
     "tsd-lifecycle-export",
     "work",
     "repo-contract",
+    "steward",
     "spira-lint",
     "rebase-stale",
     "habits",
