@@ -5424,8 +5424,10 @@ pub(crate) mod tests {
     fn a_flip_is_proven_green_alone_and_deleted_from_the_round_never_landed() {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("test-04.sh")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         ops.touch.insert("test-04.sh".into(), vec!["m2".into()]);
         let end = attribute_round(
             &mut f,
@@ -5467,8 +5469,10 @@ pub(crate) mod tests {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
         f.flips_again.insert("test-04.sh".into());
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("test-04.sh")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -6352,8 +6356,10 @@ pub(crate) mod tests {
     fn a_flaky_red_ejects_no_one() {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("test-04.sh")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -7023,8 +7029,10 @@ pub(crate) mod tests {
     fn nothing_is_ejected_when_every_red_is_a_flake_or_the_base_s() {
         let mut f = Fake::new(|s, _| s == "test-06.sh");
         f.flaky.insert("test-02.sh".into());
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("test-02.sh")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-02.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -9787,8 +9795,10 @@ pub(crate) mod tests {
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9813,8 +9823,10 @@ pub(crate) mod tests {
         f.prior = Some(flip_red(&[FLIP_UNIT]));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(f.main_kind.is_empty(), "no corpus run: {:?}", f.main_kind);
@@ -9843,8 +9855,10 @@ pub(crate) mod tests {
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[TIMEOUT_UNIT])));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9893,8 +9907,10 @@ pub(crate) mod tests {
         f.prior = Some(flip_red(&[FLIP_UNIT]));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = one_member_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9932,8 +9948,10 @@ pub(crate) mod tests {
     fn a_one_member_round_red_in_a_prior_suite_its_diff_does_not_touch_is_rerun_not_ejected() {
         let mut f = Fake::new(|_, _| false);
         f.prior_suites = vec!["test-03.sh".into()];
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("test-03.sh")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-03.sh")]],
+            ..Ops::default()
+        };
         let end = one_member_round(&mut f, &mut ops);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(land_ids(end), vec!["m1"]);
@@ -9947,8 +9965,10 @@ pub(crate) mod tests {
         f.bisects = true;
         f.rerun_green = true;
         f.unknown_alone = Some("m2".into());
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert_eq!(f.probes.len(), 1, "one probe, no search: {:?}", f.probes);
@@ -9976,8 +9996,10 @@ pub(crate) mod tests {
         f.prior = Some(flip_red(&[FLIP_UNIT]));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled_why, vec![("test:t0facta".to_string(), "unit-tests races its own fixture".to_string())]);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
@@ -9991,8 +10013,10 @@ pub(crate) mod tests {
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
-        ops.mender_failures = vec![vec![said]];
+        let mut ops = Ops {
+            mender_failures: vec![vec![said]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         (ops, end)
     }
