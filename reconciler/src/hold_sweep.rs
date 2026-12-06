@@ -1,10 +1,7 @@
-// The hold sweep's IO seam: reads held beads from the lifecycle store and delivered questions
-// from the mailboxes, and takes each step through `spira-lc` and `mail`. The rule that picks
+// The hold sweep's IO seam: reads held beads and open asks from the lifecycle store, and takes each step through `spira-lc` and `mail`. The rule that picks
 // the step is reconciler_engine::holds; nothing here decides.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::Mail;
@@ -14,8 +11,8 @@ use spira_config::hold_diagnosis::{self as diagnosis, Answer, Case};
 pub use spira_store::history::{claims_of, history_lines, NO_PROGRESS_ACTOR};
 use spira_store::history::{epoch, field, text};
 
-/// Mailboxes a question can be delivered to: an out-of-class ask is rerouted to the Concierge.
-const ASK_MAILBOXES: [&str; 2] = ["operator", "concierge"];
+/// Where a delivered ask's reminder goes: `mail send` files an operator ask and delivers it in one act.
+const ASK_MAILBOX: &str = "operator";
 const HISTORY_TAIL: usize = 8;
 const BREAKER_DEFAULT: &str = "drop or split the bead; it cannot progress with unchanged inputs";
 
@@ -146,54 +143,20 @@ pub fn ends_terminal(history_json: &str) -> Result<bool, String> {
 
 const TERMINAL_STATES: [&str; 4] = ["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
 
-/// The newest delivered question per work bead in `mailboxes`. `Err` when no mailbox could be
-/// read at all: that is "cannot tell", never "no questions".
-pub fn scan_asks(mail_root: &Path, mailboxes: &[&str]) -> Result<BTreeMap<String, AskMail>, String> {
+/// The newest open ask per work bead, from `spira-lc list-asks`. An unreadable list is `Err`:
+/// "cannot tell", never "no asks".
+pub fn open_asks(list_asks_json: &str) -> Result<BTreeMap<String, AskMail>, String> {
     let mut out: BTreeMap<String, AskMail> = BTreeMap::new();
-    let mut readable = 0;
-    for mailbox in mailboxes {
-        for sub in ["new", "cur"] {
-            let Ok(dir) = fs::read_dir(mail_root.join(mailbox).join(sub)) else { continue };
-            readable += 1;
-            for entry in dir.flatten() {
-                let Some((bead, kind)) = question_headers(&entry.path()) else { continue };
-                if kind != "question" && kind != "decision" {
-                    continue;
-                }
-                let at = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                if out.get(&bead).is_none_or(|m| at > m.delivered_at) {
-                    out.insert(bead, AskMail { delivered_at: at, mailbox: (*mailbox).to_string() });
-                }
-            }
+    for ask in spira_store::asks::parse(list_asks_json)? {
+        if ask.work_bead.is_empty() {
+            continue;
         }
-    }
-    if readable == 0 {
-        return Err(format!("no mailbox under {} could be read", mail_root.display()));
+        let at = u64::try_from(ask.opened_at).unwrap_or(0);
+        if out.get(&ask.work_bead).is_none_or(|m| at > m.delivered_at) {
+            out.insert(ask.work_bead, AskMail { delivered_at: at, mailbox: ASK_MAILBOX.to_string() });
+        }
     }
     Ok(out)
-}
-
-fn question_headers(path: &Path) -> Option<(String, String)> {
-    let f = fs::File::open(path).ok()?;
-    let (mut bead, mut kind) = (None, String::new());
-    for line in BufReader::new(f).lines() {
-        let line = line.ok()?;
-        if line.trim().is_empty() {
-            break;
-        }
-        if let Some(v) = line.strip_prefix("X-Spira-Work-Bead:") {
-            bead = Some(v.trim().to_string());
-        } else if let Some(v) = line.strip_prefix("X-Spira-Kind:") {
-            kind = v.trim().to_string();
-        }
-    }
-    Some((bead.filter(|b| !b.is_empty())?, kind))
 }
 
 fn lift_wait_result(unhold: Result<String, String>, until: impl std::fmt::Display) -> Result<(), String> {
@@ -376,7 +339,7 @@ impl Env for Live<'_> {
     }
 
     fn asks(&mut self) -> Result<BTreeMap<String, AskMail>, String> {
-        scan_asks(&self.mail_root, &ASK_MAILBOXES)
+        open_asks(&self.lc(&["list-asks", "--state", "OPEN"])?)
     }
 
     fn exits(&mut self, bead: &str) -> Result<Vec<Exit>, String> {
@@ -439,7 +402,7 @@ impl Live<'_> {
                 "concierge",
                 &format!("HOLD SWEEP: {bead} is held on an ask that was never delivered"),
                 &format!(
-                    "bead: {bead}\nheld for {}\nquestion: {reason}\n\nNo delivered question exists in the operator or concierge mailbox for this bead, so nobody has been asked. Deliver it (work ask) or withdraw it (spira-lc withdraw-ask). The sweep does not lift an ask.\n",
+                    "bead: {bead}\nheld for {}\nquestion: {reason}\n\nThe bead is held on an ask, but no open ask names it as its work bead, so nobody has been asked. Deliver it (mail send operator --from concierge --kind question --bead {bead} --subject \"<the question>\" --default \"<what to do by default>\" --class <class>, body on stdin) or withdraw it (spira-lc withdraw-ask {bead}). The sweep does not lift an ask.\n",
                     age_h(hold.since, now)
                 ),
             ),
@@ -481,6 +444,7 @@ impl Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const HISTORY: &str = r#"[
       {"seq":1,"event":"Claim","applied":1,"actor":"dwarf","at":100,"evidence":{"Claim":{}}},
@@ -549,26 +513,26 @@ mod tests {
         assert_eq!(bead_ids(r#"[{"bead_id":"sp-1"},{"bead_id":"sp-2"}]"#).unwrap(), vec!["sp-1", "sp-2"]);
     }
 
-    fn deliver(root: &Path, mailbox: &str, sub: &str, name: &str, headers: &str) {
-        let dir = root.join(mailbox).join(sub);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(name), format!("{headers}\nBody\n")).unwrap();
+    const OPEN_ASKS: &str = r#"[
+      {"ask_id":"sp-ask-old","opened_at":100,"title":"q","class":"design","work_bead":"sp-a"},
+      {"ask_id":"sp-ask-new","opened_at":300,"title":"q","class":"design","work_bead":"sp-a"},
+      {"ask_id":"sp-ask-free","opened_at":50,"title":"q","class":"design","work_bead":""}
+    ]"#;
+
+    #[test_id(toemfhu)]
+    #[test]
+    fn an_open_ask_is_asked_from_its_newest_row_and_one_with_no_work_bead_names_nothing() {
+        let asks = open_asks(OPEN_ASKS).unwrap();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks["sp-a"], AskMail { delivered_at: 300, mailbox: "operator".into() });
     }
 
-    #[test_id(tzxh8qb)]
+    #[test_id(tuj5wwe)]
     #[test]
-    fn a_note_about_a_bead_is_not_a_delivered_question() {
-        let dir = testkit::TempDir::new("hold-sweep-notes");
-        deliver(&dir, "concierge", "new", "m1", "Subject: n\nX-Spira-Kind: note\nX-Spira-Work-Bead: sp-a\n");
-        deliver(&dir, "concierge", "new", "m2", "Subject: q\nX-Spira-Kind: question\n");
-        assert!(scan_asks(&dir, &ASK_MAILBOXES).unwrap().is_empty());
-    }
-
-    #[test_id(tn87dm0)]
-    #[test]
-    fn no_readable_mailbox_is_cannot_tell() {
-        let dir = testkit::TempDir::new("hold-sweep-nomail");
-        assert!(scan_asks(&dir, &ASK_MAILBOXES).is_err());
+    fn an_unreadable_ask_list_is_cannot_tell_and_an_empty_one_is_none() {
+        assert!(open_asks("{}").is_err());
+        assert!(open_asks("").is_err());
+        assert!(open_asks("[]").unwrap().is_empty());
     }
 
     fn ev(seq: usize, event: &str, actor: &str, at: u64, body: &str) -> String {
@@ -785,6 +749,7 @@ mod tests {
         armed: RefCell<Vec<u64>>,
         filing_refused: bool,
         fail_hold: bool,
+        asks: Option<String>,
         state: SweepState,
     }
 
@@ -806,7 +771,7 @@ mod tests {
         }
 
         fn with(kind: Kind, history: String) -> Rig {
-            Rig { run: testkit::TempDir::new("hold-sweep-diagnosis"), history, kind, calls: RefCell::default(), mail: RefCell::default(), filed: RefCell::default(), armed: RefCell::default(), filing_refused: false, fail_hold: false, state: SweepState::default() }
+            Rig { run: testkit::TempDir::new("hold-sweep-diagnosis"), history, kind, calls: RefCell::default(), mail: RefCell::default(), filed: RefCell::default(), armed: RefCell::default(), filing_refused: false, fail_hold: false, asks: Some("[]".into()), state: SweepState::default() }
         }
 
         fn pass(&mut self, now: u64, fallback: bool) -> Report {
@@ -818,6 +783,7 @@ mod tests {
                 match a[0] {
                     "list" if a.contains(&self.kind.as_str()) => Ok(format!(r#"[{{"bead_id":"{BEAD}"}}]"#)),
                     "list" => Ok("[]".into()),
+                    "list-asks" => self.asks.clone().ok_or_else(|| "store down".to_string()),
                     "history" => Ok(self.history.clone()),
                     "show" => Ok(format!(r#"{{"bead_id":"{BEAD}","repo":"spira"}}"#)),
                     _ => Ok(String::new()),
@@ -845,6 +811,22 @@ mod tests {
             let report = sweep(now, &mut live, &mut state, false, Some(Breaker::new(4, 180).unwrap())).unwrap();
             self.state = state;
             report
+        }
+
+        fn ask_held(asks: Option<String>) -> Rig {
+            let events = [
+                ev(1, "Claim", "dwarf", T0, "{}"),
+                ev(2, "Hold", "builder", T0 + 100, r#"{"kind":"Ask","cause":"operator-question","detail":"which schema?"}"#),
+            ];
+            Rig { asks, ..Rig::with(Kind::Ask, format!("[{}]", events.join(","))) }
+        }
+
+        fn open_ask_at(opened_at: u64) -> String {
+            format!(r#"[{{"ask_id":"sp-ask","opened_at":{opened_at},"title":"q","class":"design","work_bead":"{BEAD}"}}]"#)
+        }
+
+        fn subjects(&self) -> Vec<String> {
+            self.mail.borrow().iter().map(|m| m.subject.clone()).collect()
         }
 
         fn case(&self) -> PathBuf {
@@ -1039,6 +1021,66 @@ mod tests {
                 "note" => assert_eq!((notes, rig.filed.borrow().iter().filter(|f| f.0.starts_with("request")).count()), (1, 1)),
                 _ => assert_eq!((notes, questions, rig.calls.borrow().iter().filter(|c| c.starts_with("hold ")).count()), (1, 1, 2)),
             }
+        }
+    }
+
+    struct NoOpenAsk;
+
+    impl mail::bead::Bd for NoOpenAsk {
+        fn run(&self, _: &[String], _: Option<&str>) -> mail::bead::BdOut {
+            mail::bead::BdOut::ok("[]")
+        }
+        fn close(&self, _: &str, _: &str) -> Result<(), spira_store::lc_call::LcError> {
+            unreachable!()
+        }
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    const DAY: u64 = 24 * 3600;
+
+    #[test_id(tu67234)]
+    #[test]
+    fn an_open_ask_with_both_mailboxes_empty_is_not_reported_as_never_delivered() {
+        let mut rig = Rig::ask_held(Some(Rig::open_ask_at(T0 + 100)));
+        rig.pass(T0 + 200, false);
+        assert!(rig.mail.borrow().is_empty(), "{:?}", rig.subjects());
+    }
+
+    #[test_id(tlkxip8)]
+    #[test]
+    fn an_open_ask_that_has_waited_a_day_gets_one_reminder_to_the_operator_with_no_mail_on_disk() {
+        let mut rig = Rig::ask_held(Some(Rig::open_ask_at(T0 + 100)));
+        rig.pass(T0 + 100 + DAY + 3600, false);
+        assert_eq!(rig.mailboxes(), vec!["operator"]);
+        assert!(rig.subjects()[0].contains(&format!("{BEAD} has waited 25h for an answer")), "{:?}", rig.subjects());
+        rig.pass(T0 + 100 + DAY + 7200, false);
+        assert_eq!(rig.mail.borrow().len(), 1);
+    }
+
+    #[test_id(tlnogcj)]
+    #[test]
+    fn an_ask_hold_with_no_open_ask_is_never_delivered_and_its_remedy_is_one_mail_send_admits() {
+        let mut rig = Rig::ask_held(Some("[]".into()));
+        rig.pass(T0 + 200, false);
+        let mail = rig.mail.borrow();
+        assert_eq!(mail.len(), 1);
+        assert_eq!(mail[0].subject, format!("HOLD SWEEP: {BEAD} is held on an ask that was never delivered"));
+        let body = &mail[0].body;
+        assert!(body.contains("mail send operator") && body.contains(&format!("--bead {BEAD}")) && !body.contains("work ask"), "{body}");
+        assert!(body.contains(&format!("spira-lc withdraw-ask {BEAD}")), "{body}");
+        assert_eq!(mail::bead::open_duplicate_ask(&NoOpenAsk, "ask", "which schema?", BEAD).unwrap(), None);
+    }
+
+    #[test_id(txdbqwl)]
+    #[test]
+    fn unreadable_asks_send_no_ask_note_for_that_pass() {
+        for asks in [None, Some("not json".to_string())] {
+            let mut rig = Rig::ask_held(asks);
+            let report = rig.pass(T0 + 100 + 3 * DAY, false);
+            assert!(rig.mail.borrow().is_empty(), "{:?}", rig.subjects());
+            assert_eq!(report.skipped.len(), 1);
         }
     }
 }
