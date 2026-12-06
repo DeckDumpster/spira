@@ -3526,6 +3526,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "steward",
  "system-paths",
  "testkit",
  "tsd",

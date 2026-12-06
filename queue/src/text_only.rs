@@ -51,6 +51,16 @@ mod tests {
         assert!(!is_text_only(&v(&["law/x.md", "queue/src/lib.rs"]), &allow));
     }
 
+    #[test_id(t4277lv)]
+    #[test]
+    fn the_shipped_default_lands_a_ruled_product_brief_by_lint() {
+        let conf = include_str!("../../spira/conf.d/SPIRA_QUEUE_TEXT_ONLY");
+        let declared = conf.split(":=").nth(1).and_then(|r| r.split("}\"").next()).unwrap();
+        let allow = parse_allow(declared);
+        assert!(is_text_only(&v(&[".spira/product.md"]), &allow));
+        assert!(!is_text_only(&v(&[".spira/product.md", ".spira/checks.toml"]), &allow));
+    }
+
     #[test_id(tdildyd)]
     #[test]
     fn an_empty_diff_or_an_empty_allow_list_is_never_text() {

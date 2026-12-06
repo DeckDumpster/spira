@@ -10,3 +10,4 @@ pub mod real;
 pub mod rule;
 
 pub const BRIEF_PATH: &str = ".spira/product.md";
+pub const BRANCH_PREFIX: &str = "spira/steward-";

@@ -1,6 +1,6 @@
 //! The submit fence on a repository's product brief: it changes by a ruling, never by a builder's branch.
 
-pub const BRIEF_PATH: &str = ".spira/product.md";
+pub use steward::BRIEF_PATH;
 
 /// Judges the branch at `root` against `land`: any change to the brief, creating or deleting it included, refuses.
 pub fn gate(root: &std::path::Path, land: &str) -> Result<(), String> {

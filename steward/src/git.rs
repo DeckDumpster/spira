@@ -29,20 +29,21 @@ impl GitRepo {
     }
 
     pub fn prepare(&self, ask: &str, brief: &str, message: &str) -> Result<Prepared, String> {
-        let branch = format!("spira/steward-{ask}");
+        let branch = format!("{}{ask}", crate::BRANCH_PREFIX);
         let gitdir = self.git(&["rev-parse", "--absolute-git-dir"], &[])?;
         let (index, brief_file, message_file) = (format!("{gitdir}/steward-index-{ask}"), format!("{gitdir}/steward-brief-{ask}"), format!("{gitdir}/steward-message-{ask}"));
         std::fs::write(&brief_file, brief).map_err(|e| format!("{brief_file}: {e}"))?;
         std::fs::write(&message_file, message).map_err(|e| format!("{message_file}: {e}"))?;
+        let base = self.git(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.land_ref)], &[])?;
         let blob = self.git(&["hash-object", "-w", &brief_file], &[])?;
         let env = [("GIT_INDEX_FILE", index.as_str()), ("GIT_AUTHOR_NAME", "steward"), ("GIT_AUTHOR_EMAIL", "steward@localhost"), ("GIT_COMMITTER_NAME", "steward"), ("GIT_COMMITTER_EMAIL", "steward@localhost")];
         let built = (|| {
-            self.git(&["read-tree", &self.land_ref], &env)?;
+            self.git(&["read-tree", &base], &env)?;
             self.git(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{BRIEF_PATH}")], &env)?;
             let tree = self.git(&["write-tree"], &env)?;
-            let commit = self.git(&["commit-tree", &tree, "-p", &self.land_ref, "-F", &message_file], &env)?;
+            let commit = self.git(&["commit-tree", &tree, "-p", &base, "-F", &message_file], &env)?;
             self.git(&["update-ref", &format!("refs/heads/{branch}"), &commit, ""], &env)?;
-            let changed = self.git(&["diff-tree", "-r", "--no-renames", "--name-only", &self.land_ref, &commit], &env)?;
+            let changed = self.git(&["diff-tree", "-r", "--no-renames", "--name-only", &base, &commit], &env)?;
             Ok(Prepared { branch: branch.clone(), changed: changed.lines().map(String::from).collect() })
         })();
         for f in [&index, &brief_file, &message_file] {

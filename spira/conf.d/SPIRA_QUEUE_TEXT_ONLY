@@ -6,5 +6,5 @@ DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # `dir/` is a prefix, `*.ext` a suffix, anything else one exact path. A diff is text only
     # when every path matches; empty means no diff is. Executable prose (the personas) is
     # left out on purpose.
-    : "${SPIRA_QUEUE_TEXT_ONLY:=law/ spira/statutes/ wiki/ docs/ README.md AGENTS.md CLAUDE.md}"
+    : "${SPIRA_QUEUE_TEXT_ONLY:=law/ spira/statutes/ wiki/ docs/ README.md AGENTS.md CLAUDE.md .spira/product.md}"
 SPIRA_CONF_DEFAULT_EOF
