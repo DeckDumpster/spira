@@ -113,12 +113,31 @@ pub fn classify_with(repo: &Git, branch: &str, id: &str, run: &Path, status: &dy
             path,
             why: "its status cannot be read".into(),
         },
-        Some(s) if !s.trim().is_empty() => Holder::Dirty {
+        Some(s) if !s.trim().is_empty() && !is_behind_its_branch(&wt, branch, &s) => Holder::Dirty {
             path,
             why: "it has uncommitted changes".into(),
         },
         Some(_) => Holder::Leftover { path },
     }
+}
+
+/// True when the worktree holds nothing but a checkout of a commit already on `branch`: no
+/// untracked files, files equal to the index, and an index tree equal to that of a commit
+/// reachable from the branch tip. Anything it cannot settle is false.
+fn is_behind_its_branch(wt: &Git, branch: &str, porcelain: &str) -> bool {
+    if porcelain.lines().any(|l| l.starts_with("??") || l.starts_with("!!")) {
+        return false;
+    }
+    if !wt.ok(["diff", "--quiet"]) {
+        return false;
+    }
+    let Some(index_tree) = wt.out(["write-tree"]) else {
+        return false;
+    };
+    let Some(trees) = wt.out(["log", "--format=%T", &format!("refs/heads/{branch}")]) else {
+        return false;
+    };
+    trees.lines().any(|t| t == index_tree.trim())
 }
 
 #[cfg(test)]
