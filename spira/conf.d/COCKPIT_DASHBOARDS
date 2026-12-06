@@ -1,6 +1,6 @@
 TYPE=string
 GROUP=sessions
-DOC=The dashboards the cockpit must carry besides its sessions, space separated: health, and mail when COCKPIT_MAIL names an aggregator.
+DOC=The dashboards the cockpit must carry besides its sessions, space separated: e.g. health.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${COCKPIT_DASHBOARDS:=health}"
 SPIRA_CONF_DEFAULT_EOF
