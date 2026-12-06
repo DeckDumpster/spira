@@ -300,7 +300,7 @@ mod tests {
     fn a_url_path_in_a_surface_is_a_page_and_no_file_pointer() {
         let text = GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "at `/cards/1`, served by `web/cards.rs`");
         assert_eq!(faults(&text), Vec::<String>::new());
-        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]);
+        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]); // not a path: a page URL
     }
 
     #[test_id(tprcjwd)]
