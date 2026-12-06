@@ -183,6 +183,14 @@ version_min = ""
 version_probe = "rust-code-analysis-cli --version"
 
 [[dep]]
+name = "eu-stack"
+tier = "optional"
+provider = "spira-env"
+purpose = "tools/test-sandbox/stall-capture's userspace backtrace of a test killed at its slow timeout; without it the capture says the backtrace is unavailable and every other part still prints"
+version_min = ""
+version_probe = "eu-stack --version"
+
+[[dep]]
 name = "clang"
 tier = "dev"
 provider = "spira-env"

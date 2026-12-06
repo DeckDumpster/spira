@@ -480,6 +480,7 @@ fn the_nextest_config_is_the_unit_deadline_defaults() {
         (conf_default("SPIRA_UNIT_TEST_DEADLINE_SECS"), conf_default("SPIRA_UNIT_TEST_DEADLINE_PERIODS")),
         (conf_default("SPIRA_INTEGRATION_TEST_DEADLINE_SECS"), conf_default("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS")),
         &spira_config::unit_tier::DenyList::default(),
+        "debug",
     );
     assert_eq!(fs::read_to_string(workspace().join(".config/nextest.toml")).unwrap(), want);
 }

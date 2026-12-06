@@ -18,6 +18,7 @@ fn tiny_crate(name: &str, files: &[(&str, &str)]) -> (testkit::TempDir, std::pat
         std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(dir.join(path), text).unwrap();
     }
+    testkit::stall::install_wrapper(&dir, "unittest");
     (tmp, dir)
 }
 
@@ -82,4 +83,46 @@ fn a_tests_target_outlives_the_unit_deadline_under_the_rounds_nextest_config() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(err.contains("1 passed"), "the tests/ target ran to a pass: {err}");
+}
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// The round's own `unit_nextest` on a crate whose one test is blocked reading a pipe, under the
+/// real sandbox runner and a 1 s x 2 deadline; the run log is the output's stderr.
+fn hung_run_under_the_sandbox(name: &str, without_backtrace_program: bool) -> (testkit::TempDir, std::process::Output) {
+    let (tmp, dir) = tiny_crate(name, &[("src/lib.rs", testkit::stall::HUNG_LIB)]);
+    if without_backtrace_program {
+        testkit::stall::hide_backtrace_program(&dir, "unittest");
+    }
+    let runner = repo_root().join("tools/test-sandbox/runner");
+    let body = format!(
+        "{}\n{}\n{}\nwrite_unit_nextest_config 1 2 60 2 \"$PWD/round-nextest.toml\"\nunit_cargo || exit 90\nunit_nextest > run.log 2>&1\nrc=$?\ncat run.log >&2\nexit $rc\n",
+        function("unit_cargo"),
+        function("test_env").replace("tools/test-sandbox/runner", runner.to_str().unwrap()),
+        function("unit_nextest").replace("$HOME/round-nextest.toml", "$PWD/round-nextest.toml"),
+    );
+    let out = round_bash(&dir, &body);
+    (tmp, out)
+}
+
+#[test_id(temct4o)]
+#[test]
+fn a_test_killed_at_the_rounds_slow_timeout_carries_what_it_was_blocked_on() {
+    let (_tmp, out) = hung_run_under_the_sandbox("stall-capture-round", false);
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(100), "a timed-out test is a red run: {log}");
+    testkit::stall::assert_capture(&log, "t::hangs", 3.0);
+}
+
+#[test_id(tmnorol)]
+#[test]
+fn a_capture_that_cannot_run_its_backtrace_program_changes_no_verdict() {
+    let (_tmp, out) = hung_run_under_the_sandbox("stall-capture-missing", true);
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(100), "the exit code is the one a timed-out test always gave: {log}");
+    let (secs, block) = testkit::stall::timeout_block(&log, "t::hangs").unwrap_or_else(|| panic!("no TIMEOUT line: {log}"));
+    assert!((2.0..3.0).contains(&secs), "{log}");
+    assert_eq!(block.matches("stall-capture: backtrace: unavailable: eu-stack is not on PATH").count(), 1, "{log}");
 }

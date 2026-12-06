@@ -364,8 +364,14 @@ fn unit_of(mut touched: BTreeSet<String>, readers: BTreeSet<String>, members: &[
     Composition::Unit { touched: touched.into_iter().collect(), targets: targets_of(&crates, members), test_bins: test_bins_of(&crates, members), crates, dropped }
 }
 
+/// The packages whose binaries the tests of `crates` launch: what the crates declare, and the
+/// workspace's wrapper, which nextest runs around every test.
 pub fn test_bins_of(crates: &[String], members: &[Member]) -> Vec<String> {
-    let all: BTreeSet<&String> = members.iter().filter(|m| crates.contains(&m.name)).flat_map(|m| &m.test_bins).collect();
+    let mut all: BTreeSet<&String> = members.iter().filter(|m| crates.contains(&m.name)).flat_map(|m| &m.test_bins).collect();
+    let wrapper = members.iter().find(|m| m.name == spira_config::unit_tier::WRAPPER_PACKAGE);
+    if let (Some(w), false) = (wrapper, crates.is_empty()) {
+        all.insert(&w.name);
+    }
     all.into_iter().cloned().collect()
 }
 

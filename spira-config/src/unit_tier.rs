@@ -24,6 +24,20 @@ macro_rules! unit_tier_build {
     };
 }
 
+/// `build` of the wrapper nextest runs around every test, into the profile the tier runs in.
+#[macro_export]
+macro_rules! unit_tier_wrapper_build {
+    ($profile:literal) => {
+        concat!(
+            "build --profile ",
+            $profile,
+            " --features integration --config profile.",
+            $profile,
+            ".incremental=false -p stall-capture"
+        )
+    };
+}
+
 /// One process per test, each under the deadline in `$config`.
 #[macro_export]
 macro_rules! unit_tier_unit {
@@ -64,17 +78,19 @@ macro_rules! unit_tier_integration {
 #[macro_export]
 macro_rules! unit_tier_config_printf {
     () => {
-        "[profile.default]\\nslow-timeout = { period = \"%ss\", terminate-after = %s }\\nstatus-level = \"skip\"\\n"
+        "experimental = [\"wrapper-scripts\"]\\n[profile.default]\\nslow-timeout = { period = \"%ss\", terminate-after = %s }\\nstatus-level = \"skip\"\\n"
     };
 }
 
-/// The config's tail: the `tests/` targets (integration and sim) run under their own deadline,
-/// whatever the unit one is. A `printf` format taking the period's seconds and the periods, and
+/// The config's tail: every test runs under the `stall-capture` binary built in the target's
+/// profile directory, which prints what a test was blocked on when the slow timeout ends it; the
+/// `tests/` targets (integration and sim) run under their own deadline, whatever the unit one is.
+/// A `printf` format taking that profile directory, the period's seconds and the periods, and
 /// last in the file: a key after it would join the override.
 #[macro_export]
 macro_rules! unit_tier_config_integration_printf {
     () => {
-        "[[profile.default.overrides]]\\nfilter = \"kind(test)\"\\nslow-timeout = { period = \"%ss\", terminate-after = %s }\\n"
+        "[scripts.wrapper.stall-capture]\\ncommand = { command-line = \"%s/stall-capture\", relative-to = \"target\" }\\n[[profile.default.scripts]]\\nfilter = \"all()\"\\nrun-wrapper = \"stall-capture\"\\n[[profile.default.overrides]]\\nfilter = \"kind(test)\"\\nslow-timeout = { period = \"%ss\", terminate-after = %s }\\n"
     };
 }
 
@@ -93,6 +109,11 @@ pub fn build_words(profile: Option<&str>, selection: &str) -> String {
         "test --no-run {} {selection}",
         profile_words(profile, "--profile")
     )
+}
+
+/// [`unit_tier_wrapper_build!`], with `profile` of `None` for the default profile.
+pub fn wrapper_build_words(profile: Option<&str>) -> String {
+    format!("build {} -p {WRAPPER_PACKAGE}", profile_words(profile, "--profile"))
 }
 
 /// The build of the binaries a selected crate's tests launch: `selection` is `-p <crate>` words.
@@ -197,16 +218,18 @@ impl DenyList {
     }
 }
 
-/// The nextest config. Each deadline is (seconds per period, periods before termination): `unit`
+/// The nextest config; `profile_dir` is the cargo profile directory (`debug`, `unittest`) the
+/// `stall-capture` binary is built in. Each deadline is (seconds per period, periods before termination): `unit`
 /// for the lib and bin tests, `tests` for the `tests/` targets.
-pub fn nextest_config(unit: (u64, u64), tests: (u64, u64), deny: &DenyList) -> String {
+pub fn nextest_config(unit: (u64, u64), tests: (u64, u64), deny: &DenyList, profile_dir: &str) -> String {
     let (secs, periods) = unit;
     let tail = unit_tier_config_integration_printf!()
         .replace("\\n", "\n")
+        .replacen("%s", profile_dir, 1)
         .replacen("%s", &tests.0.to_string(), 1)
         .replacen("%s", &tests.1.to_string(), 1);
     format!(
-        "[profile.default]\nslow-timeout = {{ period = \"{secs}s\", terminate-after = {periods} }}\nstatus-level = \"skip\"\n{}{tail}",
+        "experimental = [\"wrapper-scripts\"]\n[profile.default]\nslow-timeout = {{ period = \"{secs}s\", terminate-after = {periods} }}\nstatus-level = \"skip\"\n{}{tail}",
         deny.config_filter_line(),
     )
 }
@@ -338,6 +361,21 @@ pub fn nextest_status(l: &str) -> bool {
     !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && after_leak(rest).starts_with('[') && rest.contains(']')
 }
 
+/// The workspace package and binary nextest runs around every test.
+pub const WRAPPER_PACKAGE: &str = "stall-capture";
+
+/// What the `stall-capture` wrapper starts each line it prints with.
+pub const STALL_CAPTURE_TAG: &str = "stall-capture:";
+
+/// The capture lines nextest printed under `test`'s `TIMEOUT` status line, in order and one per
+/// line; `None` when `test` has no `TIMEOUT` line or its output carries none.
+pub fn stall_capture(log: &str, test: &str) -> Option<String> {
+    let mut lines = log.lines().skip_while(|l| !(l.trim_start().starts_with("TIMEOUT ") && nextest_red(l.trim_start()) == Some(test)));
+    lines.next()?;
+    let kept: Vec<&str> = lines.take_while(|l| !nextest_status(l)).map(str::trim).filter(|l| l.starts_with(STALL_CAPTURE_TAG)).collect();
+    (!kept.is_empty()).then(|| kept.join("\n"))
+}
+
 /// The timings of one run: its [`results`] and its first `Summary [` line.
 pub fn timings(log: &str) -> UnitTimings {
     let mut seen: Vec<(String, f64)> = results(log).into_iter().filter(|t| t.outcome != Outcome::Skipped).map(|t| (format!("{} {}", t.binary, t.name), t.secs)).collect();
@@ -467,6 +505,11 @@ mod tests {
         assert!(w.ends_with("--test '*'") && !w.contains("--skip"), "{w}");
     }
 
+    #[test]
+    fn the_wrapper_build_macro_and_function_give_the_same_words() {
+        assert_eq!(wrapper_build_words(Some("unittest")), unit_tier_wrapper_build!("unittest"));
+    }
+
     #[test_id(ts5rb7x)]
     #[test]
     fn the_printf_format_prints_the_config_text() {
@@ -476,9 +519,19 @@ mod tests {
             .replacen("%s", "3", 1);
         let tail = unit_tier_config_integration_printf!()
             .replace("\\n", "\n")
+            .replacen("%s", "unittest", 1)
             .replacen("%s", "11", 1)
             .replacen("%s", "4", 1);
-        assert_eq!(fmt + &tail, nextest_config((7, 3), (11, 4), &DenyList::default()));
+        assert_eq!(fmt + &tail, nextest_config((7, 3), (11, 4), &DenyList::default(), "unittest"));
+    }
+
+    #[test_id(t0kbn9s)]
+    #[test]
+    fn a_timed_out_tests_capture_is_the_stall_capture_lines_under_its_own_status_line_alone() {
+        let log = "     TIMEOUT [   2.0s] (1/2) tiny t::a\n  stderr ───\n    stall-capture: wchan: thread 7 a: pipe_read\n    stall-capture: io: rchar: 5\n    other output\n        PASS [   0.1s] (2/2) tiny t::b\n    stall-capture: wchan: not b's\n     TIMEOUT [   2.0s] (1/2) tiny t::a\n";
+        assert_eq!(stall_capture(log, "t::a").as_deref(), Some("stall-capture: wchan: thread 7 a: pipe_read\nstall-capture: io: rchar: 5"));
+        assert_eq!(stall_capture(log, "t::b"), None, "a pass has none");
+        assert_eq!(stall_capture("     TIMEOUT [   2.0s] (1/1) tiny t::a\n    plain output\n", "t::a"), None, "no capture, no block");
     }
 
     const TWO: &str = "# test-registry deny-list at=1 rows=2\ndisabled\ttest:t0aaaaa\tsp-1\t-\nquarantined\ttest:t0bbbbb\tsp-2\t5\n";
@@ -488,7 +541,7 @@ mod tests {
     fn an_empty_deny_list_composes_no_filter_and_todays_config() {
         let d = DenyList::default();
         assert_eq!(d.nextest_filter(), None);
-        assert_eq!(nextest_config((7, 3), (11, 4), &d), "[profile.default]\nslow-timeout = { period = \"7s\", terminate-after = 3 }\nstatus-level = \"skip\"\n[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"11s\", terminate-after = 4 }\n");
+        assert_eq!(nextest_config((7, 3), (11, 4), &d, "unittest"), "experimental = [\"wrapper-scripts\"]\n[profile.default]\nslow-timeout = { period = \"7s\", terminate-after = 3 }\nstatus-level = \"skip\"\n[scripts.wrapper.stall-capture]\ncommand = { command-line = \"unittest/stall-capture\", relative-to = \"target\" }\n[[profile.default.scripts]]\nfilter = \"all()\"\nrun-wrapper = \"stall-capture\"\n[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"11s\", terminate-after = 4 }\n");
         assert_eq!(DenyList::parse("# test-registry deny-list at=1 rows=0\n").unwrap(), d);
     }
 
@@ -497,7 +550,7 @@ mod tests {
     fn two_test_rows_of_either_state_give_the_exact_filter_expression() {
         let d = DenyList::parse(TWO).unwrap();
         assert_eq!(d.nextest_filter().unwrap(), "not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))");
-        assert!(nextest_config((7, 3), (11, 4), &d).contains("status-level = \"skip\"\ndefault-filter = \"not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))\"\n[[profile.default.overrides]]\n"));
+        assert!(nextest_config((7, 3), (11, 4), &d, "unittest").contains("status-level = \"skip\"\ndefault-filter = \"not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))\"\n[scripts.wrapper.stall-capture]\n"));
         assert_eq!(DenyList::parse(&d.render()).unwrap().render(), d.render(), "render keeps state and test, not the bead");
     }
 

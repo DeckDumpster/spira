@@ -2645,6 +2645,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stall-capture"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "state-store"
 version = "0.1.0"
 dependencies = [

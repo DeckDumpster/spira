@@ -71,7 +71,7 @@ supplier:
   unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
   `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
   `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`,
-  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `clang` and `terraform`.
+  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `eu-stack`, `clang` and `terraform`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
   `spira-config deps provided host` prints the programs `deps.toml` marks this way.
   - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.

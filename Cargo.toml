@@ -94,6 +94,7 @@ members = [
     "cr",
     "margin-client",
     "design-review",
+    "stall-capture",
 ]
 resolver = "2"
 

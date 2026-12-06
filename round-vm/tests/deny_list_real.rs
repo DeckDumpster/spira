@@ -17,6 +17,12 @@ fn test_id_dep() -> String {
     format!("[dev-dependencies]\nspira-test-id = {{ path = {:?} }}\n", macro_crate.display().to_string())
 }
 
+fn install_wrappers(dir: &std::path::Path) {
+    for profile_dir in ["debug", "unittest"] {
+        testkit::stall::install_wrapper(dir, profile_dir);
+    }
+}
+
 fn tiny_crate() -> (testkit::TempDir, String) {
     tiny_crate_with(LIB)
 }
@@ -32,6 +38,7 @@ fn tiny_crate_with(lib: &str) -> (testkit::TempDir, String) {
     std::fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nintegration = []\n[profile.unittest]\ninherits = \"dev\"\n{}", test_id_dep())).unwrap();
     std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
     std::fs::write(dir.join("rust-toolchain.toml"), include_str!("../../rust-toolchain.toml")).unwrap();
+    install_wrappers(&dir);
     (tmp, cargo_home)
 }
 
@@ -144,7 +151,7 @@ fn gate_unit_run_in(tmp: &testkit::TempDir, cargo_home: &str, list: &str) -> Str
     let cmds = gate::compose::unit_test_commands(&["tiny".to_string()], gate::compose::Targets { lib: true, bin: false, test: false }, &deny);
     let unit = cmds.iter().find_map(|c| c.find("cargo nextest run").map(|i| &c[i..])).unwrap_or_else(|| panic!("no nextest command: {cmds:?}"));
     std::fs::create_dir_all(dir.join("target")).unwrap();
-    std::fs::write(dir.join(gate::compose::NEXTEST_CONFIG), spira_config::unit_tier::nextest_config((10, 1), (60, 2), &deny)).unwrap();
+    std::fs::write(dir.join(gate::compose::NEXTEST_CONFIG), spira_config::unit_tier::nextest_config((10, 1), (60, 2), &deny, "debug")).unwrap();
     let script = format!("export CARGO_HOME={cargo_home:?} RUSTC_WRAPPER= SCCACHE_WEBDAV_ENDPOINT= SCCACHE_WEBDAV_KEY_PREFIX=\n{unit}\n");
     bash_in(&dir, cargo_home, &script, "")
 }
@@ -239,6 +246,7 @@ fn member_workspace(flaky: &str) -> (testkit::TempDir, String) {
     std::fs::write(dir.join("member/src/lib.rs"), "").unwrap();
     std::fs::write(dir.join("member/tests/flaky.rs"), flaky).unwrap();
     std::fs::write(dir.join("rust-toolchain.toml"), include_str!("../../rust-toolchain.toml")).unwrap();
+    install_wrappers(&dir);
     (tmp, cargo_home)
 }
 
@@ -296,7 +304,7 @@ fn a_unit_test_disabled_by_id_stays_out_of_the_gate_and_round_runs_after_a_renam
 
 fn integration_nextest_run(dir: &std::path::Path, cargo_home: &str, list: &str) -> (Option<i32>, String) {
     let deny = spira_config::unit_tier::DenyList::parse(list).unwrap();
-    std::fs::write(dir.join("nx.toml"), spira_config::unit_tier::nextest_config((10, 1), (60, 2), &deny)).unwrap();
+    std::fs::write(dir.join("nx.toml"), spira_config::unit_tier::nextest_config((10, 1), (60, 2), &deny, "unittest")).unwrap();
     let script = "export CARGO_HOME=\"$2\" RUSTC_WRAPPER= SCCACHE_WEBDAV_ENDPOINT= SCCACHE_WEBDAV_KEY_PREFIX=\ncargo nextest run --config-file nx.toml --no-fail-fast --offline --test '*' > test.log 2>&1\nrc=$?\nexit $rc\n";
     let (code, err) = bash_in_code2(dir, cargo_home, script, "", cargo_home);
     (code, format!("{err}{}", std::fs::read_to_string(dir.join("test.log")).unwrap_or_default()))
