@@ -45,6 +45,7 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 | `RUNE_SYSTEM_PROMPT` | `replace` or `append` the agent's own system prompt. | `append` |
 | `RUNE_STATIC_PROMPT` | Use the fixed-substitution brief (three tokens, named facts). | off |
 | `RUNE_BUILDS` | Lease an owned build directory for the session. | off |
+| `RUNE_ENV` | Comma-separated variables the model's environment carries, from the dwarf's resolved config. Only `SPIRA_RUN` is declarable; an unresolved one refuses the start. | none |
 | `RUNE_REQUIRES_BUILD_SPEC` | Refuse a claimed bead whose text has no `## Build` section. | off |
 | `RUNE_HABITS` | Register the `habits` hooks. | off |
 | `RUNE_GROOM_ESCALATION_CHECK` | Verify escalations claimed in `<run>/groom.log` after the session. | off |
