@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::git::Git;
-use crate::ports::{Base, Repo, Sent, World};
+use crate::ports::{Base, PrFailure, PrView, Repo, Sent, World};
 
 /// Which repositories one invocation sweeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +253,8 @@ pub struct BranchScan {
     pub superseded: bool,
     /// Asked only when the rules would reach the forge (a submitted bead not otherwise settled).
     pub pr_merged_tip: Option<String>,
+    /// The forge read for the branch did not answer: gh's exit code and stderr.
+    pub pr_failure: Option<PrFailure>,
     /// Why somebody may be home, from the holder witnesses.
     pub held: Option<String>,
 }
@@ -324,6 +326,32 @@ struct GitFacts {
 /// repository's dead branches.
 static MEMO: Mutex<BTreeMap<(PathBuf, String), (MemoKey, GitFacts)>> = Mutex::new(BTreeMap::new());
 
+/// A branch's forge read, kept for the tip it was taken at and until a `pull_request` delivery
+/// (a bump of [`forge_epoch`]) arrives after it.
+struct H1 {
+    tip: String,
+    epoch: u64,
+    view: PrView,
+}
+
+static H1S: Mutex<BTreeMap<(PathBuf, String), H1>> = Mutex::new(BTreeMap::new());
+
+fn h1s() -> MutexGuard<'static, BTreeMap<(PathBuf, String), H1>> {
+    H1S.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static FORGE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the `pull_request` deliveries this process has been told of.
+pub fn forge_epoch() -> u64 {
+    FORGE_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A `pull_request` delivery arrived: every kept forge read is stale. Called before the delivery is journaled, so the run it wakes sees it.
+pub fn note_pull_request() {
+    FORGE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn memo() -> MutexGuard<'static, BTreeMap<(PathBuf, String), (MemoKey, GitFacts)>> {
     MEMO.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -343,7 +371,7 @@ struct Scanned<'a, 'b> {
     ahead: std::cell::OnceCell<Option<u64>>,
     cherry: std::cell::OnceCell<bool>,
     by_subject: std::cell::OnceCell<bool>,
-    pr: std::cell::OnceCell<Option<String>>,
+    pr: std::cell::OnceCell<PrView>,
     /// Set when git did not answer a fact.
     unanswered: std::cell::Cell<bool>,
     /// Read once, so the memo key names the same answer `judge` saw.
@@ -363,6 +391,27 @@ impl Scanned<'_, '_> {
         self.unanswered.set(self.unanswered.get() || v.is_none());
         slot(&mut self.held.borrow_mut()).clone_from(&v);
         v
+    }
+    fn pr_view(&self) -> &PrView {
+        self.pr.get_or_init(|| {
+            let slot = (self.c.repo.to_path_buf(), self.br.to_string());
+            let epoch = forge_epoch();
+            if let Some(kept) = h1s().get(&slot).filter(|k| k.tip == self.tip && k.epoch == epoch) {
+                return kept.view.clone();
+            }
+            let view = self.c.w.pr_view(self.c.repo, self.br);
+            if let PrView::Failed(why) = &view {
+                self.c.w.log(&format!("hel: gh pr view {} did not answer: {why}", self.br));
+            }
+            h1s().insert(slot, H1 { tip: self.tip.to_string(), epoch, view: view.clone() });
+            view
+        })
+    }
+    fn pr_merged_tip_read(&self) -> Option<String> {
+        match self.pr.get() {
+            Some(PrView::Answered(tip)) => tip.clone(),
+            _ => None,
+        }
     }
     fn merge(&self) -> &Option<String> {
         self.merge.get_or_init(|| self.recall(|h| &mut h.merge, |g| g.try_merged_tree(&self.c.base.landref, self.br)).flatten())
@@ -395,7 +444,10 @@ impl Facts for Scanned<'_, '_> {
         Some(self.tip.to_string()).filter(|t| !t.is_empty())
     }
     fn pr_merged_tip(&self) -> Option<String> {
-        self.pr.get_or_init(|| self.c.w.pr_merged_tip(self.c.repo, self.br)).clone()
+        match self.pr_view() {
+            PrView::Answered(tip) => tip.clone(),
+            PrView::Failed(_) => None,
+        }
     }
     fn landed(&self) -> bool {
         *self.landed.get_or_init(|| self.c.w.lc_landed(self.id))
@@ -452,6 +504,7 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
     let mut complete = true;
     let tips = asked(&g, hold, &mut complete, "spira tips", || g.try_spira_branch_tips());
     memo().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
+    h1s().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
     if let Some(rem) = base.remote.as_deref() {
         if fetch && !tips.is_empty() {
             g.fetch(rem);
@@ -530,7 +583,11 @@ fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, aft
             worktree: by_branch.get(br.as_str()).map(|p| p.to_path_buf()),
             labels: labels_,
             superseded: superseded_,
-            pr_merged_tip: facts.pr.get().cloned().flatten(),
+            pr_merged_tip: facts.pr_merged_tip_read(),
+            pr_failure: match facts.pr.get() {
+                Some(PrView::Failed(f)) => Some(f.clone()),
+                _ => None,
+            },
             held,
             br: br.clone(),
             id: id.clone(),

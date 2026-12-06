@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::Value;
 use spira_store::lc_call::LcClient;
 
-use crate::ports::{Base, Repo, Sent, World};
+use crate::ports::{Base, PrFailure, PrView, Repo, Sent, World};
 use crate::reap;
 
 /// The settings the retired lib.sh context seam echoed: `reaplog` (display text for "see …")
@@ -53,6 +53,8 @@ pub struct Real {
     unanswered: Cell<bool>,
     /// The store client; `None` resolves the configured one per call.
     lc: Option<LcClient>,
+    /// The repository registry; `None` resolves it from the process's config per call.
+    registry: Option<spira_config::repos::Registry>,
 }
 
 impl Real {
@@ -93,7 +95,14 @@ impl Real {
             claims: RefCell::new(None),
             unanswered: Cell::new(false),
             lc: None,
+            registry: None,
         }
+    }
+
+    /// Every repository question through `r` instead of the process's config (a test's own).
+    pub fn with_registry(mut self, r: spira_config::repos::Registry) -> Real {
+        self.registry = Some(r);
+        self
     }
 
     /// Where reap-log lines go; `minimal` defaults to `reap.log` under its run directory.
@@ -116,7 +125,28 @@ impl Real {
         self
     }
 
-    /// `gh pr view` through `spawn`, counted as `hel:pr-view` when it exits.
+    /// `gh pr view` through `spawn`, counted as `hel:pr-view` when it exits. Exit 1 with "no pull
+    /// requests found" is an answer; any other failure is kept with gh's exit code and stderr.
+    pub(crate) fn pr_view_via(
+        &self,
+        sink: &spira_otel::metrics::MetricsSink,
+        repo: &Path,
+        br: &str,
+        spawn: &dyn Fn(&[&str], &Path) -> std::io::Result<std::process::Output>,
+    ) -> PrView {
+        let argv = ["pr", "view", br, "--json", "state,headRefOid", "-q", r#"select(.state=="MERGED") | .headRefOid"#];
+        let o = match forge::spend::counted_output(sink, "hel:pr-view", &argv, || spawn(&argv, repo)) {
+            Ok(o) => o,
+            Err(e) => return PrView::Failed(PrFailure { code: None, stderr: e.to_string() }),
+        };
+        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        if !o.status.success() && !stderr.contains("no pull requests found") {
+            return PrView::Failed(PrFailure { code: o.status.code(), stderr });
+        }
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        PrView::Answered((!s.is_empty()).then_some(s))
+    }
+
     pub(crate) fn pr_merged_tip_via(
         &self,
         sink: &spira_otel::metrics::MetricsSink,
@@ -124,14 +154,17 @@ impl Real {
         br: &str,
         spawn: &dyn Fn(&[&str], &Path) -> std::io::Result<std::process::Output>,
     ) -> Option<String> {
-        let argv = ["pr", "view", br, "--json", "state,headRefOid", "-q", r#"select(.state=="MERGED") | .headRefOid"#];
-        let o = forge::spend::counted_output(sink, "hel:pr-view", &argv, || spawn(&argv, repo));
-        // gh exits 1 both for a branch with no pull request and for a failure; only its words tell.
-        let answered = o.as_ref().is_ok_and(|o| o.status.success() || String::from_utf8_lossy(&o.stderr).contains("no pull requests found"));
-        self.unanswered.set(self.unanswered.get() || !answered);
-        let o = o.ok()?;
-        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        (!s.is_empty()).then_some(s)
+        match self.pr_view_via(sink, repo, br, spawn) {
+            PrView::Answered(tip) => tip,
+            PrView::Failed(_) => {
+                self.unanswered.set(true);
+                None
+            }
+        }
+    }
+
+    fn gh_spawn(&self, argv: &[&str], dir: &Path) -> std::io::Result<std::process::Output> {
+        Command::new("timeout").arg(self.setting("gh_timeout", "5")).arg(&self.gh).args(argv).current_dir(dir).stdin(Stdio::null()).counted().output()
     }
 
     /// The store, in-process over the lifecycle socket.
@@ -164,6 +197,9 @@ impl Real {
     /// landref in production (conf.sh exports none of `SPIRA_REPO_MAP`/`SPIRA_HOME_REPO`/
     /// `SPIRA_REPO`/`SPIRA_REPO_DERIVED`); `from_env` resolves them in-process instead.
     fn repo_registry(&self) -> spira_config::repos::Registry {
+        if let Some(r) = &self.registry {
+            return r.clone();
+        }
         spira_config::repos::Registry::from_env(std::env::vars().collect(), &self.home)
     }
 
@@ -370,15 +406,11 @@ impl World for Real {
     }
     fn pr_merged_tip(&self, repo: &Path, br: &str) -> Option<String> {
         let sink = forge::telemetry::sink();
-        self.pr_merged_tip_via(&sink, repo, br, &|argv, dir| {
-            Command::new("timeout")
-                .arg(self.setting("gh_timeout", "5"))
-                .arg(&self.gh)
-                .args(argv)
-                .current_dir(dir)
-                .stdin(Stdio::null())
-                .counted().output()
-        })
+        self.pr_merged_tip_via(&sink, repo, br, &|argv, dir| self.gh_spawn(argv, dir))
+    }
+    fn pr_view(&self, repo: &Path, br: &str) -> PrView {
+        let sink = forge::telemetry::sink();
+        self.pr_view_via(&sink, repo, br, &|argv, dir| self.gh_spawn(argv, dir))
     }
     fn emit(&self, line: &str) {
         println!("{line}");

@@ -39,6 +39,30 @@ pub enum Sent {
     Failed(String),
 }
 
+/// A `gh pr view` that did not answer: gh's exit code (none when it never ran) and its stderr.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrFailure {
+    pub code: Option<i32>,
+    pub stderr: String,
+}
+
+impl std::fmt::Display for PrFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.code {
+            Some(c) => write!(f, "gh exit {c}: {}", self.stderr),
+            None => write!(f, "gh did not run: {}", self.stderr),
+        }
+    }
+}
+
+/// What the forge said of a branch's pull request: the merged head (none for "no PR" and "no
+/// merged PR" alike), or that it could not be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrView {
+    Answered(Option<String>),
+    Failed(PrFailure),
+}
+
 pub trait World {
     /// spira_landref and friends for one checkout; None when the land ref does not resolve.
     fn base(&self, root: &Path) -> Option<Base>;
@@ -74,6 +98,10 @@ pub trait World {
     fn content_on_base(&self, id: &str, proof: &str);
     /// The merged PR's head for `br`, if a PR for it is MERGED (`gh pr view`).
     fn pr_merged_tip(&self, repo: &Path, br: &str) -> Option<String>;
+    /// The same read, with a failure to answer kept apart from a "no".
+    fn pr_view(&self, repo: &Path, br: &str) -> PrView {
+        PrView::Answered(self.pr_merged_tip(repo, br))
+    }
     /// One line of our own output, in order.
     fn emit(&self, line: &str);
     /// lib.sh `log`: one timestamped line of our own output.

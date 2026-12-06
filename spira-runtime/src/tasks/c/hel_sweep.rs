@@ -182,6 +182,8 @@ pub struct Branch {
     /// The merged PR's head, asked by the observe only where the rules reach the forge (the
     /// `hel.sweep.pr_tip` read, folded into the per-repo probe).
     pub pr_merged_tip: Option<String>,
+    /// The forge read did not answer: gh's exit code and stderr. The branch is judged as unmerged.
+    pub pr_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,7 +799,7 @@ fn skip_key(real: &hel::real::Real, r: &hel::ports::Repo, root: &std::path::Path
     use hel::ports::World;
     let git = spira_config::git_refs::repository_key(root)?;
     let holders = hel::reap::holders_stamp(&real.run())?;
-    Some(format!("{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}", store_rev?, real.resume_after(&r.name)))
+    Some(format!("{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}|{}", store_rev?, real.resume_after(&r.name), hel::sweep::forge_epoch()))
 }
 
 const SNAPSHOT_QUESTION: &str = "hel.sweep snapshot";
@@ -884,6 +886,7 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
             base_names: if b.base_names { vec![b.id.clone()] } else { vec![] },
             worktree: b.worktree.map(|w| w.display().to_string()),
             pr_merged_tip: b.pr_merged_tip,
+            pr_failure: b.pr_failure.map(|f| f.to_string()),
             id: b.id,
             br: b.br,
             tip: b.tip,

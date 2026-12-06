@@ -609,3 +609,109 @@ fn a_lost_send_is_charged_to_the_leg_it_was_asked_for() {
     assert_eq!(next.refused.keys().collect::<Vec<_>>(), ["spira:spira/sp-b"]);
     assert_eq!(next.jobs.keys().collect::<Vec<_>>(), ["spira:spira/sp-a:abc123"]);
 }
+
+struct Store;
+
+impl spira_store::lc_call::Transport for Store {
+    fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        let out = match argv.first().map(String::as_str) {
+            Some("content") => r#"[{"id":"sp-x","labels":["submitted"]}]"#,
+            Some("list") => r#"[{"bead_id":"sp-x","state":"SUBMITTED"}]"#,
+            _ => "SUBMITTED\n",
+        };
+        Ok(spira_store::lc_call::Reply { code: 0, out: out.into(), err: String::new(), read_ended: false })
+    }
+}
+
+/// A repository with one submitted branch no local rule settles, and a `gh` that counts its calls and answers as `gh.mode` says.
+struct Forge {
+    dir: testkit::TempDir,
+    root: std::path::PathBuf,
+    real: hel::real::Real,
+    lc: spira_store::lc_call::LcClient,
+}
+
+impl Forge {
+    fn new(mode: &str) -> Forge {
+        let dir = testkit::TempDir::new("hel-sweep-h1");
+        let root = dir.join("repo");
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| testkit::git(&root, args);
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "spira/sp-x"]);
+        std::fs::write(root.join("work"), "one").unwrap();
+        git(&["add", "work"]);
+        git(&["commit", "-q", "-m", "work"]);
+        git(&["checkout", "-q", "main"]);
+        let gh = dir.join("gh");
+        std::fs::write(dir.join("gh.mode"), mode).unwrap();
+        let script = format!("#!/bin/sh\necho call >> {d}/gh.calls\ncase \"$(cat {d}/gh.mode)\" in none) echo 'no pull requests found for branch' >&2;; *) echo 'HTTP 502 from the forge' >&2;; esac\nexit 1\n", d = dir.path().display());
+        testkit::write_exe(&gh, &script);
+        let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
+        let reg = spira_config::repos::Registry::new(Some(&format!("spira|{}|push|main|bash|true\n", root.display())), &env, dir.path());
+        let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store), true);
+        let real = hel::real::Real::minimal(dir.path().to_path_buf(), dir.join("run"), None).with_registry(reg).with_lc(lc.clone()).with_gh(&gh.display().to_string(), "5");
+        Forge { dir, root, real, lc }
+    }
+
+    fn pinned(&self) -> task::Pinned {
+        task::Pinned { submitted_label: "submitted".into(), gh: self.dir.join("gh").display().to_string(), gh_timeout: "5".into(), pace: std::time::Duration::ZERO }
+    }
+
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("gh.calls")).map_or(0, |t| t.lines().count())
+    }
+
+    fn observe(&self, store_rev: u64) -> Snapshot {
+        serde_json::from_str(&task::observe(&self.real, &self.lc, &self.pinned(), "spira", Some(store_rev)).unwrap()).unwrap()
+    }
+
+    fn move_the_key_by_a_ref(&self, n: usize) {
+        testkit::git(&self.root, &["branch", &format!("noise-{n}")]);
+    }
+}
+
+fn a_forge_read_is_made_only_for_a_delivery_or_a_moved_tip(mode: &str) {
+    let f = Forge::new(mode);
+    let first = f.observe(1);
+    let failed = first.branches[0].pr_failure.as_deref();
+    assert_eq!(failed.is_some(), mode == "fail", "{failed:?}");
+    if mode == "fail" {
+        assert!(failed.is_some_and(|w| w.contains("exit 1") && w.contains("HTTP 502 from the forge")), "{failed:?}");
+    }
+    assert_eq!(f.calls(), 1, "the first sight of the branch asks the forge once");
+    assert_eq!(first.branches.len(), 1);
+    for n in 0..10 {
+        f.move_the_key_by_a_ref(n);
+        f.observe(1);
+    }
+    for rev in 2..4 {
+        f.observe(rev);
+    }
+    assert_eq!(f.calls(), 1, "ten file wakes and two store wakes asked nothing more");
+    hel::sweep::note_pull_request();
+    f.observe(4);
+    assert_eq!(f.calls(), 2, "a pull_request delivery asks once more");
+    f.observe(5);
+    assert_eq!(f.calls(), 2);
+    testkit::git(&f.root, &["checkout", "-q", "spira/sp-x"]);
+    std::fs::write(f.root.join("work"), "two").unwrap();
+    testkit::git(&f.root, &["commit", "-q", "-a", "-m", "more work"]);
+    testkit::git(&f.root, &["checkout", "-q", "main"]);
+    f.observe(6);
+    assert_eq!(f.calls(), 3, "a moved tip asks once more");
+}
+
+#[test_id(tmijffn)]
+#[test]
+fn a_submitted_branch_with_no_pull_request_is_asked_of_the_forge_only_on_a_delivery_or_a_moved_tip() {
+    a_forge_read_is_made_only_for_a_delivery_or_a_moved_tip("none");
+}
+
+#[test_id(t2aj1n0)]
+#[test]
+fn a_submitted_branch_whose_forge_read_failed_is_asked_again_only_on_a_delivery_or_a_moved_tip() {
+    a_forge_read_is_made_only_for_a_delivery_or_a_moved_tip("fail");
+}
