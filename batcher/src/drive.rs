@@ -1084,12 +1084,12 @@ fn answered_probes(
             let answer = ProbeAnswer::from_json(&std::fs::read_to_string(path.with_extension("ans")).ok()?).ok()?;
             let mut ids: Vec<Id> = members.iter().filter(|m| !req.without.contains(&m.id)).map(|m| m.id.clone()).collect();
             ids.sort();
-            let verdict = match answer {
+            let verdict = match &answer {
                 ProbeAnswer::Green { .. } => Some(true),
                 ProbeAnswer::Red { .. } => Some(false),
                 ProbeAnswer::NoVerdict { .. } => return None,
             };
-            let probed = Probed { verdict, output: String::new(), kept: String::new() };
+            let probed = Probed { verdict, output: answer.failed().join("\n"), kept: answer.kept().to_string() };
             Some(((unitattr::rerun_scope(&req.tests, graph), ids), probed))
         })
         .collect()
@@ -1683,6 +1683,12 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                             FilterEject::Survivors(rebuilt)
                         });
                     }
+                }
+                if outcome.outcome == crate::mender::Outcome::Returned {
+                    println!(
+                        "batcher: the mender of {} returned {:?}, which no member of the round is: searching by rerun instead",
+                        f.name, outcome.members
+                    );
                 }
                 heard = probe_dir.map(|dir| (dir, ops.mender_pass()));
             }
@@ -7319,6 +7325,15 @@ pub(crate) mod tests {
         let (ops, _f, end) = config_round_with_mender(vec![mender_says(Outcome::Unsure, &["m1"], "could not tell")], None, true);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert!(!matches!(end, RoundEnd::Land { .. }), "{end:?}");
+    }
+
+    #[test_id(tsk6kw1)]
+    #[test]
+    fn a_return_naming_no_member_of_the_round_is_searched_by_rerun_and_ejects_only_a_proven_owner() {
+        use crate::mender::Outcome;
+        let (ops, _f, _end) = config_round_with_mender(vec![mender_says(Outcome::Returned, &["sp-stranger"], "x")], None, false);
+        assert!(ops.returned.is_empty(), "{:?}", ops.returned);
+        assert_eq!(ops.ejected.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m2"]);
     }
 
     #[test_id(txkjj6v)]

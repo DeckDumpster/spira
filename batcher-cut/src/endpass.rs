@@ -302,6 +302,16 @@ mod tests {
             ask_open: false,
         }
     }
+    #[test_id(t5ykr5v)]
+    #[test]
+    fn waiting_on_one_suite_ignores_a_live_row_of_another() {
+        let script = vec![(0, vec![row("unit-tests", "RETURNED", None), row("test-x.sh", "MENDING", Some(10_000))])];
+        let mut m = OneSuite { inner: Fake { t: 0, slept: 0, script, swept: 0, stuck: false }, suite: "unit-tests" };
+        let got = wait(&mut m, 300).unwrap();
+        assert_eq!(got.iter().map(|f| (f.suite.as_str(), f.outcome)).collect::<Vec<_>>(), [("unit-tests", Outcome::Returned)]);
+        assert_eq!(m.inner.slept, 0, "the other suite's row is not waited on");
+    }
+
     impl Menders for Fake {
         fn now(&self) -> i64 {
             self.t
