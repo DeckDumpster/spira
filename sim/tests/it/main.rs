@@ -7,6 +7,7 @@ mod common;
 
 mod fixture_schema;
 mod profile_tasks;
+mod reconciler_backstop;
 mod reconciler_duties;
 mod reconciler_rows;
 mod reconciler_table;
