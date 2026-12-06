@@ -36,7 +36,7 @@ fn say_file(out: &mut impl Write, path: &str, label: &str) {
 }
 
 fn say_threads(out: &mut impl Write, pid: u32) {
-    let tids = match std::fs::read_dir(format!("/proc/{pid}/task")) {
+    let tids = match std::fs::read_dir(format!("{}/{pid}/task", system_paths::PROC)) {
         Ok(d) => {
             let mut t: Vec<u32> = d
                 .flatten()
@@ -49,7 +49,8 @@ fn say_threads(out: &mut impl Write, pid: u32) {
             return say(
                 out,
                 &format!(
-                    "wchan: unreadable: cannot list /proc/{pid}/task: {}",
+                    "wchan: unreadable: cannot list {}/{pid}/task: {}",
+                    system_paths::PROC,
                     why(&e)
                 ),
             )
@@ -57,7 +58,7 @@ fn say_threads(out: &mut impl Write, pid: u32) {
     };
     for tid in tids.iter().take(MAX_THREADS) {
         let task = |f: &str| {
-            std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/{f}"))
+            std::fs::read_to_string(format!("{}/{pid}/task/{tid}/{f}", system_paths::PROC))
                 .map(|t| t.trim_end().to_string())
         };
         let comm = task("comm").unwrap_or_else(|_| "?".into());
@@ -181,12 +182,12 @@ fn capture(out: &mut impl Write, pid: u32, path: Option<std::ffi::OsString>) {
         &format!("test process {pid} is being ended at its slow timeout; what it was blocked on:"),
     );
     say_threads(out, pid);
-    say_file(out, &format!("/proc/{pid}/stack"), "kernel stack");
-    say_file(out, &format!("/proc/{pid}/io"), "io");
+    say_file(out, &format!("{}/{pid}/stack", system_paths::PROC), "kernel stack");
+    say_file(out, &format!("{}/{pid}/io", system_paths::PROC), "io");
     for kind in ["io", "cpu"] {
         say_file(
             out,
-            &format!("/proc/pressure/{kind}"),
+            &format!("{}/{kind}", system_paths::PROC_PRESSURE),
             &format!("pressure {kind}"),
         );
     }
@@ -216,6 +217,7 @@ fn main() -> ExitCode {
     // SAFETY: blocks the signals in this thread before any thread or child exists, so each is
     // taken by the watcher's sigwait and by nothing else; the child's pre_exec unblocks them.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) };
+    // batch-job: the test is the call, and nextest bounds it
     let mut command = Command::new(program);
     command.args(rest);
     // SAFETY: only async-signal-safe calls run between fork and exec.

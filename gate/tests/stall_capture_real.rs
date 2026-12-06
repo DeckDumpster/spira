@@ -23,7 +23,7 @@ fn a_test_killed_at_the_gates_slow_timeout_carries_what_it_was_blocked_on() {
 
     let targets = gate::compose::Targets { lib: true, bin: false, test: false };
     let [build, test] = gate::compose::unit_commands(&["tiny".to_string()], targets, 2, &Default::default());
-    let runner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/test-sandbox/runner");
+    let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
     let script = format!("{} && echo built >&2; {}", build.1, test.1.replace("tools/test-sandbox/runner", runner.to_str().unwrap()));
     let out = Command::new("bash")
         .args(["-c", &script])

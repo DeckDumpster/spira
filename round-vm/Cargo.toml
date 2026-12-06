@@ -10,7 +10,7 @@ description = "round-vm — a pool of one ephemeral round VM from the hypervisor
 
 # The real-nextest tests run the wrapper nextest puts around each test.
 [package.metadata.spira]
-test-bins = ["stall-capture"]
+test-bins = ["spira-config"]
 
 [[bin]]
 name = "round-vm"

@@ -45,6 +45,8 @@ pub struct Member {
     pub test_bins: Vec<String>,
     /// Names of its `bin` targets.
     pub bins: Vec<String>,
+    /// It builds the wrapper nextest runs around every test (`[package.metadata.spira] test-wrapper`).
+    pub test_wrapper: bool,
 }
 
 impl From<&Member> for spira_config::input_hash::Member {
@@ -365,11 +367,10 @@ fn unit_of(mut touched: BTreeSet<String>, readers: BTreeSet<String>, members: &[
 }
 
 /// The packages whose binaries the tests of `crates` launch: what the crates declare, and the
-/// workspace's wrapper, which nextest runs around every test.
+/// package that builds the wrapper nextest runs around every test.
 pub fn test_bins_of(crates: &[String], members: &[Member]) -> Vec<String> {
     let mut all: BTreeSet<&String> = members.iter().filter(|m| crates.contains(&m.name)).flat_map(|m| &m.test_bins).collect();
-    let wrapper = members.iter().find(|m| m.name == spira_config::unit_tier::WRAPPER_PACKAGE);
-    if let (Some(w), false) = (wrapper, crates.is_empty()) {
+    if let (Some(w), false) = (members.iter().find(|m| m.test_wrapper), crates.is_empty()) {
         all.insert(&w.name);
     }
     all.into_iter().cloned().collect()
@@ -422,7 +423,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
         .ok_or("cargo metadata: no packages")?;
     // (name, absolute dir)
     #[allow(clippy::type_complexity)]
-    let mut raw: Vec<(String, String, Vec<(String, bool)>, Targets, Vec<String>, Vec<String>)> = Vec::new();
+    let mut raw: Vec<(String, String, Vec<(String, bool)>, Targets, Vec<String>, Vec<String>, bool)> = Vec::new();
     for p in pkgs {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         if !members.contains(id) {
@@ -473,7 +474,8 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
             .collect();
         let test_bins = package_test_bins(p)?;
-        raw.push((name, dir, dep_dirs, targets, bins, test_bins));
+        let test_wrapper = p.pointer("/metadata/spira/test-wrapper").and_then(|w| w.as_bool()).unwrap_or(false);
+        raw.push((name, dir, dep_dirs, targets, bins, test_bins, test_wrapper));
     }
     let by_dir: HashMap<String, String> =
         raw.iter().map(|(n, d, ..)| (d.clone(), n.clone())).collect();
@@ -484,7 +486,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
     };
     let mut out: Vec<Member> = raw
         .iter()
-        .map(|(n, d, deps, targets, bins, test_bins)| {
+        .map(|(n, d, deps, targets, bins, test_bins, test_wrapper)| {
             let names = |all: bool| -> Vec<String> {
                 let mut v: Vec<String> = deps
                     .iter()
@@ -503,6 +505,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                 targets: *targets,
                 test_bins: test_bins.clone(),
                 bins: bins.clone(),
+                test_wrapper: *test_wrapper,
             }
         })
         .collect();
@@ -933,6 +936,7 @@ mod tests {
             targets: Targets::default(),
             test_bins: vec![],
             bins: vec![],
+            test_wrapper: false,
         }
     }
 
@@ -1740,6 +1744,18 @@ mod tests {
         let got = compose(GateMode::Unit, &Forces::default(), &touched(&["Cargo.lock"]), Ok(&ws));
         let Composition::Unit { test_bins, .. } = &got else { panic!("not unit: {got:?}") };
         assert_eq!(test_bins, &["spira-config", "spira-lc", "testenv"]);
+    }
+
+    #[test_id(t45569r)]
+    #[test]
+    fn the_package_that_builds_the_test_wrapper_joins_every_selected_crates_test_bins() {
+        let json = meta_with_test_bins(&[("a", &[], &[], &[]), ("w", &[], &[], &[])]).replace(r#""metadata":null}]}"#, r#""metadata":{"spira":{"test-wrapper":true}}}]}"#);
+        let members = parse_metadata(&json).unwrap();
+        assert!(members.iter().find(|m| m.name == "w").unwrap().test_wrapper && !members.iter().find(|m| m.name == "a").unwrap().test_wrapper);
+        assert_eq!(test_bins_of(&["a".into()], &members), ["w"]);
+        assert!(test_bins_of(&[], &members).is_empty(), "nothing selected, nothing built");
+        let none = parse_metadata(&meta_with_test_bins(&[("a", &[], &[], &[])])).unwrap();
+        assert!(test_bins_of(&["a".into()], &none).is_empty(), "a tree with no wrapper package builds none");
     }
 
     #[test_id(trxb2r8)]

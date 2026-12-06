@@ -86,7 +86,7 @@ fn a_tests_target_outlives_the_unit_deadline_under_the_rounds_nextest_config() {
 }
 
 fn repo_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    testkit::manifest_dir().parent().unwrap().to_path_buf()
 }
 
 /// The round's own `unit_nextest` on a crate whose one test is blocked reading a pipe, under the

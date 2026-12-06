@@ -5674,6 +5674,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         targets: Default::default(),
         test_bins: vec![],
         bins: vec![],
+        test_wrapper: false,
     };
     let ms = [m("lint", &["config"], &["testkit"]), m("config", &["leaf"], &[]), m("leaf", &[], &[]), m("testkit", &[], &[]), m("gate", &["config"], &[])];
     let c = closure(&ms, &["lint".into()]).unwrap();

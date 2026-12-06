@@ -33,7 +33,7 @@ macro_rules! unit_tier_wrapper_build {
             $profile,
             " --features integration --config profile.",
             $profile,
-            ".incremental=false -p stall-capture"
+            ".incremental=false -p spira-config --bin stall-capture"
         )
     };
 }
@@ -113,7 +113,7 @@ pub fn build_words(profile: Option<&str>, selection: &str) -> String {
 
 /// [`unit_tier_wrapper_build!`], with `profile` of `None` for the default profile.
 pub fn wrapper_build_words(profile: Option<&str>) -> String {
-    format!("build {} -p {WRAPPER_PACKAGE}", profile_words(profile, "--profile"))
+    format!("build {} -p {WRAPPER_PACKAGE} --bin {WRAPPER_BIN}", profile_words(profile, "--profile"))
 }
 
 /// The build of the binaries a selected crate's tests launch: `selection` is `-p <crate>` words.
@@ -361,8 +361,11 @@ pub fn nextest_status(l: &str) -> bool {
     !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && after_leak(rest).starts_with('[') && rest.contains(']')
 }
 
-/// The workspace package and binary nextest runs around every test.
-pub const WRAPPER_PACKAGE: &str = "stall-capture";
+/// The workspace package whose binary nextest runs around every test.
+pub const WRAPPER_PACKAGE: &str = "spira-config";
+
+/// The wrapper's binary within [`WRAPPER_PACKAGE`].
+pub const WRAPPER_BIN: &str = "stall-capture";
 
 /// What the `stall-capture` wrapper starts each line it prints with.
 pub const STALL_CAPTURE_TAG: &str = "stall-capture:";
@@ -505,6 +508,7 @@ mod tests {
         assert!(w.ends_with("--test '*'") && !w.contains("--skip"), "{w}");
     }
 
+    #[test_id(tcgqu2x)]
     #[test]
     fn the_wrapper_build_macro_and_function_give_the_same_words() {
         assert_eq!(wrapper_build_words(Some("unittest")), unit_tier_wrapper_build!("unittest"));
