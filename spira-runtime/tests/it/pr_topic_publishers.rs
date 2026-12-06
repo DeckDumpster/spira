@@ -179,7 +179,9 @@ fn a_pr_topic_is_published_resident_and_stamped_with_the_one_source_name_whichev
 #[test]
 fn the_pr_source_is_up_before_any_task_has_published_or_tracked_anything() {
     let broker = Broker::up();
+    let mut watching = Subscriber::to_v5(broker.socket(), &[&format!("publisher/{SOURCE}")]);
     let (_fx, _topics) = effects_publishing(&broker);
+    watching.recv();
     let said = retained(&broker, &format!("publisher/{SOURCE}"));
     assert_eq!(said["state"], "up", "{said}");
 }
