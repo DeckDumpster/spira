@@ -248,8 +248,8 @@ count fails until the count is lowered.
    `<run>/worktree/<bead>` on branch `spira/<bead>`. A manual hold holds the bead; it does not mark the
    worktree as occupied. The worktree's git hooks apply the cheap lint rules
    and refuse a commit message citing a bead the store does not hold.
-2. **Submit.** `work submit` runs the rows of `.spira/checks.toml` (`clippy` over the affected crates and
-   `spira-lint` on the diff) plus one row per fence in `gate.steps`, then moves the bead to `SUBMITTED`.
+2. **Submit.** `work submit` runs the rows of `.spira/checks.toml` (`clippy --fix` over the affected crates,
+   whose fixes `work` commits to the branch, and `spira-lint` on the diff) plus one row per fence in `gate.steps`, then moves the bead to `SUBMITTED`.
 3. **Gate.** `gate <branch>` merges the branch onto its landing ref, runs the fences, selects and runs the
    tests, and prints `PASS`, `FAIL`, `NO_VERDICT` (exit 75) or `BASE_FAIL` (exit 76). A pass records the
    tip as certified.

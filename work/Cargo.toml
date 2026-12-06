@@ -75,3 +75,8 @@ required-features = ["integration"]
 name = "brief_gate"
 path = "tests/brief_gate.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "checks_fix"
+path = "tests/checks_fix.rs"
+required-features = ["integration"]

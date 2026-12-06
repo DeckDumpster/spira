@@ -89,7 +89,8 @@ until the recorded request has an answer.
 **Submit.** `submit` never accepts a tip from the caller: it reads `refs/heads/spira/<bead>` (falling back
 to `HEAD`). Before anything is sent, these local fences run in order and any failure exits 3:
 
-1. The repository's checks, unless `work checks` already passed at this exact tip on a clean tree.
+1. The repository's checks, unless `work checks` already passed at this exact tip on a clean tree. A row
+   with the word `--fix` runs first and `apply.rs` commits what it changed, so the tip sent includes it.
    `--unit-red-on-base <bead>` waives a failing unit-tests row that is also red on the base and sends the
    failing test names with the request.
 2. The scratch fence (`scratch.rs`): the branch must not add any path under `.runtime/session-tmp-*`.
@@ -139,7 +140,8 @@ cover the pure logic with no fixture: request shaping, the binding rule, body co
 expansion and outcomes, and the manual. `tests/prime.golden` pins the output of `work prime`. `main.rs`
 tests swap the transport for a closure to cover receipts and recorded answers, and use a real socket path
 for the not-running case. Integration tests (feature `integration`): `scratch_gate.rs` and `reads_gate.rs`
-build real git repositories; `help_flag.rs` and `id_prefix.rs` run the binary. The broker side of every
+build real git repositories; `checks_fix.rs` runs the real clippy through `work checks`; `help_flag.rs`
+and `id_prefix.rs` run the binary. The broker side of every
 verb is tested in `spira-lc`, not here.
 
 See also [the group document](../docs/components/dwarves-and-work.md).
