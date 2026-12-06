@@ -216,3 +216,14 @@ fn the_fleet_row_asks_only_for_the_headroom_under_the_ceiling_beyond_what_is_liv
     assert_eq!(pass.gaps, [("fleet".to_string(), 1.0)], "three judged, one live, ceiling two");
     assert_eq!(*rig.steps.lock().unwrap(), [1]);
 }
+
+#[test_id(tebnech)]
+#[test]
+fn a_mix_of_judged_and_unjudged_claimable_work_asks_for_the_judged_count_only() {
+    let rig = Rig::holding(&["sp-x"], &["sp-c", "sp-x"]);
+    let mut engine = rig.engine();
+    rig.clock.advance_to(300 * SECOND);
+    let pass = engine.wake(&Wake::Backstop);
+    assert_eq!(pass.gaps, [("fleet".to_string(), 2.0)], "four claimable, two judged, none live, ceiling two");
+    assert_eq!(*rig.steps.lock().unwrap(), [2]);
+}
