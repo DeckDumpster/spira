@@ -997,6 +997,17 @@ mod tests {
         assert_eq!((a, b), (v(&["pack", "s"]), None));
     }
 
+    #[test_id(t36j5ol)]
+    #[test]
+    fn a_mender_death_verdict_carries_its_diagnosis_on_stdin_and_the_death_reads_carry_none() {
+        let (a, b) = collect_mender_body(&v(&["death", "verdict", "s", "host", "--evidence", "e"]), || Ok("wedged".to_string())).unwrap();
+        assert_eq!((a, b.as_deref()), (v(&["death", "verdict", "s", "host", "--evidence", "e"]), Some("wedged")));
+        for sub in ["log", "pressure", "gates", "sccache"] {
+            let (a, b) = collect_mender_body(&v(&["death", sub, "s"]), || panic!("stdin not wanted")).unwrap();
+            assert_eq!((a, b), (v(&["death", sub, "s"]), None));
+        }
+    }
+
     #[test_id(t9njotm)]
     #[test]
     fn build_request_refuses_unknown_verb() {

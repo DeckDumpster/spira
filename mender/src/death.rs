@@ -32,7 +32,7 @@ pub fn log(case: &Case) -> String {
     headed(case, body)
 }
 
-/// The host's CPU, memory and IO pressure recorded with each death: the averages run up to the moment the pass saw it.
+/// The host's CPU, memory and IO pressure recorded with each death.
 pub fn pressure(case: &Case) -> String {
     let body = case
         .deaths
@@ -41,7 +41,7 @@ pub fn pressure(case: &Case) -> String {
         .map(|(i, d)| format!("{}\n{}", window_line(i, d).replace("{total}", &case.deaths.len().to_string()), if d.pressure.trim().is_empty() { "(no pressure reading was taken)" } else { d.pressure.trim() }))
         .collect::<Vec<_>>()
         .join("\n\n");
-    headed(case, body)
+    format!("Each reading was taken when the pass saw the death, up to one pass after the run ended; avg300 covers the five minutes before it.\n{}", headed(case, body))
 }
 
 fn near(at: u64, d: &Death) -> bool {
@@ -170,7 +170,12 @@ mod tests {
     #[test]
     fn the_gates_tool_lists_the_runs_in_or_near_the_window_and_none_outside_it() {
         let c = case(vec![death(1000, "300s", "", "")]);
-        let ledger = ["650\tspira/sp-b\tt9\tPASS\tok\t120s", "1010\tspira/sp-a\tt1\tNO_VERDICT\tdied\t300s", "9000\tspira/sp-c\tt5\tFAIL\tbranch-red\t60s"].join("\n");
+        let ledger = [
+            gate_death::gate_run_line(650, "spira/sp-b", "t9", "PASS", "ok", "120s"),
+            gate_death::gate_run_line(1010, "spira/sp-a", "t1", "NO_VERDICT", "died", "300s"),
+            gate_death::gate_run_line(9000, "spira/sp-c", "t5", "FAIL", "branch-red", "60s"),
+        ]
+        .join("\n");
         let out = gates(&c, &ledger);
         assert!(out.contains("spira/sp-b tip t9 PASS reason=ok wall=120s"), "{out}");
         assert!(out.contains("spira/sp-a") && out.contains("(this branch)"), "{out}");
@@ -182,11 +187,11 @@ mod tests {
     #[test]
     fn the_sccache_tool_tells_a_wedged_check_from_a_healthy_one_and_from_no_sample() {
         let c = case(vec![death(1000, "300s", "", "")]);
-        let wedged = sccache(&c, "800\twedged\tspira-gate.scope (12m flat)");
+        let wedged = sccache(&c, &gate_death::sccache_line(800, true, "spira-gate.scope (12m flat)"));
         assert!(wedged.contains("WEDGED") && wedged.contains("12m flat"), "{wedged}");
-        let healthy = sccache(&c, "800\thealthy\t");
+        let healthy = sccache(&c, &gate_death::sccache_line(800, false, ""));
         assert!(healthy.contains("HEALTHY") && !healthy.contains("WEDGED"), "{healthy}");
-        assert!(sccache(&c, "90000\twedged\tfar later").contains("NO SAMPLE"));
+        assert!(sccache(&c, &gate_death::sccache_line(90000, true, "far later")).contains("NO SAMPLE"));
     }
 
     #[test_id(tvdixob)]

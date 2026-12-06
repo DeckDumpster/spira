@@ -1243,11 +1243,7 @@ impl RealTools {
 
 impl Tools for RealTools {
     fn pressure(&self) -> String {
-        ["cpu", "memory", "io"]
-            .iter()
-            .filter_map(|k| std::fs::read_to_string(Path::new(system_paths::PROC_PRESSURE).join(k)).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n")
+        pressure_in(Path::new(system_paths::PROC_PRESSURE))
     }
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
@@ -1752,6 +1748,15 @@ mod store_tests {
     }
 }
 
+/// One `cpu|memory|io <psi line>` per line of the pressure files in `dir`.
+pub(crate) fn pressure_in(dir: &Path) -> String {
+    ["cpu", "memory", "io"]
+        .iter()
+        .filter_map(|k| std::fs::read_to_string(dir.join(k)).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The labels that call a mender to the bead, and the repository it works in.
 pub(crate) fn death_labels(s: &Settings, repo: &str) -> String {
     [s.scope_label.as_str(), s.mender_label.as_str()].into_iter().filter(|l| !l.is_empty()).map(str::to_string).chain([format!("repo:{repo}")]).collect::<Vec<_>>().join(",")
@@ -1761,7 +1766,7 @@ pub(crate) fn death_labels(s: &Settings, repo: &str) -> String {
 pub(crate) fn death_call(case: &spira_config::gate_death::Case, case_path: &Path) -> (String, String) {
     let title = format!("judge {}'s dead gate on {} at {}", case.repo, case.bead, case.tip);
     let body = format!(
-        "{}'s certification gate died twice running on {} ({} at {}) and has judged nothing. Say whether the branch or the host killed it.\n\nspec: {}\nKind: {}\nDeadline: unix {}; an answer after it is not read.\nAnswer with `work mender gate-death verdict <spec> branch|host|unsure --evidence <what you relied on>`, the diagnosis on stdin.\n",
+        "{}'s certification gate died twice running on {} ({} at {}) and has judged nothing. Say whether the branch or the host killed it.\n\nspec: {}\nKind: {}\nDeadline: unix {}; an answer after it is not read.\nAnswer with `work mender death verdict <spec> branch|host|unsure --evidence <what you relied on>`, the diagnosis on stdin.\n",
         case.repo,
         case.bead,
         case.branch,
@@ -1780,6 +1785,50 @@ pub(crate) fn incident_tune(f: &IncidentFiling, env: &mut incident::intake::Env)
     env.actor = Some("landing".into());
     env.kind = "bug".into();
     env.priority = "1".into();
+}
+
+#[cfg(test)]
+mod death_call_tests {
+    use super::*;
+
+    #[test_id(ttx9rl9)]
+    #[test]
+    fn the_call_names_the_case_as_its_spec_and_carries_the_menders_labels() {
+        let mut s = Settings::for_run(PathBuf::from("run"));
+        s.mender_label = "judge-me".into();
+        s.scope_label = "scope-x".into();
+        assert_eq!(death_labels(&s, "dumpstar"), "scope-x,judge-me,repo:dumpstar");
+        s.scope_label = String::new();
+        assert_eq!(death_labels(&s, "dumpstar"), "judge-me,repo:dumpstar");
+        let path = spira_config::gate_death::case_path(Path::new("run"), "spira/sp-a", "t1");
+        let case = spira_config::gate_death::Case {
+            kind: spira_config::gate_death::CASE_KIND.into(),
+            repo: "dumpstar".into(),
+            branch: "spira/sp-a".into(),
+            bead: "sp-a".into(),
+            tip: "t1".into(),
+            started: 1,
+            deadline: 301,
+            deaths: vec![],
+            gate_runs: String::new(),
+            sccache: String::new(),
+        };
+        let (title, body) = death_call(&case, &path);
+        assert!(title.contains("sp-a") && title.contains("dumpstar"), "{title}");
+        assert!(body.lines().any(|l| l == format!("spec: {}", path.display())), "{body}");
+        assert!(body.contains("work mender death verdict"), "{body}");
+    }
+
+    #[test_id(t0al2wa)]
+    #[test]
+    fn the_pressure_reading_is_each_files_lines_prefixed_by_its_resource() {
+        let dir = testkit::TempDir::new("pressure-dir");
+        std::fs::write(dir.join("cpu"), "some avg10=1.00 avg60=2.00 avg300=3.00 total=9\n").unwrap();
+        std::fs::write(dir.join("io"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=4.00 avg60=5.00 avg300=6.00 total=2\n").unwrap();
+        let got = pressure_in(dir.path());
+        assert_eq!(got.lines().collect::<Vec<_>>(), vec!["cpu some avg10=1.00 avg60=2.00 avg300=3.00 total=9", "io some avg10=0.00 avg60=0.00 avg300=0.00 total=1", "io full avg10=4.00 avg60=5.00 avg300=6.00 total=2"]);
+        assert_eq!(pressure_in(&dir.join("absent")), "");
+    }
 }
 
 #[cfg(test)]

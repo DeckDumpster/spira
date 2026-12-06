@@ -1054,6 +1054,28 @@ fn a_gate_that_dies_twice_on_one_bead_records_nothing_and_asks_a_mender_with_bot
     assert!(case.deaths.iter().all(|d| d.phases == "build:68-129,test:77-215" && d.pressure.contains("avg300=3.00")), "{:?}", case.deaths);
 }
 
+#[test_id(t4yd2rq)]
+#[test]
+fn every_judged_gate_run_is_kept_in_the_ledger_the_menders_gates_tool_reads() {
+    let h = H::new(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    h.closed("sp-b", "t2");
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, DIED.into()));
+    h.tools.gates.borrow_mut().insert("spira/sp-b".into(), (0, "gate: VERDICT=PASS reason=ok branch=b repo=spira suite=- ran=120s\n".into()));
+    h.run();
+    let ledger = fs::read_to_string(spira_config::gate_death::ledger_gate_runs(&h.s.run)).unwrap();
+    let t = h.clock.t.get();
+    let mut lines: Vec<&str> = ledger.lines().collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        vec![
+            spira_config::gate_death::gate_run_line(t, "spira/sp-a", "t1", "NO_VERDICT", "died", "300s").as_str(),
+            spira_config::gate_death::gate_run_line(t, "spira/sp-b", "t2", "PASS", "ok", "120s").as_str(),
+        ]
+    );
+}
+
 #[test_id(t8sfu4o)]
 #[test]
 fn a_branch_verdict_records_red_and_reopens_with_the_diagnosis_and_the_gates_tail() {
