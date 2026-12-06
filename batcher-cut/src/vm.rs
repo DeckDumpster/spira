@@ -757,10 +757,12 @@ pub fn filter_red_in(
     let mut named: Vec<(Id, String)> = vec![];
     let mut harness: Vec<String> = vec![];
     let mut unnamed: Vec<String> = vec![];
-    for stage in &phases {
-        for (id, line) in phase_owner(results, stage, members, changed) {
-            if !named.iter().any(|(n, _)| *n == id) {
-                named.push((id, line));
+    if let [_] = members {
+        for stage in &phases {
+            for (id, line) in lone_member_reading(results, stage, members, changed) {
+                if !named.iter().any(|(n, _)| *n == id) {
+                    named.push((id, line));
+                }
             }
         }
     }
@@ -836,9 +838,9 @@ fn phase_red(results: &Path, json: &str) -> bool {
         .is_some_and(|v| v["verdict"] == "red")
 }
 
-/// The one member whose changed paths the failed phase's output names; nobody when none or
-/// several do, so an ambiguous red is filed rather than a guessed member ejected.
-fn phase_owner(
+/// The path reading of a failed phase in a round of one member; a round of several leaves
+/// the failure to its mender.
+fn lone_member_reading(
     results: &Path,
     stage: &str,
     members: &[Member],
@@ -2287,7 +2289,7 @@ mod tests {
 
     #[test_id(tsa87vj)]
     #[test]
-    fn a_red_unit_phase_is_a_filter_red_naming_the_member_whose_paths_its_panic_names() {
+    fn a_red_unit_phase_names_no_owner_by_path_in_a_round_of_several_and_the_sole_member_in_a_round_of_one() {
         let d = testkit::TempDir::new("vm-unit-red");
         let mk = |id: &str| Member {
             id: id.to_string(),
@@ -2327,12 +2329,12 @@ mod tests {
         let red = filter_red_in(d.path(), &ms, &changed, &[], &[]).expect("a red unit phase ends the pass");
         assert_eq!(red.name, "unit-tests");
         assert!(red.failed.is_empty(), "no failing-test line in this output");
+        assert!(red.named.is_empty(), "the mender owns the attribution of a red in a round of several");
+        let lone = filter_red_in(d.path(), &ms[1..], &changed, &[], &[]).unwrap();
         assert_eq!(
-            red.named
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
-            ["sp-b"]
+            lone.named.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["sp-b"],
+            "a round of one member is judged by the paths its panic names"
         );
         fs::write(
             d.path().join("unit-tests.out"),
@@ -2382,16 +2384,9 @@ mod tests {
         )
         .unwrap();
         let red = filter_red_in(d.path(), &ms, &changed, &[], &[]).unwrap();
-        assert_eq!(
-            (
-                red.name.as_str(),
-                red.named
-                    .iter()
-                    .map(|(i, _)| i.as_str())
-                    .collect::<Vec<_>>()
-            ),
-            ("integration-tests", vec!["sp-a"])
-        );
+        assert_eq!((red.name.as_str(), red.named.is_empty()), ("integration-tests", true));
+        let lone = filter_red_in(d.path(), &ms[..1], &changed, &[], &[]).unwrap();
+        assert_eq!(lone.named.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(), ["sp-a"]);
     }
 
     #[test_id(tsonvpn)]
@@ -2507,7 +2502,7 @@ mod tests {
                 ("sp-a".to_string(), vec![touched.to_string()]),
                 ("sp-b".to_string(), vec!["docs/x.md".to_string()]),
             ]);
-            filter_red_in(d.path(), &ms, &changed, &[], &[]).unwrap().named.len()
+            filter_red_in(d.path(), &ms[..1], &changed, &[], &[]).unwrap().named.len()
         };
         assert_eq!(named("watchtower/tests/conditions_on_store.rs"), 0);
         assert_eq!(named("spira-lc/tests/serve_memory.rs"), 1);
