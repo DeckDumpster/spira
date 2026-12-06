@@ -226,25 +226,26 @@ fn round_land_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered()
 /// A [`RoundBus`](crate::round_bus::RoundBus) on the throwaway broker at `socket`.
 #[cfg(feature = "integration")]
 fn bus_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {
-    let socket = socket.to_path_buf();
-    crate::round_bus::RoundBus::with(move || {
-        let clock = std::sync::Arc::new(ports::VirtualClock::new(0));
-        spira_pub::Publisher::with("queue", spira_pub::Options::new(&socket, clock, Box::new(ports::SeededRng::new(1))))
-    })
+    bus_waiting(socket, spira_pub::CONNECT_DEADLINE, false)
 }
 
-/// A [`bus_on`] whose publisher is up before the first round event, however long its dial takes.
-/// The publisher's wait is one millisecond, so the dial always outlasts it and `connect` is
-/// retried until the connection is up.
+/// A bus whose publisher is up before the first round event: the connect is waited for, not timed.
 #[cfg(feature = "integration")]
 fn bus_up_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {
+    bus_waiting(socket, std::time::Duration::from_secs(3600), true)
+}
+
+#[cfg(feature = "integration")]
+fn bus_waiting(socket: &std::path::Path, connect_deadline: std::time::Duration, connected: bool) -> crate::round_bus::RoundBus {
     let socket = socket.to_path_buf();
     crate::round_bus::RoundBus::with(move || {
         let clock = std::sync::Arc::new(ports::VirtualClock::new(0));
         let mut options = spira_pub::Options::new(&socket, clock, Box::new(ports::SeededRng::new(1)));
-        options.connect_deadline = std::time::Duration::from_millis(1);
+        options.connect_deadline = connect_deadline;
         let publisher = spira_pub::Publisher::with("queue", options)?;
-        while publisher.connect().is_err() {}
+        if connected {
+            publisher.connect()?;
+        }
         Ok(publisher)
     })
 }
