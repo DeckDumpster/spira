@@ -138,10 +138,9 @@ impl Duty {
         }
     }
 
-    /// One step runs the remedy of one gap; a path under its floor and a stranded job each take their own,
-    /// since a job is read once, when its deadline falls.
+    /// One step runs the remedy of one gap, except a path under its floor, which takes one prune step each.
     fn steps_each(self) -> bool {
-        matches!(self, Duty::Disk | Duty::StrandedRuns)
+        self == Duty::Disk
     }
 }
 

@@ -71,7 +71,7 @@ impl Reconciler {
     }
 
     /// Forgets the fired deadlines the answered pass was asked to read. Until a pass settles them they
-    /// stay, so one that failed, timed out or was halted is read again on the next tick.
+    /// stay, so one that failed, was halted or left a job still stranded is read again on a later tick.
     pub(super) fn forget_read(view: &Projection, ev: &Event) -> Option<Command> {
         let asked: PassIn = serde_json::from_str(&super::answered_spec(view, ev)?.input).ok()?;
         let carried = Self::book(view, &ev.stream);
