@@ -2686,9 +2686,12 @@ dependencies = [
 name = "steward"
 version = "1.0.0"
 dependencies = [
+ "regex",
+ "runtime",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "testkit",
