@@ -1970,6 +1970,7 @@ fn a_landed_round_asks_for_the_repos_local_reds_to_be_closed() {
     let legs = supersede_legs(&acts);
     assert_eq!(legs.len(), 1, "{acts:?}");
     assert_eq!(legs[0].repo, "spira");
+    assert_eq!(legs[0].batch, "r9", "the round that landed is named to the close");
 }
 
 #[test_id(ta8pjsf)]

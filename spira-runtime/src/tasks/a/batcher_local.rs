@@ -1807,7 +1807,7 @@ impl Machine<'_> {
             let batch = self.rc.batch.clone();
             if batch.as_ref().is_some_and(|b| repo.landed.contains(b)) {
                 let batch = batch.clone().unwrap_or_default();
-                self.acts.push(Leg { key: format!("supersede:{batch}"), members: self.rc.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
+                self.acts.push(Leg { key: format!("supersede:{batch}"), batch: batch.clone(), members: self.rc.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
                 self.wake_publish();
             }
             self.forget_round();
@@ -2871,7 +2871,7 @@ impl Machine<'_> {
                     self.release_refused(refused, leg);
                     return;
                 }
-                self.acts.push(Leg { key: format!("supersede:{}", leg.batch), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
+                self.acts.push(Leg { key: format!("supersede:{}", leg.batch), batch: leg.batch.clone(), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
                 self.wake_publish();
                 match l.staged {
                     Some(staged) => {
@@ -4363,7 +4363,7 @@ pub mod edge {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
         let head = io::resolve_base_sha(&repo)?;
-        batcher_cut::io::close_superseded_reds(&repo, &head);
+        batcher_cut::io::close_superseded_reds(&repo, &leg.batch, &head);
         Ok("{}".into())
     }
 

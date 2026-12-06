@@ -107,14 +107,14 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
 }
 
 /// Close the repo's open local-red incidents a green landing has outlived.
-fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str) -> ExitCode {
+fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str, round: &str) -> ExitCode {
     let Some(plan_label) = incident::intake::env("SPIRA_PLAN_LABEL") else {
         eprintln!("incident supersede-red: SPIRA_PLAN_LABEL is not set — the plan lane's reds cannot be listed");
         return ExitCode::FAILURE;
     };
     let s = incident::supersede::RealSuperseder { bd, labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label] };
     let landed_at = spira_config::vtime::now_epoch() as i64;
-    match incident::supersede::supersede(&s, repo, landing, landed_at) {
+    match incident::supersede::supersede(&s, repo, round, landing, landed_at) {
         Ok(outcomes) => {
             for o in &outcomes {
                 ilog(&format!("supersede-red: {o:?}"));
@@ -379,14 +379,14 @@ fn main() -> ExitCode {
         Some("retry") => cmd_retry(&bd, args.get(1).map(String::as_str)),
         Some("list") => cmd_list(&env_cfg, &bd),
         Some("supersede-red") => {
-            let (Some(repo), Some(landing), None) = (args.get(1), args.get(2), args.get(3)) else {
-                eprintln!("usage: incident supersede-red <repo> <landing-sha>");
+            let (Some(repo), Some(landing), Some(round), None) = (args.get(1), args.get(2), args.get(3), args.get(4)) else {
+                eprintln!("usage: incident supersede-red <repo> <landing-sha> <round>");
                 return ExitCode::from(2);
             };
             if env_cfg.db.is_none() {
                 return require_db(&env_cfg);
             }
-            cmd_supersede_red(&bd, repo, landing)
+            cmd_supersede_red(&bd, repo, landing, round)
         }
         Some("settle") => {
             if env_cfg.db.is_none() {
