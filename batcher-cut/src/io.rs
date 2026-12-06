@@ -6090,6 +6090,20 @@ mod fail_line_tests {
         assert!(kept.contains("panicked at x.rs:1:1"), "{kept}");
     }
 
+    #[test_id(td24zk2)]
+    #[test]
+    fn a_timed_out_tests_stall_capture_is_in_the_red_evidence_a_round_keeps() {
+        let run = testkit::TempDir::new("batcher-cut-evidence-capture");
+        let results = run.path().join("rounds").join("b1.results");
+        fs::create_dir_all(&results).unwrap();
+        let capture: Vec<String> = (1..=40).map(|i| format!("    stall-capture: backtrace: #{i} frame_{i}")).collect();
+        fs::write(results.join("unit-tests.out"), format!("UNIT-TESTS-RED: TIMEOUT test=t::hangs\nTIMEOUT tiny t::hangs\n    stall-capture: wchan: thread 7 t::hangs: pipe_read\n    stall-capture: io: rchar: 5\n{}\n--- last output of the log ---\n", capture.join("\n"))).unwrap();
+        fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::hangs"]}"#).unwrap();
+        let why = keep_red_evidence(run.path(), "b1", "red", &["unit-tests".to_string()], Ok(7));
+        assert!(why.contains("stall-capture: wchan: thread 7 t::hangs: pipe_read") && why.contains("stall-capture: io: rchar: 5"), "{why}");
+        assert!(why.contains("frame_40"), "the capture is carried whole, not cut at a panic's length: {why}");
+    }
+
     fn pass_and_corpus(run: &Path, corpus_has_b: bool) -> (PathBuf, PathBuf) {
         let pass = run.join("pass");
         let corpus = run.join("corpus");

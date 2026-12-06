@@ -105,6 +105,8 @@ pub fn read(run: &Path, id: &str, file: &str) -> Result<Vec<u8>, String> {
 const EXCERPT_CAP: usize = 300;
 const SHELL_CONTEXT: usize = 2;
 const TEST_BLOCK_CAP: usize = 20;
+/// A timed-out test's block holds its stall capture, which runs longer than a panic.
+const TIMEOUT_BLOCK_CAP: usize = 120;
 pub const NO_FAILURE_FOUND: &str =
     "(no failure lines matched; the last 80 lines of the output follow)";
 
@@ -165,7 +167,8 @@ pub fn failure_excerpt(text: &str) -> String {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim_start();
-        if !t.starts_with("FAIL ") {
+        let cap = if t.starts_with("TIMEOUT ") { TIMEOUT_BLOCK_CAP } else { TEST_BLOCK_CAP };
+        if !t.starts_with("FAIL ") && !t.starts_with("TIMEOUT ") {
             i += 1;
             continue;
         }
@@ -175,7 +178,7 @@ pub fn failure_excerpt(text: &str) -> String {
         i += 1;
         let mut end = i;
         while end < lines.len()
-            && end - i < TEST_BLOCK_CAP
+            && end - i < cap
             && !lines[end].trim().is_empty()
             && lines[end].len() - lines[end].trim_start().len() > indent
         {
