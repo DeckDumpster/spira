@@ -3073,7 +3073,7 @@ fn eject_returns<O: RoundOps>(
         if !red {
             continue;
         }
-        let Some((_, survivors)) = eject_returned_failure(ops, members, &f)? else {
+        let Some((_, survivors)) = eject_returned_failure(ops, members, f)? else {
             continue;
         };
         if survivors.is_empty() {
