@@ -152,8 +152,8 @@ impl RowHost {
         Ok(Running { engine, anchor: None })
     }
 
-    /// Runs the wakes, then every row if a backstop period has passed since the last backstop or a
-    /// row's judgement or backoff is due. The first tick after a start only starts the period.
+    /// Runs the wakes, then every row if a backstop period has passed since the last backstop, or
+    /// just the rows whose judgement or backoff is due. The first tick after a start only starts the period.
     pub fn pass(&self, input: &PassIn) -> Result<PassOut, String> {
         let mut guard = self.running.lock().unwrap_or_else(|p| p.into_inner());
         if guard.is_none() {
@@ -174,9 +174,11 @@ impl RowHost {
         }
         let period_passed = input.tick && run.anchor.is_some_and(|anchor| input.at.saturating_sub(anchor) >= self.cfg.backstop_ms);
         let judgement_due = run.engine.next_row_due_ms().is_some_and(|due| self.clock.now_ms() >= due);
-        if period_passed || judgement_due {
+        if period_passed {
             merge(run.engine.wake(&Wake::Backstop));
             run.anchor = Some(input.at);
+        } else if judgement_due {
+            merge(run.engine.wake(&Wake::Due));
         }
         out.due = run.engine.next_row_due_ms();
         Ok(out)
