@@ -575,10 +575,11 @@ pub fn collect_body(args: &[String], read_file: impl Fn(&str) -> Result<String, 
     Ok((out, body))
 }
 
-/// `mender diagnose|outcome` always carry their text on stdin; a lone `-` is dropped, since the
+/// `mender diagnose|outcome` and `mender death verdict` always carry their text on stdin; a lone `-` is dropped, since the
 /// mender tool takes no such argument.
 pub fn collect_mender_body(args: &[String], read_stdin: impl FnOnce() -> Result<String, String>) -> Result<(Vec<String>, Option<String>), String> {
-    if !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
+    let death_verdict = args.first().map(String::as_str) == Some("death") && args.get(1).map(String::as_str) == Some("verdict");
+    if !death_verdict && !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
         return Ok((args.to_vec(), None));
     }
     let rest: Vec<String> = args.iter().filter(|a| a.as_str() != "-").cloned().collect();

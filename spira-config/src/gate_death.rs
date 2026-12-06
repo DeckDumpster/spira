@@ -127,6 +127,18 @@ pub fn sccache_line(at: u64, wedged: bool, detail: &str) -> String {
     format!("{at}\t{}\t{}", if wedged { "wedged" } else { "healthy" }, detail.replace('\n', " "))
 }
 
+/// Notes one wedge-check answer: when it differs from the last one, or the last is `SAMPLE_EVERY` old.
+pub fn note_sccache(path: &Path, now: u64, wedged: bool, detail: &str) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let last = text.lines().next_back().map(|l| l.split('\t').collect::<Vec<_>>());
+    let fresh = last.as_ref().is_some_and(|f| f.get(1) == Some(&if wedged { "wedged" } else { "healthy" }) && f.first().and_then(|a| a.parse::<u64>().ok()).is_some_and(|at| now < at + SAMPLE_EVERY));
+    if !fresh {
+        let _ = append_ledger(path, &sccache_line(now, wedged, detail));
+    }
+}
+
+const SAMPLE_EVERY: u64 = 300;
+
 pub fn write_case(path: &Path, case: &Case) -> Result<(), String> {
     let text = serde_json::to_string_pretty(case).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
@@ -212,6 +224,20 @@ mod tests {
     }
 
     #[test_id(t1y2mui)]
+    #[test]
+    fn a_sccache_answer_is_noted_on_a_change_or_when_the_last_is_old() {
+        let t = testkit::TempDir::new("gate-death-sccache");
+        let p = ledger_sccache(t.path());
+        note_sccache(&p, 1000, false, "");
+        note_sccache(&p, 1100, false, "");
+        note_sccache(&p, 1200, true, "unit (12m flat)");
+        note_sccache(&p, 1300, true, "unit (13m flat)");
+        note_sccache(&p, 1700, true, "unit (17m flat)");
+        let lines: Vec<String> = std::fs::read_to_string(&p).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(lines, vec!["1000\thealthy\t", "1200\twedged\tunit (12m flat)", "1700\twedged\tunit (17m flat)"]);
+    }
+
+    #[test_id(th2z95k)]
     #[test]
     fn a_ledger_keeps_only_its_newest_lines() {
         let t = testkit::TempDir::new("gate-death-ledger");
