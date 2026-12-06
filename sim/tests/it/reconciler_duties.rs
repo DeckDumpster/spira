@@ -8,7 +8,7 @@ use reconciler::rows::duties::{duty_row, hold_lift_row, Duty, ElapsedWait};
 use reconciler::{Check, Remedy};
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::table::{Engine, EngineConfig, Judgement, MemIncidents, MemRecords, Parts, PassReport, RegisterError, Wake};
-use runtime::ports::{Clock, VirtualClock};
+use runtime::ports::VirtualClock;
 use sim::Sim;
 
 const SECOND: u64 = 1000;
@@ -127,7 +127,7 @@ fn drive(duty: Duty, units: &[String], world: &Arc<World>, wake: Wake) -> Timeli
 fn assert_one_judged_step_closes_the_gap(duty: Duty, t: &Timeline, seeded: f64, one_verb: &[&str]) {
     let name = duty.name().to_string();
     assert_eq!(t.first.gaps, [(name.clone(), seeded)], "the gap is {seeded} {}", duty.gap_unit());
-    assert_eq!(t.first.stepped, [name.clone()]);
+    assert_eq!(t.first.stepped, std::slice::from_ref(&name));
     assert_eq!(t.acted_after_first, one_verb, "one {} and no more", duty.verb());
     assert_eq!(t.second.judged, [(name.clone(), Judgement::Effective)]);
     assert_eq!(t.third.satisfied, [name], "{:?}", t.third);
@@ -186,11 +186,11 @@ fn a_ready_row_that_names_no_item_is_dropped_one_row_a_step_and_the_step_is_judg
 #[test_id(ti4qtnr)]
 #[test]
 fn a_watched_path_under_its_free_space_floor_is_pruned_one_step_per_path_and_the_step_is_judged_effective() {
-    let world = World::seeded(&["/data=4", "/scratch=7", "/home=60"]);
+    let world = World::seeded(&["data=4", "scratch=7", "home=60"]);
     let t = drive(Duty::Disk, &[], &world, Wake::Backstop);
     assert_eq!(t.first.gaps, [("disk".to_string(), 9.0)], "six and three percentage points under the floor");
     assert_eq!(t.first.stepped, ["disk"]);
-    assert_eq!(t.acted_after_first, ["/data", "/scratch"], "one prune step for each path under its floor and none for the path above it");
+    assert_eq!(t.acted_after_first, ["data", "scratch"], "one prune step for each path under its floor and none for the path above it");
     assert_eq!(t.second.judged, [("disk".to_string(), Judgement::Effective)]);
     assert_eq!(t.third.satisfied, ["disk"]);
     assert!(!t.recorded_after_third);

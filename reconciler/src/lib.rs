@@ -3702,9 +3702,7 @@ mod tests {
         let oracle_dir = scratch_dir("quiet-oracle");
         let (bare, log) = tripwired(&oracle_dir, None);
         let _ = observe_cockpit(&bare);
-        for program in ["tmux"] {
-            assert!(launched(&log, program) > 0, "the unhosted pass must launch {program}: {}", launches(&log));
-        }
+        assert!(launched(&log, "tmux") > 0, "the unhosted pass must launch tmux: {}", launches(&log));
     }
 
     #[test_id(th0vyib)]

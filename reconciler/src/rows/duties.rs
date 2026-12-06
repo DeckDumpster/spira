@@ -151,7 +151,7 @@ pub fn duty_row(
             let gaps = stepping.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let mut actionable = gaps.iter().filter(|c| acts(c));
             if duty.steps_each() {
-                actionable.for_each(|c| run(c));
+                actionable.for_each(&mut run);
             } else if let Some(check) = actionable.next() {
                 run(check);
             }
