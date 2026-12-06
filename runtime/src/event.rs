@@ -262,9 +262,63 @@ impl FunnelState {
     }
 }
 
+/// A message on a broker topic some task declared. Memory-only: the broker keeps the retained value and says it again on every subscribe.
+pub const TOPIC_STREAM: &str = "topic.changed";
+pub const TOPIC_CHANGED: EventKindTag = "topic.changed";
+
+/// The body of a [`TOPIC_CHANGED`] event, as JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicChanged {
+    pub topic: String,
+    /// Empty when the publisher cleared the topic.
+    pub payload: String,
+}
+
+/// What a run's `Ctx::delivered` carries for each message a `Wake::topics` task is woken by: this, then the [`TopicChanged`] body.
+pub const TOPIC_PREFIX: &str = "topic:";
+
+impl TopicChanged {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(TOPIC_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+
+    pub fn delivery(&self) -> String {
+        format!("{TOPIC_PREFIX}{}", self.kind().body)
+    }
+
+    pub fn from_delivery(entry: &str) -> Option<Self> {
+        entry.strip_prefix(TOPIC_PREFIX).and_then(Self::parse)
+    }
+}
+
+/// Whether the broker is subscribed to, said by the `topic.changed` source when it changes. Memory-only.
+pub const TOPIC_FEED: EventKindTag = "topic.feed";
+
+/// The body of a [`TOPIC_FEED`] event, as JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicFeed {
+    pub up: bool,
+    /// Why the broker is not subscribed to; empty while it is.
+    pub why: String,
+}
+
+impl TopicFeed {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(TOPIC_FEED, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+}
+
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [SCHEDULER_LOOK, STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE].contains(&tag)
+    [SCHEDULER_LOOK, STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE, FUNNEL_STATE, TOPIC_CHANGED, TOPIC_FEED].contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
@@ -443,6 +497,8 @@ pub struct Wake {
     pub units: Vec<String>,
     /// Forge kinds whose `forge.changed` wakes it.
     pub forge: Vec<ForgeKind>,
+    /// MQTT filters; a `topic.changed` naming a topic one selects wakes it, and the run carries the message.
+    pub topics: Vec<String>,
     /// The shortest time between two of its ticks, wake or not.
     pub min_gap_ms: u64,
     /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.

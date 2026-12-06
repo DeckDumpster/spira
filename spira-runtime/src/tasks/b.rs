@@ -122,7 +122,7 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["telemetry/sections/"] }, plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], forge: &[], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["telemetry/sections/"] }, plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], forge: &[], topics: &[], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
         reads: Reads::Only(&["lifecycle/", "planning/", "asks/"]),
@@ -131,7 +131,7 @@ pub static TASKS: &[Task] = &[
         boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
         files: run_files::<{ RUN_HALT }>, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: reconcile_content::EFFECTS,
         runners: &[(reconcile_content::OBSERVE, |e, _, s| reconcile_content::observe(&lc(e), &e.world.run_dir, &s.input)), (reconcile_content::SKEW_CHECK, |e, _, _| reconcile_content::skew_check(&lc(e))), (reconcile_content::CLOSE, |e, _, s| reconcile_content::close(&lc(e), &s.input))],
@@ -146,7 +146,7 @@ pub static TASKS: &[Task] = &[
         boot: ReconcileGoodput::boot,
         cadence_ms: cadence_ms::<ReconcileGoodput>,
         files: run_files::<{ RUN_HALT }>, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: reconcile_goodput::EFFECTS,
         runners: &[
@@ -169,7 +169,7 @@ pub static TASKS: &[Task] = &[
         boot: ReconcileHeimdall::boot,
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
         files: heimdall_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
@@ -192,7 +192,7 @@ pub static TASKS: &[Task] = &[
         boot: MailReconcile::boot,
         cadence_ms: cadence_ms::<MailReconcile>,
         files: mail_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: mail_reconcile::EFFECTS,
         runners: &[
@@ -216,7 +216,7 @@ pub static TASKS: &[Task] = &[
         boot: AsksVerify::boot,
         cadence_ms: cadence_ms::<AsksVerify>,
         files: |_| vec![], units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: asks_verify::EFFECTS,
         runners: &[
@@ -239,7 +239,7 @@ pub static TASKS: &[Task] = &[
         boot: IncidentSettle::boot,
         cadence_ms: cadence_ms::<IncidentSettle>,
         files: release_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: incident_settle::EFFECTS,
         runners: &[
@@ -260,7 +260,7 @@ pub static TASKS: &[Task] = &[
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: Some(Period::new(Duty::Poll, "the off-box heartbeat GET has no event source", cadence_ms::<IncidentAlarms>)), // the off-box heartbeat GET has no event source
         effects: incident_alarms::EFFECTS,
         runners: &[
