@@ -172,6 +172,8 @@ fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_b
     let doubles = Doubles::start();
     let mut settings = doubles.settings();
     settings.topics = vec!["probe/+".into()];
+    // Started sources write here.
+    settings.run_dir = doubles.dir.path().join("run");
     let hosted = compose(&settings, doubles.edges());
     let socket = doubles.broker.socket().to_path_buf();
     testkit::broker::retain(&socket, &[("probe/state".into(), "stood".into())]);
