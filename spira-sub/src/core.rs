@@ -2087,6 +2087,32 @@ mod tests {
         assert_eq!(say(&mut c, "pr/r/7", json!({"state": "GREEN"})).lines.len(), 2, "a value after the restart reaches both");
     }
 
+    #[test_id(tvobepu)]
+    #[test]
+    fn old_publisher_names_gone_past_the_grace_while_the_runtime_lives_blind_no_one() {
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = pr_watchers(&clock);
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 1}));
+        for name in ["publish", "queue.step", "pr-notify"] {
+            say(&mut c, &format!("publisher/{name}"), gone());
+        }
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty());
+        let (_, out) = c.add("pr/r/#", "", false, Mode::Spending).unwrap();
+        assert!(out.lines.is_empty(), "a later subscription hears nothing either");
+    }
+
+    #[test_id(togwsgs)]
+    #[test]
+    fn a_family_of_two_residents_is_told_only_when_the_last_goes() {
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = Core::new(Arc::new(clock.clone()), Saved::default(), GRACE);
+        c.set_topics(vec![row("bead/+/state", &["lc-serve", "mender"])]);
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        say(&mut c, "publisher/mender", json!({"state": "up", "since_ms": 1}));
+        assert!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines.is_empty(), "mender lives");
+        assert_eq!(outlasted(&mut c, &clock, "publisher/mender", Mode::Spending).lines, ["[publisher] publisher/mender state=gone — blinds s1"]);
+    }
+
     #[test_id(tgmmew8)]
     #[test]
     fn pr_with_no_live_source_past_the_grace_tells_each_dependent_subscription_once() {

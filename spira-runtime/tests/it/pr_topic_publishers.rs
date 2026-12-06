@@ -183,3 +183,18 @@ fn the_pr_source_is_up_before_any_task_has_published_or_tracked_anything() {
     let said = retained(&broker, &format!("publisher/{SOURCE}"));
     assert_eq!(said["state"], "up", "{said}");
 }
+
+#[test_id(t9sqxv5)]
+#[test]
+fn two_tasks_tracking_one_source_keep_each_others_open_topics_and_each_is_said_once_held() {
+    let broker = Broker::up();
+    let (_fx, topics) = effects_publishing(&broker);
+    let open = |n: u64| -> spira_runtime::resident_topics::Topics { [(format!("pr/r/{n}"), serde_json::json!({"state": OPENED}))].into() };
+    topics.track(queue_step::NAME, open(7));
+    topics.track(publish::NAME, open(8));
+    topics.flush(FLUSH).unwrap();
+    assert_eq!((retained(&broker, "pr/r/7")["state"].clone(), retained(&broker, "pr/r/8")["state"].clone()), (OPENED.into(), OPENED.into()));
+    topics.track(queue_step::NAME, Default::default());
+    let held = broker.retained("pr/#");
+    assert_eq!(held.len(), 2, "a task that holds no more says nothing, and the other's topic stays held");
+}
