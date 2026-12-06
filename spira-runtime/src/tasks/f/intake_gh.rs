@@ -9,7 +9,9 @@
 //! Single-flight; it has no period. An issue delivery for a repository it reads wakes it, as does a
 //! change under `planning/` or `lifecycle/`, and so does a due the pass armed: the reset a
 //! rate-limited answer names, the 3 h deferral alarm, a read a failed call or the lookup cap left
-//! undone, and a refused or failed filing (`RETRY_MS` on). While the
+//! undone, and a refused or failed filing (`RETRY_MS` on). A run woken by a store change alone
+//! is `offline`: it reads no list and asks GitHub only for a reopened issue whose beads are all
+//! terminal. While the
 //! world is halted the snapshot carries `halted` and `decide` returns no effects (a per-task read
 //! standing in for the S14 halt gate).
 //!
@@ -108,6 +110,7 @@ use std::collections::BTreeMap;
 
 use gh_intake::logic as gh;
 use gh_intake::ports::ExistingIssues;
+use runtime::engine::{STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
@@ -236,6 +239,9 @@ pub struct Snapshot {
     /// Carried-open numbers this read's pages lack, as far as GitHub answered for them.
     #[serde(default)]
     pub closed: Vec<Closed>,
+    /// Read from the store and the held pages: no list, trust or closed read.
+    #[serde(default)]
+    pub offline: bool,
 }
 
 /// An issue that left the open list: how it closed, or `gone` when GitHub no longer has it
@@ -273,6 +279,8 @@ pub struct Carry {
     pub untrusted: BTreeMap<String, Vec<u64>>,
     /// Per slug, each number and hidden accept actor the operator has been told of.
     pub warned: BTreeMap<String, Vec<(u64, String)>>,
+    /// The due a pass armed, ms; an offline pass keeps it because any tick clears the engine's.
+    pub look_at: Option<u64>,
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -402,15 +410,19 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             }
             Some(Pages::Error(_)) | None => continue,
         };
-        next.last_ok_hour = Some(snap.now / HOUR_S);
+        if !snap.offline {
+            next.last_ok_hour = Some(snap.now / HOUR_S);
+        }
         let mut open: Vec<&GhIssue> = issues.iter().filter(|i| !i.is_pr).collect();
         open.sort_by_key(|i| i.number);
         let carried_seen = next.seen.get(&t.slug).cloned();
         // Held for the operator's choice (`standing` says so): nothing of the slug is carried.
-        if carried_seen.is_none() && t.existing_issues.is_none() {
+        if carried_seen.is_none() && (t.existing_issues.is_none() || snap.offline) {
             continue;
         }
-        follow_open(t, &open, snap, &mut next.open, &mut changed);
+        if !snap.offline {
+            follow_open(t, &open, snap, &mut next.open, &mut changed);
+        }
         let skip = match (carried_seen, t.existing_issues) {
             (Some(skip), _) => skip,
             (None, Some(ExistingIssues::File)) => vec![],
@@ -544,6 +556,17 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             if refile.is_none() && snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
                 note_unverifiable(&issue.author, &mut acts);
             }
+            if snap.offline && refile.is_none() {
+                // Trust is GitHub's to answer: the carry stands until a read that asks.
+                if retry {
+                    filing.push(issue.number);
+                }
+                if told.contains(&issue.number) {
+                    digested.push(issue.number);
+                }
+                unfiled.push(uref);
+                continue;
+            }
             let body = gh::untrusted_body(&uref, &author, &issue.body);
             unfiled.push(uref.clone());
             acts.push(act(FILE_UNTRUSTED, uref.clone(), &Filing { title: issue.title.clone(), ext_ref: uref, bead_repo: t.bead_repo.clone(), body, reopen_of: vec![] }, STORE_DEADLINE_MS));
@@ -634,7 +657,7 @@ fn standing(watch: &Watched, snap: &Snapshot, refused: Option<&str>, left: Optio
         }
         None => watch.kept("rate-limit", "all", || line.to_string()),
     }).collect();
-    let fetched = bad_root.is_none() && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
+    let fetched = bad_root.is_none() && !snap.offline && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
     if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
         held.extend(watch.find("rate-limit", "all").cloned());
     }
@@ -710,6 +733,17 @@ fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
     waits.into_iter().min()
 }
 
+/// Whether the run was woken by a change in the store and by nothing else: no delivery, due or restart came with it.
+fn store_only(ctx: &Ctx) -> bool {
+    let moved = ctx.delivered();
+    !moved.is_empty() && moved.iter().all(|k| k.starts_with(STORE_KEY_PREFIX) && k != STORE_KEYS_OVERFLOW)
+}
+
+/// `look_at` once a retry is asked for at `at`: the earlier of it and a due still ahead.
+fn retry_by(carry: &Carry, now: u64, at: u64) -> Option<u64> {
+    Some(carry.look_at.filter(|due| *due > now).map_or(at, |due| due.min(at)))
+}
+
 /// `times` wakes of the row, each a tick delivered as a cause would, a second apart.
 #[cfg(test)]
 fn woken(rig: &mut runtime::taskrig::TaskRig, times: usize) {
@@ -747,14 +781,14 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch"), runtime::rows::Part::Map { name: "open", drop: &[] }, runtime::rows::Part::Map { name: "untrusted", drop: &[] }, runtime::rows::Part::Map { name: "warned", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch"), runtime::rows::Part::Map { name: "open", drop: &[] }, runtime::rows::Part::Map { name: "untrusted", drop: &[] }, runtime::rows::Part::Map { name: "warned", drop: &[] }, runtime::rows::Part::Field("look_at")];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
         &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
-    fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         // The carry has moved past a publish lost with a stopping process, so nothing else resends it.
         if let Some(lost) = answered_spec(view, ev).filter(|s| ev.stream.0 == STREAM && s.name == PUBLISH && lost_at_restart(ev)) {
@@ -769,22 +803,29 @@ impl Handler for IntakeGh {
             if let Some((ext_ref, r)) = refused_filing(view, ev) {
                 let mut next = carry.clone();
                 record(&mut next.refused, ext_ref, r);
+                next.look_at = retry_by(&carry, ev.at, ev.at + RETRY_MS);
                 let mut out = commands(&carry, &next, STATE, vec![]);
                 out.push(Command::Due { at: ev.at + RETRY_MS });
                 return out;
             }
+            if matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT) && !lost_at_restart(ev) && answered_spec(view, ev).is_some() {
+                let next = Carry { look_at: retry_by(&carry, ev.at, ev.at + RETRY_MS), ..carry.clone() };
+                return commands(&carry, &next, STATE, vec![]);
+            }
         }
-        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "untrusted": carry.untrusted, "open": carry.open }), NAME, &carry.watch.published);
+        let offline = store_only(ctx) && !carry.look_at.is_some_and(|due| due <= ev.at);
+        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "untrusted": carry.untrusted, "open": carry.open, "offline": offline }), NAME, &carry.watch.published);
         CYCLE.on_cause(view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             let (mut next, mut acts, refused) = decide(&carry, &snap);
+            next.look_at = if snap.offline { carry.look_at } else { look_after_ms(&next, &snap, refused.is_some()).map(|ms| ev.at + ms) };
             let scope = self.config.get("SPIRA_SCOPE_LABEL").map(String::as_str).unwrap_or("");
             let left = if scope.is_empty() || snap.halted { vec![] } else { unclaimable(&snap, scope) };
             let unclaimed = (!left.is_empty()).then(|| refusal(&format!("{} work bead(s) carry no {scope} label and no rune can claim them: {}", left.len(), left.join(", "))));
             let held = standing(&carry.watch, &snap, refused.as_deref(), unclaimed.as_deref().map(|line| (left.as_slice(), line)), &next);
             acts.extend(next.watch.pass(NAME, held, ev.at));
             let mut out = commands(&carry, &next, STATE, acts.into_iter().map(|a| self.pinned(a)).collect());
-            out.extend(look_after_ms(&next, &snap, refused.is_some()).map(|ms| Command::Due { at: ev.at + ms }));
+            out.extend(next.look_at.map(|at| Command::Due { at }));
             out
         })
     }
@@ -862,6 +903,8 @@ struct ObserveInput {
     untrusted: BTreeMap<String, Vec<u64>>,
     #[serde(default)]
     open: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    offline: bool,
 }
 
 /// The target `SPIRA_GH_INTAKE_REPO` names, if it names one.
@@ -953,7 +996,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let cfg = &input.cfg.clone();
     let now = now_secs();
     let halted = e.world.run_dir.join("world.halted").exists();
-    let empty = Snapshot { halted, targets: vec![], store: vec![], now, pages: BTreeMap::new(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
+    let empty = Snapshot { halted, targets: vec![], store: vec![], now, pages: BTreeMap::new(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![], offline: false };
     if halted {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
@@ -971,8 +1014,8 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
     let probed = probe(&targets, &http, &held, &api, &input, now, &now_secs, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()));
     crate::api_budget::flush(Some(get(cfg, "SPIRA_METRICS_ENDPOINT")).filter(|u| !u.is_empty()));
-    let Probed { pages, store, accept, hidden, reopens, closed } = probed?;
-    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed }).map_err(|e| e.to_string())
+    let probed = probed?;
+    serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline)).map_err(|e| e.to_string())
 }
 
 /// Where the last 200 answer of each open-issue page is kept, beside the run state, so a restart
@@ -1059,22 +1102,30 @@ struct Probed {
     closed: Vec<Closed>,
 }
 
+impl Probed {
+    fn snapshot(self, halted: bool, targets: Vec<Target>, now: u64, offline: bool) -> Snapshot {
+        Snapshot { halted, targets, store: self.store, now, pages: self.pages, accept: self.accept, contributor_hidden: self.hidden, reopens: self.reopens, closed: self.closed, offline }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn probe(targets: &[Target], http: &dyn gh_intake::ports::Http, held: &dyn gh_intake::ports::PageHold, api: &str, input: &ObserveInput, now: u64, clock: &dyn Fn() -> u64, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<Probed, String> {
     let mut out = Probed::default();
     let mut lookups = Lookups::new(clock);
     for t in targets {
-        match gh::fetch_open_issues_held(http, api, &t.slug, held) {
+        let pages_http: &dyn gh_intake::ports::Http = if input.offline { &HeldOnly } else { http };
+        match gh::fetch_open_issues_held(pages_http, api, &t.slug, held) {
             Err(gh::Fetch::RateLimited) => {
                 let reset = gh::rate_limit_reset(http, api).unwrap_or(0).max(0) as u64;
                 out.pages.insert(t.slug.clone(), Pages::RateLimited { reset });
                 break;
             }
+            Err(gh::Fetch::Error(_)) if input.offline => {}
             Err(gh::Fetch::Error(err)) => {
                 out.pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
-                if let Some(carried) = input.open.get(&t.slug) {
+                if let Some(carried) = input.open.get(&t.slug).filter(|_| !input.offline) {
                     out.closed.extend(closed_answers(http, api, &t.slug, carried, &issues, now, &mut lookups));
                 }
                 let read = read_slug(http, api, &t.slug, issues, input, by_ref, lc)?;
@@ -1087,6 +1138,23 @@ fn probe(targets: &[Target], http: &dyn gh_intake::ports::Http, held: &dyn gh_in
         }
     }
     Ok(out)
+}
+
+/// A GitHub that is not asked: a conditional read is answered 304, so the page held beside its
+/// validator stands, and any other read fails.
+struct HeldOnly;
+
+impl gh_intake::ports::Http for HeldOnly {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        Err(format!("{url}: not asked, the store woke this run"))
+    }
+
+    fn get_validated(&self, url: &str, timeout_secs: u64, etag: Option<&str>) -> Result<gh_intake::ports::Answer, String> {
+        match etag {
+            Some(_) => Ok(gh_intake::ports::Answer { status: 304, body: vec![], etag: None }),
+            None => self.get(url, timeout_secs).map(|(status, body)| gh_intake::ports::Answer { status, body, etag: None }),
+        }
+    }
 }
 
 /// How many departed issues one probe may still ask about: a count, and a time from the first.
@@ -1183,7 +1251,7 @@ fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: V
     let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
     let mut store = known_for(slug, &issues, seen, untrusted, by_ref)?;
     let reopens = reopen_answers(http, api, slug, &issues, &mut store, lc)?;
-    let (accept, contributor_hidden) = trust_answers(http, api, slug, &issues, seen, untrusted);
+    let (accept, contributor_hidden) = if input.offline { (vec![], vec![]) } else { trust_answers(http, api, slug, &issues, seen, untrusted) };
     let issues = issues.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: i.reopened }).collect();
     Ok(SlugRead { issues, store, accept, contributor_hidden, reopens })
 }
@@ -1400,7 +1468,7 @@ mod tests {
         let store = known_for("acme/widgets", &list, Some(&vec![1]), Some(&vec![]), &by_ref).unwrap();
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: false }).collect()))]);
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
-        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
+        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![], offline: false };
         let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![1])]), ..Carry::default() };
         let (_, acts, _) = decide(&carry, &snap);
         assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [NOTE_SEEN]);
@@ -1446,7 +1514,7 @@ mod tests {
         let list = vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }];
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
         let accept = vec![Accept { slug: "acme/widgets".into(), number: 7, actor: None, has_access: true, hidden: false }];
-        let snap = Snapshot { halted: false, targets: vec![target], store: vec![], now: 0, pages, accept, contributor_hidden: vec![], reopens: vec![], closed: vec![] };
+        let snap = Snapshot { halted: false, targets: vec![target], store: vec![], now: 0, pages, accept, contributor_hidden: vec![], reopens: vec![], closed: vec![], offline: false };
         let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![1])]), ..Carry::default() };
 
         let (next, acts, refused) = decide(&carry, &snap);
@@ -1492,7 +1560,7 @@ mod tests {
         let reopens = vec![Reopened { slug: "acme/widgets".into(), number: 7, at: 500, at_text: "2026-01-02T03:04:05Z".into(), actor: "maintainer".into(), has_access, hidden: false, comments: vec![("reporter".into(), "2026-01-02T03:00:00Z".into(), "still broken".into())] }];
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
-        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens, closed: vec![] };
+        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens, closed: vec![], offline: false };
         (Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![7])]), ..Carry::default() }, snap)
     }
 
@@ -1763,7 +1831,7 @@ mod tests {
 
     fn tick(pages: Pages, closed: Vec<Closed>) -> Snapshot {
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
-        Snapshot { halted: false, targets, store: vec![], now: 1_000, pages: BTreeMap::from([("acme/widgets".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed }
+        Snapshot { halted: false, targets, store: vec![], now: 1_000, pages: BTreeMap::from([("acme/widgets".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed, offline: false }
     }
 
     /// A carry that has seen every number used here, so only the topics have anything to say.
@@ -2184,7 +2252,7 @@ mod tests {
     /// store lookups the probe made.
     fn run_tick(carry: &Carry, github: &Github, held: &DiskPages, caller: &str) -> (Carry, Vec<EffectSpec>, usize) {
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
-        let input = ObserveInput { cfg: BTreeMap::new(), seen: carry.seen.clone(), untrusted: carry.untrusted.clone(), open: carry.open.clone() };
+        let input = ObserveInput { cfg: BTreeMap::new(), seen: carry.seen.clone(), untrusted: carry.untrusted.clone(), open: carry.open.clone(), offline: false };
         let lookups = std::cell::Cell::new(0);
         let by_ref = |_: &str| {
             lookups.set(lookups.get() + 1);
@@ -2192,7 +2260,7 @@ mod tests {
         };
         let counted = Counted { inner: github, caller };
         let p = probe(&targets, &counted, held, API, &input, 1_000, &|| 0, &by_ref, &NoRow).unwrap();
-        let snap = Snapshot { halted: false, targets, store: p.store, now: 1_000, pages: p.pages, accept: p.accept, contributor_hidden: p.hidden, reopens: p.reopens, closed: p.closed };
+        let snap = Snapshot { halted: false, targets, store: p.store, now: 1_000, pages: p.pages, accept: p.accept, contributor_hidden: p.hidden, reopens: p.reopens, closed: p.closed, offline: false };
         let (next, acts, _) = decide(carry, &snap);
         (next, acts, lookups.get())
     }
@@ -2264,7 +2332,7 @@ mod topic_tests {
 
     fn snap(root_ok: bool, pages: Pages) -> Snapshot {
         let target = Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok, existing_issues: Some(ExistingIssues::FromNow) };
-        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] }
+        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![], offline: false }
     }
 
     #[test_id(tk2uzrp)]
@@ -2723,6 +2791,190 @@ mod topic_tests {
             issue_delivered(&mut rig, 2);
             rig.advance(RETRY_MS).unwrap();
             assert_eq!(filed.lock().unwrap().len(), 2, "the failed filing was retried");
+        }
+
+        /// A GitHub that answers one repository's open list and the reads after a reopen, a store of beads and their lifecycle rows, and counts each request it is asked.
+        struct World {
+            dir: testkit::TempDir,
+            issues: Mutex<Vec<(u64, bool)>>,
+            version: AtomicUsize,
+            requests: Mutex<Vec<String>>,
+            store: Mutex<Vec<(String, String)>>,
+            lifecycle: Mutex<BTreeMap<String, (String, u64)>>,
+        }
+
+        const LIST: &str = "https://api.example/repos/o/r/issues?state=open&per_page=100&page=1";
+
+        impl World {
+            fn new(issues: &[(u64, bool)]) -> Arc<World> {
+                Arc::new(World { dir: testkit::TempDir::new("intake-gh-wakes"), issues: Mutex::new(issues.to_vec()), version: AtomicUsize::new(1), requests: Mutex::new(vec![]), store: Mutex::new(vec![]), lifecycle: Mutex::new(BTreeMap::new()) })
+            }
+
+            fn opens(&self, issues: &[(u64, bool)]) {
+                *self.issues.lock().unwrap() = issues.to_vec();
+                self.version.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn requests(&self) -> Vec<String> {
+                self.requests.lock().unwrap().clone()
+            }
+
+            fn list_reads(&self) -> usize {
+                self.requests().iter().filter(|u| *u == LIST).count()
+            }
+        }
+
+        impl gh_intake::ports::Http for World {
+            fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+                self.requests.lock().unwrap().push(url.to_string());
+                let events = r#"[{"event":"closed","created_at":"2026-01-01T00:00:10Z"},{"event":"reopened","created_at":"2026-01-01T00:03:20Z","actor":{"login":"bob"}}]"#;
+                Ok(match url {
+                    u if u.contains("/issues/1/events") => (200, events.into()), // not a path: a URL fragment
+                    u if u.contains("/issues/1/comments") => (200, b"[]".to_vec()), // not a path: a URL fragment
+                    u if u.contains("/members/bob") => (204, vec![]), // not a path: a URL fragment
+                    _ => (404, vec![]),
+                })
+            }
+
+            fn get_validated(&self, url: &str, _: u64, etag: Option<&str>) -> Result<gh_intake::ports::Answer, String> {
+                self.requests.lock().unwrap().push(url.to_string());
+                assert_eq!(url, LIST);
+                let tag = format!("\"v{}\"", self.version.load(Ordering::SeqCst));
+                if etag == Some(tag.as_str()) {
+                    return Ok(gh_intake::ports::Answer { status: 304, body: vec![], etag: None });
+                }
+                let one = |(n, reopened): &(u64, bool)| format!(r#"{{"number":{n},"title":"t","body":"b","user":{{"login":"a","type":"User"}},"labels":[],"author_association":"OWNER","state_reason":"{}"}}"#, if *reopened { "reopened" } else { "" });
+                let body = format!("[{}]", self.issues.lock().unwrap().iter().map(one).collect::<Vec<_>>().join(","));
+                Ok(gh_intake::ports::Answer { status: 200, body: body.into_bytes(), etag: Some(tag) })
+            }
+        }
+
+        impl gh_intake::ports::Lifecycle for World {
+            fn bead(&self, id: &str) -> Result<Option<gh_intake::ports::LcBead>, String> {
+                Ok(self.lifecycle.lock().unwrap().get(id).map(|(state, updated_at)| gh_intake::ports::LcBead { state: state.clone(), updated_at: *updated_at, ..Default::default() }))
+            }
+        }
+
+        /// The registered row whose probe is `probe` over `world`, past its boot read; the count is of probes run.
+        fn reading(world: &Arc<World>) -> (runtime::taskrig::TaskRig, Arc<AtomicUsize>) {
+            let probes = Arc::new(AtomicUsize::new(0));
+            let (w, n) = (world.clone(), probes.clone());
+            let mut rig = swept(NAME, &crate::settings::fixture()).double(OBSERVE, move |input| {
+                n.fetch_add(1, Ordering::SeqCst);
+                let input: ObserveInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
+                let targets = vec![Target { slug: REPO.into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
+                let held = DiskPages(w.dir.path().join(PAGES_DIR));
+                let by_ref = |ext_ref: &str| Ok(w.store.lock().unwrap().iter().filter(|(_, r)| r == ext_ref).map(|(id, r)| gh_intake::store::KnownRef { id: id.clone(), ext_ref: r.clone(), labels: vec![] }).collect());
+                let p = probe(&targets, &*w, &held, "https://api.example", &input, 1_000, &|| 0, &by_ref, &*w)?;
+                serde_json::to_string(&p.snapshot(false, targets, 1_000, input.offline)).map_err(|e| e.to_string())
+            });
+            for e in EFFECTS.iter().filter(|e| **e != OBSERVE) {
+                rig = rig.double(e, |_| Ok(String::new()));
+            }
+            let (_, stream, kind) = IntakeGh::boot();
+            rig.tick(stream, kind).unwrap();
+            (rig, probes)
+        }
+
+        /// A change under `key` in the store, a minute after the last, announced by nothing else.
+        fn store_changed(rig: &mut runtime::taskrig::TaskRig, rev: u64, key: &str) {
+            rig.advance(60_000).unwrap();
+            rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev, keys: vec![key.into()], reload: false, ..Default::default() }.kind()).unwrap();
+            rig.advance(60_000).unwrap();
+        }
+
+        fn last_observe_input(rig: &runtime::taskrig::TaskRig) -> serde_json::Value {
+            let last = rig.requested().iter().rev().find(|q| q.name == OBSERVE).map(|q| q.input.clone()).unwrap();
+            serde_json::from_str(&last).unwrap()
+        }
+
+        #[test_id(t9g7acq)]
+        #[test]
+        fn a_run_of_store_changes_asks_github_nothing_and_an_issue_delivery_reads_the_list_once() {
+            let world = World::new(&[(1, false)]);
+            let (mut rig, probes) = reading(&world);
+            assert_eq!(world.list_reads(), 1, "the boot read");
+            let boot = world.requests().len();
+            for (rev, key) in (1..).zip(["lifecycle/sp-a", "planning/sp-b", "lifecycle/sp-c", "planning/sp-d"]) {
+                store_changed(&mut rig, rev, key);
+            }
+            assert_eq!(probes.load(Ordering::SeqCst), 5, "each change ran the probe");
+            assert_eq!(world.requests().len(), boot, "and none of them asked GitHub: {:?}", world.requests());
+            issue_delivered(&mut rig, 1);
+            assert_eq!((probes.load(Ordering::SeqCst), world.list_reads(), world.requests().len() - boot), (6, 2, 1), "the delivery reads the list once and nothing else");
+        }
+
+        #[test_id(tpypiwf)]
+        #[test]
+        fn a_filing_the_store_now_shows_joins_seen_on_a_store_change_with_no_github_request() {
+            let world = World::new(&[(1, false)]);
+            let (mut rig, _) = reading(&world);
+            world.opens(&[(1, false), (2, false)]);
+            issue_delivered(&mut rig, 2);
+            assert_eq!(asked(&rig, FILE_WORK), 1);
+            let before = world.requests().len();
+            world.store.lock().unwrap().push(("sp-2".into(), "github:o/r#2".into()));
+            store_changed(&mut rig, 1, "planning/sp-2");
+            store_changed(&mut rig, 2, "lifecycle/sp-2");
+            assert_eq!(world.requests().len(), before, "{:?}", world.requests());
+            assert_eq!(asked(&rig, FILE_WORK), 1, "the filing is not asked for again");
+            let input = last_observe_input(&rig);
+            assert_eq!((&input["seen"][REPO], &input["offline"]), (&serde_json::json!([1, 2]), &serde_json::json!(true)));
+        }
+
+        #[test_id(tb5x0za)]
+        #[test]
+        fn a_reopened_issue_whose_last_bead_turns_terminal_on_a_store_change_gets_its_reopen_reads_and_no_list_read() {
+            let world = World::new(&[(1, true)]);
+            world.store.lock().unwrap().push(("sp-a".into(), "github:o/r#1".into()));
+            world.lifecycle.lock().unwrap().insert("sp-a".into(), ("WORKING".into(), 50));
+            let (mut rig, _) = reading(&world);
+            let before = world.requests().len();
+            store_changed(&mut rig, 1, "lifecycle/sp-b");
+            assert_eq!(world.requests().len(), before, "a bead in flight leaves nothing to read: {:?}", world.requests());
+            world.lifecycle.lock().unwrap().insert("sp-a".into(), ("DONE".into(), 60));
+            store_changed(&mut rig, 2, "lifecycle/sp-a");
+            let reads = &world.requests()[before..];
+            assert!(reads.iter().any(|u| u.contains("/issues/1/events")), "{reads:?}"); // not a path: a URL fragment
+            assert!(!reads.iter().any(|u| u == LIST), "{reads:?}");
+            assert_eq!(asked(&rig, FILE_WORK), 1, "the reopen is filed");
+            let after = world.requests().len();
+            world.store.lock().unwrap().push(("sp-c".into(), "github:o/r#1".into()));
+            world.lifecycle.lock().unwrap().insert("sp-c".into(), ("WORKING".into(), 70));
+            store_changed(&mut rig, 3, "lifecycle/sp-c");
+            assert_eq!(world.requests().len(), after, "the new bead in flight asks nothing more: {:?}", world.requests());
+        }
+
+        #[test_id(txui21z)]
+        #[test]
+        fn an_issue_delivery_that_arrives_with_a_store_change_still_reads_the_list() {
+            let world = World::new(&[(1, false)]);
+            let (mut rig, _) = reading(&world);
+            rig.advance(60_000).unwrap();
+            let before = world.list_reads();
+            rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() }.kind()).unwrap();
+            issue_delivered(&mut rig, 1);
+            rig.advance(60_000).unwrap();
+            assert_eq!(world.list_reads(), before + 1);
+        }
+
+                #[test_id(t6ako00)]
+                #[test]
+        fn a_failed_filing_is_retried_at_its_due_whatever_store_changes_come_before_it() {
+            let world = World::new(&[(1, false)]);
+            let (rig, _) = reading(&world);
+            let failed = Arc::new(AtomicUsize::new(0));
+            let f = failed.clone();
+            let mut rig = rig.double(FILE_WORK, move |_| if f.fetch_add(1, Ordering::SeqCst) == 0 { Err("could not create a bead".into()) } else { Ok(String::new()) });
+            world.opens(&[(1, false), (2, false)]);
+            issue_delivered(&mut rig, 2);
+            let lists = world.list_reads();
+            rig.advance(RETRY_MS / 2).unwrap();
+            rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() }.kind()).unwrap();
+            rig.advance(RETRY_MS / 4).unwrap();
+            assert_eq!((world.list_reads(), failed.load(Ordering::SeqCst)), (lists, 1), "the store change before the due reads no list");
+            rig.advance(RETRY_MS).unwrap();
+            assert_eq!((world.list_reads(), failed.load(Ordering::SeqCst)), (lists + 1, 2), "the due still reads the list and files again");
         }
     }
 }

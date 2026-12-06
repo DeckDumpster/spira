@@ -47,7 +47,7 @@ fn snap(issues: Vec<GhIssue>, accept: Vec<Accept>) -> Snapshot {
         pages: [("o/r".to_string(), Pages::Issues(issues))].into(),
         accept,
         contributor_hidden: vec![],
-        reopens: vec![], closed: vec![],
+        reopens: vec![], closed: vec![], offline: false,
     }
 }
 
