@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 
 use crate::live::Running as Live;
-use crate::{Answer, Entry, Kind, Running};
+use crate::answer::{Answer, Entry, Kind, Running};
 
 const SKIPPED_DIRS: [&str; 4] = ["target", ".git", "tests", "node_modules"];
 
@@ -209,7 +209,7 @@ fn task_name(expr: &str, own_text: &str, names: &BTreeMap<String, String>) -> St
         .unwrap_or_else(|| expr.to_string())
 }
 
-fn task_rows<'a>(text: &'a str) -> impl Iterator<Item = &'a str> {
+fn task_rows(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices("Task {").filter_map(move |(at, _)| {
         let before = text[..at].trim_end();
         if before.ends_with("struct") || before.ends_with("impl") {
@@ -291,7 +291,9 @@ fn topic_literals(text: &str) -> Vec<String> {
 }
 
 /// Families the code publishes, each with its publishers, and the filters the code subscribes with.
-fn code_topics(root: &Path) -> Result<(BTreeMap<String, Entry>, Vec<(String, String)>), String> {
+type Filters = Vec<(String, String)>;
+
+fn code_topics(root: &Path) -> Result<(BTreeMap<String, Entry>, Filters), String> {
     let client = re(r#"Publisher::(?:new|from_config)\(\s*&?(?:format!\(\s*)?"([^"]+)""#);
     let subscribe = re(r#"spira-sub add\s+(?:'([^']+)'|"([^"]+)"|([^\s'"`\\]+))"#);
     let (mut by_family, mut filters) = (BTreeMap::new(), Vec::new());

@@ -1,78 +1,70 @@
-//! `steward machinery <kind> [--checkout <dir>] [--lc-socket <path>] [--runtime-socket <path>] [--sub-dir <dir>]`
+//! `steward brief-check <checkout>` | `steward rule <repo> --ask <ask-id> --brief-file <path>`.
 
-use std::path::PathBuf;
-use std::process::ExitCode;
+use steward::{brief, rule};
 
-use steward::live::{Absent, Running, Sockets};
-use steward::{Kind, KINDS};
+mod machinery;
 
-const USAGE: &str = "usage: steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>] [--lc-socket <path>] [--runtime-socket <path>] [--sub-dir <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward rule <repo> --ask <ask-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
-fn main() -> ExitCode {
-    spira_otel::metrics::process::begin_with("steward", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    spira_otel::metrics::process::operation(argv.first().map_or("none", String::as_str));
-    let code = match run(&argv) {
-        Ok(text) => {
-            print!("{text}");
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn brief_check(args: &[String]) -> i32 {
+    let [checkout] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    let faults = brief::check_tree(std::path::Path::new(checkout));
+    for f in &faults {
+        println!("{f}");
+    }
+    i32::from(!faults.is_empty())
+}
+
+fn rule_verb(args: &[String]) -> i32 {
+    let (Some(repo), Some(ask), Some(file)) = (args.first().filter(|a| !a.starts_with("--")), flag(args, "--ask"), flag(args, "--brief-file")) else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("steward rule: cannot read {file}: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    let real = match steward::real::Real::for_repo(repo) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("steward rule: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    match rule::run(&real, ask, &text) {
+        Ok(branch) => {
+            println!("ruled: {branch} submitted to the queue of {repo}");
             0
         }
-        Err((code, why)) => {
-            eprintln!("steward: {why}");
-            i32::from(code)
+        Err(f) => {
+            eprintln!("steward rule: {f}");
+            f.exit()
+        }
+    }
+}
+
+fn main() {
+    spira_otel::metrics::process::begin_with("steward", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("brief-check") => brief_check(&args[1..]),
+        Some("rule") => rule_verb(&args[1..]),
+        Some("machinery") => machinery::run(&args[1..]),
+        _ => {
+            eprintln!("{USAGE}");
+            rule::CANNOT_TELL
         }
     };
     spira_otel::metrics::process::finish(code);
-    ExitCode::from(code as u8)
-}
-
-fn run(argv: &[String]) -> Result<String, (u8, String)> {
-    let refused = |why: String| (2u8, why);
-    if argv.first().map(String::as_str) != Some("machinery") {
-        return Err(refused(USAGE.to_string()));
-    }
-    let mut rest = argv[1..].iter();
-    let kind = rest.next().ok_or_else(|| {
-        refused(format!(
-            "no kind named; the kinds are {}\n{USAGE}",
-            KINDS.join(", ")
-        ))
-    })?;
-    let kind: Kind = kind.parse().map_err(refused)?;
-    let (mut checkout, mut sockets, mut sub_dir) =
-        (None::<PathBuf>, Sockets::default(), None::<PathBuf>);
-    while let Some(flag) = rest.next() {
-        let value = rest
-            .next()
-            .ok_or_else(|| refused(format!("{flag} takes a value\n{USAGE}")))?;
-        match flag.as_str() {
-            "--checkout" => checkout = Some(value.into()),
-            "--lc-socket" => sockets.lc = Some(value.into()),
-            "--runtime-socket" => sockets.runtime = Some(value.into()),
-            "--sub-dir" => sub_dir = Some(value.into()),
-            other => return Err(refused(format!("unknown argument {other}\n{USAGE}"))),
-        }
-    }
-    let checkout = match checkout {
-        Some(c) => c,
-        None => spira_config::resolve::locate_home_for_process().map_err(|e| (1, e))?,
-    };
-    let configured = |flag: Option<PathBuf>, key: &str| {
-        flag.or_else(|| {
-            spira_config::process::cfg(key)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-    };
-    sockets.lc = configured(sockets.lc, "SPIRA_LC_SOCKET");
-    sockets.runtime = configured(sockets.runtime, "SPIRA_RUNTIME_SOCKET");
-    sockets.sub_dir = configured(sub_dir, "SPIRA_SUB_CONTROL_DIR");
-    let live: Box<dyn Running> = if matches!(kind, Kind::Topics | Kind::Tasks) {
-        Box::new(sockets)
-    } else {
-        Box::new(Absent("not asked".into()))
-    };
-    let answer = steward::machinery(kind, &checkout, live.as_ref()).map_err(|e| (1, e))?;
-    Ok(answer.render(&checkout))
+    std::process::exit(code)
 }
