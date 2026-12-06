@@ -231,11 +231,11 @@ mod tests {
         let t = copy_tree();
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
-        let kept: String = text.lines().filter(|l| !l.starts_with("archivist_every ")).map(|l| format!("{l}\n")).collect();
+        let kept: String = text.lines().filter(|l| !l.starts_with("ctx_warn ")).map(|l| format!("{l}\n")).collect();
         assert_ne!(text.len(), kept.len(), "the planted offender must exist");
         std::fs::write(&f, kept).unwrap();
         let e = check(t.path(), None).unwrap_err();
-        assert!(e.contains("SPIRA_ARCHIVIST_EVERY"), "{e}");
+        assert!(e.contains("SPIRA_CTX_WARN"), "{e}");
     }
 
     #[test_id(tyh3k3v)]
@@ -245,16 +245,16 @@ mod tests {
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
         testkit::git(t.path(), &["add", "-A"]);
         testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing ref"]);
-        let key = t.path().join("spira/conf.d/SPIRA_ARCHIVIST_EVERY");
+        let key = t.path().join("spira/conf.d/SPIRA_CTX_WARN");
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
-        let kept: String = text.lines().filter(|l| !l.starts_with("archivist_every ")).map(|l| format!("{l}\n")).collect();
+        let kept: String = text.lines().filter(|l| !l.starts_with("ctx_warn ")).map(|l| format!("{l}\n")).collect();
         assert_ne!(text.len(), kept.len(), "the planted offender must exist");
         std::fs::write(&f, kept).unwrap();
         std::fs::remove_file(&key).unwrap();
         check(t.path(), None).expect("the tip alone is consistent: it retired the key from both");
         let e = check(t.path(), Some("main")).unwrap_err();
-        assert!(e.contains("SPIRA_ARCHIVIST_EVERY") && e.contains("landing ref"), "{e}");
+        assert!(e.contains("SPIRA_CTX_WARN") && e.contains("landing ref"), "{e}");
     }
 
     #[test_id(tv0nmvr)]
@@ -339,10 +339,10 @@ mod tests {
     fn a_tip_that_deleted_a_key_keeps_its_fixture_line_while_the_landing_ref_requires_it() {
         let t = copy_tree();
         let planted = t.path().join("spira/conf.d/SPIRA_PLANTED_ONLY_HERE");
-        std::fs::write(&planted, "TYPE=string\nGROUP=archivist\nDOC=planted\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_PLANTED_ONLY_HERE:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
+        std::fs::write(&planted, "TYPE=string\nGROUP=ctx\nDOC=planted\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_PLANTED_ONLY_HERE:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
-        let with_key = text.replacen("archivist_every = ", "planted_only_here = \"x\"\narchivist_every = ", 1);
+        let with_key = text.replacen("ctx_warn = ", "planted_only_here = \"x\"\nctx_warn = ", 1);
         std::fs::write(&f, &with_key).unwrap();
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
         testkit::git(t.path(), &["add", "-A"]);
@@ -361,8 +361,8 @@ mod tests {
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
         testkit::git(t.path(), &["add", "-A"]);
         testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing ref"]);
-        spira_config::retire::retire_key(t.path(), "spira.archivist_every", "sp-x", &|_| Ok(false)).unwrap();
-        assert!(!t.path().join("spira/conf.d/SPIRA_ARCHIVIST_EVERY").exists(), "the key is retired at the tip");
+        spira_config::retire::retire_key(t.path(), "spira.ctx_warn", "sp-x", &|_| Ok(false)).unwrap();
+        assert!(!t.path().join("spira/conf.d/SPIRA_CTX_WARN").exists(), "the key is retired at the tip");
         check(t.path(), Some("main")).expect("the fixture line stays while the landing ref requires it");
     }
 
@@ -375,9 +375,9 @@ mod tests {
         testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing ref"]);
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
-        std::fs::write(&f, text.replacen("archivist_every = ", "key_only_in_delta = \"3\"\narchivist_every = ", 1)).unwrap();
+        std::fs::write(&f, text.replacen("ctx_warn = ", "key_only_in_delta = \"3\"\nctx_warn = ", 1)).unwrap();
         std::fs::write(t.path().join(DELTA), "[spira]\nkey_only_in_delta = \"3\"\n").unwrap();
-        std::fs::write(t.path().join("spira/conf.d/SPIRA_KEY_ONLY_IN_DELTA"), "TYPE=string\nGROUP=archivist\nDOC=planted\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_KEY_ONLY_IN_DELTA:=3}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
+        std::fs::write(t.path().join("spira/conf.d/SPIRA_KEY_ONLY_IN_DELTA"), "TYPE=string\nGROUP=ctx\nDOC=planted\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_KEY_ONLY_IN_DELTA:=3}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
         check(t.path(), Some("main")).expect("the tree declares the key in conf.d, the fixture and the delta; the landing ref lacks it");
     }
 

@@ -53,7 +53,7 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
             "SPIRA_MAIL_READERS" => "concierge=".into(),
             "SPIRA_MAIL" => mail.display().to_string(),
             "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-            "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
+            "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
             _ => String::new(),
         })
     };

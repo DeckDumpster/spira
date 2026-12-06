@@ -71,7 +71,7 @@ struct Cursor {
 }
 
 fn read_cursor(path: &Path, tp: &str, head: &str, ino: u64, size: u64) -> Option<Cursor> {
-    let c = read_kv(path, false).ok()?;
+    let c = read_kv(path).ok()?;
     let off: u64 = c.get("off")?.trim().parse().ok()?;
     let ok = c.get("path").is_some_and(|p| p == tp) && c.get("head").is_some_and(|h| h == head) && c.get("ino")?.trim().parse::<u64>().ok()? == ino && off <= size;
     if !ok {

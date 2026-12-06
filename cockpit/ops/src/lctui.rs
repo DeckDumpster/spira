@@ -11,7 +11,7 @@
 //!
 //! Everything here is pure (view, choices, size in; lines out) so it is tested without a terminal.
 
-use crate::lcview::{ask_tag, cut, repo_tag, ConciergeArchive, FullAt, View};
+use crate::lcview::{ask_tag, cut, repo_tag, FullAt, View};
 #[cfg(test)]
 use crate::lcview::TEAL;
 use std::collections::{HashMap, HashSet};
@@ -212,16 +212,10 @@ const WEEK_COLS: usize = 84;
 /// Shortening steps, cumulative: separators, then filler words; never a reading.
 const TIGHTEST: u8 = 4;
 
-/// The 7-day window and the Concierge session's archive state, pinned under the banner; a second
-/// line only when the archive needs the operator to act. Loom's header draws these same lines.
+/// The 7-day window, pinned under the banner. Loom's header draws the same line.
 pub fn week_lines(v: &View) -> Vec<String> {
-    let line = |tight| format!("{}{}concierge {}", week_clause(v, tight), separator(tight), archive_clause(v, tight));
-    let fitted = (0..TIGHTEST).map(line).find(|l| visible_len(l) <= WEEK_COLS).unwrap_or_else(|| line(TIGHTEST));
-    let mut out = vec![fitted];
-    if let Some(c) = v.concierge.as_ref().filter(|c| failed_for_good(c)) {
-        out.push(format!("{RED}  archive failed for good — run: archivist now {}{R}", c.session));
-    }
-    out
+    let fitted = (0..TIGHTEST).map(|tight| week_clause(v, tight)).find(|l| visible_len(l) <= WEEK_COLS).unwrap_or_else(|| week_clause(v, TIGHTEST));
+    vec![fitted]
 }
 
 fn separator(tight: u8) -> &'static str {
@@ -253,35 +247,6 @@ fn week_clause(v: &View, tight: u8) -> String {
         _ => String::new(),
     };
     format!("week {pct}{sep}{full}{sep}resets {reset}{stale}")
-}
-
-fn failed_for_good(c: &ConciergeArchive) -> bool {
-    c.state == "failed" && c.retry_at == 0
-}
-
-fn archive_clause(v: &View, tight: u8) -> String {
-    let unknown = || format!("{RED}archive ?{R}");
-    let Some(c) = &v.concierge else { return unknown() };
-    let archive = if tight >= 4 { "" } else { "archive " };
-    match c.state.as_str() {
-        "none" if c.sweep_skipped => format!("{archive}skipped (capacity)"),
-        "none" => "not archived".into(),
-        "safe" => {
-            let age = c.state_mtime.map_or("?".into(), |at| ctx_meter::fmt::dur((v.now - at) as f64 / 60.0));
-            let filed = if tight >= 4 { "" } else { " filed" };
-            format!("archived {age} ago ({}{filed})", c.items_filed)
-        }
-        "sweeping" | "archiving" => "archiving now".into(),
-        _ if failed_for_good(c) => format!("{RED}archive FAILED{R}"),
-        s @ ("failed" | "retry") => {
-            let what = if s == "failed" { "failed" } else { "deferred" };
-            let at = if c.retry_at == 0 { "?".into() } else { ctx_meter::fmt::local_hhmm(c.retry_at) };
-            format!("{archive}{what}, retry {at}")
-        }
-        "timeout" => format!("{archive}timed out, retrying"),
-        "capacity" => format!("{archive}deferred (capacity)"),
-        _ => unknown(),
-    }
 }
 
 const WAITING_SHOWN: usize = 5;
@@ -1286,19 +1251,14 @@ mod tests {
     }
 
     const NOW: i64 = 1_000_000;
-    const SESSION: &str = "9b7aad88-226b-438c-ad5f-30931fe977ca";
 
     fn live_week() -> Week {
         Week { pct: Some(13), full: FullAt::At(NOW + 101_000), resets_at: Some(NOW + 8_970 * 60), observed_at: Some(NOW) }
     }
 
-    fn concierge(state: &str) -> ConciergeArchive {
-        ConciergeArchive { session: SESSION.into(), state: state.into(), items_filed: "0".into(), ..Default::default() }
-    }
-
-    fn week_view(week: Week, concierge: Option<ConciergeArchive>) -> View {
-        let read = crate::lcview::view(&crate::lcview::Snapshot { now: NOW, week, concierge, ..Default::default() });
-        View { now: NOW, week: read.week, concierge: read.concierge, ..busy_view() }
+    fn week_view(week: Week) -> View {
+        let read = crate::lcview::view(&crate::lcview::Snapshot { now: NOW, week, ..Default::default() });
+        View { now: NOW, week: read.week, ..busy_view() }
     }
 
     fn week_frame(v: &View) -> Vec<String> {
@@ -1308,67 +1268,33 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-52
-    #[test_id(t9hu6nb)]
+    #[test_id(tv2e4ex)]
     #[test]
-    fn the_week_and_the_concierge_archive_are_the_second_line_under_the_banner() {
-        let t = week_frame(&week_view(live_week(), Some(concierge("none"))));
-        for want in ["week 13%", "full in ~1d4h", "resets 6d5h", "concierge not archived"] {
-            assert!(t[1].contains(want), "{want}: {t:#?}");
-        }
-    }
-
-    // covers: UC-cockpit-observability-52
-    #[test_id(th5lawk)]
-    #[test]
-    fn each_archive_state_says_what_it_is_on_the_week_line() {
-        let retry_at = NOW + 600;
-        let hhmm = ctx_meter::fmt::local_hhmm(retry_at);
-        let with = |state: &str, f: &dyn Fn(&mut ConciergeArchive)| {
-            let mut c = concierge(state);
-            f(&mut c);
-            c
-        };
-        let plain = |state: &str| concierge(state);
-        let cases = [
-            (plain("none"), "concierge not archived".to_string()),
-            (with("safe", &|c| (c.items_filed, c.state_mtime) = ("3".into(), Some(NOW - 720))), "concierge archived 12m ago (3 filed)".into()),
-            (plain("sweeping"), "concierge archiving now".into()),
-            (plain("archiving"), "concierge archiving now".into()),
-            (with("retry", &|c| c.retry_at = retry_at), format!("concierge archive deferred, retry {hhmm}")),
-            (with("failed", &|c| c.retry_at = retry_at), format!("concierge archive failed, retry {hhmm}")),
-            (plain("timeout"), "concierge archive timed out, retrying".into()),
-            (plain("capacity"), "concierge archive deferred (capacity)".into()),
-            (with("none", &|c| c.sweep_skipped = true), "concierge archive skipped (capacity)".into()),
-            (plain("?"), "concierge archive ?".into()),
-            (plain("failed"), "concierge archive FAILED".into()),
-        ];
-        for (c, want) in cases {
-            let for_good = c.state == "failed" && c.retry_at == 0;
-            let t = week_frame(&week_view(live_week(), Some(c)));
-            assert!(t[1].starts_with("week 13%") && t[1].ends_with(&want), "{want}: {t:#?}");
-            let action = format!("  archive failed for good — run: archivist now {SESSION}");
-            assert_eq!(t[2] == action, for_good, "{want}: {t:#?}");
-        }
+    fn the_week_line_is_the_window_alone() {
+        let lines = week_lines(&week_view(live_week()));
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert_eq!(strip(&lines[0]), "week 13% · full in ~1d4h · resets 6d5h");
+        assert!(week_frame(&week_view(live_week()))[1].contains("week 13%"));
     }
 
     // covers: UC-cockpit-observability-52
     #[test_id(t25vikt)]
     #[test]
-    fn a_document_without_the_week_or_the_concierge_reads_unknown_never_zero() {
+    fn a_document_without_the_week_reads_unknown_never_zero() {
         let old = serde_json::json!({"now":NOW,"release":"","world":"","base":"","rows":[],"meta":{},"on_base":{},"ceiling":0,"tails":{},"errors":[]});
         let snap: crate::lcview::Snapshot = serde_json::from_value(old).unwrap();
         let t = text(&layout(&crate::lcview::view(&snap), &Ui::default(), 84, 40));
-        assert_eq!(t[1], "week ? · concierge archive ?", "{t:#?}");
+        assert_eq!(t[1], "week ?", "{t:#?}");
     }
 
     // covers: UC-cockpit-observability-52
     #[test_id(tqra3ov)]
     #[test]
     fn the_collectors_unknown_and_not_before_reset_answers_reach_the_week_line() {
-        let read = |env: &str| week_frame(&week_view(Week::from_cockpit_env(&crate::health::model::Snapshot::parse(env)), Some(concierge("none"))))[1].clone();
+        let read = |env: &str| week_frame(&week_view(Week::from_cockpit_env(&crate::health::model::Snapshot::parse(env))))[1].clone();
         let observed = format!("SP_RATELIM_AGE='{NOW}'\n");
         let unread = read("SP_RATELIM_7D_PCT='?'\nSP_RATELIM_7D_ETA='?'\nSP_RATELIM_7D_MIN='?'\nSP_RATELIM_AGE='?'\n");
-        assert!(unread.starts_with("week ? · concierge"), "{unread}");
+        assert!(unread.starts_with("week ?"), "{unread}");
         let holds = read(&format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='{}'\n{observed}", NOW + 8_970 * 60));
         assert!(holds.contains("· not full before reset · resets 6d5h"), "{holds}");
         let full = read(&format!("SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\n{observed}"));
@@ -1381,7 +1307,7 @@ mod tests {
     #[test_id(tebo637)]
     #[test]
     fn a_reading_as_old_as_the_health_panes_stale_bound_carries_its_age() {
-        let aged = |secs: i64| week_frame(&week_view(Week { observed_at: Some(NOW - secs), ..live_week() }, Some(concierge("none"))))[1].clone();
+        let aged = |secs: i64| week_frame(&week_view(Week { observed_at: Some(NOW - secs), ..live_week() }))[1].clone();
         assert!(aged(3600).contains("resets 6d5h (60m ago)"), "{}", aged(3600));
         let bound = crate::health::sections::RATELIM_STALE_SECS;
         assert!(aged(bound).contains("ago)") && !aged(bound - 1).contains("ago)"));
@@ -1391,7 +1317,7 @@ mod tests {
     #[test_id(t3cd7u7)]
     #[test]
     fn the_week_is_coloured_by_the_health_bands() {
-        let line = |p: i64| banner(&week_view(Week { pct: Some(p), ..live_week() }, None))[1].clone();
+        let line = |p: i64| banner(&week_view(Week { pct: Some(p), ..live_week() }))[1].clone();
         for (p, colour) in [(69, GRN), (70, YEL), (89, YEL), (90, RED)] {
             assert!(line(p).starts_with(&format!("week {colour}{p}%")), "{p}: {:?}", line(p));
         }
@@ -1402,42 +1328,12 @@ mod tests {
     #[test]
     fn the_longest_week_line_still_fits_84_columns_with_every_reading_on_it() {
         let day = 23 * 3600 + 59 * 60;
-        let long = |state: &str, retry_at: i64, sweep_skipped| ConciergeArchive { items_filed: "999".into(), state_mtime: Some(NOW - day), retry_at, sweep_skipped, ..concierge(state) };
-        let states = [("safe", 0), ("retry", NOW), ("failed", NOW), ("failed", 0), ("timeout", 0), ("capacity", 0), ("none", 0), ("?", 0)];
         for full in [FullAt::At(NOW + day), FullAt::Full, FullAt::NotBeforeReset, FullAt::Unknown] {
-            for (state, retry_at) in states {
-                for skipped in [false, true] {
-                    let week = Week { pct: Some(100), full, resets_at: Some(NOW + day), observed_at: Some(NOW - 99_999 * 60) };
-                    let line = strip(&banner(&week_view(week, Some(long(state, retry_at, skipped))))[1]);
-                    assert!(line.chars().count() <= 84, "{line}");
-                    assert!(line.contains("week 100%") && line.contains("resets 23h59m") && line.contains("(99999m") && line.contains("concierge "), "{line}");
-                    assert!(state != "safe" || line.contains("archived 23h59m ago (999"), "{line}");
-                }
-            }
+            let week = Week { pct: Some(100), full, resets_at: Some(NOW + day), observed_at: Some(NOW - 99_999 * 60) };
+            let line = strip(&banner(&week_view(week))[1]);
+            assert!(line.chars().count() <= 84, "{line}");
+            assert!(line.contains("week 100%") && line.contains("resets 23h59m") && line.contains("(99999m"), "{line}");
         }
-    }
-
-    // covers: UC-cockpit-observability-52
-    #[test_id(tqjlo5z)]
-    #[test]
-    fn a_line_too_long_gives_up_separators_before_any_wording() {
-        let safe = ConciergeArchive { items_filed: "3".into(), state_mtime: Some(NOW - 720), ..concierge("safe") };
-        let v = week_view(Week { full: FullAt::NotBeforeReset, ..live_week() }, Some(safe));
-        assert_eq!(week_frame(&v)[1], "week 13% not full before reset resets 6d5h concierge archived 12m ago (3 filed)");
-    }
-
-    // covers: UC-cockpit-observability-52
-    #[test_id(t002o1z)]
-    #[test]
-    fn the_shortest_forms_still_say_what_the_archive_is_doing() {
-        let day = 23 * 3600 + 59 * 60;
-        let week = Week { pct: Some(100), full: FullAt::At(NOW + day), resets_at: Some(NOW + day), observed_at: Some(NOW - 99_999 * 60) };
-        let read = |c: ConciergeArchive| week_frame(&week_view(week.clone(), Some(c)))[1].clone();
-        let safe = ConciergeArchive { items_filed: "999".into(), state_mtime: Some(NOW - day), ..concierge("safe") };
-        assert_eq!(read(safe), "week 100% full ~23h59m resets 23h59m (99999m) concierge archived 23h59m ago (999)");
-        let retry = ConciergeArchive { retry_at: NOW, ..concierge("retry") };
-        let hhmm = ctx_meter::fmt::local_hhmm(NOW);
-        assert_eq!(read(retry), format!("week 100% full ~23h59m resets 23h59m (99999m) concierge deferred, retry {hhmm}"));
     }
 
     #[test_id(tm5asba)]

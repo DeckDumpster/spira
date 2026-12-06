@@ -19,7 +19,7 @@ impl Rig {
         Rig { dir: TempDir::new("ctx-meter") }
     }
     fn cfg(&self) -> Config {
-        Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.join("projects"), run: self.dir.join("run"), status: self.dir.join("run"), scheduler_socket: self.dir.join("c.sock"), idle: 1800, hhmm: |t| format!("{:02}:{:02}", t % 86400 / 3600, t % 3600 / 60) }
+        Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.join("projects"), run: self.dir.join("run"), status: self.dir.join("run"), scheduler_socket: self.dir.join("c.sock"), idle: 1800 }
     }
     fn put(&self, rel: &str, text: &str) -> &Rig {
         let p = self.dir.join(rel);
@@ -173,7 +173,7 @@ fn the_colour_changes_at_each_threshold_and_the_bar_fills_to_the_limit() {
 fn growth_per_turn_needs_twenty_one_turns_and_shows_in_tenths_of_a_thousand() {
     let rig = Rig::new();
     rig.put(TP, &transcript(&climbing()));
-    assert_eq!(lined(&rig, None), format!("\x1b[33m▂ ctx 220k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m \x1b[2m· not archived\x1b[0m{INFLIGHT_BAD}"));
+    assert_eq!(lined(&rig, None), format!("\x1b[33m▂ ctx 220k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m{INFLIGHT_BAD}"));
     let rig = Rig::new();
     rig.put(TP, &transcript(&(0..21).map(|i| 1000 + i * 5).collect::<Vec<_>>()));
     assert_eq!(lined(&rig, None), format!("\x1b[32m▁ ctx 1k\x1b[0m \x1b[2m/21t +0.0k/turn\x1b[0m{INFLIGHT_BAD}"));
@@ -188,7 +188,7 @@ fn rows_of_one_assistant_message_count_as_one_turn() {
     let rig = Rig::new();
     let doubled: String = climbing().iter().enumerate().map(|(n, t)| row(n, *t).repeat(2)).collect();
     rig.put(TP, &doubled);
-    assert_eq!(lined(&rig, None), format!("\x1b[33m▂ ctx 220k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m \x1b[2m· not archived\x1b[0m{INFLIGHT_BAD}"));
+    assert_eq!(lined(&rig, None), format!("\x1b[33m▂ ctx 220k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m{INFLIGHT_BAD}"));
 }
 
 // ---- the transcript cursor ---------------------------------------------------------------
@@ -245,68 +245,15 @@ fn rows_that_are_not_turns_do_not_count() {
     assert_eq!(lined(&rig, None), format!("\x1b[32m▁ ctx 0k\x1b[0m \x1b[2m/2t\x1b[0m{INFLIGHT_BAD}"));
 }
 
-// ---- the archivist's state ---------------------------------------------------------------
+// ---- the segments the line carries -------------------------------------------------------
 
-fn with_archivist(body: &str) -> String {
+#[test_id(tej1zt8)]
+#[test]
+fn a_leftover_archivist_state_file_adds_no_segment_to_the_line() {
     let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing())).put("run/archivist/s1.state", body);
-    lined(&rig, Some(300_000))
-}
-
-fn arc(segment: &str) -> String {
-    format!("\x1b[33m▃ ctx 300k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m{segment}{INFLIGHT_BAD}")
-}
-
-#[test_id(tyxxeqo)]
-#[test]
-fn every_archivist_state_has_its_own_segment() {
-    assert_eq!(with_archivist("state=sweeping\n"), arc(" \x1b[36m⟳ sweeping\x1b[0m"));
-    assert_eq!(with_archivist("state=archiving\n"), arc(" \x1b[36m⇣ archiving\x1b[0m"));
-    assert_eq!(with_archivist("state=safe\nitems_filed=4\nat_turn=25\n"), arc(" \x1b[32m✓ safe to clear\x1b[0m \x1b[2m(4 filed)\x1b[0m"));
-    assert_eq!(with_archivist("state=failed\n"), arc(" \x1b[31m! archive failed for good (run: archivist now s1)\x1b[0m"));
-    assert_eq!(with_archivist("state=timeout\n"), arc(" \x1b[33m⏸ archive timed out, retrying\x1b[0m"));
-    assert_eq!(with_archivist("state=capacity\n"), arc(" \x1b[33m⏸ archive deferred (capacity)\x1b[0m"));
-    assert_eq!(with_archivist("state=done\n"), arc(" \x1b[2mdone\x1b[0m"));
-}
-
-#[test_id(t5outft)]
-#[test]
-fn a_safe_verdict_older_than_two_turns_says_how_old() {
-    assert_eq!(with_archivist("state=safe\nitems_filed=4\nat_turn=23\n"), arc(" \x1b[32m✓ safe to clear\x1b[0m \x1b[2m(4 filed)\x1b[0m"));
-    assert_eq!(with_archivist("state=safe\nitems_filed=4\nat_turn=20\n"), arc(" \x1b[33m✓ safe as of 5t ago\x1b[0m"));
-}
-
-#[test_id(trjzmjh)]
-#[test]
-fn a_failed_or_deferred_archive_names_the_time_it_will_retry() {
-    assert_eq!(with_archivist("state=failed\nretry_at=1800003600\n"), arc(" \x1b[33m⏸ archive failed, will retry at 09:00\x1b[0m"));
-    assert_eq!(with_archivist("state=retry\nretry_at=1800003600\n"), arc(" \x1b[33m⏸ archive deferred, will retry at 09:00\x1b[0m"));
-}
-
-#[test_id(t3uzymo)]
-#[test]
-fn an_unreadable_archivist_state_is_a_question_mark_not_nothing() {
-    assert_eq!(with_archivist("state=safe\nat_turn=abc\n"), arc(" \x1b[31m· archivist ?\x1b[0m"));
-    let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing())).put("run/archivist/s1.state/x", "a");
-    assert_eq!(lined(&rig, Some(250_000)), "\x1b[33m▃ ctx 250k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m \x1b[31m· archivist ?\x1b[0m".to_string() + INFLIGHT_BAD);
-}
-
-#[test_id(tx02tjj)]
-#[test]
-fn no_state_file_is_quiet_below_the_warn_line_and_not_archived_above_it() {
-    let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing()));
+    rig.put(TP, &transcript(&climbing())).put("run/archivist/s1.state", "state=safe\nitems_filed=4\nat_turn=25\n").put("run/archivist/sweep.state", "sweep_state=skipped\nreason=capacity\n");
+    assert_eq!(lined(&rig, Some(300_000)), format!("\x1b[33m▃ ctx 300k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m{INFLIGHT_BAD}"));
     assert_eq!(lined(&rig, Some(1000)), format!("\x1b[32m▁ ctx 1k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m{INFLIGHT_BAD}"));
-    assert_eq!(lined(&rig, Some(250_000)), format!("\x1b[33m▃ ctx 250k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m \x1b[2m· not archived\x1b[0m{INFLIGHT_BAD}"));
-}
-
-#[test_id(tw680ju)]
-#[test]
-fn a_sweep_skipped_for_capacity_shows_at_any_context() {
-    let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing())).put("run/archivist/sweep.state", "sweep_state=skipped\nreason=capacity\n");
-    assert_eq!(lined(&rig, Some(1000)), format!("\x1b[32m▁ ctx 1k\x1b[0m \x1b[2m/25t +5.0k/turn\x1b[0m \x1b[33m⏸ skipped (capacity)\x1b[0m{INFLIGHT_BAD}"));
 }
 
 // ---- work in flight ----------------------------------------------------------------------
@@ -428,7 +375,7 @@ fn env_picks_the_live_record_with_the_newest_transcript() {
 #[test_id(tzqa9tw)]
 #[test]
 fn a_stale_deleted_or_corrupt_record_means_no_session() {
-    let none = |age: &str| format!("SP_CTX_NOW=-\nSP_CTX_TURNS=-\nSP_CTX_GROWTH=-\nSP_CTX_NEXT=-\nSP_CTX_HEADROOM=-\nSP_CTX_TURNS_LEFT=-\nSP_CTX_AGE={age}\nSP_CTX_ARCHIVIST=-\nSP_CTX_ARCHIVIST_BEHIND=-\nSP_CTX_ARCHIVIST_FILED=-\nSP_CTX_SCAN_BYTES=0\nSP_LIMIT_5H_PCT=-\nSP_LIMIT_5H_ETA=-\nSP_LIMIT_7D_PCT=-\nSP_LIMIT_7D_ETA=-\nSP_LIMIT_AGE=-");
+    let none = |age: &str| format!("SP_CTX_NOW=-\nSP_CTX_TURNS=-\nSP_CTX_GROWTH=-\nSP_CTX_NEXT=-\nSP_CTX_HEADROOM=-\nSP_CTX_TURNS_LEFT=-\nSP_CTX_AGE={age}\nSP_CTX_SCAN_BYTES=0\nSP_LIMIT_5H_PCT=-\nSP_LIMIT_5H_ETA=-\nSP_LIMIT_7D_PCT=-\nSP_LIMIT_7D_ETA=-\nSP_LIMIT_AGE=-");
     let rig = Rig::new();
     assert_eq!(rig.env(None), none("-"));
     rig.put(TP, &transcript(&climbing()));
@@ -472,20 +419,14 @@ fn env_names_the_next_band_the_headroom_to_it_and_the_turns_left() {
     assert!(rig.env(Some(&rig.dir.join("projects/p/big.jsonl").display().to_string())).contains("SP_CTX_NEXT=over\nSP_CTX_HEADROOM=0\n"));
 }
 
-#[test_id(trddmck)]
+#[test_id(tssj2dt)]
 #[test]
-fn env_publishes_the_archivist_state_of_the_session_it_was_asked_about() {
+fn env_prints_no_archivist_key_whether_or_not_a_state_file_exists() {
     let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing())).put("run/archivist/s1.state", "state=safe\nitems_filed=3\nat_turn=10\n");
-    assert!(rig.env(Some(&rig.tp())).contains("SP_CTX_ARCHIVIST=safe\nSP_CTX_ARCHIVIST_BEHIND=15\nSP_CTX_ARCHIVIST_FILED=3\n"));
-}
-
-#[test_id(t6nhvm0)]
-#[test]
-fn env_publishes_a_skipped_sweep_as_the_archivist_state() {
-    let rig = Rig::new();
-    rig.put(TP, &transcript(&climbing())).put("run/archivist/sweep.state", "sweep_state=skipped\nreason=capacity\n");
-    assert!(rig.env(Some(&rig.tp())).contains("SP_CTX_ARCHIVIST=skipped\n"));
+    rig.put(TP, &transcript(&climbing()));
+    assert!(!rig.env(Some(&rig.tp())).contains("ARCHIVIST"));
+    rig.put("run/archivist/s1.state", "state=safe\nitems_filed=3\nat_turn=10\n").put("run/archivist/sweep.state", "sweep_state=skipped\nreason=capacity\n");
+    assert!(!rig.env(Some(&rig.tp())).contains("ARCHIVIST"));
 }
 
 #[test_id(t9a8d4a)]
@@ -677,9 +618,9 @@ fn durations_use_the_coarsest_unit_that_still_says_something() {
 #[test_id(tp6swsc)]
 #[test]
 fn a_missing_key_is_refused_by_name() {
-    let get = |k: &str| if k == "SPIRA_ARCHIVIST_IDLE" { Err(format!("{k} is not a registered config key")) } else { Ok("1".to_string()) };
+    let get = |k: &str| if k == "SPIRA_CTX_IDLE" { Err(format!("{k} is not a registered config key")) } else { Ok("1".to_string()) };
     let err = Config::from_lookup(&get).err().unwrap();
-    assert!(err.contains("SPIRA_ARCHIVIST_IDLE"), "{err}");
+    assert!(err.contains("SPIRA_CTX_IDLE"), "{err}");
     let bad = |k: &str| Ok(if k == "SPIRA_CTX_HIGH" { "lots".to_string() } else { "1".to_string() });
     assert!(Config::from_lookup(&bad).err().unwrap().contains("SPIRA_CTX_HIGH"));
 }

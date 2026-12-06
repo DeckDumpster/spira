@@ -826,7 +826,7 @@ pub struct Lease {
 
 /// `[persona.<name>]` — a rune, cut down to what the harness itself reads to call and
 /// dispatch it. `model` has no sensible default: a dwarf called under no model is not a
-/// cheaper dwarf, it is a dead one. A table that only names a sign-in (archivist, sentinel)
+/// cheaper dwarf, it is a dead one. A table that only names a sign-in (sentinel)
 /// carries none, and a called rune with none is refused by its reader.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

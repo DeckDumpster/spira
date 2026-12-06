@@ -1818,7 +1818,7 @@ fn a_closed_create_sets_closed_at_and_files_no_lifecycle_row() {
     lc.admin("admin-provision-writer");
     filing_through_the_real_bead(&lc);
     lc.serve();
-    let args = ["work", "-", "file", "an insight worth keeping", "--kind", "insight", "--repo", "spira", "--body-file", "-", "--stdin", "what was learned\n", "--actor", "archivist"];
+    let args = ["work", "-", "file", "an insight worth keeping", "--kind", "insight", "--repo", "spira", "--body-file", "-", "--stdin", "what was learned\n", "--actor", "groomer"];
     let (rc, out) = lc.settled(&args, None);
     let (rc, out) = lc.finished(rc, out);
     assert_eq!(rc, 0, "{out}");

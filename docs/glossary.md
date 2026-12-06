@@ -187,8 +187,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Drain**: (1) stopping new work while live dwarves finish, marked by `<run>/world.draining`; (2) deferred
   store cleanup in small steps; (3) one pass settling pending issue closeouts.
   [spira-world](../spira-world/README.md), [state-store-sqlite](../state-store-sqlite/README.md)
-- **Drift**: turns in an interactive session since the archivist last covered it.
-  [archivist](../archivist/README.md)
 - **Drill**: restoring the off-box copy and independently folding the audited writes, requiring equal
   results. [state-store-sqlite](../state-store-sqlite/README.md)
 - **Durable copy**: the on-disk backup of a RAM-backed planning store. [store-persist](../store-persist/README.md)

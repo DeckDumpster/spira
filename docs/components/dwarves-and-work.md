@@ -58,8 +58,7 @@ Around this flow, the tending personas work on the graph rather than on code. Th
 beads through [`groomer`](../../groomer/README.md). A mender session judges a red round through
 [`mender`](../../mender/README.md). A pilgrim session walks a shipped feature, signed in by
 [`pilgrim-login`](../../pilgrim-login/README.md), with the walk's state kept by
-[`pilgrimage`](../../pilgrimage/README.md). The [`archivist`](../../archivist/README.md) is not a dwarf: it
-reads the operator's own interactive sessions and files what they left unfinished.
+[`pilgrimage`](../../pilgrimage/README.md).
 
 ## Members
 
@@ -73,7 +72,6 @@ reads the operator's own interactive sessions and files what they left unfinishe
 | `habits` | In-session feedback on edited lines, run as an agent hook. | [README](../../habits/README.md) |
 | `groomer` | Checked graph edits for the grooming persona; trigger filing; the supply section. | [README](../../groomer/README.md) |
 | `mender` | Evidence and outcomes for judging one failing suite of a round. | [README](../../mender/README.md) |
-| `archivist` | Rescues unfinished business from interactive sessions before they are cleared. | [README](../../archivist/README.md) |
 | `pilgrimage` | The state machine of a feature walk. | [README](../../pilgrimage/README.md) |
 | `pilgrim-login` | Headless sign-in of a pilgrim session to an MCP server. | [README](../../pilgrim-login/README.md) |
 
@@ -104,8 +102,7 @@ maximum; **replace** means the rune's text replaces the agent's system prompt in
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
-Two templates have no key file and are therefore never started by `dwarf`: `archivist.md`, rendered by the
-`archivist` crate, and `reviewer.md`, compiled into `work` for `work review`.
+One template has no key file and is therefore never started by `dwarf`: `reviewer.md`, compiled into `work` for `work review`.
 
 ## Hooks inside a session
 
@@ -128,7 +125,7 @@ Two templates have no key file and are therefore never started by `dwarf`: `arch
 
 Two hooks in `spira/hooks/` belong to the operator's sessions, not to dwarves. `session.sh` is a
 session-start hook that the `release` crate writes into the operator's agent settings at activation; it
-prints a summary and starts `archivist now` in the background. `concierge-raw-pr-fence.sh` is registered
+prints a summary. `concierge-raw-pr-fence.sh` is registered
 by `spira/concierge.sh` for the Concierge session, on shell calls, together with `statute-check-hook.sh`;
 it refuses opening a pull request by hand against a repository the harness lands for.
 
@@ -149,7 +146,7 @@ connection of its own.
 
 **Needs from [runtime](runtime.md) and [runtime tasks](runtime-tasks.md).** The scheduler owns the
 cadence. Its tasks read the snapshot the planner needs, start `dwarf` units, run the sentinel checks, file
-the trigger beads through `groomer::trigger`, and run the archivist's four steps.
+the trigger beads through `groomer::trigger`.
 
 **Offers to [rounds and landing](rounds-and-landing.md) and [gates and tests](gates-and-tests.md).** A
 SUBMITTED bead with a branch `spira/<bead>` whose tip passed the repository's checks and the fast tier.
@@ -166,5 +163,5 @@ session; questions leave through `work blocked` and `work ask`; statutes arrive 
 checked by hook and by `work statute-check`.
 
 **Offers to the [cockpit](cockpit.md) and the [simulator](simulator.md).** The capacity pause, the trace
-readers and the archivist's state files are read by the status displays. The simulator runs the same
+readers are read by the status displays. The simulator runs the same
 planner.

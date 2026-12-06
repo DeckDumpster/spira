@@ -121,9 +121,9 @@ never as zero.
 Each client session shows a one-line status under its prompt. The client runs `ctx-meter line` on every
 refresh, so that command starts nothing and measures nothing. It records that the session exists, then
 prints a status file the scheduler prepared: context size against three thresholds, growth per turn, the
-archivist's progress, the account's rate-limit windows, and a short segment summarising what the harness
+the account's rate-limit windows, and a short segment summarising what the harness
 has in flight. The scheduler's `ctx.status` source rewrites a session's status file when its transcript
-record or archivist state changes, and the collector refreshes the in-flight segment on every publish. If
+record changes, and the collector refreshes the in-flight segment on every publish. If
 the status file is more than 60 seconds old the line says so instead of showing old figures.
 
 ## Answering and closing asks
@@ -183,7 +183,7 @@ Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/
 | [Lifecycle](lifecycle.md) | An ask hold is lifecycle state. `reply` and `resolve` lift it only through lifecycle verbs (`reply`, `close-ask`, `withdraw-ask`), never by editing a row |
 | [Messaging and law](messaging-and-law.md) | Asks are found and answered as mail carrying `X-Spira-Work-Bead`, `X-Spira-Kind` and `X-Spira-Default` headers. The Concierge's brief embeds the statute book |
 | [Detection and repair](detection-and-repair.md) | `rebuild` prints `watchd status`. `watchtower` parses `cockpit.env` with `cockpit_ops::health`. |
-| [Dwarves and work](dwarves-and-work.md) | The collector's probes read live dwarves and slots. `reply` tells a live dwarf holding the bead about the answer. The archivist reads `ctx-meter env` |
+| [Dwarves and work](dwarves-and-work.md) | The collector's probes read live dwarves and slots. `reply` tells a live dwarf holding the bead about the answer. |
 | [Configuration and releases](configuration-and-releases.md) | Every key is resolved through `spira-config`. Pane commands and units run binaries from `<release>/bin`, and `layout ensure` refuses to run from anywhere else. `release session-hook install` registers `ctx-meter line` as the client's status-line command, and `concierge.sh start` runs it first |
 | [Simulator](simulator.md) | The loop world reads the operations pane's queue section |
 | The Margin reader (external) | Reached only through `margin-client`, with a base URL and a token file that have no defaults |

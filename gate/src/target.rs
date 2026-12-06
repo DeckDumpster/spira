@@ -220,7 +220,7 @@ pub fn prepare(
             .map_err(|e| format!("gate: cannot link {} to {}: {e}", link.display(), dest.display()))?;
     }
     // 5. The tree's `spira` beside the build dirs (sp-o05mz). A binary run from the tmpfs
-    //    resolves its own path there (current_exe follows the link), and groomer, archivist and
+    //    resolves its own path there (current_exe follows the link), and groomer and
     //    mail find the harness home by walking up from it (`<exe>/../spira/lib.sh`). Without
     //    this link they die "cannot find lib.sh" in the gate alone, where suites run them
     //    under `env -i` with no SPIRA_HOME.

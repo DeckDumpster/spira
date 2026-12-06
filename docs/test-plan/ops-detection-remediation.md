@@ -9,7 +9,7 @@ differs from its draft.
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
 calls), the `mimir-trigger` program + `runes/mimir.md`, the `reconcile.heimdall` task + the `heimdall` library,
 `strand.sh` + `strand-classify.py`, `watchtower.sh`, `czar-fence.sh`, `groomer`, `groom-trigger.sh`,
-`cockpit.sh livelock` + `strand close-reason`, `archivist`.
+`cockpit.sh livelock` + `strand close-reason`.
 
 ---
 
@@ -45,7 +45,7 @@ must not blind its own window.
 
 Mechanical remedies are applied idempotently, and a dry run reports without writing: the
 groomer sweep (and its refusal to close a bead as "unwanted"); the czar's mutation fence, staged
-shadow→act per class; hold liveness witnesses; archivist capacity back-off.
+shadow→act per class; hold liveness witnesses.
 
 ---
 
@@ -91,7 +91,7 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | 11-15 | Extract census's heredoc python to `spira/census/*.py`; table-test on canned rows; keep one server-mode suite for the SQL-writes-events and since-filter contract. | **Applied** (`sp-fhzib.3`): `spira/census/{count,merge,covers,covers_closed}.py`; then moved into Rust (`sp-wj9o75.2`): cells 11, 13, 14, 15 are unit tests in `census/src`, cell 12 in `spira-lc/src/facts.rs`; `test-census-pipeline.sh` and `test-census-tz-boundary.sh` deleted, `test-census.sh` (T3) remains for the real-store rows. |
 | 16-17 | Keep `test-mimir-trigger.sh`; delete `test-mimir-blind-window.sh` and `test-mimir-sibling-blind.sh`. | **Applied** (`sp-fhzib.3`); then moved into Rust (`sp-wj9o75.6`): cell 16 is unit tests in `mimir-trigger/src/main.rs`, cell 17 in `dwarf/src/mimir_brief_tests.rs`; `test-mimir-trigger.sh`, `test-mimir.sh` and `test-mimir-closed-record.sh` deleted. |
 | 18-22 | Split Heimdall's classifier half into its own T1 suite; merge the five `test-strand-*` classifier files into one table; the lock suite is now `check::tests` in `strand`. | **Partly applied.** The reconciler half is in `spira-runtime/tests/it/task_b_reconcile_heimdall.rs` (cell 19), the classifier half in the unit tests of `heimdall/src/hosted.rs` (cell 18; `test-heimdall-classify.sh` is gone), and the five `test-strand-*.sh` files are unchanged. `sp-fhzib.4` did this work on the retired branch; it was reopened as its own bead and has not landed on `main`. |
-| 25-36 | Demote watchtower's czar-outcome classifier, snapshot renderers and sweep thresholds to T1; merge livelock/close-reason/groomer/hold/archivist predicate logic out of their T2/T3 hosts. | **Not applied**, same as 18-22: `sp-fhzib.4`'s scope, reopened separately, not landed. The one exception is the watchtower render/sweep decomposition itself, which even the retired branch's own author found overstated (`snapshot()` is one heredoc reading ~50 globals, not callable functions) and deferred further, to `sp-m0qeh`. |
+| 25-36 | Demote watchtower's czar-outcome classifier, snapshot renderers and sweep thresholds to T1; merge livelock/close-reason/groomer/hold predicate logic out of their T2/T3 hosts. | **Not applied**, same as 18-22: `sp-fhzib.4`'s scope, reopened separately, not landed. The one exception is the watchtower render/sweep decomposition itself, which even the retired branch's own author found overstated (`snapshot()` is one heredoc reading ~50 globals, not callable functions) and deferred further, to `sp-m0qeh`. |
 
 ---
 
@@ -153,8 +153,8 @@ and the projected post-verdict total (320 s, −77%) are `sp-fhzib`'s own analys
 repeated here verbatim — most of the files that baseline priced no longer exist in their
 priced form (`sp-fhzib.2`/`.3` already deleted or rewrote a third of them). What this bead
 measures is its own slice; see §8 for the before/after this bead is directly responsible
-for. The remaining lever — `sp-fhzib.4`'s Heimdall/strand/watchtower/livelock/groomer/hold/
-archivist demotions — is unmeasured until that bead lands, since none of its file changes
+for. The remaining lever — `sp-fhzib.4`'s Heimdall/strand/watchtower/livelock/groomer/hold
+demotions — is unmeasured until that bead lands, since none of its file changes
 are on `main`.
 
 ---

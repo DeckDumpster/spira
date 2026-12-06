@@ -2,8 +2,8 @@
 //! refresh prints it without measuring anything (`ctx-meter` DESIGN.md). Submits nothing; its
 //! work is the writes.
 //!
-//! Wakes on inotify over the session records and the archivist's state files, never on a timer,
-//! and recomputes a session only when its record or its archivist state was written. Every
+//! Wakes on inotify over the session records, never on a timer, and recomputes a session
+//! only when its record was written. Every
 //! session is recomputed once at start, because a reboot empties the memory-backed directory.
 //! Dormant unless `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is true, so a shadow instance never writes
 //! the files the live one's refresh reads.
@@ -40,10 +40,6 @@ fn now() -> i64 {
     spira_config::vtime::now_epoch() as i64
 }
 
-fn archivist_dir(cfg: &ctx_meter::Config) -> PathBuf {
-    cfg.run.join("archivist")
-}
-
 /// Every session recomputed, then the records and statuses past idle removed.
 pub fn start(cfg: &ctx_meter::Config, now: i64) -> Vec<(String, Wrote)> {
     let _guard = status::lock();
@@ -52,20 +48,15 @@ pub fn start(cfg: &ctx_meter::Config, now: i64) -> Vec<(String, Wrote)> {
     done
 }
 
-/// The sessions `changes` concerns, recomputed once each: a written record or `<sid>.state`
-/// names one, `sweep.state` all of them. Answers what each write did.
+/// The sessions whose record `changes` names, recomputed once each. Answers what each write did.
 pub fn apply(cfg: &ctx_meter::Config, now: i64, changes: &Changes) -> Vec<(String, Wrote)> {
-    let (records, arc) = (status::sessions_dir(&cfg.status), archivist_dir(cfg));
+    let records = status::sessions_dir(&cfg.status);
     let mut sids: Vec<String> = vec![];
     for (dir, names) in changes {
         for heard in names {
             let name = &heard.name;
             if dir == &records {
                 sids.extend(name.strip_suffix(".json").map(String::from));
-            } else if dir == &arc && name == "sweep.state" {
-                sids.extend(status::sessions(&cfg.status));
-            } else if dir == &arc {
-                sids.extend(name.strip_suffix(".state").map(String::from));
             }
         }
     }
@@ -100,16 +91,14 @@ impl Source for CtxStatus {
     }
 }
 
-/// Creates the directories, watches the records and the archivist's state, recomputes every
+/// Creates the directories, watches the records, recomputes every
 /// session once, then applies each change heard until the watch fails or the pool refuses.
 async fn serve(cfg: Arc<ctx_meter::Config>, mut watch: Box<dyn Watch>) {
-    let dirs = [status::sessions_dir(&cfg.status), status::status_dir(&cfg.status), archivist_dir(&cfg)];
+    let dirs = [status::sessions_dir(&cfg.status), status::status_dir(&cfg.status)];
     let made = dirs.clone();
     let _ = on_pool(NAME, Arc::new(move || made.iter().for_each(|d| drop(std::fs::create_dir_all(d))))).await;
-    for dir in [&dirs[0], &dirs[2]] {
-        if let Err(e) = watch.add(dir) {
-            return say(e).await;
-        }
+    if let Err(e) = watch.add(&dirs[0]) {
+        return say(e).await;
     }
     let boot = cfg.clone();
     let _ = on_pool(NAME, Arc::new(move || start(&boot, now()))).await;
@@ -144,13 +133,13 @@ mod tests {
     impl Rig {
         fn new() -> Rig {
             let rig = Rig { dir: testkit::TempDir::new("ctx-status") };
-            std::fs::create_dir_all(rig.dir.path().join("run/archivist")).unwrap();
+            std::fs::create_dir_all(rig.dir.path().join("run")).unwrap();
             std::fs::write(rig.transcript(), row(0, 1000)).unwrap();
             rig.record();
             rig
         }
         fn cfg(&self) -> ctx_meter::Config {
-            ctx_meter::Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.path().join("projects"), run: self.dir.path().join("run"), status: self.dir.path().join("rt"), scheduler_socket: Default::default(), idle: 1800, hhmm: |_| String::new() }
+            ctx_meter::Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.path().join("projects"), run: self.dir.path().join("run"), status: self.dir.path().join("rt"), scheduler_socket: Default::default(), idle: 1800 }
         }
         fn transcript(&self) -> PathBuf {
             self.dir.path().join("s1.jsonl")
@@ -185,40 +174,6 @@ mod tests {
         assert_eq!(rig.applied(records, "s1.json"), [Wrote::Rewrote]);
         assert_ne!(rig.ino(), first);
         assert_eq!(read_status(&status::status_dir(&rig.cfg().status).join("s1.json")).unwrap().turns, 2);
-    }
-
-    #[test_id(tex8thq)]
-    #[test]
-    fn a_session_state_write_rewrites_that_sessions_status_once() {
-        let rig = Rig::new();
-        let arc = archivist_dir(&rig.cfg());
-        rig.applied(status::sessions_dir(&rig.cfg().status), "s1.json");
-        let first = rig.ino();
-        assert_eq!(rig.applied(arc.clone(), "s1.state"), [Wrote::Touched], "a state file that says nothing new changes nothing");
-        std::fs::write(arc.join("s1.state"), "state=sweeping\n").unwrap();
-        assert_eq!(rig.applied(arc.clone(), "s1.state"), [Wrote::Rewrote]);
-        assert_ne!(rig.ino(), first);
-        assert!(read_status(&status::status_dir(&rig.cfg().status).join("s1.json")).unwrap().archivist.contains("sweeping"));
-        assert!(rig.applied(arc, "s1.state.tmp").is_empty(), "a temporary sibling names no session");
-    }
-
-    #[test_id(twd8rvf)]
-    #[test]
-    fn a_sweep_state_write_rewrites_every_status_once() {
-        let rig = Rig::new();
-        let arc = archivist_dir(&rig.cfg());
-        rig.applied(status::sessions_dir(&rig.cfg().status), "s1.json");
-        let first = rig.ino();
-        std::fs::write(arc.join("sweep.state"), "sweep_state=skipped\nreason=capacity\n").unwrap();
-        assert_eq!(rig.applied(arc.clone(), "sweep.state"), [Wrote::Rewrote]);
-        assert_ne!(rig.ino(), first);
-        let second = rig.ino();
-        std::fs::write(arc.join("sweep.state"), "sweep_state=ran\n").unwrap();
-        assert_eq!(rig.applied(arc.clone(), "sweep.state"), [Wrote::Rewrote], "a pass that ran undoes the skipped line");
-        let third = rig.ino();
-        assert_ne!(third, second);
-        assert_eq!(rig.applied(arc, "sweep.state"), [Wrote::Touched]);
-        assert_eq!(rig.ino(), third);
     }
 
     #[test_id(tghhptq)]
@@ -260,15 +215,15 @@ mod tests {
         }
     }
 
-    #[test_id(tbk5w1d)]
+    #[test_id(t3wbonz)]
     #[tokio::test]
     async fn the_loop_writes_every_session_at_start_and_applies_each_change_it_hears() {
         let rig = Rig::new();
         let cfg = Arc::new(rig.cfg());
-        let arc = archivist_dir(&cfg);
-        std::fs::write(arc.join("s1.state"), "state=sweeping\n").unwrap();
-        serve(cfg.clone(), Box::new(Scripted(vec![vec![(arc, vec![watch::Heard::file("s1.state")])]]))).await;
-        let written = read_status(&status::status_dir(&cfg.status).join("s1.json")).unwrap();
-        assert!(written.archivist.contains("sweeping"), "{written:?}");
+        let records = status::sessions_dir(&cfg.status);
+        std::fs::write(rig.transcript(), row(0, 1000) + &row(1, 2000)).unwrap();
+        rig.record();
+        serve(cfg.clone(), Box::new(Scripted(vec![vec![(records, vec![watch::Heard::file("s1.json")])]]))).await;
+        assert_eq!(read_status(&status::status_dir(&cfg.status).join("s1.json")).unwrap().turns, 2);
     }
 }

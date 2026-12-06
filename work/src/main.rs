@@ -90,7 +90,7 @@ fn main() {
         { let code = crates(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
 
-    // A lane verb (sp-st0mm) runs unbound too — the archivist has no bead of its own — and
+    // A lane verb (sp-st0mm) runs unbound too — a lane persona has no bead of its own — and
     // sends `-` in the bound slot; a bound verb refuses without a binding.
     let bound = match std::env::var("SPIRA_WORK_BEAD_ID") {
         Ok(b) if !b.is_empty() => b,

@@ -61,7 +61,6 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("epics", "more › epics"),
     ("inflight", "rounds › in flight"),
     ("week", "header (week line)"),
-    ("concierge", "header (week line)"),
 ];
 
 pub struct Page<'a> {

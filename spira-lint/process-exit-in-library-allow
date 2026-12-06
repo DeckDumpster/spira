@@ -5,7 +5,6 @@
 # ever added for a NEW exit.
 dwarf/src/conf.rs
 dwarf/src/main.rs
-archivist/src/main.rs
 cockpit-collect/src/probes/mod.rs
 cockpit/ops/src/rebuild.rs
 groomer/src/main.rs

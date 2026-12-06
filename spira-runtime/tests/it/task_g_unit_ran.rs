@@ -40,7 +40,7 @@ impl EffectRunner for NoEffects {
 
 fn driver(clock: &VirtualClock, j: Arc<dyn Journal>, sources: Sources) -> runtime::Result<VirtualDriver> {
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
-    let regs = vec![Registration::new("ops.stub", Consumer { task: "persona.ops" }), Registration::new("archivist.stub", Consumer { task: "persona.archivist" })];
+    let regs = vec![Registration::new("ops.stub", Consumer { task: "persona.ops" }), Registration::new("reclaim.stub", Consumer { task: "sweep.reclaim" })];
     let engine = Engine::open(j, c, regs, 1).unwrap();
     VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sources(sources)
 }
@@ -60,11 +60,11 @@ fn scripted(clock: &VirtualClock, script: Vec<(u64, Submit)>) -> Sources {
 #[test]
 fn the_declared_event_reaches_the_task_that_started_the_unit_and_only_it() {
     let (j, clock): (Arc<dyn Journal>, _) = (MemJournal::new(), VirtualClock::new(0));
-    let script = vec![ended("persona.ops", "r1", Exit::Code(0), 100), ended("persona.archivist", "r2-s1", Exit::Code(124), 200), ended("someone.else", "x", Exit::Code(1), 300)];
+    let script = vec![ended("persona.ops", "r1", Exit::Code(0), 100), ended("sweep.reclaim", "r2-s1", Exit::Code(124), 200), ended("someone.else", "x", Exit::Code(1), 300)];
     let mut v = driver(&clock, j.clone(), scripted(&clock, script)).unwrap();
     v.run_until(1_000).unwrap();
     let consumed: Vec<String> = trace(&*j).into_iter().filter(|t| t.2 == "consumed").map(|t| t.3).collect();
-    assert_eq!(consumed, ["units|persona.ops:r1:Code(0)@100", "units|persona.archivist:r2-s1:Code(124)@200"]);
+    assert_eq!(consumed, ["units|persona.ops:r1:Code(0)@100", "units|sweep.reclaim:r2-s1:Code(124)@200"]);
 }
 
 fn real_source() -> runtime::sources::UnitRanSource {

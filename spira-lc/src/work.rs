@@ -2028,7 +2028,7 @@ fn landing_commit(id: &str) -> Option<String> {
 /// Every verb that is not bound to the called bead. The bound verbs above act on the
 /// bead the client is bound to; these name their target (or none) themselves.
 pub const LANE_VERBS: &[&str] = &[
-    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
+    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "file", "groom", "incident",
     "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender",
 ];
 
@@ -2216,15 +2216,14 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("search", ANY),
     ("open-items", ANY),
     // Writes to other beads.
-    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "archivist", "warden"]),
+    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden"]),
     ("label-add", &["groomer", "batcher", "mimir"]),
     ("label-remove", &["groomer", "batcher"]),
     ("dep-add", &["ops", "groomer", "batcher", "czar", "warden"]),
-    ("relate", &["archivist", "groomer"]),
+    ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
-    ("close-ask", &["archivist"]),
-    ("file", &["ops", "spike", "archivist", "mimir", "czar", "groomer", "batcher", "warden"]),
+    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden"]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
@@ -2551,32 +2550,6 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                 return Err(usage(verb, "--evidence <text> is required"));
             };
             Ok(vec![Step::Tool { program: "groomer", args: vec![s("close"), id, s("--evidence"), ev.to_string()], stdin: None }])
-        }
-        "close-ask" => {
-            let id = bead_arg(prefix, verb, a, 0, "<ask-id>")?;
-            let f = parse_flags(verb, a, 1, &["--exit", "--source", "--body-file"], &[])?;
-            let quote = match (get(&f, "--body-file"), &call.stdin) {
-                (Some("-"), Some(text)) if !text.trim().is_empty() => text.trim().to_string(),
-                _ => return Err(usage(verb, "--body-file - with the closing words on stdin is required: the quote of the answer, or the statute or fix that decided it")),
-            };
-            match get(&f, "--exit") {
-                Some("answered") => {
-                    let Some(src) = get(&f, "--source").filter(|x| !x.trim().is_empty()) else {
-                        return Err(usage(verb, "--exit answered needs --source <transcript:turn> naming where the operator said it"));
-                    };
-                    Ok(vec![Step::Tool {
-                        program: "spira-lc",
-                        args: vec![s("close-ask"), id, s("--exit"), s("answered"), s("--quote"), quote, s("--actor"), actor.to_string(), s("--channel"), s("transcript"), s("--message-id"), src.to_string()],
-                        stdin: None,
-                    }])
-                }
-                Some("withdrawn") => Ok(vec![Step::Tool {
-                    program: "spira-lc",
-                    args: vec![s("close-ask"), id, s("--exit"), s("withdrawn"), s("--quote"), quote, s("--actor"), actor.to_string()],
-                    stdin: None,
-                }]),
-                other => Err(usage(verb, &format!("--exit {other:?} (want answered, or withdrawn for an ask a statute or a landed fix decided; taking the default is the operator's)"))),
-            }
         }
         "file" => {
             let Some(title) = a.first().filter(|t| !t.trim().is_empty() && !t.starts_with('-')) else {
@@ -3065,31 +3038,8 @@ fn uncited_bead(args: &[String]) -> Option<(i32, String)> {
     }
 }
 
-/// A `.live` marker in the archivist's state dir is written for the length of a sweep of a
-/// session still being written to; a marker left by a crashed sweep refuses too, which is
-/// the safe direction.
-fn live_session_refusal(verb: &str, call: &Call, arc: &std::path::Path) -> Option<(i32, String)> {
-    if verb != "file" || call.actor.as_deref() != Some("archivist") || !call.args.iter().any(|x| x == "--for") {
-        return None;
-    }
-    let live = std::fs::read_dir(arc).ok()?.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".live"));
-    live.then(|| {
-        (
-            REFUSED,
-            "refused: work file --for: the session being swept is still live and will file its own work (law-archivist-does-not-file-live-work); \
-             note the nearest bead with `work note-on`, or send `work ask`"
-                .to_string(),
-        )
-    })
-}
-
 fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
-    if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {
-        if let Some(refusal) = live_session_refusal(verb, &call, &std::path::Path::new(&run).join("archivist")) {
-            return refusal;
-        }
-    }
     let prefix = match crate::cutover::row_prefix() {
         Ok(p) => p,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -3716,7 +3666,7 @@ mod tests {
     #[test]
     fn only_a_builder_may_run_stack_on() {
         assert!(permitted("stack-on", Some("builder")).is_ok());
-        for other in ["groomer", "czar", "mender", "archivist", "pilgrim"] {
+        for other in ["groomer", "czar", "mender", "ops", "pilgrim"] {
             assert!(permitted("stack-on", Some(other)).is_err(), "{other}");
         }
         assert!(permitted("stack-on", None).is_err());
@@ -3821,7 +3771,7 @@ mod tests {
         let at = |p: &str| spira_config::runes::followup_persona_in(&runes, p).unwrap();
         assert_eq!(at("pilgrim"), "builder");
         assert_eq!(at("builder"), "builder");
-        assert_eq!(at("archivist"), "archivist");
+        assert_eq!(at("ops"), "ops");
         assert_eq!(super::filed_as("split", "pilgrim").unwrap(), "pilgrim");
     }
 
@@ -5183,7 +5133,7 @@ mod tests {
     #[test_id(tz7vej0)]
     #[test]
     fn relate_is_a_relates_edge() {
-        assert_eq!(plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "archivist")).unwrap(), vec![Step::Bd { args: v(&["dep", "relate", "sp-a1", "sp-b2"]), stdin: None }]);
+        assert_eq!(plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "groomer")).unwrap(), vec![Step::Bd { args: v(&["dep", "relate", "sp-a1", "sp-b2"]), stdin: None }]);
     }
 
     #[test_id(tyxocpp)]
@@ -5204,31 +5154,6 @@ mod tests {
         );
     }
 
-    #[test_id(trua6zr)]
-    #[test]
-    fn close_ask_is_the_archivists_and_closes_only_on_a_quote() {
-        let ok = call(&["sp-ask1", "--exit", "answered", "--source", "t41", "--body-file", "-"], "archivist");
-        let mut ok = ok;
-        ok.stdin = Some("delete them\n".into());
-        assert_eq!(
-            plan("sp", "close-ask", "-", &ok).unwrap(),
-            vec![tool("spira-lc", &["close-ask", "sp-ask1", "--exit", "answered", "--quote", "delete them", "--actor", "archivist", "--channel", "transcript", "--message-id", "t41"])]
-        );
-        let mut no_source = call(&["sp-ask1", "--exit", "answered", "--body-file", "-"], "archivist");
-        no_source.stdin = Some("yes".into());
-        assert!(plan("sp", "close-ask", "-", &no_source).is_err());
-        assert!(plan("sp", "close-ask", "-", &call(&["sp-ask1", "--exit", "answered", "--source", "t1", "--body-file", "-"], "archivist")).is_err());
-        let mut dflt = call(&["sp-ask1", "--exit", "default", "--body-file", "-"], "archivist");
-        dflt.stdin = Some("x".into());
-        assert!(plan("sp", "close-ask", "-", &dflt).is_err());
-        let mut gone = call(&["sp-ask1", "--exit", "withdrawn", "--body-file", "-"], "archivist");
-        gone.stdin = Some("decided by law-x".into());
-        assert_eq!(
-            plan("sp", "close-ask", "-", &gone).unwrap(),
-            vec![tool("spira-lc", &["close-ask", "sp-ask1", "--exit", "withdrawn", "--quote", "decided by law-x", "--actor", "archivist"])]
-        );
-    }
-
     #[test_id(thqvfs1)]
     #[test]
     fn file_for_a_persona_also_creates_the_lifecycle_row() {
@@ -5240,25 +5165,8 @@ mod tests {
                 Step::CreateRow { repo: "spira".into() }
             ]
         );
-        let rec = plan("sp", "file", "-", &call(&["a finding", "--kind", "insight", "--repo", "spira"], "archivist")).unwrap();
+        let rec = plan("sp", "file", "-", &call(&["a finding", "--kind", "insight", "--repo", "spira"], "groomer")).unwrap();
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
-    }
-
-    #[test_id(tugqqky)]
-    #[test]
-    fn the_archivist_files_no_work_bead_while_a_swept_session_is_live() {
-        let dir = testkit::TempDir::new("lc-live");
-        let work = call(&["t", "--for", "builder", "--repo", "spira"], "archivist");
-        let record = call(&["t", "--kind", "insight", "--repo", "spira"], "archivist");
-        let other = call(&["t", "--for", "builder", "--repo", "spira"], "ops");
-        assert!(live_session_refusal("file", &work, &dir).is_none(), "no live marker: no refusal");
-        std::fs::write(dir.join("sess-1.live"), "").unwrap();
-        let (code, msg) = live_session_refusal("file", &work, &dir).expect("a live sweep must refuse a work bead");
-        assert_eq!(code, REFUSED);
-        assert!(msg.contains("work note-on") && msg.contains("work ask"), "names its exit: {msg}");
-        assert!(live_session_refusal("file", &record, &dir).is_none(), "a record is not work");
-        assert!(live_session_refusal("file", &other, &dir).is_none(), "only the archivist is bound");
-        assert!(live_session_refusal("note-on", &work, &dir).is_none());
     }
 
     #[test_id(t9ya7lu)]
@@ -5358,7 +5266,7 @@ mod tests {
         assert!(!other.iter().any(|x| matches!(x, Step::AskHold { .. })), "{other:?}");
         let fyi = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "note", "--default", "d"], "builder")).unwrap();
         assert!(!fyi.iter().any(|x| matches!(x, Step::AskHold { .. })), "{fyi:?}");
-        let unbound = plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question", "--default", "d"], "archivist")).unwrap();
+        let unbound = plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question", "--default", "d"], "groomer")).unwrap();
         assert!(!unbound.iter().any(|x| matches!(x, Step::AskHold { .. })), "{unbound:?}");
     }
 

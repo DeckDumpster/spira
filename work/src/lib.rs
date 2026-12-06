@@ -325,13 +325,13 @@ pub const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", 
 /// persona may run which is the broker's allow table (spira-lc/src/work.rs `ALLOW`), not
 /// this client's — a client-side check is one the caller could skip.
 pub const LANE_VERBS: &[&str] = &[
-    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
+    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "file", "groom", "incident",
     "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender",
 ];
 
 pub const VERBS: &[&str] = &[
     "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "stack-on", "ack", "logs", "cite-check", "ask", "read", "list", "search", "open-items", "note-on", "label-add",
-    "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand",
+    "label-remove", "dep-add", "relate", "reopen", "close-other", "file", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand",
     "fence", "hel", "mender",
 ];
 
@@ -529,7 +529,7 @@ pub fn run_plan<E>(plan: &[Vec<String>], mut run: impl FnMut(&[String]) -> Resul
 /// persona (`--actor`) or smuggle a body (`--stdin`) past the broker's trailer parse.
 pub const RESERVED: &[&str] = &["--actor", "--stdin", UNIT_RED_TESTS];
 
-/// A bound verb needs `SPIRA_WORK_BEAD_ID`; a lane verb runs unbound too (the archivist
+/// A bound verb needs `SPIRA_WORK_BEAD_ID`; a lane verb runs unbound too (a lane persona
 /// has no bead of its own), and sends `-` in the bound slot.
 pub fn needs_binding(verb: &str) -> bool {
     BOUND_VERBS.contains(&verb)

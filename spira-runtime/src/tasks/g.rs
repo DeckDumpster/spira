@@ -636,7 +636,6 @@ pub mod cockpit {
                 i.file(&run.join(file));
             }
             i.file(&spira_world::halt_stamp_in(run));
-            i.tree(&run.join("archivist"), 1);
             i.file(&tsd::family_path(run, "gate-run"));
             if let Some(state) = pool {
                 i.tree(state, 1);

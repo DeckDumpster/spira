@@ -71,7 +71,7 @@ Only three timers exist outside the scheduler. Everything else periodic is a sch
 | A gate | `gate.worker` | `gate.sh <branch> <repo>`, which runs `gate`. |
 | Round legs (assemble, certify, image build, corpus) | `batcher.local`, `batcher.forge` | `batcher-cut`, `queue`, `round-vm`. |
 | A forge batch's judgement leg | `queue.step` | `queue verdict <repo>`. |
-| The ops sweep session, the archivist session | `persona.ops`, `persona.archivist` | An agent session with a written brief. |
+| The ops sweep session | `persona.ops` | An agent session with a written brief. |
 | Cockpit repair, Concierge start | `cockpit.ensure`, `concierge.ensure` | The oneshot units `cockpit-ensure.service` and `concierge.service`. |
 | Planning store collection | the reconciler | `dolt-store-gc.service`, when the store's disk runs short. |
 

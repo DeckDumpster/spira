@@ -58,7 +58,6 @@ members = [
     "gate-diag",
     "testkit",
     "groomer",
-    "archivist",
     "statute-check",
     "release",
     "forge",

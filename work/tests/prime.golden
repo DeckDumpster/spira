@@ -413,15 +413,6 @@ Arguments:
 Checks:
   - the broker's allow row for your persona names this verb
 
-### work close-ask
-Closes an ask in the operator mailbox.
-Use when: The decision that settled it is known.
-Arguments:
-  <ask-id>
-  <what decided it>
-Checks:
-  - the broker's allow row for your persona names this verb
-
 ### work file
 Files a bead outside any parent.
 Use when: A lane persona with a remit to file.
