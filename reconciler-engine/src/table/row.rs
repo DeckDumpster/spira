@@ -182,7 +182,7 @@ impl Parts {
         self
     }
 
-    pub(super) fn build(self) -> Result<Box<dyn Row>, RegisterError> {
+    pub fn build(self) -> Result<Box<dyn Row>, RegisterError> {
         let absent = [
             (self.desired.is_none(), Part::Desired),
             (self.observe.is_none(), Part::Observe),

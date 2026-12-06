@@ -265,3 +265,36 @@ fn a_task_in_observe_mode_steps_no_row() {
     d.run_until(NOW + backstop_ms() + 60_000).unwrap();
     assert_eq!(rig.stepped(), Vec::<String>::new());
 }
+
+#[test_id(tywjts6)]
+#[test]
+fn a_pass_hands_its_due_stranded_repositories_to_the_rows_and_answers_the_builder_calls_they_asked_for() {
+    use reconciler_engine::table::Parts;
+    let rig = Rig::new(vec![]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let source = {
+        let seen = seen.clone();
+        RowSource::linked(move |links| {
+            let (stranded, calls, seen) = (links.stranded.clone(), links.calls.clone(), seen.clone());
+            let row = Parts::named("linked")
+                .desired(|| Some(json!(0)))
+                .observe(move || {
+                    *seen.lock().unwrap() = stranded.lock().unwrap().iter().cloned().collect::<Vec<_>>();
+                    Observation::Known(json!(1))
+                })
+                .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
+                .step("linked", move |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Stepped { label: "call".into(), expected_gap: 0.0, horizon_ms: HORIZON_MS }
+                })
+                .judge(|awaiting: &Awaiting, now| if now <= awaiting.expected_gap { Judgement::Effective } else { Judgement::Ineffectual })
+                .reads(prefix("alpha/"));
+            row.build().into_iter().collect()
+        })
+    };
+    let host = RowHost::new(fixture().reconciler_table, source, Arc::new(rig.clock.clone()), LcClient::socket(&rig.socket), Box::new(MemIncidents::default()));
+    let woken = vec![spira_runtime::row_host::Woken::Store("alpha/key".into())];
+    let out = host.pass(&spira_runtime::row_host::PassIn { at: NOW, tick: false, woken, stranded: ["acme/widgets".to_string()].into() }).unwrap();
+    assert_eq!(out.calls, 1);
+    assert_eq!(*seen.lock().unwrap(), ["acme/widgets"]);
+}

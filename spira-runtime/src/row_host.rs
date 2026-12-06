@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::panic::RefUnwindSafe;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use reconciler_engine::table::{Engine, EngineConfig, Incidents, Reads, Record, RecordStore, Row, Wake};
@@ -16,15 +17,29 @@ const ROW_VERB: &str = "reconciler-row";
 
 /// The rows the engine runs, as a recipe so settings stay `Clone` and the engine can be built once, off the loop.
 #[derive(Clone)]
-pub struct RowSource(Arc<dyn Fn() -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>);
+pub struct RowSource {
+    build: Arc<dyn Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>,
+    links: Links,
+}
+
+/// What a pass hands the rows (the repositories whose queued-job deadline is due) and what the rows hand back (builder calls asked for).
+#[derive(Clone, Default)]
+pub struct Links {
+    pub stranded: Arc<Mutex<BTreeSet<String>>>,
+    pub calls: Arc<AtomicU64>,
+}
 
 impl RowSource {
     pub fn new(rows: impl Fn() -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static) -> RowSource {
-        RowSource(Arc::new(rows))
+        RowSource::linked(move |_| rows())
+    }
+
+    pub fn linked(rows: impl Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static) -> RowSource {
+        RowSource { build: Arc::new(rows), links: Links::default() }
     }
 
     pub fn rows(&self) -> Vec<Box<dyn Row>> {
-        (self.0)()
+        (self.build)(&self.links)
     }
 
     pub fn reads(&self) -> Vec<Reads> {
@@ -46,7 +61,7 @@ impl std::fmt::Debug for RowSource {
 
 impl PartialEq for RowSource {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.reads() == other.reads()
+        Arc::ptr_eq(&self.build, &other.build) || self.reads() == other.reads()
     }
 }
 
@@ -114,6 +129,8 @@ pub struct PassIn {
     /// Whether the task's own tick asked, which is what the backstop period is counted on.
     pub tick: bool,
     pub woken: Vec<Woken>,
+    #[serde(default)]
+    pub stranded: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -123,6 +140,9 @@ pub struct PassOut {
     pub errors: Vec<String>,
     /// When a row's own judgement or backoff falls due, which the handler arms a deadline for.
     pub due: Option<u64>,
+    /// Builder calls the fleet row asked for; the handler asks the scheduler for them.
+    #[serde(default)]
+    pub calls: u64,
 }
 
 struct Running {
@@ -173,6 +193,7 @@ impl RowHost {
         }
         let Some(run) = guard.as_mut() else { return Err("the engine did not start".into()) };
         let mut out = PassOut::default();
+        *self.source.links.stranded.lock().unwrap_or_else(|p| p.into_inner()) = input.stranded.clone();
         let mut merge = |report: reconciler_engine::table::PassReport| {
             out.ran.extend(report.ran);
             out.stepped.extend(report.stepped);
@@ -193,6 +214,7 @@ impl RowHost {
             merge(run.engine.wake(&Wake::Due));
         }
         out.due = run.engine.next_row_due_ms();
+        out.calls = self.source.links.calls.swap(0, std::sync::atomic::Ordering::SeqCst);
         Ok(out)
     }
 }

@@ -1,0 +1,54 @@
+//! The reconciler's duty rows over this process: each looks at the world afresh through the
+//! same readers the structural pass's checks used, and steps through the remedy the check named.
+
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reconciler::rows::world::{duties, World};
+use reconciler::rows::fleet_row_over;
+use reconciler::{Config, Memo, Seams};
+use reconciler_engine::table::Row;
+
+use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
+use crate::row_host::RowSource;
+use crate::settings::Settings;
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The rows the engine runs in the service. Refuses what the structural pass would refuse, naming it.
+pub fn source(s: &Settings) -> Result<RowSource, String> {
+    let r = s.reconciler.clone();
+    let pinned = |k: &str| r.values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
+    let instance = pinned("SPIRA_INSTANCE")?;
+    let runes = pinned("SPIRA_RUNES")?;
+    let min_age: u64 = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?.trim().parse().map_err(|_| "SPIRA_STRANDED_RUNNER_MIN_AGE must be a number of seconds".to_string())?;
+    let ceiling = Config::from_lookup(&pinned, Seams::bare(), s.run_dir.clone(), r.home.clone(), 0, String::new())?.max_live_dwarves.unwrap_or(i64::MAX);
+    let enabled = install::bootstrap::manifest_from_env(&instance).map(|m| m.enable(&instance).join("\n")).unwrap_or_default();
+    let (world, forge, run_dir, home, values) = (s.world.clone(), s.forge.clone(), s.run_dir.clone(), r.home.clone(), r.values.clone());
+    let judge_after_ms = s.reconciler_table.backstop_ms;
+    let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
+    let skip = crate::own_skip_units(&instance);
+    let config = AssertUnwindSafe(Arc::new(move || -> Result<Config, String> {
+        let at = now_secs();
+        let host = RuntimeHost::new(world.clone(), forge.clone(), None, home.clone().into(), runes.clone(), min_age, at, enabled.clone(), landrefs.clone());
+        let get = |k: &str| values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
+        let mut cfg = Config::from_lookup(&get, Seams::production()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone());
+        cfg.skip_units = skip.clone();
+        Ok(cfg)
+    }));
+    Ok(RowSource::linked(move |links| {
+        let stranded = links.stranded.clone();
+        let world = World { config: config.0.clone(), stranded_due: Arc::new(move || stranded.lock().unwrap_or_else(|p| p.into_inner()).clone()) };
+        let mut rows: Vec<Box<dyn Row>> = duties(&world, judge_after_ms).unwrap_or_default().into_iter().filter_map(|parts| parts.build().ok()).collect();
+        let calls = links.calls.clone();
+        let fleet = fleet_row_over(store_view::shared, ceiling, || live_dwarves_now(None), move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }, judge_after_ms);
+        rows.extend(fleet.build().ok());
+        rows
+    }))
+}

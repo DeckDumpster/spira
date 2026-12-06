@@ -79,12 +79,23 @@ pub fn fleet_row(
     projection: Arc<Projection>,
     ceiling: i64,
     live: impl Fn() -> Result<i64, String> + Send + 'static,
+    start: impl FnMut(i64) + Send + 'static,
+    judge_after_ms: u64,
+) -> Parts {
+    fleet_row_over(move || Some(projection.clone()), ceiling, live, start, judge_after_ms)
+}
+
+/// The fleet row over a projection found each time it looks, for a process that installs its own after the rows are described.
+pub fn fleet_row_over(
+    projection: impl Fn() -> Option<Arc<Projection>> + Send + 'static,
+    ceiling: i64,
+    live: impl Fn() -> Result<i64, String> + Send + 'static,
     mut start: impl FnMut(i64) + Send + 'static,
     judge_after_ms: u64,
 ) -> Parts {
     Parts::named("fleet")
         .desired(move || {
-            let counts = projection.ready_counts().ok()?;
+            let counts = projection()?.ready_counts().ok()?;
             Some(json!(i64::try_from(counts.value.claimable).ok()?.min(ceiling)))
         })
         .observe(move || match live() {

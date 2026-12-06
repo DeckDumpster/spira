@@ -126,6 +126,12 @@ pub fn free_pct(path: &str) -> Option<i64> {
     (total > 0).then(|| (avail * 100 / total) as i64)
 }
 
+/// Live dwarf units now, from the user manager's own listing.
+pub fn live_dwarves_now(bus: Option<&str>) -> Result<i64, String> {
+    let units = read_units(bus)?;
+    Ok(units.active.iter().filter(|(name, state)| runtime::units::is_live_dwarf(name, runtime::units::state_of_word(state))).count() as i64)
+}
+
 static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Each distinct line once in the life of the process, since a pass a minute would repeat it

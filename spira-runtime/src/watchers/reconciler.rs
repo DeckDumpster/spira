@@ -90,7 +90,7 @@ pub struct MailJob {
     pub what: String,
 }
 
-fn slug_of(key: &str) -> &str {
+pub(super) fn slug_of(key: &str) -> &str {
     key.rsplit_once('#').map_or(key, |(repo, _)| repo)
 }
 
@@ -111,7 +111,7 @@ impl Reconciler {
         ("reconciler/boot", STREAM, EventKind::new(TICK, ""))
     }
 
-    fn book(view: &Projection, stream: &StreamKey) -> Book {
+    pub(super) fn book(view: &Projection, stream: &StreamKey) -> Book {
         super::carried(view, stream, STATE)
     }
 

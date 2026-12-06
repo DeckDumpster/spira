@@ -10,6 +10,7 @@ pub mod api_budget;
 pub mod broker_host;
 pub mod forge;
 pub mod classes;
+pub mod duty_rows;
 pub mod held_inputs;
 pub mod hunk;
 pub mod margin_mail;
