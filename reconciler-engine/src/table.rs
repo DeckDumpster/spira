@@ -62,7 +62,7 @@ impl Engine {
     }
 
     pub fn register(&mut self, row: Box<dyn Row>) -> Result<(), RegisterError> {
-        row::validate(&row)?;
+        row::validate(row.as_ref())?;
         if let Some(other) = self.rows.iter().find(|e| e.row.name() == row.name()) {
             return Err(RegisterError::DuplicateName { row: other.row.name().to_string() });
         }

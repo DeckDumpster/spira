@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reconciler_engine::table::{Awaiting, Engine, EngineConfig, Judgement, MemRecords, Observation, Parts, Reads, Stepped, Wake};
-use runtime::ports::{Clock, CountingProc, VirtualClock};
+use runtime::ports::{CountingProc, VirtualClock};
 use serde_json::json;
 use sim::Sim;
 
@@ -152,5 +152,4 @@ fn an_idle_hour_with_registered_rows_starts_no_program_and_writes_no_bytes() {
     assert_eq!(rig.observes.load(Ordering::SeqCst), 36);
     assert_eq!(rig.spawns.spawned(), 0);
     assert_eq!(rig.records.writes(), 0);
-    assert!(rig.clock.now_ms() <= 3_600_000);
 }

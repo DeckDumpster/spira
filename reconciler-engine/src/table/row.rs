@@ -102,7 +102,7 @@ impl fmt::Display for RegisterError {
 impl std::error::Error for RegisterError {}
 
 /// A trait row's parts that cannot be absent in the type but can be empty.
-pub(super) fn validate(row: &Box<dyn Row>) -> Result<(), RegisterError> {
+pub(super) fn validate(row: &dyn Row) -> Result<(), RegisterError> {
     let missing = |part| RegisterError::MissingPart { row: row.name().to_string(), part };
     if row.resource().trim().is_empty() {
         return Err(missing(Part::Step));

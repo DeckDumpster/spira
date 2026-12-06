@@ -261,7 +261,7 @@ fn a_wake_reaches_only_the_rows_that_read_it_and_the_backstop_reaches_all() {
     w.set("a", 4.0);
     w.set("b", 4.0);
     assert_eq!(e.wake(&Wake::Store("a/x".into())).ran, ["a"]);
-    assert_eq!(e.wake(&Wake::File("/f".into())).ran, Vec::<String>::new());
+    assert_eq!(e.wake(&Wake::File("watched-file".into())).ran, Vec::<String>::new());
     assert_eq!(e.wake(&Wake::Backstop).ran, ["a", "b"]);
 }
 
