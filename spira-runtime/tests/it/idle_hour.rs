@@ -14,7 +14,7 @@ use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec, d::watch_tower::{self, Snapshot}};
+use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec, d::watch_tower::{self, Snapshot}, e::watch_off_box};
 use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
@@ -27,7 +27,12 @@ const SETTLE_MS: u64 = 600_000;
 const POISON_READS_AN_HOUR: usize = 12;
 
 #[derive(Default)]
-struct Asked(Mutex<Vec<(String, String)>>);
+struct Asked {
+    runs: Mutex<Vec<(String, String)>>,
+    /// The revlog files lc-serve has staged and no drain has shipped.
+    staged: AtomicUsize,
+    drains: AtomicUsize,
+}
 
 struct Recording(Arc<Asked>, VirtualClock);
 
@@ -45,14 +50,26 @@ impl EffectRunner for Recording {
         unreachable!("the driver names the task")
     }
     fn run_for_task(&self, task: &str, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        self.0 .0.lock().unwrap().push((task.into(), spec.name.clone()));
-        Ok(if spec.name == watch_tower::OBSERVE { nominal_sweep(self.1.now_ms()) } else { "{}".into() })
+        let asked = &self.0;
+        asked.runs.lock().unwrap().push((task.into(), spec.name.clone()));
+        let now = self.1.now_ms();
+        Ok(match spec.name.as_str() {
+            n if n == watch_tower::OBSERVE => nominal_sweep(now),
+            n if n == lc_ship::OBSERVE => serde_json::to_string(&lc_ship::Snapshot { dir: "ship".into(), revlog: lc_ship::Queue { queued: asked.staged.load(Ordering::SeqCst) as u64, oldest: "x".into() }, ..Default::default() }).unwrap(),
+            n if n == lc_ship::DRAIN => {
+                asked.staged.store(0, Ordering::SeqCst);
+                asked.drains.fetch_add(1, Ordering::SeqCst);
+                "1 object(s) uploaded".into()
+            }
+            n if n == watch_off_box::OBSERVE => serde_json::to_string(&watch_off_box::Snapshot::Seen { head: 1, oldest_unshipped: None, shipped: 1, shipped_at_ms: now, last_error: None, oldest_snapshot_ms: None }).unwrap(),
+            _ => "{}".into(),
+        })
     }
 }
 
 impl Asked {
     fn take(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.0.lock().unwrap())
+        std::mem::take(&mut self.runs.lock().unwrap())
     }
 }
 
@@ -105,6 +122,24 @@ struct World {
     next_watchdog_at: u64,
     outside: Option<Outside>,
     churn: Option<Churn>,
+    ship_loop: Option<ShipLoop>,
+}
+
+/// lc-serve and the shipper as the box runs them: each store commit stages a revlog file, and each drain rewrites `shipped` and `last-drain.json`.
+struct ShipLoop {
+    revlog_queue: std::path::PathBuf,
+    marks: Vec<String>,
+    files: u64,
+    drains_seen: usize,
+}
+
+impl ShipLoop {
+    fn new() -> ShipLoop {
+        let s = fixture();
+        let revlog_queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&s)).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
+        let marks = watch_off_box::files(&s).into_iter().take(2).map(|p| p.to_string_lossy().into_owned()).collect();
+        ShipLoop { revlog_queue, marks, files: 0, drains_seen: 0 }
+    }
 }
 
 const HOST_KEY: &str = "telemetry/sections/Host/host";
@@ -177,7 +212,7 @@ impl World {
         let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone(), clock.clone())));
-        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None, churn: None }
+        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None, churn: None, ship_loop: None }
     }
 
     fn run_for(&mut self, ms: u64) {
@@ -199,6 +234,7 @@ impl World {
             let fresh = self.journal.inner.commits_from(self.fed_commits);
             let keys: Vec<String> = fresh.iter().flat_map(Self::keys_of).collect();
             self.fed_commits += fresh.len();
+            let fresh_turns = fresh.clone();
             if !keys.is_empty() {
                 self.rev += 1;
                 self.changes.set(self.rev);
@@ -216,9 +252,27 @@ impl World {
                 let at = self.clock.now_ms();
                 self.d.submit(Submit::new(&format!("unit.ran/watchdog/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
             }
+            self.feed_ship_loop(&fresh_turns);
             self.feed_outside();
             self.feed_churn();
         }
+    }
+
+    fn feed_ship_loop(&mut self, fresh: &[Turn]) {
+        let Some(mut l) = self.ship_loop.take() else { return };
+        for _ in fresh.iter().filter(|t| !t.is_empty()) {
+            l.files += 1;
+            self.asked.staged.fetch_add(1, Ordering::SeqCst);
+            let file = l.revlog_queue.join(format!("{:020}", l.files)).to_string_lossy().into_owned();
+            self.submit_files(5_000_000 + l.files, FileChanged { paths: vec![file], ..Default::default() });
+        }
+        let drains = self.asked.drains.load(Ordering::SeqCst);
+        if drains > l.drains_seen {
+            l.drains_seen = drains;
+            l.files += 1;
+            self.submit_files(5_000_000 + l.files, FileChanged { paths: l.marks.clone(), ..Default::default() });
+        }
+        self.ship_loop = Some(l);
     }
 
     fn submit_store(&mut self, keys: &[&str], unmoved: &[&str]) {
@@ -526,4 +580,89 @@ fn an_idle_hour_of_cockpit_env_rewrites_starts_no_file_run_of_a_row_that_does_no
     assert_eq!(woken, Vec::<String>::new(), "a cockpit.env rewrite started a run");
     assert!(w.churn.as_ref().unwrap().writes >= 700, "the hour is seen to rewrite the file");
     assert!(file_runs("watch.tower") > 0, "positive control: the row that decides from cockpit.env still wakes on it");
+}
+
+/// 12-03's idle hour: 2.55 MB in 1800 s, and 241 process starts in 1800 s.
+const BYTES_AN_HOUR: usize = 5_100_000;
+const STARTS_AN_HOUR: usize = 482;
+
+/// Effects that run inside the scheduler's process: they read files, call the store's socket or an HTTP endpoint, and start no program.
+const IN_PROCESS: &[&str] = &["heartbeat.ping", lc_ship::OBSERVE, lc_ship::DRAIN, lc_ship::DRAIN_SNAPSHOT];
+
+/// Each committed row is stored as the row, its event and its request, and each of the three goes through three write-ahead logs.
+const STORED_COPIES: usize = 3 * 3;
+
+/// What the scheduler wrote to the store and which effects it asked for in one stretch of an idle hour.
+struct Spent {
+    turns: usize,
+    bytes: usize,
+    launching: usize,
+}
+
+fn bytes_of(turn: &Turn) -> usize {
+    serde_json::to_string(turn).unwrap().len()
+}
+
+/// An effect may start a program unless it is one of the in-process ones; a store effect goes over the lifecycle socket.
+fn may_launch(effect: &str) -> bool {
+    !IN_PROCESS.contains(&effect) && spira_runtime::classes::class_of(effect).is_some_and(|c| c != runtime::pools::EffectClass::Store)
+}
+
+impl World {
+    fn spent_since(&self, turns: usize, runs: &[(String, String)]) -> Spent {
+        let committed = &self.journal.inner.commits()[turns..];
+        Spent { turns: committed.len(), bytes: committed.iter().map(bytes_of).sum::<usize>() * STORED_COPIES, launching: runs.iter().filter(|(_, effect)| may_launch(effect)).count() }
+    }
+
+    /// Settles the boot, then one idle hour of everything the box does at idle: the unit ends, the watchdog and the cockpit writer, the reconciler's rewrites, and lc-serve staging a revlog file for each store commit with the shipper writing its marks after each drain.
+    fn an_idle_hour_of_the_whole_box() -> (World, Spent) {
+        let mut w = World::boot(&[]);
+        w.units_every_ms = Some(MINUTE_MS);
+        w.watchdog_every_ms = Some(MINUTE_MS);
+        w.run_feeding_the_store(SETTLE_MS);
+        w.outside = Some(Outside::new());
+        w.churn = Some(Churn::new());
+        w.ship_loop = Some(ShipLoop::new());
+        w.asked.take();
+        let turns = w.journal.inner.commits().len();
+        w.run_feeding_the_store(HOUR_MS);
+        let runs = w.asked.take();
+        let spent = w.spent_since(turns, &runs);
+        println!("an idle hour of the whole box: {} turns, {} bytes, {} runs that may start a program", spent.turns, spent.bytes, spent.launching);
+        (w, spent)
+    }
+}
+
+#[test_id(taovtoo)]
+#[test]
+fn the_counters_see_a_planted_turn_and_a_planted_launching_effect() {
+    let planted = Turn { state: vec![runtime::journal::StateRow { task: "t".into(), skey: "k".into(), value: "v".repeat(100), at: 1 }], ..Turn::default() };
+    assert!(bytes_of(&planted) > 100);
+    assert!(may_launch("brain-dirty.observe"), "a git effect may start a program");
+    assert!(!may_launch(lc_ship::DRAIN) && !may_launch("heartbeat.ping") && !may_launch("asks.observe"), "an in-process effect and a store effect start none");
+}
+
+#[test_id(tconxmq)]
+#[test]
+fn an_idle_hour_of_every_registration_writes_no_more_bytes_and_starts_no_more_processes_than_on_12_03() {
+    let (_, spent) = World::an_idle_hour_of_the_whole_box();
+    assert!(spent.bytes <= BYTES_AN_HOUR, "the scheduler's commits wrote {} bytes to disk in an idle hour, over {BYTES_AN_HOUR}", spent.bytes);
+    assert!(spent.launching <= STARTS_AN_HOUR, "{} effect runs that may start a program in an idle hour, over {STARTS_AN_HOUR}", spent.launching);
+}
+
+#[test_id(tyg8291)]
+#[test]
+fn a_store_commit_staging_a_revlog_file_for_the_shipper_starts_no_commit_the_idle_box_would_not_make_without_it() {
+    let (_, with_box) = World::an_idle_hour_of_the_whole_box();
+    let mut quiet = World::boot(&[]);
+    quiet.units_every_ms = Some(MINUTE_MS);
+    quiet.watchdog_every_ms = Some(MINUTE_MS);
+    quiet.run_feeding_the_store(SETTLE_MS);
+    quiet.outside = Some(Outside::new());
+    quiet.churn = Some(Churn::new());
+    quiet.asked.take();
+    let turns = quiet.journal.inner.commits().len();
+    quiet.run_feeding_the_store(HOUR_MS);
+    let without = quiet.spent_since(turns, &quiet.asked.take());
+    assert!(with_box.turns <= without.turns + without.turns / 10, "shipping the revlog made {} commits in an idle hour, against {} without it", with_box.turns, without.turns);
 }
