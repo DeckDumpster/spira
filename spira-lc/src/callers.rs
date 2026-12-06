@@ -1451,9 +1451,9 @@ pub fn close(
     bd: &mut dyn Bd,
     reason_file: &mut dyn FnMut(&str) -> Result<String, String>,
 ) -> Answer {
-    const USE: &str = "close <bead-id> (--reason <text> | --reason-file <file|->) [--superseded-by <id> | --landing | --delivered | --dropped] [--actor <name>]";
+    const USE: &str = "close <bead-id> (--reason <text> | --reason-file <file|->) [--superseded-by <id> | --landing | --delivered | --dropped | --cleared] [--actor <name>]";
     let mut id = None;
-    let (mut reason, mut by, mut actor, mut landing, mut delivered, mut dropped) = (None, None, "close".to_string(), false, false, false);
+    let (mut reason, mut by, mut actor, mut landing, mut delivered, mut dropped, mut cleared) = (None, None, "close".to_string(), false, false, false, false);
     let mut i = 0;
     while i < args.len() {
         let val = args.get(i + 1).cloned();
@@ -1470,6 +1470,11 @@ pub fn close(
             }
             "--dropped" => {
                 dropped = true;
+                i += 1;
+                continue;
+            }
+            "--cleared" => {
+                cleared = true;
                 i += 1;
                 continue;
             }
@@ -1493,7 +1498,7 @@ pub fn close(
     let (Some(id), Some(reason)) = (id.filter(|s| !s.is_empty()), reason.map(|r| r.trim_end().to_string()).filter(|r| !r.is_empty())) else {
         return usage(USE);
     };
-    if actor.is_empty() || (landing && by.is_some()) || (delivered && (landing || by.is_some())) || (dropped && (landing || delivered || by.is_some())) {
+    if actor.is_empty() || (landing && by.is_some()) || (delivered && (landing || by.is_some())) || (dropped && (landing || delivered || by.is_some())) || (cleared && (landing || delivered || dropped || by.is_some())) {
         return usage(USE);
     }
     let asked_about = match bd.work_beads(&id) {
@@ -1540,6 +1545,7 @@ pub fn close(
                     Some(b) => BeadEventKind::Supersede { by: b.to_string() },
                     None if delivered => BeadEventKind::Done { delivers: reason.clone() },
                     None if dropped => BeadEventKind::Drop { reason: DropReason::Unwanted },
+                    None if cleared => BeadEventKind::Drop { reason: DropReason::Cleared },
                     None => terminal_event_for(&reason),
                 };
                 if let Some(a) = external_refusal(bd, &id, &kind, &reason, "close") {

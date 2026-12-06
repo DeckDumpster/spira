@@ -550,6 +550,13 @@ pub fn close_as(id: &str, reason: &str, actor: &str) -> Result<(), LcError> {
     close_on(&c, id, reason, actor, &[])
 }
 
+/// The close of a bead whose detector saw its condition end (`spira-lc close --cleared`): the row
+/// reads DROPPED with the typed cause `cleared`.
+pub fn close_cleared(id: &str, evidence: &str, actor: &str) -> Result<(), LcError> {
+    let c = lc_bin().and_then(|b| client(&b)).map_err(LcError::Fault)?;
+    close_on(&c, id, evidence, actor, &["--cleared"])
+}
+
 /// [`close_with`] through the configured `spira-lc`.
 pub fn close(id: &str, reason: &str, actor: &str, superseded_by: Option<&str>) -> Result<(), String> {
     close_with(&lc_bin()?, id, reason, actor, superseded_by)

@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod alarm;
+pub mod clear;
 pub mod alarms_pass;
 pub mod attempts;
 pub mod decide;

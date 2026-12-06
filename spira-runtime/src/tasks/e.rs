@@ -45,7 +45,7 @@ pub static TASKS: &[Task] = &[
     Task { name: watch_throughput::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"], looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: watch_throughput::WatchThroughput::boot, cadence_ms: |_| watch_throughput::CADENCE_MS, files: watch_throughput::files, units: |_| vec![], forge: &[], period: None, effects: watch_throughput::EFFECTS, runners: &[(watch_throughput::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.throughput_snapshot(&s.input)
-    }), (watch_throughput::FILE, |_, _, s| watch_throughput::file(&s.input)), (watch_throughput::CLEAR, |e, _, s| e.world.clear_round_records(&s.input))], keys: &[watch_throughput::KEYS], build: |_| watch_throughput::WatchThroughput::pinned().registration() },
+    }), (watch_throughput::FILE, |_, _, s| watch_throughput::file(&s.input)), (watch_throughput::CLEAR, |e, _, s| e.world.clear_round_records(&s.input)), (watch_throughput::CLOSE, |_, _, s| watch_throughput::close(&s.input))], keys: &[watch_throughput::KEYS], build: |_| watch_throughput::WatchThroughput::pinned().registration() },
     Task { name: watch_transitions::NAME, reads: Reads::Only(&["lifecycle/", "batches/", "deliveries/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_transitions::WatchTransitions::boot, cadence_ms: |_| watch_transitions::cadence_ms(), files: watch_transitions::files, units: |_| vec![], forge: &[], period: None, effects: watch_transitions::EFFECTS, runners: &[(watch_transitions::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.transitions_snapshot(&s.input)

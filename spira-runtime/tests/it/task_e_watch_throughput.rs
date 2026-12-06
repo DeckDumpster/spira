@@ -32,7 +32,7 @@ struct Host {
 fn landed(n: u64) -> Host {
     let mut hourly = vec![n / 24; 24];
     hourly[23] += n % 24;
-    Host { snap: Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly, last_landing: 0, waiting: 0, oldest: None, undated: None, beads: vec![] }], ..Default::default() }, last: Last::Ago(60), first_seen: None }
+    Host { snap: Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly, last_landing: 0, waiting: 0, oldest: None, undated: None, beads: vec![], last: None }], ..Default::default() }, last: Last::Ago(60), first_seen: None }
 }
 
 fn waiting(mut h: Host, n: u64, last: Last) -> Host {
@@ -55,6 +55,10 @@ fn rig(world: Arc<Mutex<Host>>) -> TaskRig {
 }
 
 fn rig_unticked(world: Arc<Mutex<Host>>) -> TaskRig {
+    rig_closing(world, |_| Ok("closed".into()))
+}
+
+fn rig_closing(world: Arc<Mutex<Host>>, close: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
     let observe = move |input: &str| {
         let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
         let mut h = world.lock().unwrap();
@@ -67,6 +71,7 @@ fn rig_unticked(world: Arc<Mutex<Host>>) -> TaskRig {
         let mut snap = h.snap.clone();
         snap.landings.iter_mut().for_each(|l| {
             l.last_landing = at;
+            l.last = (at > 0).then(|| LastLanding { commit: "c0ffee1".into(), bead: "sp-landed".into(), landref: "local/main".into(), at });
             if matches!(h.last, Last::Undated) {
                 l.undated = l.oldest.take().map(|o| o.bead);
             }
@@ -79,7 +84,7 @@ fn rig_unticked(world: Arc<Mutex<Host>>) -> TaskRig {
         });
         Ok(serde_json::to_string(&snap).unwrap())
     };
-    let r = TaskRig::new(1, WatchThroughput::new(config()).registration()).unwrap().double(OBSERVE, observe).double(FILE, |_| Ok("filed".into())).double(CLEAR, |_| Ok("cleared".into())).double(WATCH_PUBLISH, |_| Ok("published".into()));
+    let r = TaskRig::new(1, WatchThroughput::new(config()).registration()).unwrap().double(OBSERVE, observe).double(FILE, |_| Ok("filed".into())).double(CLEAR, |_| Ok("cleared".into())).double(CLOSE, close).double(WATCH_PUBLISH, |_| Ok("published".into()));
     r.clock.advance_to(3 * DAY_MS);
     r
 }
@@ -182,6 +187,82 @@ fn a_landing_clears_the_episode_and_the_next_stall_files_again() {
     assert_eq!(named(&r, FILE).len(), 2, "a new stall is a new episode");
 }
 
+#[test_id(t4vxu70)]
+#[test]
+fn a_landing_that_ends_a_filed_stall_closes_its_incident_with_the_landing_as_evidence() {
+    let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::Never)));
+    let mut r = rig(w.clone());
+    assert_eq!(named(&r, FILE).len(), 1);
+    assert!(named(&r, CLOSE).is_empty(), "a standing stall closes nothing");
+    w.lock().unwrap().last = Last::Ago(60);
+    r.advance(CADENCE_MS).unwrap();
+    let closes: Vec<Closing> = named(&r, CLOSE).iter().map(|i| serde_json::from_str(i).unwrap()).collect();
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert_eq!(closes[0].reference, "incident:throughput-stall:alpha:0");
+    for want in ["c0ffee1", "sp-landed", "local/main", "1970-"] {
+        assert!(closes[0].evidence.contains(want), "{want} missing from {:?}", closes[0].evidence);
+    }
+    r.advance(3 * CADENCE_MS).unwrap();
+    assert_eq!(named(&r, CLOSE).len(), 1, "a taken close is not asked again");
+}
+
+#[test_id(tiiy6ii)]
+#[test]
+fn a_stall_that_ends_with_no_landing_closes_its_incident_without_naming_a_landing() {
+    let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::FirstSight)));
+    let mut r = rig(w.clone());
+    r.advance(20 * CADENCE_MS).unwrap();
+    assert_eq!(named(&r, FILE).len(), 1);
+    {
+        let mut h = w.lock().unwrap();
+        h.snap.landings[0].waiting = 0;
+        h.snap.landings[0].oldest = None;
+    }
+    r.advance(CADENCE_MS).unwrap();
+    let closes: Vec<Closing> = named(&r, CLOSE).iter().map(|i| serde_json::from_str(i).unwrap()).collect();
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(closes[0].evidence.contains("no landing ended it") && !closes[0].evidence.contains("c0ffee1"), "{:?}", closes[0].evidence);
+}
+
+#[test_id(toowxfd)]
+#[test_id(t52h2da)]
+#[test]
+fn a_pass_that_cannot_read_the_landings_closes_no_incident() {
+    let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::Never)));
+    let mut r = rig(w.clone());
+    assert_eq!(named(&r, FILE).len(), 1);
+    {
+        let mut h = w.lock().unwrap();
+        h.snap.readable = false;
+        h.snap.store_down = true;
+        h.snap.why = "store down".into();
+        h.last = Last::Ago(60);
+    }
+    r.advance(3 * CADENCE_MS).unwrap();
+    assert!(named(&r, CLOSE).is_empty(), "an unreadable pass is not a clear");
+}
+
+#[test_id(tarkxeq)]
+#[test]
+fn a_close_the_store_refused_is_asked_again_and_pages_nothing() {
+    let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::Never)));
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let up2 = up.clone();
+    let (_, stream, kind) = WatchThroughput::boot();
+    let mut r = rig_closing(w.clone(), move |_| if up2.load(std::sync::atomic::Ordering::SeqCst) { Ok("closed".into()) } else { Err("store down".into()) });
+    r.tick(stream, kind).unwrap();
+    let paged = crate::said(&r).len();
+    w.lock().unwrap().last = Last::Ago(60);
+    r.advance(2 * CADENCE_MS).unwrap();
+    assert!(named(&r, CLOSE).len() >= 2, "asked again on the next pass");
+    assert_eq!(crate::said(&r).len(), paged, "a refused close pages nothing");
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.advance(CADENCE_MS).unwrap();
+    let asked = named(&r, CLOSE).len();
+    r.advance(3 * CADENCE_MS).unwrap();
+    assert_eq!(named(&r, CLOSE).len(), asked, "taken, so not asked again");
+}
+
 #[test_id(tqhw6sl)]
 #[test]
 fn a_filing_that_failed_is_asked_again_and_pages_nothing_until_it_succeeds() {
@@ -195,6 +276,7 @@ fn a_filing_that_failed_is_asked_again_and_pages_nothing_until_it_succeeds() {
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&w2.lock().unwrap().snap).unwrap()))
         .double(FILE, move |_| if up2.load(std::sync::atomic::Ordering::SeqCst) { Ok("filed".into()) } else { Err("store down".into()) })
         .double(CLEAR, |_| Ok("cleared".into()))
+        .double(CLOSE, |_| Ok("closed".into()))
         .double(WATCH_PUBLISH, |_| Ok("published".into()));
     r.clock.advance_to(3 * DAY_MS);
     w.lock().unwrap().snap.landings[0].last_landing = 0;
@@ -556,7 +638,7 @@ fn the_last_landing_is_when_the_round_landed_not_when_it_was_cut() {
 }
 
 fn stalled_snapshot(now_s: u64) -> Snapshot {
-    Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly: vec![0; 24], last_landing: now_s - 10_000, waiting: 3, oldest: Some(Waiting { bead: "sp-x".into(), since: Some(now_s - 10_000) }), undated: None, beads: vec![] }], ..Default::default() }
+    Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly: vec![0; 24], last_landing: now_s - 10_000, waiting: 3, oldest: Some(Waiting { bead: "sp-x".into(), since: Some(now_s - 10_000) }), undated: None, beads: vec![], last: None }], ..Default::default() }
 }
 
 fn halt(since: u64) -> Option<spira_runtime::watchers::halt::Halt> {
@@ -676,7 +758,7 @@ fn a_blind_page_carries_the_stores_reason_and_says_nothing_of_restarts_or_activa
 
 fn one_waiting(now_s: u64, last_landing_ago: u64, bead: &str, waited: u64) -> Snapshot {
     let oldest = Some(Waiting { bead: bead.into(), since: Some(now_s - waited) });
-    Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly: vec![0; 24], last_landing: now_s - last_landing_ago, waiting: 1, oldest, undated: None, beads: vec![] }], ..Default::default() }
+    Snapshot { readable: true, landings: vec![RepoLanding { repo: "alpha".into(), hourly: vec![0; 24], last_landing: now_s - last_landing_ago, waiting: 1, oldest, undated: None, beads: vec![], last: None }], ..Default::default() }
 }
 
 #[test_id(tpez4x2)]

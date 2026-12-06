@@ -1592,21 +1592,29 @@ impl World {
                 None => resolve()?,
             };
             let git = self.git_bin.as_deref().unwrap_or(Path::new("git"));
-            let log_args = ["log", land.as_str(), &since, "--format=%ct %s"];
-            let read = || -> Result<Vec<(u64, String)>, String> {
+            let log_args = ["log", land.as_str(), &since, "--format=%ct %H %s"];
+            let read = || -> Result<Vec<(u64, String, String)>, String> {
                 let log = git_ok_with(git, Path::new(&row.path), &log_args)
                     .or_else(|e| if self.has_time_to_reread() { git_ok_with(git, Path::new(&row.path), &log_args) } else { Err(e) })
                     .map_err(|e| format!("{}: git log {land} in {}: {e}", row.name, row.path))?;
-                Ok(String::from_utf8_lossy(&log).lines().filter_map(|l| l.split_once(' ')).filter_map(|(at, subject)| Some((at.parse::<u64>().ok()?, subject.to_string()))).collect())
+                Ok(String::from_utf8_lossy(&log).lines().filter_map(|l| {
+                    let (at, rest) = l.split_once(' ')?;
+                    let (commit, subject) = rest.split_once(' ')?;
+                    Some((at.parse::<u64>().ok()?, commit.to_string(), subject.to_string()))
+                }).collect())
             };
             let rows = match tip {
                 Some(tip) => spira_config::git_refs::held(Path::new(&row.path), &format!("landed {land}"), &tip, read)?,
                 None => read()?,
             };
             let mut landed: BTreeMap<String, u64> = BTreeMap::new();
-            for (at, subject) in rows.iter().filter(|(at, _)| *at >= from) {
+            let mut last: Option<LastLanding> = None;
+            for (at, commit, subject) in rows.iter().filter(|(at, _, _)| *at >= from) {
                 let at = *at;
                 for id in bead_ids(subject, prefix) {
+                    if last.as_ref().is_none_or(|l| at > l.at) {
+                        last = Some(LastLanding { commit: commit.clone(), bead: id.clone(), landref: land.clone(), at });
+                    }
                     let t = landed.entry(id).or_insert(at);
                     *t = (*t).max(at);
                 }
@@ -1617,7 +1625,7 @@ impl World {
                     hourly[(23 - age / 3600) as usize] += 1;
                 }
             }
-            out.push(RepoLanding { repo: row.name, hourly, last_landing: landed.values().copied().max().unwrap_or(0), waiting: 0, oldest: None, undated: None, beads: vec![] });
+            out.push(RepoLanding { repo: row.name, hourly, last_landing: landed.values().copied().max().unwrap_or(0), waiting: 0, oldest: None, undated: None, beads: vec![], last });
         }
         Ok(out)
     }
@@ -1953,7 +1961,7 @@ fn lc_bounded(client: &spira_store::lc_call::LcClient, total: std::time::Duratio
     })
 }
 
-use crate::tasks::e::watch_throughput::{waited_s, RepoLanding, RepoRounds, Records, Snapshot as ThroughputSnapshot, Unlanded, Waiting};
+use crate::tasks::e::watch_throughput::{waited_s, RepoLanding, RepoRounds, Records, LastLanding, Snapshot as ThroughputSnapshot, Unlanded, Waiting};
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())

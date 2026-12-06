@@ -89,6 +89,7 @@ checked_string!(PassKey, |s| hex(s, 16), "a 16-hex pass key");
 enum BeadCode {
     ClosedNoBranch,
     Unwanted,
+    Cleared,
     NoRebase,
     PhantomBeadId,
     PolicyViolation,
