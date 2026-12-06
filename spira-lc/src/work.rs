@@ -4512,7 +4512,7 @@ mod tests {
         assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None);
         let (code, msg) = skuld_draft_notes_refusal("sp-r", &format!("{draft}\nCorrection: twelve, not eleven.\n")).expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("### "), "{msg}");
+        assert!(msg.contains("after its Open: line comes `Correction: twelve, not eleven.`") && msg.contains("Resend the whole draft") && msg.contains("### <name>"), "{msg}");
     }
 
     #[test_id(tn2wq8d)]

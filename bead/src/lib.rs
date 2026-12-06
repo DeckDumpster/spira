@@ -471,7 +471,7 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
     }
     let held = after.iter().any(|rest| {
         let rest = rest.trim_start();
-        rest.is_empty() || rest.starts_with("Open:") || rest.starts_with(DRAFT_HEADING) || rest.lines().next().and_then(heading).is_some() || is_harness_note(rest)
+        rest.is_empty() || rest.starts_with("Open:") || rest.starts_with(DRAFT_HEADING) || rest.lines().next().and_then(heading).is_some() || is_harness_note(rest) || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
     });
     if held {
         return Ok(());
@@ -1627,6 +1627,7 @@ mod tests {
         assert_eq!(held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["T"]);
         let labels = vec!["skuld".to_string()];
         assert_eq!(skuld_drafted("T", "corrected body", "skuld", "sp-r", &labels, &notes), Ok(()));
+        assert_eq!(skuld_drafted("T", "corrected body\nOpen: q; default: d", "skuld", "sp-r", &labels, &notes), Ok(()));
         let swallowed = format!("corrected body\nOpen: q; default: d\n{info}");
         let err = skuld_drafted("T", &swallowed, "skuld", "sp-r", &labels, &notes).unwrap_err();
         assert!(err.contains("line 2 of the body") && err.contains("### Request notes: x"), "{err}");
