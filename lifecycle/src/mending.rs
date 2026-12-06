@@ -146,11 +146,20 @@ pub fn proof_file(pass: u32, suite: &str) -> String {
     format!("{pass}-{suite}.proof")
 }
 
+/// The maker a [`ProbeRecord`] names for a probe of the batcher's own search.
+pub const BATCHER: &str = "batcher";
+
 /// One call a mender made to learn who a failure belongs to, and what it was answered.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {
     /// `paths`, `attribution` or `rerun`.
     pub call: String,
+    /// Who ran it: [`BATCHER`] for a probe of the batcher's own search, empty for a mender's call.
+    #[serde(default)]
+    pub by: String,
+    /// Who made the probe this call took its answer from, when it ran nothing.
+    #[serde(default)]
+    pub reused_from: String,
     /// The members the call removed, stacked dependents included; empty for `paths`.
     #[serde(default)]
     pub without: Vec<String>,
@@ -388,7 +397,7 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::Unsure { at: 50 },
         MendingEventKind::Return { at: 50, diagnosis: "d".into(), members: vec![] },
         MendingEventKind::Await { ask: "sp-ask".into() },
-        MendingEventKind::Probe { record: ProbeRecord { call: "rerun".into(), without: vec![], tests: vec![], answer: "green".into(), failed: vec![], kept: String::new() } },
+        MendingEventKind::Probe { record: ProbeRecord { call: "rerun".into(), without: vec![], tests: vec![], answer: "green".into(), failed: vec![], kept: String::new(), ..Default::default() } },
         MendingEventKind::Resume { at: 50, deadline_s: PROBE_DEADLINE as u64 },
         MendingEventKind::Expire { at: PROBE_DEADLINE * 2 },
     ]
@@ -631,7 +640,7 @@ mod tests {
     #[test_id(tl3ciq6)]
     #[test]
     fn a_probe_is_kept_on_a_mending_row_in_call_order_and_moves_nothing() {
-        let record = |answer: &str| ProbeRecord { call: "rerun".into(), without: vec!["sp-a".into()], tests: vec!["t".into()], answer: answer.into(), failed: vec![], kept: String::new() };
+        let record = |answer: &str| ProbeRecord { call: "rerun".into(), without: vec!["sp-a".into()], tests: vec!["t".into()], answer: answer.into(), failed: vec![], kept: String::new(), ..Default::default() };
         let r = step(&picked(1000), MendingEventKind::Probe { record: record("red") });
         let r = step(&r, MendingEventKind::Probe { record: record("green") });
         assert_eq!(r.probes.iter().map(|p| p.answer.as_str()).collect::<Vec<_>>(), ["red", "green"]);

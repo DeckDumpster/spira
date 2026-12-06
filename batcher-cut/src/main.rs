@@ -958,6 +958,36 @@ impl drive::RoundOps for LiveOps<'_> {
         self.batch.map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
 
+    fn pass_probes(&self, suite: &str) -> Vec<lifecycle::mending::ProbeRecord> {
+        let Some(batch) = self.batch else { return vec![] };
+        let listed = batch_pass(self.env, batch).and_then(|pass| {
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&io::lcq(self.env, &["mending", "list", "--batch", batch])?).map_err(|e| e.to_string())?;
+            Ok(rows.into_iter().filter(|r| r["pass"] == pass && r["suite"] == suite).collect::<Vec<_>>())
+        });
+        match listed {
+            Ok(rows) => rows
+                .iter()
+                .flat_map(|r| r["probes"].as_array().cloned().unwrap_or_default())
+                .filter_map(|p| serde_json::from_value(p).ok())
+                .collect(),
+            Err(e) => {
+                eprintln!("batcher {}: reading the probes recorded on {suite} of {batch}: {e}", self.repo.name);
+                vec![]
+            }
+        }
+    }
+
+    fn record_probe(&mut self, suite: &str, record: lifecycle::mending::ProbeRecord) {
+        let Some(batch) = self.batch else { return };
+        let kind = serde_json::json!({"Probe": {"record": record}}).to_string();
+        let recorded = batch_pass(self.env, batch).and_then(|pass| {
+            io::lcq(self.env, &["mending", "event", batch, "--pass", &pass.to_string(), "--suite", suite, "--kind", &kind, "--actor", "batcher"])
+        });
+        if let Err(e) = recorded {
+            eprintln!("batcher {}: a probe of {suite} was not recorded on the failure: {e}", self.repo.name);
+        }
+    }
+
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {
         let Some(batch) = self.batch else { return vec![] };
         self.read_returns(batch).unwrap_or_else(|e| {

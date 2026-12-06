@@ -185,19 +185,20 @@ pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
         }
     }
     let answer = if hit.is_empty() { "no member matched".to_string() } else { format!("matched: {}", hit.join(", ")) };
-    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new() }));
+    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new(), ..Default::default() }));
     Ok(out)
 }
 
-fn earlier_probe(w: &dyn World, spec: &Spec, req: &ProbeRequest) -> Option<ProbeAnswer> {
+fn earlier_probe(w: &dyn World, spec: &Spec, req: &ProbeRequest) -> Option<(ProbeAnswer, String)> {
     let (code, listed) = w.lc(&["mending", "list", "--batch", &spec.batch]);
     let rows: Vec<serde_json::Value> = if code == 0 { serde_json::from_str(&listed).ok()? } else { return None };
     rows.iter().filter(|r| r["pass"] == spec.pass).flat_map(|r| r["probes"].as_array().cloned().unwrap_or_default()).find_map(|p| {
         let rec: ProbeRecord = serde_json::from_value(p).ok()?;
         let same = rec.call == "rerun" && rec.tests == req.tests && rec.without == req.without;
+        let by = rec.by.clone();
         match (same, rec.answer.as_str()) {
-            (true, "green") => Some(ProbeAnswer::Green { kept: rec.kept }),
-            (true, "red") => Some(ProbeAnswer::Red { failed: rec.failed, kept: rec.kept }),
+            (true, "green") => Some((ProbeAnswer::Green { kept: rec.kept }, by)),
+            (true, "red") => Some((ProbeAnswer::Red { failed: rec.failed, kept: rec.kept }, by)),
             _ => None,
         }
     })
@@ -230,11 +231,11 @@ pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
         return Err(format!("rerun: {} pass {} {} lists no failing test to run", spec.batch, spec.pass, spec.suite));
     }
     let req = ProbeRequest { batch: spec.batch.clone(), pass: spec.pass, suite: spec.suite.clone(), tests, without: removed };
-    let (answer, source) = match earlier_probe(w, &spec, &req) {
-        Some(had) => (had, "answered from the probe already made in this pass"),
+    let (answer, source, reused_from) = match earlier_probe(w, &spec, &req) {
+        Some((had, by)) => (had, "answered from the probe already made in this pass", if by.is_empty() { "mender".to_string() } else { by }),
         None => {
             let dir = spec.probes.as_deref().ok_or("rerun: this failure has no probe directory, so the round cannot be asked")?;
-            (await_answer(w, &spec, dir, &req)?, "run on the round's tree")
+            (await_answer(w, &spec, dir, &req)?, "run on the round's tree", String::new())
         }
     };
     let mut out = format!(
@@ -249,7 +250,7 @@ pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
     if !answer.kept().is_empty() {
         out.push_str(&format!("\noutput kept at: {}", answer.kept()));
     }
-    let rec = ProbeRecord { call: "rerun".into(), without: req.without, tests: req.tests, answer: answer.label(), failed: answer.failed().to_vec(), kept: answer.kept().to_string() };
+    let rec = ProbeRecord { call: "rerun".into(), without: req.without, tests: req.tests, answer: answer.label(), failed: answer.failed().to_vec(), kept: answer.kept().to_string(), by: String::new(), reused_from };
     out.push_str(&record(w, &spec, rec));
     Ok(out)
 }
@@ -605,6 +606,54 @@ mod tests {
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
         assert!(out.contains("answer: red") && out.contains("failed: tkfuiq1") && out.contains("probes/b2") && out.contains("already made in this pass"), "{out}");
         assert!(w.asked.borrow().is_empty(), "the round was not asked again");
+    }
+
+    fn rerun_held(by: &str, answer: &str, without: &[&str], tests: &[&str]) -> serde_json::Value {
+        serde_json::json!([{"pass": 3, "suite": "unit-tests", "probes": [{"call": "rerun", "by": by, "without": without, "tests": tests, "answer": answer, "failed": [], "kept": "probes/b7"}]}])
+    }
+
+    const HELD_TEST: &str = "FAIL spira-runtime::task_reads_observed tkfuiq1";
+
+    #[test_id(t9lrzsw)]
+    #[test]
+    fn a_rerun_equal_to_a_probe_the_batcher_made_answers_from_it_and_notes_the_reuse() {
+        let mut w = round(TKFUIQ1);
+        w.lc_answers.insert("mending list --batch r-9".into(), (0, rerun_held("batcher", "green", &["sp-iudkox"], &[HELD_TEST]).to_string()));
+        let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+        assert!(out.contains("answer: green") && out.contains("probes/b7") && out.contains("answered from the probe already made in this pass"), "{out}");
+        assert!(w.asked.borrow().is_empty(), "nothing was written to the probe directory");
+        let records = rerun_records(&w);
+        assert!(records.len() == 1 && records[0].contains("\"reused_from\":\"batcher\""), "{records:?}");
+    }
+
+    #[test_id(txc8h3q)]
+    #[test]
+    fn a_batcher_probe_with_no_verdict_or_other_tests_or_another_member_set_is_run_fresh() {
+        let held = [
+            rerun_held("batcher", "no verdict: deadline", &["sp-iudkox"], &[HELD_TEST]),
+            rerun_held("batcher", "green", &["sp-iudkox"], &["FAIL spira-runtime::task_reads_observed other"]),
+            rerun_held("batcher", "green", &["sp-etgz99", "sp-onetgz"], &[HELD_TEST]),
+        ];
+        for had in held {
+            let w = round(TKFUIQ1);
+            w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+            let mut w = w;
+            w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+            let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+            assert!(out.contains("run on the round's tree"), "{had}: {out}");
+            assert_eq!(w.asked.borrow().len(), 1, "{had}");
+        }
+    }
+
+    #[test_id(tncmnde)]
+    #[test]
+    fn a_probe_recorded_in_another_pass_answers_nothing() {
+        let mut w = round(TKFUIQ1);
+        w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+        let had = serde_json::json!([{"pass": 2, "suite": "unit-tests", "probes": [{"call": "rerun", "by": "batcher", "without": ["sp-iudkox"], "tests": [HELD_TEST], "answer": "green", "failed": [], "kept": "probes/b7"}]}]);
+        w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+        let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
+        assert!(out.contains("run on the round's tree"), "{out}");
     }
 
     #[test_id(tlzsl4o)]
