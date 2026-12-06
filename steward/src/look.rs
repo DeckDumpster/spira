@@ -66,6 +66,3 @@ pub fn look(repo: &Path, run: &Path, branch: &str, named: &[String], rt: &dyn Co
         _ => done(CAPTURE_FAILED, msg),
     }
 }
-
-#[cfg(test)]
-mod tests;

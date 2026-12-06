@@ -298,9 +298,9 @@ mod tests {
     #[test_id(tbrfsu1)]
     #[test]
     fn a_url_path_serves_a_surface_and_is_no_file_pointer() {
-        let text = GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "shown at `/cards/1`");
+        let text = GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "shown at `/cards/1`"); // not a path: a page URL
         assert_eq!(faults(&text), Vec::<String>::new());
-        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]);
+        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]); // not a path: a page URL
     }
 
     #[test_id(tprcjwd)]

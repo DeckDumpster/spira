@@ -1,5 +1,10 @@
-use super::*;
-use std::path::PathBuf;
+#[macro_use]
+extern crate spira_test_id;
+use std::path::{Path, PathBuf};
+use steward::look::{look, CAPTURE_FAILED};
+use steward::rule::REFUSED;
+use steward::BRIEF_PATH;
+use testenv::runtime::ContainerRuntime;
 use std::sync::Mutex;
 use testenv::runtime::{ExecOutcome, ExecRequest, RunRequest};
 
@@ -104,7 +109,7 @@ fn recorded(run: &Path, tip: &str) -> Vec<String> {
 fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declared_widths() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["Deck Builder", "cube"]), &stub, Path::new("/harness"));
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["Deck Builder", "cube"]), &stub, Path::new("harness"));
     assert_eq!(got.code, 0, "{}", got.text);
     assert_eq!(recorded(run.path(), &tip), ["builder-1024.png", "builder-320.png", "cube_1-1024.png", "cube_1-320.png"]);
     assert!(got.text.contains(&tip), "{}", got.text);
@@ -115,7 +120,7 @@ fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declar
 fn a_screen_the_brief_does_not_name_is_refused_listing_the_named_ones() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube", "checkout"]), &stub, Path::new("/harness"));
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube", "checkout"]), &stub, Path::new("harness"));
     assert_eq!(got.code, REFUSED);
     for named in ["checkout", "deck builder", "cube", "landing"] {
         assert!(got.text.contains(named), "{}", got.text);
@@ -129,7 +134,7 @@ fn a_screen_the_brief_does_not_name_is_refused_listing_the_named_ones() {
 fn a_start_up_that_fails_records_nothing_and_its_output_reaches_the_caller() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub { rc: 1, startup_output: "boot\nerror: port already in use\n".into(), ..Stub::default() };
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("/harness"));
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("harness"));
     assert_eq!(got.code, CAPTURE_FAILED);
     assert!(got.text.contains("error: port already in use"), "{}", got.text);
     assert!(!testenv::shots::shot_dir(run.path(), "sp-abc123", &tip).exists());
@@ -140,7 +145,7 @@ fn a_start_up_that_fails_records_nothing_and_its_output_reaches_the_caller() {
 fn the_branch_tip_is_captured_not_the_checked_out_head() {
     let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
     let stub = Stub::default();
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("/harness"));
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("harness"));
     assert_eq!(got.code, 0, "{}", got.text);
     assert_eq!(*stub.marker_seen.lock().unwrap(), ["branch"]);
     assert_eq!(recorded(run.path(), &tip).len(), 2);
@@ -151,9 +156,9 @@ fn the_branch_tip_is_captured_not_the_checked_out_head() {
 fn a_branch_without_a_brief_or_a_shots_declaration_is_refused() {
     let stub = Stub::default();
     let (repo, run, _) = fixture(None, Some(DECL));
-    assert_eq!(look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("/h")).code, REFUSED);
+    assert_eq!(look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("h")).code, REFUSED);
     let (repo, run, _) = fixture(Some(BRIEF), Some("image = \"app:1\"\n\n[tier.unit]\nargv = [\"true\"]\n"));
-    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("/h"));
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["cube"]), &stub, Path::new("h"));
     assert_eq!(got.code, REFUSED, "{}", got.text);
     assert!(stub.trees.lock().unwrap().is_empty());
 }

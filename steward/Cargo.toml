@@ -31,3 +31,8 @@ testkit = { path = "../testkit" }
 name = "rule_git"
 path = "tests/rule_git.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "look"
+path = "tests/look.rs"
+required-features = ["integration"]
