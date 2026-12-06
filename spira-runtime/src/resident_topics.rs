@@ -33,9 +33,13 @@ impl ResidentTopics {
         ResidentTopics { publisher, held }
     }
 
-    /// Replaces what a reconnect republishes, without publishing it.
-    pub fn hold(&self, topics: Topics) {
-        *lock(&self.held) = topics;
+    /// Replaces what a reconnect republishes, without publishing it, and answers the topics it
+    /// names that were not held before.
+    pub fn hold(&self, topics: Topics) -> Topics {
+        let mut held = lock(&self.held);
+        let unsaid = topics.iter().filter(|(t, _)| !held.contains_key(*t)).map(|(t, v)| (t.clone(), v.clone())).collect();
+        *held = topics;
+        unsaid
     }
 
     pub fn connect(&self) {
