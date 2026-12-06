@@ -66,7 +66,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    let base = runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME || t.name == tasks::f::intake_gh::NAME, ..Default::default() };
+    let base = runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), topics: t.topics.iter().map(|f| f.to_string()).collect(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME || t.name == tasks::f::intake_gh::NAME, ..Default::default() };
     if t.name == watchers::reconciler::NAME {
         row_host::wake_of(s, base)
     } else {

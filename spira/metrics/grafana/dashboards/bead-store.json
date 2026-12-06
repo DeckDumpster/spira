@@ -1179,6 +1179,38 @@
         { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_ops_duties_overdue[$__interval])", "legendFormat": "overdue", "refId": "B" },
         { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_ops_duties_oldest_open_seconds[$__interval])", "legendFormat": "oldest open", "refId": "C" }
       ]
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "Wakes by cause",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 139,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (cause) (label_replace(label_replace(sum_over_time(spira_runtime_task_runs_total[$__interval]), \"cause\", \"deadline\", \"cause\", \"timer\"), \"cause\", \"other\", \"cause\", \"boot|period|event|sweep|look|backstop\"))",
+          "legendFormat": "{{cause}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
