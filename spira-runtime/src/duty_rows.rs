@@ -3,13 +3,15 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reconciler::rows::fleet_row_over;
+use reconciler::rows::transitions::transition_row;
 use reconciler::rows::world::{duties, World};
 use reconciler::{Config, Memo, Seams};
 use reconciler_engine::table::Row;
+use spira_store::lc_call::LcClient;
 
 use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
 use crate::row_host::RowSource;
@@ -19,6 +21,24 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The retained bead states on the broker `cfg` names, subscribed to on the first read, so
+/// describing the rows connects to nothing. Only that read waits for them: the engine's lock is
+/// held across a pass, so a lost broker is answered at once.
+pub fn bead_states<C>(cfg: C) -> impl Fn() -> Result<spira_pub::Values, String> + Send + Sync + Clone
+where
+    C: Fn(&str) -> Result<String, String> + Send + Sync + Clone,
+{
+    let mirror: Arc<OnceLock<Result<spira_pub::Retained, String>>> = Arc::default();
+    move || {
+        let mut wait = Duration::ZERO;
+        let open = || {
+            wait = spira_pub::CONNECT_DEADLINE;
+            spira_pub::Retained::configured(spira_pub::topics::BEAD_STATES, "spira-runtime-states", &cfg)
+        };
+        mirror.get_or_init(open).as_ref().map_err(String::clone)?.values(wait)
+    }
 }
 
 /// The rows the engine runs in the service. Refuses what the structural pass would refuse, naming it.
@@ -57,6 +77,7 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
         r.values.clone(),
     );
     let judge_after_ms = s.reconciler_table.backstop_ms;
+    let (states, lc_socket) = (bead_states(spira_config::process::cfg), s.lc_socket.clone());
     let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
     let skip = crate::own_skip_units(&instance);
     let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {
@@ -95,6 +116,8 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
             judge_after_ms,
         );
         rows.push(fleet.build().map_err(|e| e.to_string())?);
+        let transitions = transition_row(store_view::shared, states.clone(), LcClient::socket(&lc_socket), || now_secs() as i64);
+        rows.push(transitions.build().map_err(|e| e.to_string())?);
         Ok(rows)
     };
     described(config_with(|| Ok(Seams::bare())), &Default::default())

@@ -42,6 +42,7 @@ mod repin;
 mod restart_wakes;
 mod serve_units;
 mod stranded_deadline;
+mod transition_topics;
 mod reconciler_deadlines;
 mod state_rows;
 mod firings;

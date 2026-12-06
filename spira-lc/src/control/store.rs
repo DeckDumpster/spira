@@ -283,6 +283,12 @@ impl<B: Backend> Store<B> {
         let _ = self.bridge.set(outbox);
     }
 
+    /// Hands the bridge a message read at `rev` to be said again; refused with no bridge.
+    pub(super) fn bridge_again(&self, rev: u64, m: bridge::Message) -> std::result::Result<(), String> {
+        self.bridge.get().ok_or("this process publishes no transitions")?.again(rev, m);
+        Ok(())
+    }
+
     /// Hands the bridge the incident row at `key` as `rev` left it; `None` once deleted.
     pub(super) fn bridge_incident(&self, rev: u64, key: &str, row: Option<&spira_store::incident::Row>) {
         if let Some(bridge) = self.bridge.get() {

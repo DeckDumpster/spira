@@ -54,6 +54,12 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 | `hold-lift` | waits whose recorded time has passed and that the no-progress breaker has not tripped | `spira-lc unhold` of one wait |
 | `cockpit`, `release`, `untagged-images`, `queue-lock-age`, `main-health`, `epic-edges` | a missing session or dashboard; a production checkout off the activated release; dangling images over the bound; a stale queue lock; a landing ref failing the fence; a `blocks` edge on an open epic | the owner's verb where one exists (`cockpit` rebuild, `bead dep convert`); a row with none declared hands the gap to Ops once it has stood `SPIRA_RECONCILER_GRACE_SECS` |
 
+One more row, `transition-topics` (`rows::transitions`), backs up the store's publisher. Its gap is the number of
+recorded transitions whose retained `bead/<id>/state` value is not their message, judged over every live record and
+every ended one this process saw live and has not heard end, or whose topic says live or `DROPPED`. One step is `spira-lc republish-state` of one bead. A commit
+younger than two seconds is still on its way, and the retained values are unknown, not stale, while the broker is not
+mirrored.
+
 The units row persists nothing: it runs on a unit's change and on every backstop pass, so a unit that went down while the runtime
 was stopped is started by the first backstop pass after the start. 
 `perform_remedy` carries the acts out. Remedy steps that are `spira-lc` verbs the store serves go over the store's
