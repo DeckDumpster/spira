@@ -19,19 +19,14 @@ fn done(code: i32, text: String) -> Outcome {
     Outcome { code, text }
 }
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = spira_config::bounded::bounded("git").arg("-C").arg(repo).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 pub fn look(repo: &Path, run: &Path, branch: &str, named: &[String], rt: &dyn ContainerRuntime, harness: &Path) -> Outcome {
     let Some(bead) = branch.strip_prefix(BRANCH_PREFIX).filter(|b| !b.is_empty()) else {
         return done(REFUSED, format!("steward look: {branch} is not an item's branch ({BRANCH_PREFIX}<id>)"));
     };
-    let Some(tip) = git(repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")]) else {
+    let Some(tip) = shots::git(repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")]).map(|t| t.trim().to_string()) else {
         return done(CANNOT_TELL, format!("steward look: cannot read the tip of {branch}"));
     };
-    let Some(brief_text) = git(repo, &["show", &format!("{tip}:{BRIEF_PATH}")]) else {
+    let Some(brief_text) = shots::git(repo, &["show", &format!("{tip}:{BRIEF_PATH}")]) else {
         return done(REFUSED, format!("steward look: {branch} holds no {BRIEF_PATH}"));
     };
     let decl = match shots::decl_at(repo, &tip) {

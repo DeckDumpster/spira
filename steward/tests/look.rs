@@ -162,3 +162,31 @@ fn a_branch_without_a_brief_or_a_shots_declaration_is_refused() {
     assert_eq!(got.code, REFUSED, "{}", got.text);
     assert!(stub.trees.lock().unwrap().is_empty());
 }
+
+#[test_id(tnopage)]
+#[test]
+fn a_screen_whose_entry_gives_no_url_path_is_refused() {
+    let (repo, run, _) = fixture(Some(BRIEF), Some(DECL));
+    let stub = Stub::default();
+    let got = look(repo.path(), run.path(), "spira/sp-abc123", &names(&["landing"]), &stub, Path::new("h"));
+    assert_eq!(got.code, REFUSED, "{}", got.text);
+    assert!(stub.trees.lock().unwrap().is_empty());
+}
+
+#[test_id(tnotitm)]
+#[test]
+fn a_branch_that_is_not_an_items_is_refused_and_an_unresolvable_tip_cannot_be_told() {
+    let (repo, run, _) = fixture(Some(BRIEF), Some(DECL));
+    let stub = Stub::default();
+    assert_eq!(look(repo.path(), run.path(), "main", &names(&["cube"]), &stub, Path::new("h")).code, REFUSED);
+    assert_eq!(look(repo.path(), run.path(), "spira/sp-nobody", &names(&["cube"]), &stub, Path::new("h")).code, steward::rule::CANNOT_TELL);
+    assert!(stub.trees.lock().unwrap().is_empty());
+}
+
+#[test_id(tfewarg)]
+#[test]
+fn the_look_verb_with_too_few_arguments_prints_usage_and_exits_two() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_steward")).args(["look", "repo"]).env_clear().output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("steward look <repo> <branch> <screen>"));
+}

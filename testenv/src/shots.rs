@@ -93,7 +93,7 @@ pub fn capture(
     (0, format!("shots: {} images in {}", pages.len() * widths.len(), dir.display()))
 }
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
+pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).counted().output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
