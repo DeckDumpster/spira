@@ -3328,6 +3328,7 @@ fn a_test_red_once_and_green_on_a_rerun_judged_the_branchs_is_branch_red_with_th
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
     assert!(verdict_message(&f).contains("ruled t::t0aaaaa, red, then green on a rerun of the same tree, the branch's: ran it ten times on the base: Branch"), "{}", verdict_message(&f));
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/branch"), "{}", meter(&f));
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
 }
 
@@ -3435,7 +3436,7 @@ fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
     assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa, killed at the slow timeout, then green") && verdict_message(&f).contains("Host"), "{}", verdict_message(&f));
-    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/green"), "{}", meter(&f));
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/host"), "{}", meter(&f));
 }
 
 #[test_id(tsvl2b8)]
@@ -3484,6 +3485,7 @@ fn a_slow_kill_beside_an_assertion_flip_disables_only_the_flip() {
 #[test]
 fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     *f.row_refused.borrow_mut() = Some("registry busy".into());
     assert_eq!(f.run(), NOVERDICT);
     assert!(f.stderr().contains("registry busy") && f.stderr().contains("t::t0aaaaa"), "{}", f.stderr());
@@ -3549,6 +3551,7 @@ fn many_reds(status: &str, n: usize) -> String {
 #[test]
 fn as_many_flips_as_the_cap_or_fewer_are_each_recorded_and_the_item_passes() {
     let f = rerun_fake(&many_reds("FAIL", 2), Some(&many_reds("PASS", 2)));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), PASS);
     assert_eq!(f.fix_beads.borrow().len(), 2);
     assert_eq!(f.registry_rows.borrow().len(), 2);
@@ -3616,6 +3619,7 @@ fn only_a_recorded_flip_uses_the_cap_and_every_flip_after_the_third_row_is_held(
         format!("{lines}     Summary [   0.010s] 6 tests run: {tally}, 0 skipped")
     };
     let f = rerun_fake(&run("FAIL", "0 passed, 6 failed"), Some(&run("PASS", "6 passed, 0 failed")));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), FAIL);
     let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
     assert_eq!(rows, ["test:t000001", "test:t000002", "test:t000003"]);
@@ -3631,6 +3635,7 @@ fn a_flip_beside_a_test_red_twice_is_recorded_and_the_item_still_goes_back() {
     let first = "        FAIL [   0.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n     Summary [   0.010s] 2 tests run: 0 passed, 2 failed, 0 skipped\n";
     let again = "        PASS [   0.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n";
     let f = rerun_fake(first, Some(again));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), FAIL);
     assert_eq!(f.registry_rows.borrow().len(), 1);
     assert_eq!(f.registry_rows.borrow()[0].0, "test:t0aaaaa");

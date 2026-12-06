@@ -276,13 +276,25 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         let how = if first == "timeout" { "killed at the slow timeout, then green" } else { "red, then green" };
         let (ruled, secs) = judge_cleared(w, &at, &t, &again, &rerun_cmd);
         *at.test_secs += secs;
+        let relabel = |reruns: &mut Vec<String>, to: &str| {
+            let green = format!("{t}:{first}/green");
+            for e in reruns.iter_mut().filter(|e| **e == green) {
+                *e = format!("{t}:{first}/{to}");
+            }
+        };
         let (call, evidence) = match ruled {
             Ok(j) => (j.call, j.evidence),
             Err(why) => {
+                relabel(at.reruns, "branch");
                 charged.push(format!("gate: the gate judge gave no verdict on {t} ({why}); a test {how} on a rerun is the branch's red without one"));
                 continue;
             }
         };
+        match call {
+            FlipCall::Branch => relabel(at.reruns, "branch"),
+            FlipCall::Host => relabel(at.reruns, "host"),
+            FlipCall::Test => {}
+        }
         match call {
             FlipCall::Branch => charged.push(format!("gate: the gate judge ruled {t}, {how} on a rerun of the same tree, the branch's: {evidence}")),
             FlipCall::Host => {
@@ -330,7 +342,7 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         tail.push_str(&line);
         tail.push('\n');
     }
-    Ok(RerunNote { text: format!("\n{}", tail.trim_end()), held: !held.is_empty() || !charged.is_empty() })
+    Ok(RerunNote { text: format!("\n{}", tail.trim_end()), charged: !held.is_empty() || !charged.is_empty() })
 }
 
 /// The gate judge's ruling on one test the rerun cleared. Its reruns run the gate's failing tests
@@ -426,8 +438,9 @@ fn disable_test<W: World>(w: &W, at: &DisableScope, test: &str, id: &str, title:
 struct RerunNote {
     /// What a `branch-red` FAIL appends.
     text: String,
-    /// A flip was held back by the cap: the red is the branch's whatever the base shows.
-    held: bool,
+    /// A cleared test was held by the cap or ruled the branch's, or no ruling came: the red is the
+    /// branch's whatever the base shows.
+    charged: bool,
 }
 
 /// What the rerun of a red unit test phase reads: the first run and the tree it ran on.
@@ -1622,7 +1635,7 @@ impl<'w, W: World> Trial<'w, W> {
         }
         let spaced = |v: &[String]| v.join(" ");
         // A held flip passed its rerun, so no base comparison can clear it.
-        let attribution = if rerun.held {
+        let attribution = if rerun.charged {
             Attribution::BranchRed("phase:test".into())
         } else if testenv.is_some() && base_testenv.is_none() {
             if matches!(base_def, Ok(Resolved::Column(_))) {
@@ -1648,7 +1661,7 @@ impl<'w, W: World> Trial<'w, W> {
                     } else {
                         own
                     };
-                    let own = if rerun.held {
+                    let own = if rerun.charged {
                         format!("charged to this branch without a base comparison: {}", spaced(&own))
                     } else {
                         format!("red on this branch and not on {base}: {}", spaced(&own))
@@ -1658,7 +1671,7 @@ impl<'w, W: World> Trial<'w, W> {
                         spaced(&inherited), spaced(&base_reds), rerun.text));
                 }
                 let mut judged_note = String::new();
-                if let Some(shared) = (!rerun.held).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
+                if let Some(shared) = (!rerun.charged).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
                     let rerun_cmd = red_rerun_command(&comp, &out);
                     let rerun_timeout = eff(self.s.test_secs);
                     let base_result = if base_out.trim().is_empty() {
@@ -1704,9 +1717,9 @@ impl<'w, W: World> Trial<'w, W> {
                     }
                 }
                 let failed = parse::failed_tests(&out);
-                let closing = if !base_ran && rerun.held {
+                let closing = if !base_ran && rerun.charged {
                     let said = if base_out.trim().is_empty() { String::new() } else { format!("\n--- {base}'s own attempt ---\n{}", parse::tail_bytes(&base_out, 4000)) };
-                    format!("gate: {base} gave no verdict; a judged or held flip is charged to this branch without it.{said}")
+                    format!("gate: {base} gave no verdict; a held or judged test is charged to this branch without it.{said}")
                 } else if matches!(comp, Composition::Unit { .. }) && failed.is_empty() {
                     format!("gate: {base}'s fences pass, so the red is charged to this branch.")
                 } else if matches!(comp, Composition::Unit { .. }) {

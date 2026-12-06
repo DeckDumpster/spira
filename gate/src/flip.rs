@@ -152,4 +152,16 @@ mod tests {
         let e = registry_disable(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa", "sp-fix", "r", "gate").unwrap_err();
         assert!(e.contains("exited 3") && e.contains("busy"), "{e}");
     }
+
+    #[test_id(te8ihyp)]
+    #[test]
+    fn the_history_of_a_test_is_what_the_registry_prints_for_it() {
+        let dir = testkit::TempDir::new("gate-flip-history");
+        let tool = dir.path().join("test-registry");
+        testkit::write_exe(&tool, "#!/bin/sh\necho \"$1 $2 $3: disabled by sp-old\"\n");
+        let said = registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap();
+        assert_eq!(said.trim(), "history --test test:t0aaaaa: disabled by sp-old");
+        testkit::write_exe(&tool, "#!/bin/sh\nexit 3\n");
+        assert!(registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap_err().contains("exited 3"));
+    }
 }

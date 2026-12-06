@@ -233,6 +233,28 @@ mod tests {
         }
     }
 
+    #[test_id(tkwzodq)]
+    #[test]
+    fn a_flip_session_runs_under_the_flip_prompt_serves_its_reruns_and_its_ruling_is_read() {
+        let dir = testkit::TempDir::new("gate-flip-judge-roundtrip");
+        let agent = dir.path().join("agent");
+        testkit::write_exe(
+            &agent,
+            "#!/bin/sh\nin=$(cat)\nd=$(printf '%s\\n' \"$in\" | sed -n 's/^DIR = //p')\ntouch \"$d/rerun-branch\"\nuntil [ -f \"$d/rerun-branch.out\" ]; do sleep 0.05; done\ncase \"$in\" in *FIRSTRUN*) ;; *) exit 9;; esac\nprintf '{\"result\":\"ran the branch: %s\\\\nVERDICT: test\"}' \"$(cat \"$d/rerun-branch.out\")\"\n",
+        );
+        let reran = std::cell::RefCell::new(Vec::new());
+        let rerun = |side: Side| {
+            reran.borrow_mut().push(side);
+            "exit-3".to_string()
+        };
+        let a = FlipAsk { bead: "sp-a", tip: "abcdef0123456789", repo: Path::new("r"), test: "t::x", first_output: "FIRSTRUN", rerun_output: "SECOND", diff: "+d", history: "h", deadline_secs: 60, rerun: &rerun };
+        let got = ask_flip(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &a).unwrap();
+        assert_eq!(got.call, FlipCall::Test);
+        assert!(got.evidence.contains("ran the branch: exit-3"), "{}", got.evidence);
+        assert_eq!(*reran.borrow(), [Side::Branch]);
+        assert!(!FLIP_PROMPT.is_empty() && FLIP_PROMPT != PROMPT);
+    }
+
     fn ask_with<'a>(rerun: &'a dyn Fn(Side) -> String, deadline_secs: u64) -> JudgeAsk<'a> {
         JudgeAsk { bead: "sp-a", tip: "abcdef0123456789", repo: Path::new("r"), output: "FAIL t::x", others: &[], base_result: "fences pass", deadline_secs, rerun }
     }
