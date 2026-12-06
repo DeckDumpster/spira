@@ -2686,7 +2686,7 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
     let cfg = f.unit_config.borrow().clone();
     assert_eq!(cfg.len(), 1, "{cfg:?}");
     assert!(cfg[0].0.ends_with("target/gate-unit-nextest.toml"), "the nextest config lives under the trial tree's target directory: {cfg:?}");
-    assert_eq!(cfg[0].1, "[profile.default]\nslow-timeout = { period = \"60s\", terminate-after = 2 }\nstatus-level = \"skip\"\n[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"60s\", terminate-after = 2 }\n");
+    assert_eq!(cfg[0].1, spira_config::unit_tier::nextest_config((60, 2), (60, 2), &Default::default(), "debug"));
     assert!(f.stderr().contains(
         "gate: composition=unit — fences (suites off, no build fence: the build phase is the compile check), then cargo build and test on the host for 2 crates: queue spira-config (touched: spira-config)"
     ));
@@ -2711,7 +2711,7 @@ fn the_configured_integration_deadline_bounds_the_tests_targets_in_the_gates_nex
     f.put_var("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS", "3");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cfg = f.unit_config.borrow().clone();
-    assert_eq!(cfg[0].1, "[profile.default]\nslow-timeout = { period = \"60s\", terminate-after = 2 }\nstatus-level = \"skip\"\n[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"90s\", terminate-after = 3 }\n");
+    assert_eq!(cfg[0].1, spira_config::unit_tier::nextest_config((60, 2), (90, 3), &Default::default(), "debug"));
 }
 
 const TESTKIT_MISSING: &str = "        FAIL [   0.010s] (1/1) testkit t::a_standing\n  stderr ───\n    a_standing_condition_is_raised_once::tpdcn1g at testkit/src/lib.rs:295 ... binary testenv is not built at /srv/ssd-b/dwarf-build/dir.5/debug/testenv\n\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n        FAIL [   0.010s] (1/1) testkit t::a_standing";
@@ -3440,6 +3440,20 @@ fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
     assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa, killed at the slow timeout, then green") && verdict_message(&f).contains("Host"), "{}", verdict_message(&f));
     assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/host"), "{}", meter(&f));
+}
+
+#[test_id(tn43y5n)]
+#[test]
+fn a_slow_timeout_kills_capture_reaches_the_flip_item_and_the_gate_judge_past_the_judges_tail() {
+    let capture = "stall-capture: wchan: thread 7 t::t0aaaaa: pipe_read\nstall-capture: io: rchar: 8006\nstall-capture: backtrace: #1 blocked_on_a_pipe_nobody_writes";
+    let indented: String = capture.lines().map(|l| format!("        {l}\n")).collect();
+    let first = format!("     TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n  stderr ───\n{indented}{}     Summary [  10.005s] 1 test run: 0 passed, 1 timed out, 0 skipped\n     TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa", "        later output\n".repeat(900));
+    let f = rerun_fake(&first, Some(RERUN_GREEN_SLOW));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let body = f.fix_beads.borrow()[0].3.clone();
+    assert!(body.contains(&format!("First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n{capture}\nRerun:")), "{body}");
+    let asked = f.flip_asks.borrow()[0].first_output.clone();
+    assert!(asked.starts_with(capture), "the judge reads the capture even where its tail of the output begins after it: {asked}");
 }
 
 #[test_id(tbb6jfd)]
@@ -5660,6 +5674,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         targets: Default::default(),
         test_bins: vec![],
         bins: vec![],
+        test_wrapper: false,
     };
     let ms = [m("lint", &["config"], &["testkit"]), m("config", &["leaf"], &[]), m("leaf", &[], &[]), m("testkit", &[], &[]), m("gate", &["config"], &[])];
     let c = closure(&ms, &["lint".into()]).unwrap();

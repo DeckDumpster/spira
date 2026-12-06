@@ -31,6 +31,7 @@ pub struct Object {
     pub kind: Kind,
     pub name: String,
     pub text: String,
+    pub state: Option<runtime::units::UnitState>,
 }
 
 pub trait Host {
@@ -55,12 +56,31 @@ pub struct Cfg {
 /// Objects newly raised in one pass; fixed, as no operator tunes how many alarms a backfill may file.
 pub const CAP: usize = 20;
 
+fn is_live_dwarf(o: &Object) -> bool {
+    o.kind == Kind::Unit && o.state.is_some_and(|st| runtime::units::is_live_dwarf(&o.name, st))
+}
+
 fn made_by_harness(o: &Object) -> bool {
     let own: &[&str] = match o.kind {
         Kind::Unit => &[runtime::units::PREFIX],
         Kind::Container | Kind::Volume => &[testenv::container::DEFAULT_NAME, testenv::container::UNIT_TARGET_VOLUME, testenv::warm::PREFIX],
     };
     own.iter().any(|p| o.name.starts_with(p))
+}
+
+/// The items `text` names by an identifying field: an absolute `<run>/worktree/<bead>` path or `.gate.<repo>.<repo>-<bead>` tree, each a whole path segment. An id elsewhere attributes nothing.
+fn items_of_session(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let marker = format!("{}worktree{}", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
+    for (at, _) in text.match_indices(&marker) {
+        let rest = &text[at + marker.len()..];
+        let segment = rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).next().unwrap_or_default();
+        let id = if segment.starts_with(".gate.") { beads_named(segment).pop() } else { testenv::reap::worktree_id(segment).map(str::to_string) };
+        if let Some(id) = id.filter(|i| !found.contains(i)) {
+            found.push(id);
+        }
+    }
+    found
 }
 
 /// Every bead id in `text`, in order of first appearance: `sp-` after a non-alphanumeric, then its base-36 run and `.<n>` children.
@@ -101,7 +121,7 @@ impl Leftover<'_> {
 /// The objects of ended sessions, in kind then name order. `Err` when a listing or a holder
 /// read could not be made: nothing is then said about any object.
 fn leftovers<'a>(objects: &'a [Object], beads: &dyn Beads) -> Result<Vec<Leftover<'a>>, String> {
-    let named: Vec<(&Object, Vec<String>)> = objects.iter().filter(|o| !made_by_harness(o)).map(|o| (o, beads_named(&o.text))).filter(|(_, n)| !n.is_empty()).collect();
+    let named: Vec<(&Object, Vec<String>)> = objects.iter().filter(|o| !made_by_harness(o) && !is_live_dwarf(o)).map(|o| (o, items_of_session(&o.text))).filter(|(_, n)| !n.is_empty()).collect();
     let ids: Vec<String> = named.iter().flat_map(|(_, n)| n.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -208,7 +228,7 @@ pub fn containers_of(inspect: &str) -> Result<Vec<Object>, String> {
             for v in [&r["Mounts"], &r["Config"]["WorkingDir"], &r["Config"]["CreateCommand"], &r["Config"]["Labels"], &r["Config"]["Cmd"], &r["Config"]["Entrypoint"]] {
                 strings(v, &mut text);
             }
-            Object { kind: Kind::Container, name, text: text.join("\n") }
+            Object { kind: Kind::Container, name, text: text.join("\n"), state: None }
         })
         .collect())
 }
@@ -222,7 +242,7 @@ pub fn volumes_of(ls: &str) -> Result<Vec<Object>, String> {
             let name = r["Name"].as_str().unwrap_or_default().to_string();
             let mut text = vec![name.clone()];
             strings(&r["Labels"], &mut text);
-            Object { kind: Kind::Volume, name, text: text.join("\n") }
+            Object { kind: Kind::Volume, name, text: text.join("\n"), state: None }
         })
         .collect())
 }
@@ -244,7 +264,8 @@ pub fn units_of(show: &str) -> Vec<Object> {
     show.split("\n\n")
         .filter_map(|block| {
             let name = block.lines().find_map(|l| l.strip_prefix("Id="))?.to_string();
-            Some(Object { kind: Kind::Unit, name, text: block.to_string() })
+            let state = block.lines().find_map(|l| l.strip_prefix("ActiveState=")).map(runtime::units::state_of_word);
+            Some(Object { kind: Kind::Unit, name, text: block.to_string(), state })
         })
         .collect()
 }
@@ -282,7 +303,7 @@ impl Host for RealHost {
         let names: Vec<&str> = listed.lines().filter_map(|l| l.split_whitespace().next()).collect();
         let mut by_name: BTreeMap<String, Object> = BTreeMap::new();
         if !names.is_empty() {
-            let args: Vec<&str> = ["--user", "show", "--property=Id,FragmentPath,WorkingDirectory,ExecStart,ExecStartPre,Environment", "--"].into_iter().chain(names).collect();
+            let args: Vec<&str> = ["--user", "show", "--property=Id,ActiveState,FragmentPath,WorkingDirectory,ExecStart,ExecStartPre,Environment", "--"].into_iter().chain(names).collect();
             for o in units_of(&ran("systemctl show", &self.systemctl, &args)?) {
                 by_name.insert(o.name.clone(), o);
             }
@@ -295,7 +316,7 @@ impl Host for RealHost {
         for f in files.into_iter().filter(|f| f.path().is_file()) {
             let name = f.file_name().to_string_lossy().into_owned();
             let content = unit_file_text(&std::fs::read_to_string(f.path()).unwrap_or_default());
-            by_name.entry(name.clone()).or_insert(Object { kind: Kind::Unit, name, text: String::new() }).text.push_str(&format!("\n{content}"));
+            by_name.entry(name.clone()).or_insert(Object { kind: Kind::Unit, name, text: String::new(), state: None }).text.push_str(&format!("\n{content}"));
         }
         Ok(by_name.into_values().collect())
     }
@@ -412,7 +433,7 @@ mod tests {
     }
 
     fn obj(kind: Kind, name: &str, text: &str) -> Object {
-        Object { kind, name: name.into(), text: text.into() }
+        Object { kind, name: name.into(), text: text.into(), state: None }
     }
 
     fn leftover_world() -> Listings {
@@ -617,7 +638,7 @@ mod tests {
     #[test]
     fn more_objects_than_the_cap_raise_the_cap_and_name_the_rest() {
         let dir = testkit::TempDir::new("wt-leftover-cap");
-        let many = (0..5).map(|i| obj(Kind::Volume, &format!("v{i}"), "sp-aaaaaa")).collect();
+        let many = (0..5).map(|i| obj(Kind::Volume, &format!("v{i}"), &format!("{RUN}/worktree/sp-aaaaaa"))).collect();
         let host = Listings { containers: Ok(vec![]), volumes: many, units: vec![] };
         let line = pass(&dir, &host, false, 2);
         assert_eq!(recorder::raised_text().matches("SESSION LEFTOVER").count(), 2);
@@ -631,7 +652,8 @@ mod tests {
         assert_eq!((c[0].name.as_str(), c[0].text.contains("r/worktree/sp-aaaaaa/o")), ("viz", true));
         let v = volumes_of(r#"[{"Name":"data-sp-aaaaaa","Labels":{}}]"#).unwrap();
         assert_eq!(beads_named(&v[0].text).len(), 1);
-        let u = units_of("Id=a.service\nExecStart=bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=h/b.service\n");
+        let u = units_of("Id=a.service\nActiveState=active\nExecStart=bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=h/b.service\n");
+        assert_eq!((u[0].state, u[1].state), (Some(runtime::units::UnitState::Active), None));
         assert_eq!(u.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a.service", "b.service"]);
         assert!(containers_of("not json").is_err());
         let file = unit_file_text("# the fix of sp-aaaaaa\n[Service]\nWorkingDirectory=r/worktree/sp-bbbbbb\nExecStart=bin/x\nDescription=sp-cccccc\n");
@@ -643,5 +665,59 @@ mod tests {
     fn bead_ids_are_read_from_paths_names_and_exec_lines_only_at_a_word_start() {
         let found = beads_named("r/worktree/sp-9e9q43/x ExecStart=run --bead=sp-aaaaaa. xsp-bbbbbb sp-cc1.2 spira-run-gate.worker-1-sp-dddddd.service");
         assert_eq!(found, ["sp-9e9q43", "sp-aaaaaa", "sp-cc1.2", "sp-dddddd"]);
+    }
+
+    fn sessions_of_both() -> impl Beads {
+        struct Both;
+        impl Beads for Both {
+            fn sessions(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
+                Ok(ids.iter().map(|i| (i.clone(), format!("uuid-{i}"))).collect())
+            }
+            fn held(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn run_live(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+        Both
+    }
+
+    #[test_id(tddlayj)]
+    #[test]
+    fn an_active_dwarf_unit_is_no_leftover_whatever_it_names_and_an_inactive_one_still_is() {
+        use runtime::units::UnitState;
+        let name = "spira-dwarf-builder-directed-1796580397.service";
+        let text = format!("WorkingDirectory={RUN}/worktree/sp-aaaaaa\nExecStart=dwarf builder --directed sp-aaaaaa --by concierge --reason \"the rows landed by sp-bbbbbb push no metrics\"");
+        for (state, raised) in [(UnitState::Active, 0), (UnitState::Activating, 0), (UnitState::Deactivating, 0), (UnitState::Failed, 1), (UnitState::Inactive, 1)] {
+            let dir = testkit::TempDir::new("wt-leftover-dwarf");
+            let host = Listings { containers: Ok(vec![]), volumes: vec![], units: vec![Object { state: Some(state), ..obj(Kind::Unit, name, &text) }] };
+            recorder::start();
+            check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
+            assert_eq!(recorder::raised_text().matches("SESSION LEFTOVER").count(), raised, "{state:?}");
+        }
+    }
+
+    #[test_id(tdnncor)]
+    #[test]
+    fn a_container_naming_an_item_only_in_a_free_text_argument_is_no_leftover() {
+        let dir = testkit::TempDir::new("wt-leftover-free-container");
+        let host = Listings { containers: Ok(vec![obj(Kind::Container, "c", "podman\nrun\n--label=note=fixes sp-bbbbbb see worktree/sp-bbbbbb\nimg")]), volumes: vec![], units: vec![] };
+        recorder::start();
+        check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
+        assert_eq!(recorder::raised_text(), "");
+    }
+
+    #[test_id(tqj0hqe)]
+    #[test]
+    fn a_unit_with_a_worktree_and_a_free_text_item_is_attributed_to_the_worktree_item() {
+        let dir = testkit::TempDir::new("wt-leftover-free-unit");
+        let text = format!("WorkingDirectory={RUN}/worktree/sp-aaaaaa\nExecStart=bin/x --reason \"after sp-bbbbbb\"");
+        let host = Listings { containers: Ok(vec![]), volumes: vec![], units: vec![obj(Kind::Unit, "viz.service", &text)] };
+        recorder::start();
+        check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
+        let text = recorder::raised_text();
+        assert_eq!(text.matches("SESSION LEFTOVER").count(), 1, "{text}");
+        assert!(text.contains("uuid-sp-aaaaaa") && !text.contains("sp-bbbbbb"), "{text}");
     }
 }

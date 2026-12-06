@@ -748,6 +748,10 @@ echo "round-vm: built the round in $(( $(date +%s) - t0 ))s" >&2
 "#, unit_env_fn!(), r#"unit_cargo() {
     unit_env "#, spira_config::unit_tier_build!("unittest", "--workspace"), r#" "$@"
 }
+# The wrapper nextest runs around every test is a workspace binary, built into the profile the tests run in.
+unit_wrapper() {
+    unit_env "#, spira_config::unit_tier_wrapper_build!("unittest"), r#"
+}
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
     local f n=0
@@ -797,7 +801,7 @@ prune_superseded_unit() {
 write_unit_nextest_config() {
     printf '"#, spira_config::unit_tier_config_printf!(), r#"' "$1" "$2" > "$5"
     printf '%s' "${6:-}" >> "$5"
-    printf '"#, spira_config::unit_tier_config_integration_printf!(), r#"' "$3" "$4" >> "$5"
+    printf '"#, spira_config::unit_tier_config_integration_printf!(), r#"' unittest "$3" "$4" >> "$5"
 }
 unit_nextest() {
     test_env "#, spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"), r#"
@@ -811,6 +815,11 @@ t_ut=$(date +%s)
 if ! unit_cargo > ~/round-unit-build.log 2>&1; then
     echo "round-vm: the round's unit-test build failed:" >&2
     tail -60 ~/round-unit-build.log >&2
+    exit 4
+fi
+if ! unit_wrapper > ~/round-wrapper-build.log 2>&1; then
+    echo "round-vm: the round's test wrapper failed to build:" >&2
+    tail -60 ~/round-wrapper-build.log >&2
     exit 4
 fi
 echo built > "$unit_build_mark"
@@ -871,6 +880,13 @@ test_phase_bound() {
 # "<STATUS> <test>" per red test of a nextest log, once each: the summary repeats them, so it is not read.
 nextest_reds() {
     awk '/^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
+}
+# "<STATUS> <binary> <test>" per red test of a nextest log, a timed-out test's stall-capture lines under its own.
+nextest_red_lines() {
+    awk '/^ *Summary \[/ { exit }
+         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, head[n], substr($0, RLENGTH + 1); cap = ($1 == "TIMEOUT"); next }
+         /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { cap = 0 }
+         cap && /^ *stall-capture:/ { sub(/^ */, ""); print "    " $0 }' "$1"
 }
 # Each red test's block of a nextest log: its status line and the output nextest printed under it.
 nextest_fail_blocks() {
@@ -934,7 +950,7 @@ test_phase_red() {
         [ -z "$class" ] || echo "${stage^^}-RED: $class"
         echo "${stage^^}-CAUSE: $cause after ${secs}s; last binary=${last:-none-started}; failures=$(( $(grep -c -E '^test .* FAILED|^test result: FAILED' "$log") + $(nextest_reds "$log" | wc -l) ))"
         nextest_reds "$log" | awk '{ print "test " $2 " ... FAILED" }'
-        nextest_reds "$log" | awk '{ print $1, $3, $2 }'
+        nextest_red_lines "$log"
         cargo_test_reds "$log"
         long_running "$hung" "$log" | while IFS=$'\t' read -r t o e; do echo "FAIL $t ran over $o s, $(long_running_end "$e")"; done
         grep -E -A8 '^(test .* FAILED|---- |error(\[|:))|panicked at|^test result: FAILED|^failures:' "$log" | head -400
@@ -4373,9 +4389,10 @@ mod tests {
         std::fs::write(d.path().join("log"), log).unwrap();
         std::fs::write(d.path().join("hung"), hung).unwrap();
         let script = format!(
-            "set -uo pipefail\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\ncd \"$HOME\"\ntest_phase_red unit-tests log 101 7 hung unit-tests.out unit.json true\ncat unit-tests.out",
+            "set -uo pipefail\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\ncd \"$HOME\"\ntest_phase_red unit-tests log 101 7 hung unit-tests.out unit.json true\ncat unit-tests.out",
             script_fn("last_binary"),
             script_fn("nextest_reds"),
+            script_fn("nextest_red_lines"),
             script_fn("nextest_fail_blocks"),
             script_fn("cargo_test_reds"),
             script_fn("long_running"),
@@ -4393,7 +4410,7 @@ mod tests {
         let d = TempDir::new();
         std::fs::write(d.path().join("log"), log).unwrap();
         std::fs::write(d.path().join("hung"), "").unwrap();
-        let fns: Vec<String> = ["last_binary", "nextest_reds", "nextest_fail_blocks", "cargo_test_reds", "long_running", "long_running_end", "test_phase_class", "json_str", "test_phase_red"].iter().map(|f| script_fn(f)).collect();
+        let fns: Vec<String> = ["last_binary", "nextest_reds", "nextest_red_lines", "nextest_fail_blocks", "cargo_test_reds", "long_running", "long_running_end", "test_phase_class", "json_str", "test_phase_red"].iter().map(|f| script_fn(f)).collect();
         let script = format!("set -uo pipefail\n{}\ncd \"$HOME\"\ntest_phase_red integration-tests log 100 7 hung integration-tests.out integration.json false", fns.join("\n"));
         let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
         assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -4413,6 +4430,15 @@ mod tests {
             kept,
             "        FAIL [   0.010s] (2/4) fx t::bad\n  stdout \u{2500}\u{2500}\u{2500}\n    running 1 test\n  stderr \u{2500}\u{2500}\u{2500}\n    thread 't::bad' panicked at fx/src/t.rs:9:5:\n    assertion `left == right` failed\n     TIMEOUT [   4.002s] (4/4) fx t::sleeper\n  stdout \u{2500}\u{2500}\u{2500}\n    waiting on the lock\n"
         );
+    }
+
+    #[test_id(tu4pk74)]
+    #[test]
+    fn a_timed_out_tests_stall_capture_sits_under_its_line_in_the_red_phase_out() {
+        let log = "     TIMEOUT [   2.003s] (1/2) fx t::sleeper\n  stderr \u{2500}\u{2500}\u{2500}\n    stall-capture: wchan: thread 7 t::sleeper: pipe_read\n    stall-capture: io: rchar: 5\n        FAIL [   0.010s] (2/2) fx t::bad\n    stall-capture: not under a timeout\n     Summary [   2.005s] 2 tests run: 0 passed, 1 failed, 1 timed out\n";
+        let out = red_phase_out(log, "");
+        assert!(out.contains("TIMEOUT fx t::sleeper\n    stall-capture: wchan: thread 7 t::sleeper: pipe_read\n    stall-capture: io: rchar: 5\nFAIL fx t::bad\n"), "{out}");
+        assert!(!out.split("--- last output").next().unwrap().contains("not under a timeout"), "{out}");
     }
 
     #[test_id(tp3cxll)]
@@ -5852,7 +5878,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        assert_eq!(std::fs::read_to_string(out).unwrap(), spira_config::unit_tier::nextest_config((7, 3), (11, 4), &deny));
+        assert_eq!(std::fs::read_to_string(out).unwrap(), spira_config::unit_tier::nextest_config((7, 3), (11, 4), &deny, "unittest"));
     }
 
     #[test_id(t319hcz)]
@@ -5879,7 +5905,7 @@ mod tests {
         };
         assert!(run("").status.success());
         let written = std::fs::read_to_string(d.path().join("round-nextest.toml")).unwrap();
-        assert_eq!(written, spira_config::unit_tier::nextest_config((7, 3), (11, 4), &Default::default()));
+        assert_eq!(written, spira_config::unit_tier::nextest_config((7, 3), (11, 4), &Default::default(), "unittest"));
         for key in ["spira.integration_test_deadline_secs", "spira.integration_test_deadline_periods"] {
             let out = run(key);
             let err = String::from_utf8_lossy(&out.stderr);

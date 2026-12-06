@@ -9,6 +9,7 @@ description = "spira-config — typed spira.toml: schema, validate, get, set, ex
 
 [package.metadata.spira]
 test-bins = ["install"]
+test-wrapper = true
 
 [[test]]
 name = "admit_cli"
@@ -137,6 +138,17 @@ test = false
 [[bin]]
 name = "spira-build-dir"
 path = "src/build_dir_main.rs"
+
+# nextest's wrapper around every test (unit_tier): prints what a test was blocked on when its slow timeout ends it.
+[[bin]]
+name = "stall-capture"
+path = "src/stall_capture_main.rs"
+test = false
+
+[[test]]
+name = "stall_capture"
+path = "tests/stall_capture.rs"
+required-features = ["integration"]
 
 [dev-dependencies]
 install = { path = "../install" }

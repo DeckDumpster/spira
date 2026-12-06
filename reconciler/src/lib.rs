@@ -587,15 +587,7 @@ impl Config {
         use hold_sweep::FilingKind;
         let incident = |reference: &str, cause: &str, labels: &str| match &self.host {
             Some(h) => h.file_incident(f.title, f.body, reference, cause, f.repo, labels),
-            None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| {
-                e.reference = Some(reference.to_string());
-                e.cause = cause.to_string();
-                e.repo = Some(f.repo.to_string());
-                e.actor = Some("reconciler".into());
-                e.kind = "bug".into();
-                e.priority = "1".into();
-                e.labels = labels.to_string();
-            })
+            None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| hold_incident_tune(e, reference, cause, f.repo, labels))
             .and_then(|id| id.ok_or_else(|| "the intake filed nothing".to_string())),
         };
         match &f.kind {
@@ -606,6 +598,17 @@ impl Config {
                 .map(|out| out.trim().to_string()),
         }
     }
+}
+
+fn hold_incident_tune(e: &mut incident::intake::Env, reference: &str, cause: &str, repo: &str, labels: &str) {
+    e.reference = Some(reference.to_string());
+    e.cause = cause.to_string();
+    e.repo = Some(repo.to_string());
+    e.actor = Some("reconciler".into());
+    e.kind = "bug".into();
+    e.priority = "1".into();
+    e.labels = labels.to_string();
+    e.clear = incident::clear::no_clear();
 }
 
 /// The commit `object` (an id or a name) peels to, empty when git says it is none (exit 1);
@@ -2387,6 +2390,13 @@ pub fn observe_holds(cfg: &Config) -> Observation {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tv8jqv0)]
+    #[test]
+    fn a_hold_sweep_incident_declares_it_has_no_clear() {
+        let got = incident::intake::declaration_of(|e| super::hold_incident_tune(e, "r", "hold-diagnosis", "spira", ""));
+        assert_eq!(got, incident::clear::no_clear());
+    }
+
     use super::*;
 
     #[test_id(tjabbj3)]

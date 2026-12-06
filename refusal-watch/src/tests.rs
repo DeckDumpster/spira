@@ -105,3 +105,9 @@ fn refusals_are_read_through_the_store_client() {
     let refused = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Scripted(Default::default(), 2)), true);
     assert!(read_refusals(&refused, 60).unwrap_err().contains("exited 2"));
 }
+
+#[test_id(txdfafg)]
+#[test]
+fn a_refusal_class_incident_declares_it_has_no_clear() {
+    assert_eq!(incident::intake::declaration_of(declare), incident::clear::no_clear());
+}

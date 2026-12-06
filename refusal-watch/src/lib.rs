@@ -151,5 +151,10 @@ pub fn read_refusals(client: &spira_store::lc_call::LcClient, window: u64) -> Re
 /// One filing: an incident with `title` and `body`, in-process, exactly as
 /// `incident file <title> -` files it.
 pub fn file(title: &str, body: &str) -> Result<(), String> {
-    incident::intake::file_payload(title, body.as_bytes())
+    incident::intake::file_payload_with(title, body.as_bytes(), declare)
+}
+
+/// A refusal class over its baseline is a count in a window, with no reading kept to end it.
+pub fn declare(e: &mut incident::intake::Env) {
+    e.clear = incident::clear::no_clear();
 }

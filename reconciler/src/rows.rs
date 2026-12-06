@@ -72,8 +72,8 @@ pub fn reads_of(row: &str) -> Reads {
     Reads { prefixes, ..Reads::default() }
 }
 
-/// The fleet row: what should be live is the claimable work the store's views hold, bounded by the
-/// ceiling. A projection that cannot vouch for its picture leaves the desired side unreadable,
+/// The fleet row: what should be live is what is live plus the work the claim view judged claimable,
+/// bounded by the ceiling's headroom. A projection that cannot vouch for its picture leaves the desired side unreadable,
 /// which the engine takes as unknown and takes no step on.
 pub fn fleet_row(
     projection: Arc<Projection>,
@@ -93,19 +93,28 @@ pub fn fleet_row_over(
     mut start: impl FnMut(i64) + Send + 'static,
     judge_after_ms: u64,
 ) -> Parts {
+    let live = Arc::new(std::sync::Mutex::new(live));
+    let live_for_desired = live.clone();
+    let stepped_on = Arc::new(std::sync::Mutex::new(String::new()));
+    let said = stepped_on.clone();
     Parts::named("fleet")
         .desired(move || {
-            let counts = projection()?.ready_counts().ok()?;
-            Some(json!(i64::try_from(counts.value.claimable).ok()?.min(ceiling)))
+            let counts = projection()?.ready_counts().ok()?.value;
+            let live = (live_for_desired.lock().unwrap_or_else(|p| p.into_inner()))().ok()?;
+            let headroom = (ceiling - live).max(0);
+            let startable = i64::try_from(counts.judged_claimable).ok()?.min(headroom);
+            *said.lock().unwrap_or_else(|p| p.into_inner()) = format!("claimable {}, judged {}, headroom {headroom}", counts.claimable, counts.judged_claimable);
+            Some(json!(live + startable))
         })
-        .observe(move || match live() {
+        .observe(move || match (live.lock().unwrap_or_else(|p| p.into_inner()))() {
             Ok(n) => Observation::Known(json!(n)),
             Err(why) => Observation::Unknown(why),
         })
         .gap(|desired, observed| (desired.as_i64().unwrap_or(0) - observed.as_i64().unwrap_or(0)).max(0) as f64)
         .step("fleet", move |gap| {
             start(gap as i64);
-            Stepped { label: "call".into(), expected_gap: 0.0, horizon_ms: judge_after_ms }
+            let why = stepped_on.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            Stepped { label: format!("call ({why})"), expected_gap: 0.0, horizon_ms: judge_after_ms }
         })
         .judge(|awaiting: &Awaiting, now| if now <= awaiting.expected_gap { Judgement::Effective } else { Judgement::Ineffectual })
         .reads(reads_of("fleet"))

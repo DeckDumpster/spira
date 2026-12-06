@@ -122,6 +122,7 @@ fn intake_in(dir: &std::path::Path) -> Env {
         lock_wait_s: 30,
         retired_keys: vec![],
         repo_map: None,
+        clear: None,
     }
 }
 

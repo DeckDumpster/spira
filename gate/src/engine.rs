@@ -330,8 +330,8 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
                 let line = |o: &str| o.lines().map(str::trim).find(|l| l.contains(t.as_str()) && !l.starts_with("SLOW ") && (spira_config::unit_tier::nextest_status(l) || l.starts_with("test "))).unwrap_or("(no status line)").to_string();
                 let title = format!("{}: {t} flipped in the gate of {bead} and was disabled — fix it or replace it with a deterministic test", at.repo);
                 let body = format!(
-                    "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\nRerun:     {}\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
-                    line(at.out), line(&again), tree = at.tree_id);
+                    "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\n{}Rerun:     {}\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
+                    line(at.out), capture_lines(at.out, &t), line(&again), tree = at.tree_id);
                 let seen = format!("{how} on a rerun of the same tree {}", at.tree_id);
                 let reason = format!("{id} flipped in the gate of {bead} ({seen}) and was ruled the test's own by the gate judge");
                 let line = disable_test(w, &DisableScope { repo: at.repo, name, bead: &bead, seen: &seen }, &t, &id, &title, &body, &reason)?;
@@ -368,6 +368,12 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
     Ok(RerunNote { text: format!("\n{}", tail.trim_end()), charged: !held.is_empty() || !charged.is_empty() })
 }
 
+/// What the killed `test` was blocked on, one line each, ahead of whatever tail of `out` a reader
+/// is handed; empty when its `TIMEOUT` carries no capture.
+fn capture_lines(out: &str, test: &str) -> String {
+    spira_config::unit_tier::stall_capture(out, test).map(|c| format!("{c}\n")).unwrap_or_default()
+}
+
 /// The gate judge's ruling on one test the rerun cleared. Its reruns run the gate's failing tests
 /// on the branch tree or the base tree, and the tree is put back at the branch's after. Err is no
 /// verdict, including a diff or history the judge could not be handed.
@@ -399,12 +405,13 @@ fn judge_cleared<W: World>(w: &W, at: &RerunScope, test: &str, again: &str, reru
         secs.set(secs.get() + w.now().saturating_sub(t));
         format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
     };
+    let first_output = format!("{}{}", capture_lines(at.out, test), parse::tail_bytes(at.out, 8000));
     let ruled = w.judge_flip(&FlipAsk {
         bead: at.bead,
         tip: at.rev,
         repo: at.repo_path,
         test,
-        first_output: &parse::tail_bytes(at.out, 8000),
+        first_output: &first_output,
         rerun_output: &parse::tail_bytes(again, 8000),
         diff: &parse::tail_bytes(&diff, 60000),
         history: &history,
@@ -3089,7 +3096,7 @@ pub fn run_composed<W: World>(
             let file = tree.join(compose::NEXTEST_CONFIG);
             if let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) {
                 w.mkdir_p(dir);
-                w.write_atomic(dir, name, &spira_config::unit_tier::nextest_config(limits.unit_deadline, limits.integration_deadline, &limits.deny));
+                w.write_atomic(dir, name, &spira_config::unit_tier::nextest_config(limits.unit_deadline, limits.integration_deadline, &limits.deny, "debug"));
             }
         }
         let hermetic;

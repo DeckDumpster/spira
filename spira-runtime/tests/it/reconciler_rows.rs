@@ -297,3 +297,35 @@ fn a_pass_hands_its_due_stranded_repositories_to_the_rows_and_answers_the_builde
     assert_eq!(out.calls, 1);
     assert_eq!(*seen.lock().unwrap(), ["acme/widgets"]);
 }
+
+#[test_id(t65xprs)]
+#[test]
+fn the_host_serve_builds_pushes_each_rows_gap_and_the_backstop_pass_to_the_settings_metrics_endpoint() {
+    use spira_otel::metrics::fixture::Capture;
+    let rig = Rig::new(vec![("alpha", prefix("alpha/")), ("beta", prefix("beta/"))]);
+    let cap = Capture::start();
+    let mut s = rig.settings();
+    s.metrics_endpoint = Some(cap.addr.clone());
+    let host = RowHost::from_settings(&s, Arc::new(rig.clock.clone()), Box::new(MemIncidents::default()));
+    let tick = |at: u64| spira_runtime::row_host::PassIn { at, tick: true, woken: vec![], stranded: Default::default() };
+    host.pass(&tick(NOW)).unwrap();
+    rig.clock.advance(backstop_ms() + 1_000);
+    host.pass(&tick(NOW + backstop_ms() + 1_000)).unwrap();
+    let got = cap.samples(2);
+    assert!(got.iter().any(|x| x.name == "spira_reconciler_passes" && x.label("trigger") == Some("backstop")));
+    for row in ["alpha", "beta"] {
+        assert!(got.iter().any(|x| x.name == "spira_reconciler_gap_open" && x.label("row") == Some(row)), "{row}");
+    }
+}
+
+#[test_id(tzzzzzz)]
+#[test]
+fn a_pass_whose_metrics_endpoint_is_unreachable_steps_and_records_as_before() {
+    let rig = Rig::new(vec![("alpha", prefix("alpha/"))]);
+    let mut s = rig.settings();
+    s.metrics_endpoint = Some("127.0.0.1:9".into());
+    let host = RowHost::from_settings(&s, Arc::new(rig.clock.clone()), Box::new(MemIncidents::default()));
+    let woken = vec![spira_runtime::row_host::Woken::Store("alpha/key".into())];
+    let out = host.pass(&spira_runtime::row_host::PassIn { at: NOW, tick: false, woken, stranded: Default::default() }).unwrap();
+    assert_eq!((rig.stepped(), rig.kept(), out.errors), (vec!["alpha".to_string()], vec!["alpha".to_string()], Vec::<String>::new()));
+}

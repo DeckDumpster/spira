@@ -1171,6 +1171,7 @@ impl<'a> Pass<'a> {
         ]
         .join("\n");
         let filing = crate::model::IncidentFiling {
+            clear: spira_store::incident::Clear::By(incident::clear::GATE_UNJUDGED.into()),
             cause: "gate-unjudged".into(),
             repo: repo.to_string(),
             reference: format!("gate-unjudged:{repo}:{reason}"),
@@ -1541,5 +1542,5 @@ fn names_bead(subject: &str, id: &str) -> bool {
 }
 
 pub(crate) fn base_red_filing(name: &str, key: &str, title: &str, payload: &str) -> crate::model::IncidentFiling {
-    crate::model::IncidentFiling { cause: "base-suite-red".into(), repo: name.into(), reference: key.into(), title: title.into(), body: payload.into() }
+    crate::model::IncidentFiling { clear: spira_store::incident::Clear::NoClear, cause: "base-suite-red".into(), repo: name.into(), reference: key.into(), title: title.into(), body: payload.into() }
 }

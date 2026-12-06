@@ -807,7 +807,7 @@ mod tests {
         put("outer/target/debug/build/gen.rs", "fn only_target_has_this() {}\n");
         put("plain/src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/rules.rs\"));\n");
         put("plain/src/rules/no_raw_pr.rs", "#[test]\nfn refused() {}\n");
-        let m = |name: &str, dir: &str| gate::compose::Member { name: name.into(), dir: dir.into(), deps: vec![], build_deps: vec![], targets: Default::default(), test_bins: vec![], bins: vec![] };
+        let m = |name: &str, dir: &str| gate::compose::Member { name: name.into(), dir: dir.into(), deps: vec![], build_deps: vec![], targets: Default::default(), test_bins: vec![], bins: vec![], test_wrapper: false };
         let members = [m("outer", "outer"), m("inner", "outer/inner"), m("plain", "plain")];
         let crates: Vec<String> = ["outer", "inner", "plain"].map(String::from).to_vec();
         let held = |names: &[&str]| holding(t.path(), &members, &crates, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());

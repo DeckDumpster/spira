@@ -546,7 +546,7 @@ fn test(args: &[String]) -> i32 {
     };
     let root = std::path::Path::new(&root);
     let config = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root).join("work-test-nextest.toml");
-    if let Err(e) = config.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&config, deadlines.config())) {
+    if let Err(e) = config.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&config, deadlines.config(members.iter().any(|m| m.test_wrapper)))) {
         return refuse(R::TestRunner, &[("err", &format!("{}: {e}", config.display()))]);
     }
     let runner = root.join("tools/test-sandbox/runner");

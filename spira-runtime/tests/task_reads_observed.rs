@@ -90,6 +90,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("asks.verify.withdraw", "cannot resolve spira-lc", "its withdraw-ask verb launches spira-lc, a release binary"),
     ("sentinel-pass.content_note", "not served by the memory door", "its work verb is not served by the door"),
     ("lifecycle.section.publish", "no run directory", "writes to a run directory the door does not hold"),
+    ("watch.sop_lint.close_incident", "cannot resolve spira-lc", "closes through the incident library, which launches spira-lc"),
     ("watch.sop_lint.file_incident", "cannot resolve spira-lc", "files through the incident library, which launches spira-lc"),
 ];
 
@@ -105,6 +106,7 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
     ("sentinel-pass.lc_fact", |b| serde_json::json!({"id": b[1], "kind": "reclaimed", "cause": "stale-lease"})),
     ("asks.moot.withdraw", |b| serde_json::json!({"ask": "ask-1", "works": [b[1]]})),
     ("content.close.close", |b| serde_json::json!({"id": b[2], "reason": "r", "why": "w"})),
+    ("watch.sop_lint.close_incident", |b| serde_json::json!({"reference": b[2], "evidence": "moot: e"})),
     ("watch.throughput.close", |b| serde_json::json!({"reference": b[2], "evidence": "moot: e"})),
     ("watch.throughput.file", |b| serde_json::json!({"repo": "spira", "last_landing": 1, "title": b[2], "body": "b", "line": "l"})),
     ("watch.refusals.file", |b| serde_json::json!({"key": b[2], "title": b[2], "body": "b"})),

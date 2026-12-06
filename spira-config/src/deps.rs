@@ -367,6 +367,7 @@ version_probe = ""
             "inotifywait" => "inotify-tools",
             "clang" => "llvmPackages.clang-unwrapped",
             "rust-code-analysis-cli" => "rust-code-analysis",
+            "eu-stack" => "elfutils",
             other => other,
         }
     }

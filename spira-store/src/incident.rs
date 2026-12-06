@@ -56,6 +56,34 @@ pub struct Payload {
     pub fenrir_exempt: bool,
     /// How far back this filing's dedup looks, when further than the configured window.
     pub lookback_days: Option<i64>,
+    /// Whether the filer can see the condition end; `None` is an event raised with no declaration.
+    pub clear: Option<Clear>,
+}
+
+/// What a filer declares about the end of the condition it reports: the detector that closes the
+/// incident when the condition ends, or that none can.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clear {
+    By(String),
+    NoClear,
+}
+
+const CLEAR_LABEL: &str = "clear:";
+const NO_CLEAR: &str = "none";
+
+impl Clear {
+    /// The label that carries the declaration on the incident row.
+    pub fn label(&self) -> String {
+        match self {
+            Clear::By(detector) => format!("{CLEAR_LABEL}{}", detector.replace([',', ' '], "-")),
+            Clear::NoClear => format!("{CLEAR_LABEL}{NO_CLEAR}"),
+        }
+    }
+
+    /// The declaration on a row's labels; `None` for a row filed before declarations.
+    pub fn of_labels<S: AsRef<str>>(labels: &[S]) -> Option<Clear> {
+        labels.iter().find_map(|l| l.as_ref().strip_prefix(CLEAR_LABEL)).map(|d| if d == NO_CLEAR { Clear::NoClear } else { Clear::By(d.to_string()) })
+    }
 }
 
 /// `text` cut to `max` bytes on a character boundary.
@@ -201,6 +229,16 @@ pub fn retry(row: &Row) -> Option<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(teyjydg)]
+    #[test]
+    fn a_declaration_round_trips_through_the_label_a_row_carries() {
+        for c in [Clear::By("landing-stall".into()), Clear::NoClear] {
+            assert_eq!(Clear::of_labels(&["incident".to_string(), c.label()]), Some(c));
+        }
+        assert_eq!(Clear::of_labels(&["incident"]), None);
+        assert_eq!(Clear::By("a b,c".into()).label(), "clear:a-b-c");
+    }
 
     fn payload(body: &str) -> Payload {
         Payload { reference: "incident:a".into(), title: "t".into(), body: body.into(), ..Payload::default() }

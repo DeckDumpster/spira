@@ -480,8 +480,8 @@ impl TestDeadlines {
     }
 
     /// The nextest config that applies them, the gate's own text.
-    pub fn config(&self) -> String {
-        spira_config::unit_tier::nextest_config(self.unit, self.tests, &Default::default())
+    pub fn config(&self, wrapped: bool) -> String {
+        spira_config::unit_tier::nextest_config_wrapping(self.unit, self.tests, &Default::default(), wrapped.then_some("debug"))
     }
 
     /// The seconds a test of nextest binary `binary` runs before it is ended: a `tests/` target is
