@@ -125,6 +125,7 @@ fn run(class: Class, delivered: bool) -> Outcome {
     if delivered {
         pass("event", EVENT_AT, Some(class.event()));
     }
+    pass("quiet", BACKSTOP / 2, Some(Wake::Due));
     pass("first-backstop", BACKSTOP, None);
     pass("judgement", BACKSTOP + JUDGE_AFTER, Some(Wake::Due));
     pass("second-backstop", 2 * BACKSTOP, None);
@@ -135,6 +136,8 @@ fn run(class: Class, delivered: bool) -> Outcome {
 
 fn assert_found_by_the_timer(class: Class) {
     let got = run(class, false);
+    let before = got.wrong_at.iter().find(|(at, _)| *at == BACKSTOP / 2).unwrap();
+    assert!(before.1, "{class:?}: nothing but the timer corrects it: {:?}", got.wrong_at);
     let at_first_backstop = got.wrong_at.iter().find(|(at, _)| *at == BACKSTOP).unwrap();
     assert!(!at_first_backstop.1, "{class:?}: still wrong one backstop period on: {:?}", got.wrong_at);
     assert_eq!(got.found_by_timer, 1, "{class:?}");
