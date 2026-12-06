@@ -5,11 +5,14 @@
 use crate::ports::{Call, JudgeAsk, Judged, Side};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use spira_config::bounded::bounded_for;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 pub const PROMPT: &str = include_str!("../../spira/runes/gate-judge.md");
 const EVIDENCE_MAX: usize = 6000;
+/// Past the judge's deadline the bounded child is killed regardless; the loop kills it first.
+const KILL_GRACE_SECS: u64 = 30;
 
 pub fn argv(model: &str) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -89,7 +92,7 @@ pub fn ask(agent: &str, model: &str, scratch: &Path, ask: &JudgeAsk) -> Result<J
     let dir: PathBuf = scratch.join(format!("{}-{}", ask.bead, ask.tip.chars().take(12).collect::<String>()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut child = Command::new(agent)
+    let mut child = bounded_for(agent, &(ask.deadline_secs + KILL_GRACE_SECS).to_string())
         .args(argv(model))
         .current_dir(&dir)
         .stdin(Stdio::piped())
