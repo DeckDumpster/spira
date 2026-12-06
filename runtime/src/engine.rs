@@ -1782,7 +1782,7 @@ impl Engine {
         let mut woken = BTreeSet::new();
         if self.sweep.is_some() {
             let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
-            for (name, t) in self.ticking.iter_mut().filter(|(n, _)| !flying.contains(n.as_str())) {
+            for (_, t) in self.ticking.iter_mut().filter(|(n, _)| !flying.contains(n.as_str())) {
                 if let Some((at, cause)) = t.forge_deferred.take() {
                     t.arm_forge(now, at.saturating_sub(now), cause);
                 }
