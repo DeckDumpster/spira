@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use ports::{SeededRng, VirtualClock};
 use serde_json::{json, Value};
-use spira_pub::{Class, Options, PubError, Publisher, CONNECT_DEADLINE};
+use spira_pub::{Class, Options, PubError, Publisher, Retained, CONNECT_DEADLINE};
 use testkit::broker::{Broker, Delivered, Subscriber};
 
 /// Bounds each wait on the broker or a child so a broken one fails the test instead of hanging.
@@ -541,4 +541,25 @@ fn a_killed_publishers_will_carries_its_name_and_residency() {
         assert_eq!(stamp(&will), stamped(resident), "the will of {child}");
         assert_eq!(value(will).1, json!({"state": "gone"}));
     }
+}
+
+#[test_id(tfneu3u)]
+#[test]
+fn a_mirror_holds_every_retained_value_of_its_filter_and_refuses_while_the_broker_is_gone() {
+    let mut broker = Broker::up();
+    let (a, b) = ("bead/sp-a/state".to_string(), "bead/sp-b/state".to_string());
+    testkit::broker::retain(broker.socket(), &[(a.clone(), "one".into()), ("bead/sp-a/sessions".into(), "other".into())]);
+    let mirror = Retained::on(broker.socket(), "bead/+/state", "mirror-test").unwrap();
+    assert_eq!(mirror.values(FAILSAFE).unwrap(), [(a.clone(), b"one".to_vec())].into(), "the first read waits out the retained burst");
+
+    testkit::broker::retain(broker.socket(), &[(b.clone(), "two".into()), (a.clone(), String::new())]);
+    let later = mirror.wait_for(FAILSAFE, |v| !v.contains_key(&a)).unwrap();
+    assert_eq!(later, [(b, b"two".to_vec())].into(), "a publish is held and a clear forgets");
+
+    broker.stop();
+    mirror.wait_lost(FAILSAFE);
+    let why = mirror.values(Duration::ZERO).unwrap_err();
+    assert!(why.contains("broker"), "{why}");
+    broker.restart();
+    assert_eq!(mirror.values(FAILSAFE).unwrap(), Default::default(), "a broker that forgot everything is mirrored as it is");
 }

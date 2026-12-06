@@ -102,6 +102,12 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 | `disk` | percentage points under `SPIRA_DISK_FLOOR_PCT`, summed over paths | one prune step for each path under its floor |
 | `hold-lift` | waits whose recorded time has passed and that the no-progress breaker has not tripped | `spira-lc unhold` of one wait |
 
+One more row, `transition-topics` (`rows::transitions`), backs up the store's publisher. Its gap is the number of
+recorded transitions whose retained `bead/<id>/state` value is not their message, judged over every live record and
+every ended one this process saw live and has not heard end, or whose topic says live or `DROPPED`. One step is `spira-lc republish-state` of one bead. A commit
+younger than two seconds is still on its way, and the retained values are unknown, not stale, while the broker is not
+mirrored.
+
 The units row persists nothing: it runs on a unit's change and on every backstop pass, so a unit that went down while the runtime
 was stopped is started by the first backstop pass after the start. The goodput loop plans `DwarfFleet` and `Host` steps and writes
 none (`reconciler_engine::effect::shadowing_rows`).

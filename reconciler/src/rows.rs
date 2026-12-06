@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 pub mod duties;
+pub mod transitions;
 pub mod world;
 
 use reconciler_engine::table::{Awaiting, Judgement, Observation, Parts, Reads, Stepped, Wake};
@@ -27,10 +28,10 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine, and so are acted on by no structural check.
-pub const DUTY_ROWS: [&str; 9] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift"];
+pub const DUTY_ROWS: [&str; 10] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift", transitions::NAME];
 
 /// One entry per row, the duty rows then the invariants the structural pass still judges.
-pub const DECLARED: [Declared; 15] = [
+pub const DECLARED: [Declared; 16] = [
     Declared { row: "units", desired: &[Desired::Config(&["SPIRA_RELEASES"])] },
     Declared {
         row: "fleet",
@@ -46,6 +47,7 @@ pub const DECLARED: [Declared; 15] = [
     Declared { row: "lc-orphans", desired: &[Desired::Prefixes(&["lifecycle/", "batches/"]), Desired::View("round_view")] },
     Declared { row: "batch-landed", desired: &[Desired::Prefixes(&["batches/"]), Desired::View("batch_view_ended")] },
     Declared { row: "junk-row", desired: &[Desired::Prefixes(&["lifecycle/"])] },
+    Declared { row: transitions::NAME, desired: &[Desired::Prefixes(&["lifecycle/"])] },
     Declared { row: "epic-edges", desired: &[Desired::Prefixes(&["planning/"])] },
     Declared { row: "hold-lift", desired: &[Desired::Prefixes(&["lifecycle/"])] },
     Declared {

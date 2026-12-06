@@ -14,7 +14,7 @@ use super::store::Store;
 use crate::{flag, CANNOT_TELL};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["watch", "history", "backfill-history-audits", "event-seq", "audits", "dwell", "store-usage", "plane-bead", "plane-ejected", "plane-gate-red", "topics"];
+pub const VERBS: &[&str] = &["watch", "history", "backfill-history-audits", "event-seq", "audits", "dwell", "store-usage", "plane-bead", "plane-ejected", "plane-gate-red", "topics", "republish-state"];
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
     let rest = &args[1..];
@@ -30,12 +30,18 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
         Some("plane-ejected") => plane_ejected(store, rest),
         Some("plane-gate-red") => plane_gate_red(store, rest),
         Some("topics") => topics(store, rest),
+        Some("republish-state") => republish_state(store, rest),
         other => Err(format!("{other:?} is not a control-store verb")),
     };
     match answer {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
+}
+
+fn republish_state<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
+    let [id] = args else { return Err("republish-state takes one <bead-id>".into()) };
+    Ok(json!({ "republished": super::bridge::republish_state(store, id)? }).to_string())
 }
 
 /// `run`, and for `watch ... --rows` the composed lifecycle rows (as `list --ids` answers them) of the
