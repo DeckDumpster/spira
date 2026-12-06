@@ -22,8 +22,8 @@ tsd = { path = "../tsd" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
+spira-otel = { path = "../spira-otel" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-spira-otel = { path = "../spira-otel" }

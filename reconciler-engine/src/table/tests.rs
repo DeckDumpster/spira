@@ -372,3 +372,102 @@ fn a_typed_row_that_names_no_resource_is_refused_as_missing_its_step() {
     let err = w.engine(3).register(Box::new(EmptyResource)).unwrap_err();
     assert_eq!(err, RegisterError::MissingPart { row: "typed".into(), part: Part::Step });
 }
+
+mod metrics {
+    use spira_otel::metrics::fixture::{Capture, Sample};
+
+    use super::*;
+
+    fn engine_pushing(w: &World, cap: &Capture, names: &[&str]) -> Engine {
+        let sink = MetricsSink::new(Some(&cap.addr), "reconciler", std::time::Duration::from_secs(30));
+        let mut e = w.engine(3).with_metrics(sink);
+        for n in names {
+            e.register_parts(w.parts(n)).unwrap();
+        }
+        e
+    }
+
+    fn sum(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> f64 {
+        samples.iter().filter(|s| s.name == name && label.is_none_or(|(k, v)| s.label(k) == Some(v))).map(|s| s.value).sum()
+    }
+
+    #[test_id(tbpsz6x)]
+    #[test]
+    fn a_stepped_and_judged_pass_pushes_each_series_under_its_rows_label() {
+        let w = World::new();
+        let cap = Capture::start();
+        let mut e = engine_pushing(&w, &cap, &["r1"]);
+        w.set("r1", 8.0);
+        e.wake(&Wake::Store("r1/x".into()));
+        w.set("r1", 8.0);
+        w.clock.advance(HORIZON + 1);
+        e.wake(&Wake::Store("r1/x".into()));
+        let got = cap.samples(20);
+        let row = Some(("row", "r1"));
+        assert_eq!(sum(&got, "spira_reconciler_gap_size", row), 16.0);
+        assert_eq!(sum(&got, "spira_reconciler_gap_open", row), 2.0);
+        assert_eq!(sum(&got, "spira_reconciler_steps", row), 1.0);
+        assert_eq!(sum(&got, "spira_reconciler_judgements", Some(("outcome", "ineffectual"))), 1.0);
+        assert_eq!(sum(&got, "spira_reconciler_backed_off", row), 1.0);
+        assert_eq!(sum(&got, "spira_reconciler_handoffs", row), 0.0);
+        assert_eq!(sum(&got, "spira_reconciler_passes", Some(("trigger", "event"))), 2.0);
+        assert!(sum(&got, "spira_reconciler_pass_store_calls", Some(("trigger", "event"))) >= 2.0);
+        assert!(sum(&got, "spira_reconciler_pass_bytes_written", Some(("trigger", "event"))) > 0.0);
+    }
+
+    #[test_id(t2cm7rk)]
+    #[test]
+    fn a_backstop_pass_counts_a_gap_no_event_woke_and_an_event_pass_does_not() {
+        let w = World::new();
+        let cap = Capture::start();
+        let mut e = engine_pushing(&w, &cap, &["a", "b"]);
+        w.set("a", 4.0);
+        e.wake(&Wake::Store("a/x".into()));
+        w.set("b", 4.0);
+        let report = e.wake(&Wake::Backstop);
+        assert_eq!(report.found_by_timer, ["b"]);
+        let got = cap.samples(14);
+        assert_eq!(sum(&got, "spira_reconciler_found_by_timer", Some(("trigger", "backstop"))), 1.0);
+        assert_eq!(sum(&got, "spira_reconciler_found_by_timer", Some(("trigger", "event"))), 0.0);
+    }
+
+    #[test_id(t9s4hwd)]
+    #[test]
+    fn a_pass_reports_the_program_starts_its_steps_counted() {
+        let w = World::new();
+        let cap = Capture::start();
+        let mut e = engine_pushing(&w, &cap, &[]);
+        let starts = e.program_starts();
+        e.register_parts(w.parts("r").step("res", move |gap| {
+            starts.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+            Stepped { label: "s".into(), expected_gap: gap, horizon_ms: HORIZON }
+        }))
+        .unwrap();
+        w.set("r", 3.0);
+        assert_eq!(e.wake(&Wake::Store("r/x".into())).program_starts, 2);
+        assert_eq!(sum(&cap.samples(7), "spira_reconciler_pass_program_starts", None), 2.0);
+    }
+
+    #[test_id(tobke3n)]
+    #[test]
+    fn a_row_driven_to_handoff_pushes_a_handoff_under_its_label_and_every_series_is_on_the_board() {
+        let w = World::new();
+        let cap = Capture::start();
+        let mut e = engine_pushing(&w, &cap, &["r1"]);
+        w.set("r1", 8.0);
+        for _ in 0..2 {
+            e.wake(&Wake::Backstop);
+            w.clock.advance(HORIZON + 1);
+            e.wake(&Wake::Backstop);
+            w.clock.advance(BACKOFF_CAP_MS);
+        }
+        let got = cap.samples(40);
+        assert!(sum(&got, "spira_reconciler_handoffs", Some(("row", "r1"))) >= 1.0);
+        let names: BTreeSet<&str> = got.iter().map(|s| s.name.as_str()).collect();
+        let board = std::fs::read_to_string(testkit::manifest_dir().join("../spira/metrics/grafana/dashboards/reconciler-goodput.json")).unwrap();
+        for series in crate::table::metrics::SERIES {
+            assert!(names.contains(series), "{series} was pushed");
+            assert!(board.contains(series), "{series} is read by the board");
+        }
+    }
+}
