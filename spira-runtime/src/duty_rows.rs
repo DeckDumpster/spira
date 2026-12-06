@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reconciler::rows::world::{duties, World};
 use reconciler::rows::fleet_row_over;
+use reconciler::rows::world::{duties, World};
 use reconciler::{Config, Memo, Seams};
 use reconciler_engine::table::Row;
 
@@ -16,45 +16,93 @@ use crate::row_host::RowSource;
 use crate::settings::Settings;
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The rows the engine runs in the service. Refuses what the structural pass would refuse, naming it.
 pub fn source(s: &Settings) -> Result<RowSource, String> {
     let r = s.reconciler.clone();
-    let pinned = |k: &str| r.values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
+    let pinned = |k: &str| {
+        r.values
+            .get(k)
+            .cloned()
+            .ok_or_else(|| format!("{k} unknown"))
+    };
     let instance = pinned("SPIRA_INSTANCE")?;
     let runes = pinned("SPIRA_RUNES")?;
-    let min_age: u64 = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?.trim().parse().map_err(|_| "SPIRA_STRANDED_RUNNER_MIN_AGE must be a number of seconds".to_string())?;
-    let ceiling = Config::from_lookup(&pinned, Seams::bare(), s.run_dir.clone(), r.home.clone(), 0, String::new())?.max_live_dwarves.unwrap_or(i64::MAX);
-    let enabled = install::bootstrap::manifest_from_env(&instance).map(|m| m.enable(&instance).join("\n")).unwrap_or_default();
-    let (world, forge, run_dir, home, values) = (s.world.clone(), s.forge.clone(), s.run_dir.clone(), r.home.clone(), r.values.clone());
+    let min_age: u64 = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?
+        .trim()
+        .parse()
+        .map_err(|_| "SPIRA_STRANDED_RUNNER_MIN_AGE must be a number of seconds".to_string())?;
+    let ceiling = Config::from_lookup(
+        &pinned,
+        Seams::bare(),
+        s.run_dir.clone(),
+        r.home.clone(),
+        0,
+        String::new(),
+    )?
+    .max_live_dwarves
+    .unwrap_or(i64::MAX);
+    let enabled = install::bootstrap::manifest_from_env(&instance)
+        .map(|m| m.enable(&instance).join("\n"))
+        .unwrap_or_default();
+    let (world, forge, run_dir, home, values) = (
+        s.world.clone(),
+        s.forge.clone(),
+        s.run_dir.clone(),
+        r.home.clone(),
+        r.values.clone(),
+    );
     let judge_after_ms = s.reconciler_table.backstop_ms;
     let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
     let skip = crate::own_skip_units(&instance);
-    let config = AssertUnwindSafe(Arc::new(move || -> Result<Config, String> {
+    let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {
+        let (world, forge, home, runes, enabled, landrefs, values, run_dir, memo, skip) = (world.clone(), forge.clone(), home.clone(), runes.clone(), enabled.clone(), landrefs.clone(), values.clone(), run_dir.clone(), memo.clone(), skip.clone());
+        Arc::new(move || -> Result<Config, String> {
         let at = now_secs();
         let host = RuntimeHost::new(world.clone(), forge.clone(), None, home.clone().into(), runes.clone(), min_age, at, enabled.clone(), landrefs.clone());
         let get = |k: &str| values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
-        let mut cfg = Config::from_lookup(&get, Seams::production()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone());
+        let mut cfg = Config::from_lookup(&get, seams()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone());
         cfg.skip_units = skip.clone();
         Ok(cfg)
-    }));
-    let described = move |links: &crate::row_host::Links| -> Result<Vec<Box<dyn Row>>, String> {
+        })
+    };
+    let described = move |config: Arc<dyn Fn() -> Result<Config, String> + Send + Sync>,
+                          links: &crate::row_host::Links|
+          -> Result<Vec<Box<dyn Row>>, String> {
         let stranded = links.stranded.clone();
-        let world = World { config: config.0.clone(), stranded_due: Arc::new(move || stranded.lock().unwrap_or_else(|p| p.into_inner()).clone()) };
-        let mut rows = duties(&world, judge_after_ms)?.into_iter().map(|parts| parts.build().map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+        let world = World {
+            config,
+            stranded_due: Arc::new(move || {
+                stranded.lock().unwrap_or_else(|p| p.into_inner()).clone()
+            }),
+        };
+        let mut rows = duties(&world, judge_after_ms)?
+            .into_iter()
+            .map(|parts| parts.build().map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
         let calls = links.calls.clone();
-        let fleet = fleet_row_over(store_view::shared, ceiling, || live_dwarves_now(None), move |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-        }, judge_after_ms);
+        let fleet = fleet_row_over(
+            store_view::shared,
+            ceiling,
+            || live_dwarves_now(None),
+            move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            },
+            judge_after_ms,
+        );
         rows.push(fleet.build().map_err(|e| e.to_string())?);
         Ok(rows)
     };
-    described(&Default::default()).map_err(|e| format!("the duty rows cannot be described: {e}"))?;
-    let described = AssertUnwindSafe(described);
+    described(config_with(|| Ok(Seams::bare())), &Default::default())
+        .map_err(|e| format!("the duty rows cannot be described: {e}"))?;
+    let described = AssertUnwindSafe((described, config_with(Seams::production)));
     Ok(RowSource::linked(move |links| {
-        described.0(links).unwrap_or_else(|e| {
+        let d = &described;
+        (d.0 .0)(d.0 .1.clone(), links).unwrap_or_else(|e| {
             eprintln!("spira-runtime: the duty rows cannot be described: {e}");
             Vec::new()
         })
