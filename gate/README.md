@@ -334,9 +334,12 @@ declared tiers instead. Each red unit is then judged against the base on that un
 - A fence the landing ref passes: `FAIL reason=branch-red`.
 - A unit test red while the landing ref's fences pass, or are red only on named fence steps (listed as
   inherited), is charged to the branch, with one exception: when the
-  test phase is the only red and every failing test also failed on other beads with disjoint diffs in the
-  last seven days, the red is not judged, the gate passes, and an incident is filed for at most three of
-  those tests.
+  test phase is the only red and every failing test also failed on at least two other beads with disjoint
+  diffs in the last seven days, the gate asks its judge (`spira/runes/gate-judge.md`, bounded by
+  `SPIRA_GATE_JUDGE_DEADLINE_SECS`). The match only decides that the judge is asked. `branch`, or no
+  verdict, is `FAIL reason=branch-red`; `base` passes and files a base-red incident for at most three of
+  the tests; `flaky` passes and disables at most three of them by registry row and fix bead. The
+  verdict carries the judge's evidence.
 - The base trial could not run or could not judge (a definition that does not read, tools that cannot be
   attributed, a timeout): `NO_VERDICT reason=base-untestable`, with the tail of the base side's output. A red
   is never charged to the branch on a base that did not look.
