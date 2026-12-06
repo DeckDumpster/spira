@@ -504,6 +504,8 @@ pub mod fixture {
         (r, cap.settled())
     }
 
+    const NO_CONTENT: &[u8] = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+
     pub struct Capture {
         pub addr: String,
         seen: Arc<Mutex<Vec<Sample>>>,
@@ -534,9 +536,14 @@ pub mod fixture {
                             break Some(buf[i + 4..i + 4 + len].to_vec());
                         }
                     };
-                    let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
-                    let Some(body) = body else { continue };
-                    let Ok(req) = ExportMetricsServiceRequest::decode(body.as_slice()) else { continue };
+                    let Some(body) = body else {
+                        let _ = c.write_all(NO_CONTENT);
+                        continue;
+                    };
+                    let Ok(req) = ExportMetricsServiceRequest::decode(body.as_slice()) else {
+                        let _ = c.write_all(NO_CONTENT);
+                        continue;
+                    };
                     let mut v = out.lock().unwrap();
                     for rm in req.resource_metrics {
                         for sm in rm.scope_metrics {
@@ -557,6 +564,9 @@ pub mod fixture {
                             }
                         }
                     }
+                    drop(v);
+                    // Answered only once recorded: a pusher that has its reply may read its samples.
+                    let _ = c.write_all(NO_CONTENT);
                 }
             });
             Capture { addr, seen }
