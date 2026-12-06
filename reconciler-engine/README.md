@@ -29,6 +29,7 @@ Library modules:
 | `goodput_pass` | `run`, `legs`, `Lc`, `Socket`, `PassConfig` | One pass of the goodput loop. |
 | `pass_record` | `PassRecord`, `Mode`, `history_key` | What a pass writes about itself. |
 | `arm` | `arm_check`, `armed_list`, `disarmed_list`, `REPLACES` | The preconditions and list for arming a section kind. |
+| `table` | `Engine`, `Row`, `Parts`, `Incidents`, `Record` | The row engine: steps a gap, judges the step, and hands a gap its steps do not close to the incident intake. |
 | `clock` | `Clock` | The wall clock, injected. |
 
 Config keys read here: none directly; callers pass values in. The key the engine's rules refer to is
@@ -51,6 +52,18 @@ The crate defines these formats; the callers decide when to write them.
 | store key `telemetry/reconciler/pass` and `telemetry/reconciler/passes/<n>` | The latest goodput pass record, and each record kept for a day. |
 
 ## How it works
+
+### The row engine
+
+A row takes at most `SPIRA_RECONCILER_STEP_BUDGET` steps a pass; each is judged, and an ineffectual one doubles the
+row's backoff. After `SPIRA_RECONCILER_INEFFECTUAL_HANDOFF` ineffectual steps in a row, or for a row that
+declares no step (`Parts::no_step`) once its gap has stood `SPIRA_RECONCILER_GRACE_SECS`, the engine raises one incident on
+the reference `reconciler:<row>` through its `Incidents` port. The body carries the row, unit, first seen, every
+measurement kept and each step with its judgement. The row then takes no step while the gap stands and keeps
+measuring; a refused raise is retried on the next pass. A gap that reads zero deletes the record, so a gap that
+reopens raises on the same reference and the intake files a recurrence. The engine's only effects are the record
+store and the incident intake: it sends no mail and raises no alarm. `incident::intake::ReconcilerIntake` is the
+host's `Incidents`.
 
 ### The invariant engine
 

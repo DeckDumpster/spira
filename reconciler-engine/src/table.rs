@@ -11,13 +11,17 @@ use spira_otel::metrics::MetricsSink;
 
 use runtime::ports::Clock;
 
+use handoff::Handoff;
+
 mod config;
+mod handoff;
 pub mod metrics;
 mod record;
 mod row;
 
-pub use config::{EngineConfig, BACKSTOP_KEY, HANDOFF_KEY, STEP_BUDGET_KEY};
-pub use record::{Awaiting, MemRecords, Record, RecordStore, BACKOFF_CAP_MS, RECORD_PREFIX};
+pub use config::{EngineConfig, BACKSTOP_KEY, GRACE_KEY, HANDOFF_KEY, STEP_BUDGET_KEY};
+pub use handoff::{reference_of, Incidents, MemIncidents, Raised};
+pub use record::{Awaiting, Judged, MemRecords, Measurement, Record, RecordStore, StepTaken, BACKOFF_CAP_MS, MEASUREMENTS_KEPT, RECORD_PREFIX, STEPS_KEPT};
 pub use row::{Judgement, Observation, Parts, Part, Reads, RegisterError, Row, Stepped};
 
 /// What woke the engine. Every wake but `Backstop` reaches only the rows that read it.
@@ -39,6 +43,9 @@ pub struct PassReport {
     pub judged: Vec<(String, Judgement)>,
     pub deferred: Vec<String>,
     pub handed_off: Vec<String>,
+    /// Rows whose gap stands handed on: still measured, no longer stepped.
+    pub standing: Vec<String>,
+    pub handoff_errors: Vec<String>,
     pub store_errors: Vec<String>,
     /// Each ran row that has a gap, with its size.
     pub gaps: Vec<(String, f64)>,
@@ -50,8 +57,6 @@ pub struct PassReport {
     pub bytes_written: u64,
     pub program_starts: u64,
 }
-
-type HandoffHook = Box<dyn FnMut(&str, &Record) + Send>;
 
 struct Entry {
     row: Box<dyn Row>,
@@ -65,15 +70,15 @@ pub struct Engine {
     store: Box<dyn RecordStore>,
     rows: Vec<Entry>,
     next_backstop_ms: u64,
-    handoff: Option<HandoffHook>,
+    incidents: Box<dyn Incidents>,
     metrics: Option<MetricsSink>,
     program_starts: Arc<AtomicU64>,
 }
 
 impl Engine {
-    pub fn new(cfg: EngineConfig, clock: Arc<dyn Clock>, store: Box<dyn RecordStore>) -> Engine {
+    pub fn new(cfg: EngineConfig, clock: Arc<dyn Clock>, store: Box<dyn RecordStore>, incidents: Box<dyn Incidents>) -> Engine {
         let next_backstop_ms = clock.now_ms() + cfg.backstop_ms;
-        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, handoff: None, metrics: None, program_starts: Arc::default() }
+        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, incidents, metrics: None, program_starts: Arc::default() }
     }
 
     /// Pushes each pass's measures to `sink` at its end; the engine reads none of them back.
@@ -105,10 +110,9 @@ impl Engine {
         self.register(row)
     }
 
-    /// Called with the row's name and record each time a judgement leaves its ineffectual count
-    /// at or over the handoff threshold.
-    pub fn on_handoff(&mut self, hook: impl FnMut(&str, &Record) + Send + 'static) {
-        self.handoff = Some(Box::new(hook));
+    /// The ports the engine acts through. Neither mails nor alarms: a gap it cannot close leaves as an incident.
+    pub fn effects() -> &'static [&'static str] {
+        &["record-store", "incident-intake"]
     }
 
     pub fn record_of(&self, row: &str) -> Option<&Record> {
@@ -117,7 +121,7 @@ impl Engine {
 
     /// The first moment time alone makes something due: the backstop, a judgement, or the end of a backoff.
     pub fn next_due_ms(&self) -> u64 {
-        let rows = self.rows.iter().filter_map(|e| e.record.as_ref()).flat_map(|r| match &r.awaiting {
+        let rows = self.rows.iter().filter_map(|e| e.record.as_ref()).filter(|r| r.handed_off_ms.is_none()).flat_map(|r| match &r.awaiting {
             Some(a) => Some(a.by_ms),
             None => (r.next_step_ms > 0).then_some(r.next_step_ms),
         });
@@ -166,6 +170,8 @@ impl Engine {
             let stepped = self.rows[i].row.step(gap);
             let entry = &mut self.rows[i];
             let record = entry.record.get_or_insert_with(|| Record::seen(now));
+            record.steps.push(StepTaken { label: stepped.label.clone(), taken_ms: now, gap_before: gap, expected_gap: stepped.expected_gap, judged: None });
+            trim(&mut record.steps, STEPS_KEPT);
             record.awaiting = Some(Awaiting { step: stepped.label, expected_gap: stepped.expected_gap, taken_ms: now, by_ms: now + stepped.horizon_ms });
             if record.backoff_ms == 0 {
                 record.backoff_ms = stepped.horizon_ms.max(1);
@@ -212,12 +218,20 @@ impl Engine {
             report.new_gaps.push(name.clone());
             Record::seen(now)
         });
+        if record.handed_off_ms.is_none() {
+            record.measurements.push(Measurement { at_ms: now, gap });
+            trim(&mut record.measurements, MEASUREMENTS_KEPT);
+            entry.unsaved = true;
+        }
         if record.awaiting.as_ref().is_some_and(|a| now < a.by_ms) {
             report.deferred.push(name);
             return None;
         }
         if let Some(awaiting) = record.awaiting.take() {
             let verdict = entry.row.judge(&awaiting, gap);
+            if let Some(step) = record.steps.last_mut().filter(|s| s.judged.is_none()) {
+                step.judged = Some(Judged { at_ms: now, measured_gap: gap, effective: verdict == Judgement::Effective });
+            }
             match verdict {
                 Judgement::Effective => {
                     record.ineffectual = 0;
@@ -232,14 +246,27 @@ impl Engine {
             }
             entry.unsaved = true;
             report.judged.push((name.clone(), verdict));
-            if verdict == Judgement::Ineffectual && record.ineffectual >= self.cfg.handoff {
-                report.handed_off.push(name.clone());
-                if let Some(hook) = self.handoff.as_mut() {
-                    hook(&name, record);
+        }
+        if record.handed_off_ms.is_none() {
+            let declares_step = entry.row.declares_step();
+            let stood_past_grace = now.saturating_sub(record.first_seen_ms) >= self.cfg.grace_ms;
+            if record.ineffectual >= self.cfg.handoff || (!declares_step && stood_past_grace) {
+                let h = Handoff { row: &name, resource: &entry.row.resource(), declares_step, gap_now: gap, now_ms: now, ineffectual_limit: self.cfg.handoff, grace_ms: self.cfg.grace_ms };
+                match self.incidents.raise(&reference_of(&name), &handoff::title(&name, declares_step), &handoff::body(&h, record)) {
+                    Ok(()) => {
+                        record.handed_off_ms = Some(now);
+                        entry.unsaved = true;
+                        report.handed_off.push(name.clone());
+                    }
+                    Err(e) => report.handoff_errors.push(format!("{name}: {e}")),
                 }
             }
         }
-        if now < record.next_step_ms {
+        if record.handed_off_ms.is_some() {
+            report.standing.push(name);
+            return None;
+        }
+        if record.ineffectual >= self.cfg.handoff || !entry.row.declares_step() || now < record.next_step_ms {
             report.deferred.push(name);
             return None;
         }
@@ -262,6 +289,12 @@ impl Engine {
 
     pub fn row_names(&self) -> BTreeSet<String> {
         self.rows.iter().map(|e| e.row.name().to_string()).collect()
+    }
+}
+
+fn trim<T>(items: &mut Vec<T>, kept: usize) {
+    if items.len() > kept {
+        items.drain(..items.len() - kept);
     }
 }
 

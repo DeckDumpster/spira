@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// The reconciler's own prefix in the control store; one key per row beneath it.
 pub const RECORD_PREFIX: &str = "reconciler/rows/";
 pub const BACKOFF_CAP_MS: u64 = 24 * 3600 * 1000;
+/// What a record keeps of a gap's history; the oldest entries go first, so the evidence handed on is the latest.
+pub const MEASUREMENTS_KEPT: usize = 100;
+pub const STEPS_KEPT: usize = 50;
 
 /// The judgement a step awaits: the gap it expected and by when.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -20,6 +23,30 @@ pub struct Awaiting {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measurement {
+    pub at_ms: u64,
+    pub gap: f64,
+}
+
+/// What a judgement read: the gap measured then, and whether it was the shrinkage expected.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Judged {
+    pub at_ms: u64,
+    pub measured_gap: f64,
+    pub effective: bool,
+}
+
+/// One step taken, and its judgement once there is one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepTaken {
+    pub label: String,
+    pub taken_ms: u64,
+    pub gap_before: f64,
+    pub expected_gap: f64,
+    pub judged: Option<Judged>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub first_seen_ms: u64,
     pub awaiting: Option<Awaiting>,
@@ -27,11 +54,18 @@ pub struct Record {
     pub backoff_ms: u64,
     /// No step before this time; zero when none is held back.
     pub next_step_ms: u64,
+    /// When the gap was handed on as an incident; no step is taken while it is set.
+    #[serde(default)]
+    pub handed_off_ms: Option<u64>,
+    #[serde(default)]
+    pub measurements: Vec<Measurement>,
+    #[serde(default)]
+    pub steps: Vec<StepTaken>,
 }
 
 impl Record {
     pub fn seen(now_ms: u64) -> Record {
-        Record { first_seen_ms: now_ms, awaiting: None, ineffectual: 0, backoff_ms: 0, next_step_ms: 0 }
+        Record { first_seen_ms: now_ms, awaiting: None, ineffectual: 0, backoff_ms: 0, next_step_ms: 0, handed_off_ms: None, measurements: Vec::new(), steps: Vec::new() }
     }
 }
 
