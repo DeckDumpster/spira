@@ -1,0 +1,178 @@
+//! The one composition `spira-runtime serve` hosts: the engine's sink, the effect runners and the
+//! sources, built from `Settings` and the process's edges. A test builds it from the same
+//! function with a double at each edge, and each component that writes to an edge declares what
+//! it delivers there, so the test reads what to assert from the components themselves.
+
+use std::sync::Arc;
+
+use reconciler_engine::table::Incidents;
+use runtime::engine::StatusBoard;
+use runtime::ports::Clock;
+use runtime::sources::Sources;
+use runtime::units::Backend;
+use runtime::{EffectSpec, Engine};
+use spira_otel::logs::LogSink;
+use spira_otel::metrics::MetricsSink;
+use spira_pub::{PubError, Publisher};
+
+use crate::sink::OtlpSink;
+use crate::sources::forge_catchup::Handles;
+use crate::{Effects, Settings};
+
+/// How a publisher reaches the broker: the one place a publisher is made, so what a test hands
+/// the composition is what every component publishes through.
+type Dialer = Arc<dyn Fn(&str) -> Result<Publisher, PubError> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Dial(Dialer);
+
+impl Dial {
+    pub fn new(dial: impl Fn(&str) -> Result<Publisher, PubError> + Send + Sync + 'static) -> Dial {
+        Dial(Arc::new(dial))
+    }
+
+    /// The broker the process's configuration names.
+    pub fn configured() -> Dial {
+        Dial::new(Publisher::new)
+    }
+
+    pub fn publisher(&self, name: &str) -> Result<Publisher, PubError> {
+        (self.0)(name)
+    }
+}
+
+impl Default for Dial {
+    fn default() -> Dial {
+        Dial::configured()
+    }
+}
+
+/// What the composition reaches outside `Settings`: the broker, mail, the unit backend, the log
+/// directory and the VM pool. The lifecycle store socket and the metrics endpoint are `Settings`'.
+pub struct Edges {
+    pub dial: Dial,
+    pub mail: mail::env::Env,
+    pub units: Backend,
+    pub logs: LogSink,
+    pub log_queue: usize,
+    pub debug: bool,
+    pub incidents: Box<dyn Incidents>,
+    pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
+    pub clock: Arc<dyn Clock>,
+}
+
+/// Everything `serve` hosts.
+pub struct Hosted {
+    pub sink: Arc<OtlpSink>,
+    pub effects: Arc<Effects>,
+    pub board: Arc<StatusBoard>,
+    pub catchup: Handles,
+    pub units: Backend,
+    pub clock: Arc<dyn Clock>,
+}
+
+pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
+    let metrics = MetricsSink::for_component(settings.metrics_endpoint.as_deref(), "spira-runtime");
+    let sink = Arc::new(OtlpSink::production(edges.logs, edges.log_queue, metrics, edges.debug));
+    let board = Arc::new(StatusBoard::default());
+    let catchup = Handles::default();
+    let operator_mail = crate::operator_mail(edges.mail.clone());
+    let concierge_mail = crate::concierge_mail(edges.mail);
+    let row_host = crate::row_host::RowHost::from_settings(settings, edges.clock.clone(), edges.incidents);
+    let effects = Arc::new(Effects {
+        heartbeat_url: settings.heartbeat_url.clone(),
+        dial: edges.dial.clone(),
+        pr_topics: crate::pr_topics::PrPublishers::dialing(edges.dial),
+        world: settings.world.clone(),
+        forge: settings.forge.clone(),
+        mail: Some(Arc::new(operator_mail)),
+        reconciler: Some(settings.reconciler.clone()),
+        row_host: Some(Arc::new(row_host)),
+        concierge_mail: Some(Arc::new(concierge_mail)),
+        units: Some(edges.units.units()),
+        board: Some(board.clone()),
+        forge_catchup: Some(catchup.clone()),
+        vm_pool: edges.vm_pool,
+        ..Effects::default()
+    });
+    Hosted { sink, effects, board, catchup, units: edges.units, clock: edges.clock }
+}
+
+impl Hosted {
+    /// The sources, not yet started: the unit manager the effects run on is the one `unit.ran` reads.
+    pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
+        let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
+        let units = (self.units.completions(), runtime::unit_catch_up::CatchUp::new(self.units.units(), crate::tasks::declared_units(settings), Arc::new(marks)));
+        let forge = crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone() };
+        crate::sources::real(cfg, units, self.clock.clone(), store, settings.world.ctx_status_dir.clone(), crate::tasks::watched_files(settings), forge)
+    }
+
+    /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.
+    pub fn run(&self, effect: &str, input: &str) -> Result<String, String> {
+        use runtime::host::EffectRunner;
+        self.effects.run(effect, &EffectSpec::keyed(effect, effect, input, 10_000))
+    }
+
+    /// The engine's sink, for a turn of `engine` the composition hosts.
+    pub fn with_sink(&self, engine: Engine) -> Engine {
+        engine.with_sink(self.sink.clone())
+    }
+}
+
+/// What a component delivers outside the process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A series pushed to the metrics endpoint.
+    Metric(&'static str),
+    /// A topic family published to the broker; `sample` is the one topic the drive publishes.
+    Topic { family: &'static str, sample: &'static str },
+    /// A message delivered to a mailbox under the mail root.
+    Mail { mailbox: &'static str },
+}
+
+/// What a drive may do to the world it runs in.
+pub struct Drive<'a> {
+    pub settings: &'a Settings,
+    pub advance_ms: &'a dyn Fn(u64),
+}
+
+/// One effect a component declares, and how to make the component deliver it.
+pub struct Declared {
+    pub delivers: Delivery,
+    pub drive: fn(&Hosted, &Drive) -> Result<(), String>,
+}
+
+/// A component the composition hosts. One that writes to no edge declares nothing.
+pub struct Component {
+    pub name: &'static str,
+    pub declared: Vec<Declared>,
+}
+
+fn component(name: &'static str, declared: Vec<Declared>) -> Component {
+    Component { name, declared }
+}
+
+/// Every component the composition hosts.
+pub fn components() -> Vec<Component> {
+    vec![
+        component("engine sink", crate::sink::declared()),
+        component("reconciler rows (row host)", crate::row_host::declared()),
+        component("pr topic publishers", crate::pr_topics::declared()),
+        component("issue topic publisher", crate::tasks::f::intake_gh::declared()),
+        component("watch topic publisher", crate::watch_topics::declared()),
+        component("heimdall alarm publisher", crate::tasks::b::reconcile_heimdall::declared()),
+        component("operator mail", crate::watchers::deploy_verdict::declared()),
+        component("concierge mail", crate::watchers::reconciler_flow::declared()),
+        component("unit manager", vec![]),
+        component("forge", vec![]),
+        component("sources", vec![]),
+        component("status board", vec![]),
+        component("vm pool", vec![]),
+    ]
+}
+
+/// Runs `effect` with one topic to publish, as the tasks that publish retained topics ask.
+pub fn publish_topic(hosted: &Hosted, effect: &str, topic: &str) -> Result<(), String> {
+    let topics: crate::resident_topics::Topics = [(topic.to_string(), serde_json::json!({ "state": "probe" }))].into();
+    hosted.run(effect, &serde_json::to_string(&topics).map_err(|e| e.to_string())?).map(|_| ())
+}
