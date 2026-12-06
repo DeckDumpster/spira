@@ -206,6 +206,25 @@ fn a_landing_that_ends_a_filed_stall_closes_its_incident_with_the_landing_as_evi
     assert_eq!(named(&r, CLOSE).len(), 1, "a taken close is not asked again");
 }
 
+#[test_id(tiiy6ii)]
+#[test]
+fn a_stall_that_ends_with_no_landing_closes_its_incident_without_naming_a_landing() {
+    let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::FirstSight)));
+    let mut r = rig(w.clone());
+    r.advance(20 * CADENCE_MS).unwrap();
+    assert_eq!(named(&r, FILE).len(), 1);
+    {
+        let mut h = w.lock().unwrap();
+        h.snap.landings[0].waiting = 0;
+        h.snap.landings[0].oldest = None;
+    }
+    r.advance(CADENCE_MS).unwrap();
+    let closes: Vec<Closing> = named(&r, CLOSE).iter().map(|i| serde_json::from_str(i).unwrap()).collect();
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(closes[0].evidence.contains("no landing ended it") && !closes[0].evidence.contains("c0ffee1"), "{:?}", closes[0].evidence);
+}
+
+#[test_id(toowxfd)]
 #[test_id(t52h2da)]
 #[test]
 fn a_pass_that_cannot_read_the_landings_closes_no_incident() {

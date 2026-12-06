@@ -324,9 +324,10 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
 }
 
 fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
+    let landed = l.is_some_and(|l| l.last_landing != episode);
     let reading = match l.and_then(|l| l.last.as_ref()) {
-        Some(g) => format!("landing {} naming {} on {} at {}", g.commit, g.bead, g.landref, crate::watchers::iso8601(g.at)),
-        None => "no landing named a bead".to_string(),
+        Some(g) if landed => format!("landing {} naming {} on {} at {}", g.commit, g.bead, g.landref, crate::watchers::iso8601(g.at)),
+        _ => "no landing ended it: the waiting beads are gone or held".to_string(),
     };
     Closing { reference: Filing::episode_reference(repo, episode), evidence: format!("moot: the landing stall on {repo} ended\n{reading}") }
 }
@@ -559,14 +560,15 @@ impl Handler for WatchThroughput {
     }
 }
 
-/// The incident for one stall episode, filed express at P0 against the home repo, keyed so a
-/// refiling of the same episode bumps the existing bead rather than opening another.
+/// Closes the incident of an ended episode, cause `cleared`.
 pub fn close(input: &str) -> Result<String, String> {
     let c: Closing = serde_json::from_str(input).map_err(|e| format!("{CLOSE}: {e}"))?;
     let bd = incident::real::RealBd::from_env()?;
     incident::clear::close_cleared(&incident::clear::Real(bd), &c.reference, &c.evidence)
 }
 
+/// The incident for one stall episode, filed express at P0 against the home repo, keyed so a
+/// refiling of the same episode bumps the existing bead rather than opening another.
 pub fn file(input: &str) -> Result<String, String> {
     let f: Filing = serde_json::from_str(input).map_err(|e| format!("{FILE}: {e}"))?;
     let reference = f.reference();
