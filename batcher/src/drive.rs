@@ -3082,13 +3082,15 @@ fn eject_returns<O: RoundOps>(
     Ok(None)
 }
 
+type Returned = (BTreeMap<Id, Vec<String>>, Vec<Member>);
+
 /// Ejects the members one returned failure names, their dependents with them; `None` when it
 /// names nobody or a stranger. Answers who left and who stays.
 fn eject_returned_failure<O: RoundOps>(
     ops: &mut O,
     members: &[Member],
     f: &crate::mender::Failure,
-) -> Result<Option<(BTreeMap<Id, Vec<String>>, Vec<Member>)>, String> {
+) -> Result<Option<Returned>, String> {
     let in_round = |id: &Id| members.iter().any(|m| &m.id == id);
     if f.members.is_empty() || !f.members.iter().all(in_round) {
         return Ok(None);
