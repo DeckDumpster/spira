@@ -96,14 +96,18 @@ fn a_repository_is_walked_past_only_while_every_input_stands_and_every_read_of_i
     commit(&local, "sp-gh01 more", LANDED_S + 30);
     git(&local, &["checkout", "-q", "main"], 1);
     let views_asked = started_gh(&f);
-    for _ in 0..2 {
-        assert_eq!(walk(&f), ["spira"], "the forge did not answer");
-    }
-    assert!(started_gh(&f) >= views_asked + 2, "positive control: the forge was asked each time");
+    assert_eq!(walk(&f), ["spira"], "the forge did not answer");
+    assert!(started_gh(&f) > views_asked, "positive control: the forge was asked");
+    let views_asked = started_gh(&f);
+    assert_eq!(walk(&f), none, "a failed forge read is kept until the branch's tip moves");
+    assert_eq!(started_gh(&f), views_asked, "the kept failure is not asked again");
     for gh in [f.dir_path().join("bin/gh"), f.release.join("bin/gh")] {
         let _ = std::fs::remove_file(&gh);
         testkit::write_exe(&gh, "#!/bin/sh\necho \"gh $*\" >> \"$(dirname \"$0\")/gh.answered\"\nexit 0\n");
     }
+    git(&local, &["checkout", "-q", "spira/sp-gh01"], 1);
+    commit(&local, "sp-gh01 again", LANDED_S + 35);
+    git(&local, &["checkout", "-q", "main"], 1);
     assert_eq!(walk(&f), ["spira"]);
     assert_eq!(walk(&f), none, "the forge answered no merged pull request");
 

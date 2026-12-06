@@ -42,6 +42,9 @@ struct Quiet {
     run_worktrees: RefCell<Option<PathBuf>>,
     /// Run once, when the scan reaches its first branch: after the tips are listed, before git is asked about it.
     mid_scan: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// Every forge read the scan made, by branch.
+    forge_reads: RefCell<Vec<String>>,
+    logged: RefCell<Vec<String>>,
 }
 
 impl World for Quiet {
@@ -78,8 +81,14 @@ impl World for Quiet {
     fn pr_merged_tip(&self, _: &Path, _: &str) -> Option<String> {
         None
     }
+    fn pr_view(&self, _: &Path, br: &str) -> hel::ports::PrView {
+        self.forge_reads.borrow_mut().push(br.to_string());
+        hel::ports::PrView::Failed(hel::ports::PrFailure { code: Some(1), stderr: "HTTP 502".into() })
+    }
     fn emit(&self, _: &str) {}
-    fn log(&self, _: &str) {}
+    fn log(&self, msg: &str) {
+        self.logged.borrow_mut().push(msg.to_string());
+    }
     fn reaplog(&self) -> String {
         String::new()
     }
@@ -399,4 +408,34 @@ fn a_git_read_with_no_answer_is_not_held_and_never_makes_an_orphan() {
     let answered = held();
     assert!(answered.complete, "nothing moved, and the failed reads were asked again");
     assert_eq!(answered.orphans.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["sp-gone"]);
+}
+
+
+#[test_id(tr509o4)]
+#[test]
+fn a_failed_forge_read_is_kept_with_gh_exit_and_stderr_and_not_asked_again_for_the_same_tip() {
+    let _env = testkit::env_read();
+    let t = testkit::TempDir::new("hel-scan-h1-failed");
+    let root = t.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&root, &["checkout", "-q", "-b", "spira/sp-h1"]);
+    std::fs::write(root.join("work"), "one").unwrap();
+    git(&root, &["add", "work"]);
+    git(&root, &["commit", "-q", "-m", "work"]);
+    git(&root, &["checkout", "-q", "main"]);
+    let w = Quiet::default();
+    w.beads.borrow_mut().insert("sp-h1".into(), Some(serde_json::json!({"id": "sp-h1", "labels": ["submitted"]})));
+    let scan = || hel::sweep::scan_repo_held(&w, &root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+
+    let first = scan();
+    let failure = first.branches[0].pr_failure.clone().expect("the failed read is on the branch's record");
+    assert_eq!((failure.code, failure.stderr.as_str()), (Some(1), "HTTP 502"));
+    assert!(w.logged.borrow().iter().any(|l| l.contains("spira/sp-h1") && l.contains("exit 1") && l.contains("HTTP 502")), "{:?}", w.logged);
+    assert!(first.complete, "one branch's failed read does not stop the snapshot being held");
+    git(&root, &["branch", "unrelated"]);
+    let again = scan();
+    assert_eq!(again.branches[0].pr_failure, Some(failure), "the failure is still on the record");
+    assert_eq!(*w.forge_reads.borrow(), ["spira/sp-h1"], "a rescan with the same tip spawned no gh");
 }
