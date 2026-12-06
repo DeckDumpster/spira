@@ -2682,6 +2682,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "steward"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "spira-config",
+ "spira-store",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "store-persist"
 version = "0.1.0"
 dependencies = [

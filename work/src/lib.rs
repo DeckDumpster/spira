@@ -6,6 +6,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod brief;
 pub mod contract;
 pub mod help;
 pub mod reads;
