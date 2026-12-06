@@ -6,7 +6,7 @@ autotests = false
 description = "work — the dwarf semantic layer client: show/note/submit/done/blocked/file-followup/split/superseded-by, bound to one called bead and reached only through the spira-lc socket. Holds no DB connection code at all, by construction — the dwarf's environment has no credential for one to hold. Deploys inert."
 
 [features]
-integration = ["system-paths/integration", "bead/integration", "forge/integration", "gate/integration", "habits/integration", "repo-contract/integration", "rule/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["system-paths/integration", "bead/integration", "forge/integration", "gate/integration", "habits/integration", "repo-contract/integration", "rule/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "steward/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -20,6 +20,7 @@ forge = { path = "../forge" }
 bead = { path = "../bead" }
 rule = { path = "../rule" }
 repo-contract = { path = "../repo-contract" }
+steward = { path = "../steward" }
 
 [[bin]]
 name = "work"
@@ -67,4 +68,9 @@ required-features = ["integration"]
 [[test]]
 name = "test_deadline"
 path = "tests/test_deadline.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "brief_gate"
+path = "tests/brief_gate.rs"
 required-features = ["integration"]

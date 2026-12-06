@@ -129,6 +129,13 @@ fn main() {
     }
 
     if verb == "submit" {
+        if let Err(e) = brief_gate() {
+            eprintln!("{}", refusal(R::SubmitBrief, "submit", &[("err", &e)]));
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        }
+    }
+
+    if verb == "submit" {
         if let Err(e) = contract_gate() {
             if e.starts_with("not met ") {
                 eprintln!("work submit: refused: the branch changes the repository's landing contract and leaves it unmet:\n{e}\nfix the contract files, commit, and run `work submit` again; `repo-contract check <repo> --tree .` shows every clause");
@@ -691,6 +698,17 @@ fn scratch_gate() -> Result<(), String> {
     let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for session scratch")?;
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     work::scratch::gate(std::path::Path::new(&root), &land)
+}
+
+/// Refuses a submit, in any repository, whose branch changes the product brief; an unresolvable
+/// landing ref or unreadable diff refuses.
+fn brief_gate() -> Result<(), String> {
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
+    let checkout = std::path::Path::new(&common).parent().ok_or("cannot find the checkout")?;
+    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for a change to the product brief")?;
+    let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
+    work::brief::gate(std::path::Path::new(&root), &land)
 }
 
 /// Refuses a submit to the home repository whose branch removes something the active release
