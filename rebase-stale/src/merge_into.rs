@@ -417,4 +417,18 @@ mod tests {
         let h = classify_with(&g, "spira/sp-x", "sp-x", &run, &known);
         assert!(matches!(h, Holder::Leftover { .. }), "{h:?}");
     }
+
+    #[test_id(tpfzrcb)]
+    #[test]
+    fn a_leftover_with_a_staged_edit_no_commit_carries_stays_dirty_and_unchanged() {
+        let tmp = testkit::TempDir::new("merge-into-staged");
+        let (g, certified, onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(&tmp, &g, &certified);
+        std::fs::write(wt.join("f.txt"), "precious\n").unwrap();
+        assert!(Git::new(&wt, "t", "t@example.invalid").run(["add", "f.txt"]).ok);
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        let err = move_branch(&g, &run, "sp-x", &certified, &onto, &known).unwrap_err();
+        assert!(err.contains("it has uncommitted changes"), "{err}");
+        assert_eq!(std::fs::read_to_string(wt.join("f.txt")).unwrap(), "precious\n");
+    }
 }
