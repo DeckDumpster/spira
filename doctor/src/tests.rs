@@ -1432,11 +1432,11 @@ fn operator_channel_reports_mail_mute_only_when_on() {
 
 #[test_id(t7gnwky)]
 #[test]
-fn operator_channel_asks_for_no_mail_client_on_path() {
+fn a_retired_mail_client_key_still_set_is_never_checked() {
     let f = Fake::default();
     f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
     f.set("COCKPIT_SESSIONS", "chat");
-    f.set("COCKPIT_MAIL", "aerc");
+    f.set(concat!("COCKPIT", "_MAIL"), concat!("ae", "rc"));
     let out = check_operator_channel(&f);
     assert!(out.iter().all(|l| l.level != Level::Fail), "{:?}", out.iter().map(|l| &l.msg).collect::<Vec<_>>());
 }

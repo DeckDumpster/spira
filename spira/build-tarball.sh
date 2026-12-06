@@ -242,7 +242,7 @@ for pkg in meta['packages']:
     # release/src/build.rs's own reader of the identical table. A symlink in bin/ covers a
     # bare-name PATH lookup; one in spira/ covers a caller still spelling
     # "$SPIRA_HOME/<alias>" (mail.sh's own callers — the Concierge persona text, brain's
-    # escalation-hook.sh, an operator's own aerc config — are exactly why the spira/ leg
+    # escalation-hook.sh, an operator's own config — are exactly why the spira/ leg
     # exists; sp-ooh1k's entry in the table is what makes mail.sh one of these now).
     # Silently skipped when the target binary was not built into this release.
     mkdir -p "$stage/spira"

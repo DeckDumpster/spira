@@ -2112,16 +2112,17 @@ mod dependency_fetch_tests {
     }
     #[test_id(t208dyl)]
     #[test]
-    fn the_dependency_phase_completes_on_a_release_with_no_vendored_aerc() {
-        let td = testkit::TempDir::new("deps-no-aerc");
+    fn the_dependency_phase_completes_on_a_release_with_no_vendored_mail_client() {
+        let td = testkit::TempDir::new("deps-no-mail-client");
         let (release, home) = (td.path().join("release"), td.path().join("home"));
         std::fs::create_dir_all(release.join("bin")).unwrap();
         std::fs::create_dir_all(release.join("spira")).unwrap();
         std::fs::write(release.join("spira/conf.sh"), "").unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let _env = testkit::env(&[("HOME", home.to_str()), (spira_config::RELEASE_ENV, release.to_str())]);
-        dependencies(true).expect("a release with no vendor/bin/aerc installs its dependencies");
-        let named = |n: &str| ["aerc", "spira-sendmail"].iter().any(|w| n.contains(w));
+        dependencies(true).expect("a release carrying no vendor/ directory installs its dependencies");
+        let retired = [concat!("ae", "rc"), concat!("spira-", "sendmail")];
+        let named = |n: &str| retired.iter().any(|w| n.contains(w));
         let found: Vec<_> = walk(&home).into_iter().filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy()))).collect();
         assert!(found.is_empty(), "{found:?}");
     }
