@@ -176,7 +176,7 @@ impl Churn {
 
     fn new() -> Churn {
         let run = fixture().world.run_dir;
-        let files = [(reconciler_engine::paths::pass_stamp(&run), 75_000), (run.join(watchdog::RESTARTS_FILE), 150_000)];
+        let files = [(run.join(watchdog::RESTARTS_FILE), 150_000)];
         Churn { files: files.into_iter().map(|(p, every)| (p, every, 0)).collect(), writes: 0 }
     }
 }
@@ -520,7 +520,7 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     let w = an_idle_hour_with_the_box_writing();
     let causes = w.causes(HOUR_MS);
     let by = |task: &str, cause: &str| causes.get(&(task.to_string(), match cause { "store" => "store", "file" => "file", "sweep" => "sweep", _ => unreachable!() })).copied().unwrap_or(0);
-    for task in ["reconcile.goodput", "reconcile.heimdall", "sentinel-pass", "sentinel-call", "batcher.local"] {
+    for task in ["reconcile.heimdall", "sentinel-pass", "sentinel-call", "batcher.local"] {
         let woken: Vec<String> = ["store", "file", "sweep"].iter().filter(|c| by(task, c) > 0).map(|c| format!("{task} {c} x{}", by(task, c))).collect();
         assert_eq!(woken, Vec::<String>::new(), "a rewrite that carried nothing new started a run");
     }
@@ -528,20 +528,6 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     let shipped = w.outside.as_ref().unwrap().arrived_at.iter().filter(|at| **at + HOUR_MS > now).count() as u64;
     assert!(shipped >= 100, "the hour is seen to ship revlog files: {shipped}");
     assert_eq!(by(lc_ship::NAME, "file"), shipped, "lc.ship runs once for each revlog file, not again when the file is shipped away");
-}
-
-#[test_id(tj6f4zc)]
-#[test]
-fn a_host_write_whose_decision_field_changed_starts_a_reconcile_goodput_run() {
-    let mut w = World::boot(&[]);
-    w.run_feeding_the_store(SETTLE_MS);
-    let before = w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0);
-    w.submit_store(&[HOST_KEY], &[HOST_KEY]);
-    w.run_feeding_the_store(60_000);
-    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before, "an unmoved rewrite starts nothing");
-    w.submit_store(&[HOST_KEY], &[]);
-    w.run_feeding_the_store(60_000);
-    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before + 1);
 }
 
 #[test_id(tm3v9qe)]

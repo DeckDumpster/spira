@@ -176,18 +176,9 @@ struct SpiraLc {
     client: spira_store::lc_call::LcClient,
 }
 
-impl reconciler_engine::goodput_pass::Lc for SpiraLc {
+impl reconciler_engine::lc::Lc for SpiraLc {
     fn call(&self, args: &[String]) -> (i32, serde_json::Value) {
         incident::alarms_pass::lc_json(&self.client, args)
-    }
-}
-
-struct UreqHttp;
-
-impl incident::alarms_pass::Http for UreqHttp {
-    fn get(&self, url: &str, deadline: std::time::Duration) -> Result<String, String> {
-        let r = ureq::AgentBuilder::new().timeout(deadline).build().get(url).call().map_err(|e| e.to_string())?;
-        Ok(format!("status {}", r.status()))
     }
 }
 
@@ -196,53 +187,33 @@ fn spira_lc() -> Result<SpiraLc, String> {
 }
 
 fn alarms_config(env: &Env, fallback: bool) -> Result<incident::alarms_pass::Config, String> {
-    use spira_config::process::{cfg, cfg_parse};
-    let causal_map = spira_home_dir()?.parent().map(|r| r.join("reconciler/causal-map.toml"));
-    Ok(incident::alarms_pass::Config {
-        run_dir: std::path::PathBuf::from(&env.spira_run),
-        host: hostname(),
-        deadman_secs: cfg_parse::<u64>("SPIRA_RECONCILER_DEADMAN_SECS")?,
-        heartbeat_url: cfg("SPIRA_RECONCILER_HEARTBEAT_URL")?,
-        fallback,
-        floor_proposal: causal_map.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| incident::alarms_pass::floor_proposal(&t)),
-    })
+    Ok(incident::alarms_pass::Config { run_dir: std::path::PathBuf::from(&env.spira_run), host: hostname(), fallback })
 }
 
-/// Runs `f` with the real ports: spira-lc, mail in-process, the mailbox fallback, systemd's view
-/// of the goodput timer and the wall clock.
-fn with_ports<R>(env: &Env, f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> Result<R, String> {
-    use incident::alarms_pass::{FileSwitch, MailPrimary, MaildirFallback, Ports, GOODPUT_UNIT};
+/// Runs `f` with the real ports: spira-lc, mail in-process, the mailbox fallback and the wall clock.
+fn with_ports<R>(f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> Result<R, String> {
+    use incident::alarms_pass::{MailPrimary, MaildirFallback, Ports};
     let mail_env = mail::env::Env::load()?;
     let bd = mail::bead::BdCli::configured(mail_env.bd_conn_retries)?;
     let fallback = MaildirFallback { mail_root: mail_env.mail_root.clone(), mute: mail_env.mute };
     let primary = MailPrimary { env: mail_env, bd };
-    let instance = spira_world::instance()?;
-    let timer_on = || {
-        let unit = spira_config::unit::resolve_unit(GOODPUT_UNIT, "timer", &instance, &spira_world::sysctl::systemctl_bin());
-        // `is-enabled` is non-zero for a unit systemd does not know, so it needs no existence probe.
-        unit != "?" && spira_world::sysctl::run_ok(&["is-enabled", "--quiet", &unit])
-    };
-    let run_dir = std::path::PathBuf::from(&env.spira_run);
-    let switch = FileSwitch { run_dir: &run_dir, timer_on: &timer_on };
     let lc = spira_lc()?;
-    let ports = Ports { lc: &lc, primary: &primary, fallback: &fallback, http: &UreqHttp, switch: &switch, clock: &runtime::ports::WallClock };
+    let ports = Ports { lc: &lc, primary: &primary, fallback: &fallback, clock: &runtime::ports::WallClock };
     Ok(f(&ports))
 }
 
 /// `incident alarms-pass [--no-fallback]`.
 fn cmd_alarms_pass(env: &Env, args: &[String]) -> ExitCode {
     let fallback = !args.iter().any(|a| a == "--no-fallback");
-    let result = alarms_config(env, fallback).and_then(|cfg| with_ports(env, |p| incident::alarms_pass::run(p, &cfg))).and_then(|r| r);
+    let result = alarms_config(env, fallback).and_then(|cfg| with_ports(|p| incident::alarms_pass::run(p, &cfg))).and_then(|r| r);
     match result {
         Ok(r) => {
             println!(
-                "incident: alarms-pass: {} sent, {} noted, {} retried, {} undelivered, deadman {:?}, heartbeat {}, floor {}, published={}",
+                "incident: alarms-pass: {} sent, {} noted, {} retried, {} undelivered, floor {}, published={}",
                 r.sent.len(),
                 r.noted.len(),
                 r.retried.len(),
                 r.undelivered_open,
-                r.deadman,
-                r.heartbeat.as_deref().unwrap_or("-"),
                 r.floor.as_deref().unwrap_or("-"),
                 r.published
             );
@@ -289,7 +260,7 @@ fn cmd_page(env: &Env, args: &[String]) -> ExitCode {
     };
     let interval = flag("--interval").and_then(|v| v.parse::<u64>().ok());
     loop {
-        let r = alarms_config(env, false).and_then(|cfg| with_ports(env, |p| incident::alarms_pass::probe(p, &cfg, &mailbox))).and_then(|r| r);
+        let r = alarms_config(env, false).and_then(|cfg| with_ports(|p| incident::alarms_pass::probe(p, &cfg, &mailbox))).and_then(|r| r);
         match &r {
             Ok(id) => println!("{} probe delivered as {id}", now_iso()),
             Err(e) => println!("{} probe FAILED: {e}", now_iso()),

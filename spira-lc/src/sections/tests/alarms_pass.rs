@@ -4,11 +4,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::time::Duration;
 
-use incident::alarms_pass::{self as ap, Config, DeadMan, FileSwitch, MaildirFallback, Ports, Report};
-use reconciler_engine::goodput_pass::Lc;
-use reconciler_engine::pass_record::{Mode, PassRecord, PASS_KEY};
+use incident::alarms_pass::{self as ap, Config, MaildirFallback, Ports, Report};
+use reconciler_engine::lc::Lc;
 use tsd::alarm::Message;
 
 use super::*;
@@ -57,32 +55,17 @@ impl ap::Primary for Mail {
     }
 }
 
-#[derive(Default)]
-struct Http {
-    calls: RefCell<Vec<String>>,
-}
-
-impl ap::Http for Http {
-    fn get(&self, url: &str, _deadline: Duration) -> Result<String, String> {
-        self.calls.borrow_mut().push(url.into());
-        Ok("status 200".into())
-    }
-}
-
 struct World {
     tmp: testkit::TempDir,
     mail: Mail,
-    http: Http,
-    timer: Cell<bool>,
     fallback: Cell<bool>,
-    url: RefCell<String>,
 }
 
 impl World {
     fn new(name: &str, id: Option<&str>) -> World {
         let tmp = testkit::TempDir::new(name);
         std::fs::create_dir_all(tmp.join("run")).unwrap();
-        World { tmp, mail: Mail::answering(id), http: Http::default(), timer: Cell::new(false), fallback: Cell::new(true), url: RefCell::new("http://heartbeat.test/ping".into()) }
+        World { tmp, mail: Mail::answering(id), fallback: Cell::new(true) }
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -94,16 +77,13 @@ impl World {
     }
 
     fn cfg(&self) -> Config {
-        Config { run_dir: self.run_dir(), host: "h".into(), deadman_secs: 180, heartbeat_url: self.url.borrow().clone(), fallback: self.fallback.get(), floor_proposal: None }
+        Config { run_dir: self.run_dir(), host: "h".into(), fallback: self.fallback.get() }
     }
 
     fn pass<B: Backend>(&self, r: &Rig<B>) -> Report {
-        let run_dir = self.run_dir();
-        let timer_on = || self.timer.get();
-        let switch = FileSwitch { run_dir: &run_dir, timer_on: &timer_on };
         let fallback = MaildirFallback { mail_root: self.mail_root(), mute: false };
         let lc = Dispatch(r);
-        let p = Ports { lc: &lc, primary: &self.mail, fallback: &fallback, http: &self.http, switch: &switch, clock: &r.clock };
+        let p = Ports { lc: &lc, primary: &self.mail, fallback: &fallback, clock: &r.clock };
         ap::run(&p, &self.cfg()).unwrap()
     }
 
@@ -114,10 +94,6 @@ impl World {
 
 fn alarms_section<B: Backend>(r: &Rig<B>) -> Value {
     r.ok(&["section", "get", "Alarms/all"], None)
-}
-
-fn condition(v: &Value, type_: &str) -> String {
-    v["section"]["status"]["conditions"].as_array().unwrap().iter().find(|c| c["type"] == type_).map_or("absent".into(), |c| c["status"].as_str().unwrap().to_string())
 }
 
 /// A Probe section with the given open conditions, observed now.
@@ -132,36 +108,9 @@ fn probe<B: Backend>(r: &Rig<B>, name: &str, conditions: &[(&str, &str)]) {
     r.publish(&body);
 }
 
-fn record(n: u64, at_ms: u64) -> PassRecord {
-    PassRecord {
-        n,
-        list_rev: 1,
-        at: spira_desired_state::store::format_rfc3339(at_ms / 1000),
-        holder: "inv-1".into(),
-        mode: Mode::Acting,
-        goodput: None,
-        binding: None,
-        gaps: vec![],
-        steps: vec![],
-        would_step: vec![],
-        judged: vec![],
-        acks_refused: vec![],
-        refused: vec![],
-        exhausted: vec![],
-        no_lever: vec![],
-        ages: Default::default(),
-        shadow_kinds: vec![],
-    }
-}
-
-fn put_record<B: Backend>(r: &Rig<B>, rec: &PassRecord) {
-    let t = Txn::new().put(PASS_KEY, Object::new(serde_json::to_value(rec).unwrap()).with_ttl(24 * 3600));
-    assert!(r.store.txn(&t, &Request::new(&format!("pass/{}", r.head()), "test", "t")).unwrap().succeeded);
-}
-
 #[test_id(tb30fsi)]
 #[test]
-fn a_page_on_raise_condition_pages_on_raise_without_a_pass_record() {
+fn a_page_on_raise_condition_pages_on_raise() {
     let r = rig();
     let w = World::new("alarms-raise", Some("sp-ask"));
     probe(&r, "b", &[("Wedged", NOW)]);
@@ -212,36 +161,25 @@ fn lifecycle<B: Backend>(r: &Rig<B>, rate: Value, below: bool) {
 
 #[test_id(t37308x)]
 #[test]
-fn below_the_floor_is_one_standing_ask_refiled_only_when_the_binding_condition_changes() {
+fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
     let r = rig();
     let w = World::new("alarms-floor", Some("sp-ask"));
     r.apply_spec(&json!({ "apiVersion": "spira/v1", "kind": "Lifecycle", "metadata": { "name": "all" }, "spec": { "goodput_rate_floor": { "value": 150.0, "statute": "law-throughput-floor" } } }));
     lifecycle(&r, json!({ "value": 40.0, "window": "24h" }), true);
-    let mut rec = record(1, r.clock.now_ms());
-    rec.binding = Some("Probe/a".into());
-    put_record(&r, &rec);
     let rep = w.pass(&r);
-    assert_eq!(rep.floor.as_deref(), Some("Probe/a"));
+    assert_eq!(rep.floor.as_deref(), Some("BelowFloor"));
     let ask = w.mail.sent.borrow()[0].clone();
     assert_eq!((ask.mailbox.as_str(), ask.class.as_deref()), ("operator", Some("policy")));
-    for want in ["MOOT-WHEN: incident floor-cleared", "binding condition: Probe/a", "no proposal recorded", "## Class basis", "floor 150"] {
+    for want in ["MOOT-WHEN: incident floor-cleared", "## Class basis", "floor 150"] {
         assert!(ask.body.contains(want), "{want} missing: {}", ask.body);
     }
 
     for _ in 0..8 {
         r.clock.advance(6 * HOUR);
         lifecycle(&r, json!({ "value": 40.0, "window": "24h" }), true);
-        put_record(&r, &rec);
-        assert_eq!(w.pass(&r).floor, None, "the same binding condition sends nothing");
+        assert_eq!(w.pass(&r).floor, None, "the standing ask sends nothing more");
     }
     assert_eq!(w.sent(), 1, "48 virtual hours, one ask");
-
-    rec.binding = Some("Probe/b".into());
-    put_record(&r, &rec);
-    assert_eq!(w.pass(&r).floor.as_deref(), Some("Probe/b"), "a new binding condition refiles");
-    r.clock.advance(MIN);
-    assert_eq!(w.pass(&r).floor, None);
-    assert_eq!(w.sent(), 2);
 
     assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(false), "40 is below the floor");
     lifecycle(&r, json!({ "value": 150.0, "window": "24h" }), false);
@@ -250,82 +188,15 @@ fn below_the_floor_is_one_standing_ask_refiled_only_when_the_binding_condition_c
     assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(false), "a warming rate never clears it");
 }
 
-#[test_id(tlsxorn)]
-#[test]
-fn the_dead_man_pages_once_under_reconciler_and_reads_the_switch_first() {
-    let r = rig();
-    let w = World::new("alarms-deadman", Some("sp-ask"));
-    w.timer.set(true);
-    put_record(&r, &record(1, r.clock.now_ms()));
-    r.clock.advance(181_000);
-    let rep = w.pass(&r);
-    assert_eq!(rep.deadman, Some(DeadMan::Stale { age_secs: Some(181) }));
-    assert_eq!(rep.sent, ["page:reconciler:ReconcilerPassStale"]);
-    assert_eq!(condition(&alarms_section(&r), "ReconcilerPassStale"), "True");
-    assert_eq!(alarms_section(&r)["section"]["status"]["deadman_state"], "stale");
-    r.clock.advance(MIN);
-    assert!(w.pass(&r).sent.is_empty(), "once");
-
-    let w = World::new("alarms-deadman-halted", Some("sp-ask"));
-    w.timer.set(true);
-    std::fs::write(w.run_dir().join("world.halted.observability"), "").unwrap();
-    let rep = w.pass(&r);
-    assert!(matches!(rep.deadman, Some(DeadMan::Waiting(_))) && rep.sent.is_empty(), "{rep:?}");
-    assert!(alarms_section(&r)["section"]["status"]["deadman"].as_str().unwrap().starts_with("WAITING"));
-    assert_eq!(alarms_section(&r)["section"]["status"]["deadman_state"], "waiting");
-
-    let w = World::new("alarms-deadman-off", Some("sp-ask"));
-    let rep = w.pass(&r);
-    assert!(matches!(rep.deadman, Some(DeadMan::Waiting(ref why)) if why.contains("reconciler-goodput timer")) && rep.sent.is_empty(), "{rep:?}");
-
-    let w = World::new("alarms-deadman-work-halt", Some("sp-ask"));
-    w.timer.set(true);
-    std::fs::write(w.run_dir().join("world.halted"), "").unwrap();
-    put_record(&r, &record(2, r.clock.now_ms()));
-    let rep = w.pass(&r);
-    assert_eq!((rep.deadman, rep.sent.len()), (Some(DeadMan::Fresh { age_secs: 0 }), 0), "a work-plane halt with a fresh pass trips nothing");
-    let status = &alarms_section(&r)["section"]["status"];
-    assert_eq!((status["deadman_state"].clone(), status["heartbeat_state"].clone()), (json!("fresh"), json!("delivered")), "typed beside the prose, for arm-check");
-}
-
-#[test_id(tlpqjjx)]
-#[test]
-fn when_the_alarms_pass_stops_its_section_reads_stale() {
-    let r = rig();
-    let w = World::new("alarms-stale", Some("sp-ask"));
-    assert!(w.pass(&r).published);
-    assert_eq!(alarms_section(&r)["freshness"]["state"], "Fresh");
-    r.clock.advance(16 * MIN);
-    assert_eq!(alarms_section(&r)["freshness"]["state"], "Stale");
-}
-
-#[test_id(tk3dcu0)]
-#[test]
-fn an_exhausted_section_pages_once_under_its_open_conditions() {
-    let r = rig();
-    let w = World::new("alarms-exhausted", Some("sp-ask"));
-    probe(&r, "a", &[("Deep", NOW)]);
-    let mut rec = record(1, r.clock.now_ms());
-    rec.exhausted = vec!["Probe/a".into(), "Probe/gone".into()];
-    put_record(&r, &rec);
-    let rep = w.pass(&r);
-    assert_eq!(rep.sent, ["page:Probe/a:Deep", "page:Probe/gone:Exhausted"]);
-    assert!(w.mail.sent.borrow()[0].body.contains("failed inside its back-off"));
-    r.clock.advance(MIN);
-    assert!(w.pass(&r).sent.is_empty());
-}
-
 #[test_id(tlve41b)]
 #[test]
 fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe() {
     let r = rig();
     let w = World::new("alarms-probe", Some("m"));
     let run_dir = w.run_dir();
-    let timer_on = || false;
-    let switch = FileSwitch { run_dir: &run_dir, timer_on: &timer_on };
     let fallback = MaildirFallback { mail_root: w.mail_root(), mute: false };
     let lc = Dispatch(&r);
-    let p = Ports { lc: &lc, primary: &w.mail, fallback: &fallback, http: &w.http, switch: &switch, clock: &r.clock };
+    let p = Ports { lc: &lc, primary: &w.mail, fallback: &fallback, clock: &r.clock };
     let now = || r.clock.now_ms() / 1000;
     assert!(ap::probe_health(&run_dir, now(), 7200).is_err(), "no probe yet");
     assert_eq!(ap::probe(&p, &w.cfg(), "alarms-probe"), Ok("m-1".to_string()));
@@ -341,10 +212,9 @@ fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe
 
 #[test_id(tu7l96u)]
 #[test]
-fn two_idle_passes_a_target_latency_apart_commit_one_revision_though_the_reconciler_pass_has_aged() {
+fn two_idle_passes_a_target_latency_apart_commit_one_revision() {
     let r = rig();
     let w = World::new("alarms-idle", Some("sp-ask"));
-    put_record(&r, &record(1, r.clock.now_ms()));
     ap::knob_init(&Dispatch(&r)).unwrap();
     r.clock.advance(MIN);
     let head = r.head();

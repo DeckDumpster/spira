@@ -1,27 +1,13 @@
-// reconciler: structural-invariant control loop — observe, diff against the declared
-// desired state, act to close the gap with a deterministic remedy where one exists, else
-// escalate to the Concierge. Shaped like a Kubernetes controller (design:
-// wiki/projects/spira/designs/reconciler-2026-09-25.md).
-//
-// reconciler --pass, and the `reconciler` handler of spira-runtime, which runs the same
-// observers against in-process reads (`Host`) and decides with the same `decide`.
-//
-// The pure diff-plus-hysteresis logic (grace periods, unobservable, remedy verification)
-// lives in reconciler-engine; this crate owns observation (units, tmux, git, the queue) and
-// the deterministic remedies for Fleet, Units, Store, Cockpit, Production/Release, Disk and
-// the Queue checks.
+// reconciler: what the engine's rows read and do. Each observer returns `Check` values; a row
+// (`rows::duties`) measures its gap from them and takes one bounded step through the owner's
+// own verb. The hold sweep and the suspension reminders are read here for the engine's host.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use reconciler_engine::alert::{compose_alert, should_alert};
-use reconciler_engine::core::{last_remedy, record_remedy, step, HysteresisState, RawStatus, Verdict};
-use reconciler_engine::io::{load_alerted, load_state, push_status, save_alerted, save_state, status_record, AlertedSinceMap, StateMap, StatusRecord};
+use reconciler_engine::core::RawStatus;
+use reconciler_engine::effect::is_shadowed;
 use reconciler_engine::{clock, mail, paths};
-use reconciler_engine::effect::{
-    append_event, compose_no_effect, is_shadowed, kind_of, load_pending, measure, save_pending, Outcome,
-    PendingEffect, PendingMap, RemedyEvent,
-};
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
 use spira_config::cockpit_hooks;
 pub mod hold_sweep;
@@ -136,15 +122,10 @@ pub struct Config {
     pub spira_run: PathBuf,
     pub spira_home: String,
     pub log: PathBuf,
-    pub state_path: PathBuf,
-    pub alerted_path: PathBuf,
     pub store: std::sync::Arc<tsd::store::Pusher>,
-    pub effect_state: PathBuf,
     pub mail_root: PathBuf,
     pub release: String,
     pub shadow_kinds: Vec<String>,
-    pub effect_passes: u32,
-    pub lock_path: PathBuf,
     pub queue_dir: PathBuf,
     pub repo_map: Option<PathBuf>,
     pub releases_dir: PathBuf,
@@ -165,7 +146,6 @@ pub struct Config {
     pub now_iso: String,
     pub ctrl_path: PathBuf,
     pub instance: String,
-    pub reminders_path: PathBuf,
     pub breaker: Result<(u32, u32), String>,
     pub hold_diagnosis_deadline_secs: u64,
     /// Whether the earlier message may stand in for a diagnosis verdict that did not come.
@@ -330,7 +310,6 @@ impl Config {
         "SPIRA_METRICS_ENDPOINT",
         "SPIRA_MAIL",
         "SPIRA_RECONCILER_SHADOW_KINDS",
-        "SPIRA_RECONCILER_EFFECT_PASSES",
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
         "SPIRA_RELEASES",
@@ -386,18 +365,10 @@ impl Config {
         let metrics = get("SPIRA_METRICS_ENDPOINT").ok().filter(|e| !e.trim().is_empty());
         Ok(Config {
             log: spira_run.join("reconciler.log"),
-            state_path: paths::state(&spira_run),
-            alerted_path: paths::alerted(&spira_run),
             store: Arc::new(tsd::store::Pusher::new(metrics)),
-            effect_state: paths::effect_state(&spira_run),
             mail_root: PathBuf::from(get("SPIRA_MAIL")?),
             release: release_name(Path::new(&spira_home)),
             shadow_kinds: get("SPIRA_RECONCILER_SHADOW_KINDS")?.split_whitespace().map(String::from).collect(),
-            effect_passes: match parsed::<u32>(get, "SPIRA_RECONCILER_EFFECT_PASSES")? {
-                0 => 2,
-                n => n,
-            },
-            lock_path: spira_run.join("reconciler.lock"),
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: Some(PathBuf::from(get("SPIRA_REPO_MAP")?)),
             releases_dir: PathBuf::from(get("SPIRA_RELEASES")?),
@@ -417,7 +388,6 @@ impl Config {
             now_iso,
             ctrl_path: PathBuf::from(get("SPIRA_CTRL")?),
             instance: get("SPIRA_INSTANCE")?,
-            reminders_path: paths::reminders(&spira_run),
             breaker,
             hold_diagnosis_deadline_secs: parsed::<u64>(get, "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
             hold_diagnosis_fallback: get("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
@@ -446,11 +416,6 @@ impl Config {
     pub fn with_host(mut self, host: Arc<dyn Host>) -> Config {
         self.host = Some(host);
         self
-    }
-
-    /// What `decide` needs of this pass, without the reads.
-    pub fn rules(&self) -> Rules {
-        Rules { now_secs: self.now_secs, grace_secs: self.grace_secs, effect_passes: self.effect_passes, shadow_kinds: self.shadow_kinds.clone() }
     }
 
     fn unit_state(&self, verb: &str, unit: &str) -> Result<String, String> {
@@ -1033,50 +998,6 @@ pub fn plan_reminders(cfg: &Config, ctrl: &spira_ctrl::CtrlData, sent: &std::col
         plan.due.push(Reminder { marker, subject: subject.to_string(), why, mail });
     }
     plan
-}
-
-/// Mails the Concierge once per (subject, owner, until) declaration when it falls due. The
-/// sent set is persisted; a failed send is not recorded, so it is retried next pass.
-fn remind_due_suspensions(cfg: &Config, ctrl: &spira_ctrl::CtrlData) {
-    let mut sent: std::collections::BTreeSet<String> = fs::read_to_string(&cfg.reminders_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let plan = plan_reminders(cfg, ctrl, &sent);
-    let live = plan.live;
-    let before = sent.clone();
-    sent.retain(|k| live.contains(k));
-    let failed_path = cfg.reminders_path.with_extension("failed.json");
-    let mut failed: std::collections::BTreeMap<String, String> = fs::read_to_string(&failed_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let failed_before = failed.clone();
-    for r in plan.due {
-        match cfg.send_mail(&r.mail) {
-            Ok(()) => {
-                log_print(cfg, &format!("reconciler: reminded — {}: {}", r.subject, r.why));
-                sent.insert(r.marker);
-            }
-            Err(e) => {
-                if failed.get(&r.marker) != Some(&e) {
-                    log_print(cfg, &format!("reconciler: reminder for {} not sent: {}", r.subject, e));
-                }
-                failed.insert(r.marker, e);
-            }
-        }
-    }
-    failed.retain(|k, _| live.contains(k) && !sent.contains(k));
-    if failed != failed_before {
-        if let Ok(json) = serde_json::to_string_pretty(&failed) {
-            let _ = fs::write(&failed_path, json);
-        }
-    }
-    if sent != before {
-        if let Ok(json) = serde_json::to_string_pretty(&sent) {
-            let _ = fs::write(&cfg.reminders_path, json);
-        }
-    }
 }
 
 fn unit_key(cfg: &Config, unit: &str) -> String {
@@ -2222,238 +2143,32 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// decide: run one Check through the pure engine and say what to do about the verdict.
-// `evaluate` performs it in this process; spira-runtime turns the same acts into effects.
+// A row's step: the owner's verb, run in this process.
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// What a pass needs to know to decide, apart from the reads: when it is and how the
-/// hysteresis is tuned.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rules {
-    pub now_secs: u64,
-    pub grace_secs: u64,
-    pub effect_passes: u32,
-    pub shadow_kinds: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct EventRow {
-    pub event: String,
-    pub key: String,
-    pub action: String,
-    pub before: f64,
-    pub after: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Act {
-    Log(String),
-    Status(StatusRecord),
-    Event(EventRow),
-    /// Every step runs, in order, whether or not an earlier one succeeded.
-    Remedy { key: String, steps: Vec<(String, Vec<String>)>, note: Option<String> },
-    /// `unalert` is the escalation to forget when the mail does not go, so the next pass sends it again.
-    Mail { mail: Mail, unalert: Option<String>, what: String },
-}
-
-pub type NotedMap = std::collections::BTreeMap<String, String>;
-
-/// What a pass remembers of each invariant, between passes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Book {
-    pub state: StateMap,
-    pub pending: PendingMap,
-    pub alerted: AlertedSinceMap,
-    /// The observed state each object's last no-effect note named.
-    #[serde(default)]
-    pub noted: NotedMap,
-    pub reminded: std::collections::BTreeSet<String>,
-    /// Queued-job deadlines armed by a delivery, `<owner/name>#<job id>` to the epoch millisecond they fall due.
-    #[serde(default)]
-    pub stranded: std::collections::BTreeMap<String, u64>,
-}
-
-fn observed_state(raw: &RawStatus) -> String {
-    match raw {
-        RawStatus::Gap { observed, .. } => observed.clone(),
-        other => format!("{other:?}"),
-    }
-}
-
-/// The invariant metric every remedy here should lower: 0 when satisfied, 1 while it is
-/// not (a gap or an unreadable input).
-fn gap_metric(raw: &RawStatus) -> f64 {
-    if matches!(raw, RawStatus::Satisfied) { 0.0 } else { 1.0 }
-}
-
-fn event(acts: &mut Vec<Act>, event: &str, key: &str, action: &str, before: f64, after: Option<f64>) {
-    acts.push(Act::Event(EventRow { event: event.into(), key: key.into(), action: action.into(), before, after }));
-}
-
-fn note_concierge(subject: String, body: String, what: String) -> Act {
-    Act::Mail { mail: Mail { mailbox: "concierge".into(), subject, kind: "note".into(), default: None, class: None, bead: None, body }, unalert: None, what }
-}
-
-fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: Option<(&mut NotedMap, &str)>, key: &str, after: f64) {
-    let Some(prior) = pending.remove(key) else { return };
-    match measure(prior.clone(), after, rules.effect_passes) {
-        Outcome::Pending(p) => {
-            pending.insert(key.to_string(), p);
-        }
-        Outcome::Effect { before, after } => {
-            event(acts, "effect", key, &prior.action, before, Some(after));
-        }
-        Outcome::NoEffect { before, after } => {
-            event(acts, "no-effect", key, &prior.action, before, Some(after));
-            acts.push(Act::Log(format!("reconciler: {} → remedy had no effect", key)));
-            if let Some((noted, observed)) = noted {
-                if noted.get(key).map(String::as_str) == Some(observed) {
-                    return;
-                }
-                noted.insert(key.to_string(), observed.to_string());
-            }
-            let subject = format!("RECONCILER: remedy for {} had no effect", key);
-            let body = format!("## Note\n\n{}", compose_no_effect(key, &prior, after, rules.now_secs, rules.effect_passes));
-            acts.push(note_concierge(subject, body, format!("{key} → no-effect mail")));
-        }
-    }
-}
-
-pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, noted: &mut NotedMap, check: Check) -> Vec<Act> {
-    let mut acts = Vec::new();
-    let prev = state.remove(&check.key).unwrap_or_default();
-    let prev_remedy = last_remedy(&prev).map(str::to_string);
-    let metric_now = gap_metric(&check.raw);
-    let observed = observed_state(&check.raw);
-    let (verdict, mut next) = step(rules.now_secs, check.raw.clone(), rules.grace_secs, prev);
-    acts.push(Act::Status(status_record(&check.key, &verdict)));
-    judge_pending(rules, &mut acts, pending, Some((noted, &observed)), &check.key, metric_now);
-
-    if verdict.is_gap {
-        if verdict.remedy_failed {
-            escalate(rules, &mut acts, alerted, &check.key, &verdict, prev_remedy.as_deref());
-        } else {
-            match &check.remedy {
-                Remedy::Escalate => escalate(rules, &mut acts, alerted, &check.key, &verdict, None),
-                remedy => {
-                    let desc = remedy.describe();
-                    if is_shadowed(&rules.shadow_kinds, kind_of(&check.key)) {
-                        acts.push(Act::Log(format!("reconciler: {} → remedy held (shadow): {}", check.key, desc)));
-                        event(&mut acts, "shadow", &check.key, &desc, metric_now, None);
-                        escalate(rules, &mut acts, alerted, &check.key, &verdict, None);
-                    } else {
-                        acts.push(Act::Log(format!("reconciler: {} → remedy: {}", check.key, desc)));
-                        event(&mut acts, "remedy", &check.key, &desc, metric_now, None);
-                        let steps = remedy.steps().into_iter().map(|(p, a)| (p.to_string(), a.into_iter().map(String::from).collect())).collect();
-                        acts.push(Act::Remedy { key: check.key.clone(), steps, note: remedy.note() });
-                        record_remedy(&mut next, rules.now_secs, &desc);
-                        pending.insert(
-                            check.key.clone(),
-                            PendingEffect { action: desc, metric: "gap".into(), before: metric_now, acted_at: rules.now_secs, passes_seen: 0 },
-                        );
+/// Runs a remedy's steps in order, each whether or not an earlier one succeeded. A step that is a
+/// `spira-lc` verb the store serves goes over the store's socket; the rest run as bounded child programs.
+pub fn perform_remedy(cfg: &Config, steps: &[(String, Vec<String>)]) {
+    for (program, args) in steps {
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        if *program == cfg.seams.spira_lc && lc_served(&argv) {
+            if argv.first() == Some(&"requeue-orphans") && argv.contains(&"--apply") {
+                match cfg.orphan_apply_argv(&argv) {
+                    Some(probed) => {
+                        let _ = cfg.lc(&probed.iter().map(String::as_str).collect::<Vec<_>>());
                     }
+                    None => log_print(cfg, "reconciler: requeue-orphans dry run unreadable; nothing applied"),
                 }
+                continue;
             }
+            let _ = cfg.lc(&argv);
+            continue;
         }
-    } else {
-        alerted.remove(&check.key);
-        noted.remove(&check.key);
-    }
-
-    if next != HysteresisState::default() {
-        state.insert(check.key, next);
-    }
-    acts
-}
-
-pub fn evaluate(cfg: &Config, state: &mut StateMap, pending: &mut PendingMap, alerted: &mut AlertedSinceMap, noted: &mut NotedMap, check: Check) {
-    let acts = decide(&cfg.rules(), state, pending, alerted, noted, check);
-    perform(cfg, alerted, acts);
-}
-
-/// Carries out acts in this process: log lines, rows in the metrics store, the remedy programs
-/// and the mail.
-pub fn perform(cfg: &Config, alerted: &mut AlertedSinceMap, acts: Vec<Act>) {
-    for act in acts {
-        match act {
-            Act::Log(line) => log_print(cfg, &line),
-            Act::Status(row) => push_status(&cfg.store, &cfg.now_iso, &row),
-            Act::Event(e) => append_event(
-                &cfg.store,
-                &RemedyEvent { ts: &cfg.now_iso, event: &e.event, kind: kind_of(&e.key), key: &e.key, action: &e.action, metric: "gap", before: e.before, after: e.after, release: &cfg.release },
-            ),
-            Act::Remedy { steps, .. } => {
-                for (program, args) in &steps {
-                    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-                    if *program == cfg.seams.spira_lc && lc_served(&argv) {
-                        if argv.first() == Some(&"requeue-orphans") && argv.contains(&"--apply") {
-                            match cfg.orphan_apply_argv(&argv) {
-                                Some(probed) => {
-                                    let _ = cfg.lc(&probed.iter().map(String::as_str).collect::<Vec<_>>());
-                                }
-                                None => log_print(cfg, "reconciler: requeue-orphans dry run unreadable; nothing applied"),
-                            }
-                            continue;
-                        }
-                        let _ = cfg.lc(&argv);
-                        continue;
-                    }
-                    // FORK-EDGE: remedy program — declared remedies (systemctl enable/restart, forge, bead, queue) run as commands
-                    if let Err(e) = run_remedy_step(program, &argv) {
-                        log_print(cfg, &e);
-                    }
-                }
-            }
-            Act::Mail { mail, unalert, what } => {
-                if let Err(e) = cfg.send_mail(&mail) {
-                    log_print(cfg, &format!("reconciler: {what} failed: {e}"));
-                    if let Some(key) = unalert {
-                        alerted.remove(&key);
-                    }
-                }
-            }
+        // FORK-EDGE: remedy program — declared remedies (systemctl enable/restart, forge, bead, queue) run as commands
+        if let Err(e) = run_remedy_step(program, &argv) {
+            log_print(cfg, &e);
         }
     }
-}
-
-fn describe(verdict: &Verdict) -> String {
-    match &verdict.status {
-        RawStatus::Satisfied => "satisfied".to_string(),
-        RawStatus::Deliberate { reason } => format!("deliberate: {}", reason),
-        RawStatus::Gap { desired, observed, .. } => format!("desired={} observed={}", desired, observed),
-        RawStatus::Unobservable { reason } => format!("unobservable: {}", reason),
-    }
-}
-
-// A structural gap reaches here only after a remedy already failed or none exists: judgement,
-// not a bead. It is mailed as one note per gap streak — `should_alert` keys
-// the streak by when it began, so a gap that persists is not re-sent every pass.
-fn escalate(rules: &Rules, acts: &mut Vec<Act>, alerted: &mut AlertedSinceMap, key: &str, verdict: &Verdict, last_remedy: Option<&str>) {
-    let shadowed = is_shadowed(&rules.shadow_kinds, kind_of(key));
-    let (fire, next) = should_alert(verdict, alerted.get(key).copied());
-    if !shadowed {
-        match next {
-            Some(since) => alerted.insert(key.to_string(), since),
-            None => alerted.remove(key),
-        };
-    }
-    if !fire {
-        return;
-    }
-    let subject = format!("RECONCILER: {} — {}", key, describe(verdict));
-    let evidence = compose_alert(key, rules.now_secs, verdict, last_remedy);
-    if shadowed {
-        acts.push(Act::Log(format!("reconciler: {key} → escalation held (shadow)")));
-        event(acts, "shadow-page", key, &subject, 1.0, None);
-        return;
-    }
-    acts.push(Act::Log(format!("reconciler: {} → escalate", key)));
-    let body = format!("## Alert\n{subject}\n\nThe reconciler found a structural gap that has outlasted its grace period.\n\n{evidence}");
-    acts.push(Act::Mail {
-        mail: Mail { mailbox: "concierge".into(), subject, kind: "alert".into(), default: None, class: None, bead: None, body },
-        unalert: Some(key.to_string()),
-        what: format!("{key} → escalation mail"),
-    });
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2495,8 +2210,69 @@ pub struct HoldsReport {
     pub fallbacks: Vec<String>,
 }
 
+/// What the hold sweep remembers between passes, under the run directory.
+pub const HOLD_SWEEP_STATE: &str = "hold-sweep.json";
+
+/// A remedy event for the metrics store.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventRow {
+    pub event: String,
+    pub key: String,
+    pub action: String,
+}
+
+/// The log lines and remedy events one hold sweep's report amounts to.
+pub fn hold_record(report: &HoldsReport) -> (Vec<String>, Vec<EventRow>) {
+    let (mut log, mut events) = (Vec::new(), Vec::new());
+    if !report.ran {
+        return (log, events);
+    }
+    let mut event = |event: &str, key: &str, action: &str| events.push(EventRow { event: event.into(), key: key.into(), action: action.into() });
+    if let Some(e) = &report.breaker_unconfigured {
+        log.push(format!("reconciler: holds: no-progress breaker unconfigured, waits not lifted: {e}"));
+    }
+    if let Some(e) = &report.cannot_tell {
+        log.push(format!("reconciler: holds: cannot tell, nothing acted on: {e}"));
+        return (log, events);
+    }
+    log.extend(report.skipped.iter().map(|note| format!("reconciler: holds: skipped {note}")));
+    for started in &report.started {
+        let (key, session) = started.split_once(' ').unwrap_or((started, ""));
+        log.push(format!("reconciler: {key} → diagnosing session started: {session}"));
+        event("diagnose", key, session);
+    }
+    for fallback in &report.fallbacks {
+        let (key, why) = fallback.split_once(' ').unwrap_or((fallback, ""));
+        log.push(format!("reconciler: {key} → hold diagnosis fell back to the earlier message: {why}"));
+        event("fallback", key, why);
+    }
+    for t in &report.taken {
+        let desc = &t.desc;
+        match &t.outcome {
+            StepOutcome::Done => {
+                log.push(format!("reconciler: {} → remedy: {desc}", t.key));
+                event("remedy", &t.key, desc);
+            }
+            StepOutcome::Shadowed => {
+                log.push(format!("reconciler: {} → remedy held (shadow): {desc}", t.key));
+                event("shadow", &t.key, desc);
+            }
+            StepOutcome::Failed(e) => {
+                log.push(format!("reconciler: {} → {desc} failed: {e}", t.key));
+                if desc.starts_with("no-verdict-fault") {
+                    event("fault", &t.key, e);
+                }
+            }
+        }
+    }
+    if !report.taken.is_empty() {
+        log.push(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len()));
+    }
+    (log, events)
+}
+
 pub fn sweep_holds(cfg: &Config) -> HoldsReport {
-    let state_path = cfg.spira_run.join("reconciler-holds.json");
+    let state_path = cfg.spira_run.join(HOLD_SWEEP_STATE);
     let mut state = holds::load_state(&state_path);
     if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs) {
         return HoldsReport::default();
@@ -2558,167 +2334,9 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     report
 }
 
-pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport) -> Vec<Act> {
-    let mut acts = Vec::new();
-    if !report.ran {
-        return acts;
-    }
-    if let Some(e) = &report.breaker_unconfigured {
-        acts.push(Act::Log(format!("reconciler: holds: no-progress breaker unconfigured, waits not lifted: {e}")));
-    }
-    if let Some(e) = &report.cannot_tell {
-        acts.push(Act::Log(format!("reconciler: holds: cannot tell, nothing acted on: {e}")));
-        return acts;
-    }
-    let judged: Vec<String> = pending.keys().filter(|k| k.starts_with("holds:")).cloned().collect();
-    for key in judged {
-        judge_pending(rules, &mut acts, pending, None, &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 });
-    }
-    for note in &report.skipped {
-        acts.push(Act::Log(format!("reconciler: holds: skipped {note}")));
-    }
-    for started in &report.started {
-        let (key, session) = started.split_once(' ').unwrap_or((started, ""));
-        acts.push(Act::Log(format!("reconciler: {key} → diagnosing session started: {session}")));
-        event(&mut acts, "diagnose", key, session, 1.0, None);
-    }
-    for fallback in &report.fallbacks {
-        let (key, why) = fallback.split_once(' ').unwrap_or((fallback, ""));
-        acts.push(Act::Log(format!("reconciler: {key} → hold diagnosis fell back to the earlier message: {why}")));
-        event(&mut acts, "fallback", key, why, 1.0, None);
-    }
-    for t in &report.taken {
-        let desc = &t.desc;
-        match &t.outcome {
-            StepOutcome::Done => {
-                acts.push(Act::Log(format!("reconciler: {} → remedy: {desc}", t.key)));
-                event(&mut acts, "remedy", &t.key, desc, 1.0, None);
-                pending.insert(t.key.clone(), PendingEffect { action: desc.clone(), metric: "gap".into(), before: 1.0, acted_at: rules.now_secs, passes_seen: 0 });
-            }
-            StepOutcome::Shadowed => {
-                acts.push(Act::Log(format!("reconciler: {} → remedy held (shadow): {desc}", t.key)));
-                event(&mut acts, "shadow", &t.key, desc, 1.0, None);
-            }
-            StepOutcome::Failed(e) => {
-                acts.push(Act::Log(format!("reconciler: {} → {desc} failed: {e}", t.key)));
-                if t.desc.starts_with("no-verdict-fault") {
-                    event(&mut acts, "fault", &t.key, e, 1.0, None);
-                }
-            }
-        }
-    }
-    if !report.taken.is_empty() {
-        acts.push(Act::Log(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len())));
-    }
-    acts
-}
-
-fn run_hold_sweep(cfg: &Config, pending: &mut PendingMap) {
-    let report = sweep_holds(cfg);
-    let acts = judge_holds(&cfg.rules(), pending, &report);
-    perform(cfg, &mut AlertedSinceMap::new(), acts);
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
-// Main pass
+// What the engine's host reads besides its rows: the hold sweep and the suspension reminders.
 // ──────────────────────────────────────────────────────────────────────────────
-
-/// The invariants, in the order their checks are decided.
-pub const INVARIANTS: [&str; 6] = ["cockpit", "release", "untagged-images", "queue-lock-age", "epic-edges", "main-health"];
-
-/// Invariants whose keys name a thing that comes and goes: the key of one no longer reported
-/// is dropped from the state.
-const VANISHING: [(&str, &str); 1] = [("epic-edges", EPIC_EDGE_PREFIX)];
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Group {
-    pub name: String,
-    pub checks: Vec<Check>,
-}
-
-/// Forgets the state of any vanishing key its invariant did not report this pass.
-pub fn prune(state: &mut StateMap, groups: &[Group]) {
-    for (name, prefix) in VANISHING {
-        let seen = groups.iter().find(|g| g.name == name).map(|g| g.checks.as_slice()).unwrap_or_default();
-        state.retain(|k, _| !k.starts_with(prefix) || seen.iter().any(|c| &c.key == k));
-    }
-}
-
-fn wall_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// New metric: one `reconciler-invariant` point per invariant per pass, labelled `invariant`,
-/// with the fields `wall_ms` and `checks`.
-const INVARIANT_FAMILY: &str = "reconciler-invariant";
-
-fn observed(cfg: &Config, name: &str, observe: impl FnOnce() -> Vec<Check>) -> Vec<Check> {
-    let started = std::time::Instant::now();
-    let checks = observe();
-    let fields = [
-        ("invariant".to_string(), name.into()),
-        ("wall_ms".to_string(), (started.elapsed().as_millis() as u64).into()),
-        ("checks".to_string(), checks.len().into()),
-    ];
-    // A timing the store did not take is lost; the pass does not depend on it.
-    let _ = cfg.store.push(INVARIANT_FAMILY, &cfg.now_iso, &fields);
-    checks
-}
-
-/// Every invariant observed once, each on its own thread, in `INVARIANTS` order.
-pub fn observe_groups(cfg: &Config) -> Vec<Group> {
-    type Job<'a> = (&'static str, Box<dyn FnOnce() -> Vec<Check> + Send + 'a>);
-    let jobs: Vec<Job> = vec![
-        ("cockpit", Box::new(|| vec![observe_cockpit(cfg)])),
-        ("release", Box::new(|| vec![observe_release(cfg)])),
-        ("untagged-images", Box::new(|| observe_untagged_images(cfg))),
-        ("queue-lock-age", Box::new(|| observe_queue_lock_age(cfg))),
-        ("epic-edges", Box::new(|| observe_epic_edges(cfg))),
-        ("main-health", Box::new(|| observe_main_health(cfg))),
-    ];
-    debug_assert!(jobs.iter().map(|(n, _)| *n).eq(INVARIANTS));
-    let task = spira_store::lc_call::current_task();
-    let tally = spira_config::bounded::tally();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(name, job)| {
-                let (task, tally) = (task.clone(), tally.clone());
-                (name, scope.spawn(move || spira_config::bounded::in_tally(tally, || spira_store::lc_call::as_task_of(task.as_deref(), || observed(cfg, name, job)))))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|(name, h)| match h.join() {
-                Ok(checks) => Group { name: name.into(), checks },
-                Err(_) => {
-                    log_print(cfg, &format!("reconciler: invariant {name}: panicked"));
-                    Group {
-                        name: name.into(),
-                        checks: vec![Check {
-                            key: format!("invariant:{name}"),
-                            raw: RawStatus::Unobservable { reason: format!("the {name} observer panicked") },
-                            remedy: Remedy::Escalate,
-                        }],
-                    }
-                }
-            })
-            .collect()
-    })
-}
-
-/// Everything one pass reads, for a caller that decides elsewhere.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Observation {
-    pub now_secs: u64,
-    pub halted: bool,
-    pub groups: Vec<Group>,
-    pub reminders: ReminderPlan,
-    pub holds: HoldsReport,
-    /// The earliest epoch second after `now_secs` at which something this pass saw only time will change, if any.
-    #[serde(default)]
-    pub due_secs: Option<u64>,
-}
 
 pub fn world_halted(cfg: &Config) -> bool {
     cfg.spira_run.join("world.halted").exists()
@@ -2735,77 +2353,28 @@ fn held(cfg: &Config) -> Option<String> {
     spira_config::scoped_stop::skip_if_stopped_registered(&cfg.spira_run, "reconciler", REMEDIES_LANE).unwrap_or_else(|e| Some(format!("reconciler: refused — {e}")))
 }
 
-/// One pass's reads: the groups, the suspensions due for a reminder, and the hold sweep (which
-/// acts as it reads). Stamps the pass. `reminded` is the set of reminders already sent.
+/// Everything one pass reads, for a caller that decides elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub now_secs: u64,
+    pub halted: bool,
+    pub reminders: ReminderPlan,
+    pub holds: HoldsReport,
+    /// The earliest epoch second after `now_secs` at which something this pass saw only time will change, if any.
+    #[serde(default)]
+    pub due_secs: Option<u64>,
+}
+
+/// One pass's reads: the suspensions due for a reminder, and the hold sweep (which acts as it
+/// reads). `reminded` is the set of reminders already sent.
 pub fn observe(cfg: &Config, reminded: &std::collections::BTreeSet<String>) -> Observation {
     if let Some(why) = held(cfg) {
         log_print(cfg, &why);
-        stamp_pass(cfg);
         return Observation { now_secs: cfg.now_secs, halted: true, ..Observation::default() };
     }
-    let groups = observe_groups(cfg);
     let reminders = plan_reminders(cfg, &load_ctrl(cfg), reminded);
     let holds = sweep_holds(cfg);
-    stamp_pass(cfg);
-    Observation { now_secs: cfg.now_secs, halted: false, groups, reminders, holds, due_secs: cfg.next_deadline() }
-}
-
-/// The checks of every group in decision order.
-pub fn checks_of(groups: Vec<Group>) -> Vec<Check> {
-    INVARIANTS.iter().flat_map(|name| groups.iter().filter(move |g| g.name == *name).flat_map(|g| g.checks.clone())).collect()
-}
-
-pub fn run_pass() -> Result<(), String> {
-    let cfg = Config::from_process(Seams::production()?)?;
-
-    if let Some(why) = held(&cfg) {
-        log_print(&cfg, &why);
-        stamp_pass(&cfg);
-        return Ok(());
-    }
-
-    let lock_file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&cfg.lock_path)
-        .map_err(|e| format!("open lock {}: {}", cfg.lock_path.display(), e))?;
-    if unsafe { flock(lock_file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
-        log_print(&cfg, "reconciler: already running — skip");
-        return Ok(());
-    }
-
-    let mut state = load_state(&cfg.state_path);
-    let mut pending = load_pending(&cfg.effect_state);
-    let mut alerted = load_alerted(&cfg.alerted_path);
-    let mut noted = NotedMap::new();
-
-    let groups = observe_groups(&cfg);
-    prune(&mut state, &groups);
-    let checks = checks_of(groups);
-
-    remind_due_suspensions(&cfg, &load_ctrl(&cfg));
-
-    let n = checks.len();
-    for check in checks {
-        evaluate(&cfg, &mut state, &mut pending, &mut alerted, &mut noted, check);
-    }
-
-    run_hold_sweep(&cfg, &mut pending);
-
-    let _ = save_state(&cfg.state_path, &state);
-    let _ = save_pending(&cfg.effect_state, &pending);
-    let _ = save_alerted(&cfg.alerted_path, &alerted);
-
-    log_print(&cfg, &format!("reconciler: complete ({} checks, {}s)", n, wall_secs().saturating_sub(cfg.now_secs)));
-
-    stamp_pass(&cfg);
-    drop(lock_file);
-    Ok(())
-}
-
-fn stamp_pass(cfg: &Config) {
-    let _ = fs::write(paths::pass_stamp(&cfg.spira_run), format!("{}\n", wall_secs()));
+    Observation { now_secs: cfg.now_secs, halted: false, reminders, holds, due_secs: cfg.next_deadline() }
 }
 
 #[cfg(test)]
@@ -2969,40 +2538,7 @@ mod tests {
         assert!(queue_repo_names(&dir).is_empty());
     }
 
-    #[test_id(tv2dlw3)]
-    #[test]
-    fn describe_reports_the_raw_reading_not_a_smoothed_word() {
-        let (verdict, _) = step(
-            100,
-            RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None },
-            0,
-            HysteresisState::default(),
-        );
-        assert_eq!(describe(&verdict), "desired=d observed=o");
-    }
 
-    #[test_id(tvo8hin)]
-    #[test]
-    fn evaluate_inside_grace_raises_nothing() {
-        let dir = scratch_dir("evaluate-inside-grace");
-        let marker = dir.join("remedy-ran");
-        let cfg = Config { grace_secs: 300, now_secs: 100, ..test_config() };
-        let mut state = StateMap::new();
-        let mut alerted = AlertedSinceMap::new();
-        evaluate(&cfg, &mut state, &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), Check {
-            key: "k".into(),
-            raw: RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None },
-            remedy: Remedy::Command { program: "touch".into(), args: vec![marker.to_string_lossy().to_string()] },
-        });
-        assert!(!marker.exists(), "a gap inside its grace period must not run a remedy");
-        let (_, expect_next) = step(
-            100,
-            RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None },
-            300,
-            HysteresisState::default(),
-        );
-        assert_eq!(state.get("k"), Some(&expect_next), "the streak's `since` must still be recorded");
-    }
 
     #[test_id(tjpgp8x)]
     #[test]
@@ -3081,57 +2617,8 @@ mod tests {
         out
     }
 
-    #[test_id(t4xxnxs)]
-    #[test]
-    fn a_pass_with_checks_and_nothing_to_act_on_logs_nowhere() {
-        const CHILD: &str = "RECONCILER_IDLE_PROBE";
-        if let Ok(log) = std::env::var(CHILD) {
-            let dir = scratch_dir("idle-pass-log");
-            let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: Some(Some("7:1.0|11".into())), blank_content: false, no_ready: true });
-            let (mut cfg, _log) = tripwired(&dir, Some(host));
-            cfg.spira_run = dir.path().to_path_buf();
-            cfg.log = PathBuf::from(log);
-            let groups = observe_groups(&cfg);
-            assert!(groups.iter().any(|g| !g.checks.is_empty()), "the pass must have looked at something: {groups:?}");
-            return;
-        }
-        let dir = scratch_dir("idle-pass");
-        let log = dir.join("reconciler.log");
-        let out = stdout_of_this_test_alone(CHILD, &log);
-        assert!(!out.contains("spira:"), "{out}");
-        assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
-    }
 
-    #[test_id(tn1ykfn)]
-    #[test]
-    fn each_invariants_wall_time_and_check_count_are_pushed_as_a_metric() {
-        let dir = scratch_dir("invariant-metric");
-        let sink = testkit::otlp::Sink::start();
-        let mut cfg = test_config();
-        cfg.log = dir.join("reconciler.log");
-        cfg.store = Arc::new(tsd::store::Pusher::new(Some(sink.addr.clone())));
-        observed(&cfg, "disk", Vec::new);
-        sink.expect(&["reconciler-invariant", "invariant", "disk", "wall_ms", "checks"], std::time::Duration::from_secs(5));
-    }
 
-    #[test_id(tfskj9p)]
-    #[test]
-    fn a_hold_sweep_that_acted_on_nothing_says_nothing_and_one_that_acted_counts_it() {
-        let lines = |report: &HoldsReport| {
-            let mut pending = PendingMap::new();
-            judge_holds(&test_config().rules(), &mut pending, report)
-                .into_iter()
-                .filter_map(|a| match a {
-                    Act::Log(line) => Some(line),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let idle = HoldsReport { ran: true, visited: 3, ..HoldsReport::default() };
-        assert!(lines(&idle).is_empty(), "{:?}", lines(&idle));
-        let acted = HoldsReport { taken: vec![StepTaken { key: "holds:sp-a".into(), desc: "lift".into(), outcome: StepOutcome::Done }], ..idle };
-        assert!(lines(&acted).contains(&"reconciler: holds: visited 3, acted 1".to_string()), "{:?}", lines(&acted));
-    }
 
     struct Filings {
         lc: std::sync::Mutex<Vec<String>>,
@@ -3187,23 +2674,6 @@ mod tests {
         assert_eq!(*host.incidents.lock().unwrap(), vec!["diagnose sp-a|ref-1|hold-diagnosis|spira|scope,warden-x", "sp-a harness|ref-2|hold-harness-defect|spira|"]);
     }
 
-    #[test_id(tfdv7ot)]
-    #[test]
-    fn a_fallback_a_fault_and_a_started_session_are_events_a_watcher_reads_and_a_pending_one_is_silent() {
-        let report = HoldsReport {
-            ran: true,
-            visited: 3,
-            started: vec!["holds:sp-a:wait sp-diag".into()],
-            fallbacks: vec!["holds:sp-b:poison No agent verdict was read: no verdict by the deadline.".into()],
-            taken: vec![StepTaken { key: "holds:sp-c:wait".into(), desc: "no-verdict-fault sp-c".into(), outcome: StepOutcome::Failed("no verdict".into()) }],
-            ..HoldsReport::default()
-        };
-        let acts = judge_holds(&test_config().rules(), &mut PendingMap::new(), &report);
-        let events: Vec<(String, String)> = acts.iter().filter_map(|a| if let Act::Event(e) = a { Some((e.event.clone(), e.key.clone())) } else { None }).collect();
-        assert_eq!(events, vec![("diagnose".to_string(), "holds:sp-a:wait".to_string()), ("fallback".into(), "holds:sp-b:poison".into()), ("fault".into(), "holds:sp-c:wait".into())]);
-        let quiet = judge_holds(&test_config().rules(), &mut PendingMap::new(), &HoldsReport { ran: true, visited: 3, ..HoldsReport::default() });
-        assert!(quiet.iter().all(|a| !matches!(a, Act::Event(_))));
-    }
 
     #[test_id(tdkb8el)]
     #[test]
@@ -3214,7 +2684,7 @@ mod tests {
         cfg.host = Some(host);
         cfg.spira_run = dir.to_path_buf();
         cfg.now_secs = 10_000;
-        holds::save_state(&cfg.spira_run.join("reconciler-holds.json"), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
+        holds::save_state(&cfg.spira_run.join(HOLD_SWEEP_STATE), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
         assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
         let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
         let c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
@@ -3299,14 +2769,6 @@ mod tests {
         assert_eq!(store.0.lock().unwrap().len(), 2, "the unserved verb was never sent");
     }
 
-    #[test_id(tdagg7n)]
-    #[test]
-    fn a_served_lc_remedy_step_goes_over_the_client() {
-        let (cfg, store) = served_config();
-        let program = cfg.seams.spira_lc.clone();
-        perform(&cfg, &mut AlertedSinceMap::new(), vec![Act::Remedy { note: None, key: "k".into(), steps: vec![(program, vec!["show".into(), "sp-1".into()])] }]);
-        assert_eq!(store.0.lock().unwrap().as_slice(), &[vec!["show".to_string(), "sp-1".into()]]);
-    }
 
     struct Ci {
         asked: std::sync::Mutex<Vec<String>>,
@@ -3434,30 +2896,7 @@ mod tests {
         assert_eq!(checks[0].remedy.note().as_deref(), Some(r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#));
     }
 
-    #[test_id(tsr0b03)]
-    #[test]
-    fn a_decided_noted_remedy_carries_its_note_onto_the_act() {
-        let (mut cfg, _host, _dir) = stranded_world("stranded-act", &["beta"]);
-        cfg.grace_secs = 0;
-        let check = observe_queue_stranded_runs(&cfg).remove(0);
-        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), check);
-        let noted = acts.iter().find_map(|a| match a {
-            Act::Remedy { note, .. } => Some(note.clone()),
-            _ => None,
-        });
-        assert_eq!(noted.flatten().as_deref(), Some(r#"repo=beta run=77 job="build and test" label=ci-r-77-1 queued=400s runner=none"#));
-    }
 
-    #[test_id(t6o3qe7)]
-    #[test]
-    fn a_stranded_run_read_once_at_its_deadline_is_a_gap_the_pass_acts_on_even_with_a_grace_longer_than_the_wait() {
-        let (mut cfg, _host, _dir) = stranded_world("stranded-grace", &["beta"]);
-        cfg.grace_secs = 3_600;
-        cfg.now_secs = 10_000;
-        let check = observe_queue_stranded_runs(&cfg).remove(0);
-        let acts = decide(&cfg.rules(), &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), check);
-        assert!(acts.iter().any(|a| matches!(a, Act::Remedy { .. })), "one observation is all the check gets, so it cannot wait out a grace: {acts:?}");
-    }
 
     #[test_id(tsr0b04)]
     #[test]
@@ -3518,7 +2957,7 @@ mod tests {
 
     fn orphan_apply(cfg: &Config) {
         let program = cfg.seams.spira_lc.clone();
-        perform(cfg, &mut AlertedSinceMap::new(), vec![Act::Remedy { note: None, key: "k".into(), steps: vec![(program, vec!["requeue-orphans".into(), "--actor".into(), "reconciler".into(), "--apply".into()])] }]);
+        perform_remedy(cfg, &[(program, vec!["requeue-orphans".into(), "--actor".into(), "reconciler".into(), "--apply".into()])]);
     }
 
     fn applied(store: &Store) -> Vec<String> {
@@ -3660,27 +3099,6 @@ mod tests {
         (cfg, log)
     }
 
-    #[test_id(t90axhu)]
-    #[test]
-    fn every_program_an_invariants_thread_starts_is_charged_to_the_caller_of_the_observe() {
-        let dir = scratch_dir("observe-tally");
-        let (cfg, log) = tripwired(&dir, None);
-        let (_, got) = spira_config::bounded::counting(|| observe_groups(&cfg));
-        let mut launched = BTreeMap::new();
-        // An argument holding a newline continues its line, which then names no fixture program.
-        for line in fs::read_to_string(&log).unwrap().lines() {
-            let program = line.split(' ').next().unwrap_or_default();
-            if !program.is_empty() && dir.join("bin").join(program).is_file() {
-                *launched.entry(program.to_string()).or_insert(0u64) += 1;
-            }
-        }
-        assert!(!launched.is_empty(), "positive control: the pass launched programs");
-        for (program, n) in &launched {
-            // spira-lc is started under timeout, which is then the caller's own child.
-            let child = if program == "spira-lc" { "timeout" } else { program };
-            assert!(got.get(child).is_some_and(|counted| counted >= n), "{program}: launched {n}, counted {got:?}");
-        }
-    }
 
     /// What real tmux prints for the change hooks under `run`, all but `without` set.
     fn hook_listing(run: &Path, without: &str) -> String {
@@ -3829,34 +3247,6 @@ mod tests {
         assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,queue"));
     }
 
-    #[test_id(t9s5odm)]
-    #[test]
-    fn a_whole_pass_over_a_quiet_world_launches_nothing_after_the_first() {
-        let dir = scratch_dir("quiet-pass");
-        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
-        let map = dir.join("repos");
-        fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
-        fs::create_dir_all(dir.join("queue/spira")).unwrap();
-        cfg.repo_map = Some(map);
-        cfg.queue_dir = dir.join("queue");
-        cfg.spira_run = dir.path().to_path_buf();
-        cfg.log = dir.join("reconciler.log");
-        let mut cfg = cfg.with_memo(Arc::default());
-        let mut first = String::new();
-        for pass in 0..15 {
-            cfg.now_secs = 100_000 + pass * 60;
-            let seen = observe(&cfg, &Default::default());
-            assert_eq!(seen.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), INVARIANTS);
-            if pass == 0 {
-                first = launches(&log);
-                for program in ["tmux", "podman", "git", "spira-lint"] {
-                    assert!(launched(&log, program) > 0, "the first pass must reach {program}: {first}");
-                }
-            } else {
-                assert_eq!(launches(&log), first, "pass {} launched a program", pass + 1);
-            }
-        }
-    }
 
     /// The programs a second pass of `observe` launched, one grace period short of a retry.
     fn second_pass(cfg: &mut Config, log: &Path, observe: impl Fn(&Config)) -> String {
@@ -4061,39 +3451,7 @@ mod tests {
         }
     }
 
-    fn listing_pass(host: &Arc<Listing>, now: u64, state: &mut StateMap, alerted: &mut AlertedSinceMap) -> (Vec<Check>, Vec<Mail>) {
-        let mut cfg = test_config();
-        cfg.host = Some(host.clone());
-        let rules = Rules { now_secs: now, grace_secs: 60, effect_passes: 2, shadow_kinds: Vec::new() };
-        let checks = observe_units(&cfg);
-        let mut mails = Vec::new();
-        for c in checks.clone() {
-            for a in decide(&rules, state, &mut PendingMap::new(), alerted, &mut NotedMap::new(), c) {
-                if let Act::Mail { mail, .. } = a {
-                    mails.push(mail);
-                }
-            }
-        }
-        (checks, mails)
-    }
 
-    #[test_id(t87s4qi)]
-    #[test]
-    fn a_failed_unit_listing_raises_one_listing_mail_not_one_per_unit() {
-        let host = Arc::new(Listing::new(21));
-        host.fail();
-        let (mut state, mut alerted) = (StateMap::new(), AlertedSinceMap::new());
-        let (checks, mails) = listing_pass(&host, 1000, &mut state, &mut alerted);
-        assert_eq!(checks.len(), 1);
-        assert!(mails.is_empty(), "the first unobservable pass is held back");
-        let (checks, mails) = listing_pass(&host, 1100, &mut state, &mut alerted);
-        assert_eq!(checks.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["units:listing"]);
-        let subjects: Vec<&str> = mails.iter().map(|m| m.subject.as_str()).collect();
-        assert_eq!(subjects, ["RECONCILER: units:listing — unobservable: ListUnits: no reply within 5s; 21 units not observed"]);
-        let (checks, mails) = listing_pass(&host, 1200, &mut state, &mut alerted);
-        assert_eq!(checks.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["units:listing"]);
-        assert!(mails.is_empty(), "a streak pages once");
-    }
 
     #[test_id(t4t3533)]
     #[test]
@@ -4108,40 +3466,7 @@ mod tests {
         assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.ends_with("; 19 units not observed")));
     }
 
-    #[test_id(tz3fjj9)]
-    #[test]
-    fn one_diverging_timer_is_the_only_unit_gap_when_listing_answers() {
-        let mut h = Listing::new(21);
-        h.disabled = Some("spira-u4.timer".into());
-        let host = Arc::new(h);
-        let (checks, _) = listing_pass(&host, 1000, &mut StateMap::new(), &mut AlertedSinceMap::new());
-        let gaps: Vec<&str> = checks.iter().filter(|c| matches!(c.raw, RawStatus::Gap { .. })).map(|c| c.key.as_str()).collect();
-        assert_eq!(gaps, ["units-timer:spira-u4.timer"]);
-        let rest: Vec<&str> = checks.iter().filter(|c| c.key == "units:listing").map(|c| c.key.as_str()).collect();
-        assert_eq!(rest, ["units:listing"]);
-        assert!(checks.iter().any(|c| c.key == "units:listing" && matches!(c.raw, RawStatus::Satisfied)));
-    }
 
-    #[test_id(tv1r0m3)]
-    #[test]
-    fn a_listing_that_answers_again_clears_the_streak_and_a_later_failure_pages_again() {
-        let host = Arc::new(Listing::new(3));
-        let (mut state, mut alerted) = (StateMap::new(), AlertedSinceMap::new());
-        host.fail();
-        listing_pass(&host, 1000, &mut state, &mut alerted);
-        let (_, mails) = listing_pass(&host, 1100, &mut state, &mut alerted);
-        assert_eq!(mails.len(), 1);
-        assert!(alerted.contains_key("units:listing"));
-        host.heal();
-        let (checks, mails) = listing_pass(&host, 1200, &mut state, &mut alerted);
-        assert!(mails.is_empty());
-        assert!(checks.iter().any(|c| c.key == "units:listing" && matches!(c.raw, RawStatus::Satisfied)));
-        assert!(!alerted.contains_key("units:listing"));
-        host.fail();
-        listing_pass(&host, 1300, &mut state, &mut alerted);
-        let (_, mails) = listing_pass(&host, 1400, &mut state, &mut alerted);
-        assert_eq!(mails.len(), 1);
-    }
 
     struct Starting {
         answer: Result<Option<Activation>, String>,
@@ -4181,22 +3506,6 @@ mod tests {
 
     const STARTING_UNIT: &str = "spira-metrics-vm-prod.service";
 
-    fn starting_pass(answer: Result<Option<Activation>, String>) -> (Vec<Check>, Vec<Act>, u32) {
-        let host = Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) });
-        let mut cfg = test_config();
-        cfg.host = Some(host.clone());
-        let checks = observe_units(&cfg);
-        let (mut state, mut alerted, mut pending) = (StateMap::new(), AlertedSinceMap::new(), PendingMap::new());
-        let mut acts = Vec::new();
-        for now in [1000, 1100, 1200] {
-            let rules = Rules { now_secs: now, grace_secs: 60, effect_passes: 2, shadow_kinds: Vec::new() };
-            for c in checks.iter().filter(|c| c.key.contains(STARTING_UNIT)) {
-                acts.extend(decide(&rules, &mut state, &mut pending, &mut alerted, &mut NotedMap::new(), c.clone()));
-            }
-        }
-        let asked = *host.asked.lock().unwrap();
-        (checks, acts, asked)
-    }
 
     /// The rows registered over `cfg`, every one on a virtual clock one backstop period past start.
     fn rows_over(cfg: Config, stranded_due: std::collections::BTreeSet<String>) -> (reconciler_engine::table::Engine, runtime::ports::VirtualClock) {
@@ -4225,40 +3534,8 @@ mod tests {
         Activation { sha: "17965beb22".into(), units: vec![STARTING_UNIT.into()] }
     }
 
-    #[test_id(ttczcl5)]
-    #[test]
-    fn a_unit_a_live_activation_waits_on_reads_deliberate_with_no_remedy_and_no_mail_past_grace() {
-        let (checks, acts, asked) = starting_pass(Ok(Some(live_activation())));
-        assert_eq!(asked, 1, "one question per pass");
-        let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
-        assert_eq!(check.raw, RawStatus::Deliberate { reason: "waiting on activation 17965beb22".into() });
-        assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. } | Act::Mail { .. })), "{acts:?}");
-        let (report, asked) = starting_row_pass(Ok(Some(live_activation())));
-        assert_eq!((asked, report.stepped, report.satisfied), (1, Vec::<String>::new(), vec!["units".to_string()]), "the units row finds a unit the activation waits on deliberate, and starts nothing");
-    }
 
-    #[test_id(tzznm9a)]
-    #[test]
-    fn an_activating_unit_no_activation_waits_on_still_gets_the_restart_remedy() {
-        for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
-            let (checks, _, _) = starting_pass(answer);
-            let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
-            assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
-            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "restart", STARTING_UNIT]), "{check:?}");
-        }
-    }
 
-    #[test_id(tc8m3a1)]
-    #[test]
-    fn an_activation_query_that_cannot_be_answered_reads_unobservable_and_restarts_nothing() {
-        let (checks, acts, _) = starting_pass(Err("release activating exited 1".into()));
-        let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
-        assert!(matches!(&check.raw, RawStatus::Unobservable { reason } if reason.contains("release activating exited 1")), "{check:?}");
-        assert!(!matches!(check.remedy, Remedy::Command { .. }));
-        assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. })), "{acts:?}");
-        let (report, _) = starting_row_pass(Err("release activating exited 1".into()));
-        assert_eq!((report.unknown, report.stepped), (vec!["units".to_string()], Vec::<String>::new()), "the units row reads the unit unknown and starts nothing");
-    }
 
     #[test_id(tlfv294)]
     #[test]
@@ -4284,94 +3561,12 @@ mod tests {
         assert!(said("#!/bin/sh\necho 'no run directory' >&2\nexit 1\n").is_err());
     }
 
-    #[test_id(tdlmg0p)]
-    #[test]
-    fn one_failing_listing_pass_from_default_state_sends_no_mail() {
-        let host = Arc::new(Listing::new(21));
-        host.fail();
-        let (_, mails) = listing_pass(&host, 1000, &mut StateMap::new(), &mut AlertedSinceMap::new());
-        assert!(mails.is_empty());
-    }
 
-    fn escalation_acts(shadow: &[&str]) -> Vec<Act> {
-        let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: shadow.iter().map(|k| k.to_string()).collect() };
-        let raw = RawStatus::Gap { desired: "up".into(), observed: "down".into(), since_hint: None };
-        decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut AlertedSinceMap::new(), &mut NotedMap::new(), Check { key: "fleet:a".into(), raw, remedy: Remedy::Escalate })
-    }
 
-    #[test_id(ti29zhf)]
-    #[test]
-    fn a_shadowed_kinds_page_is_recorded_not_sent_and_an_unshadowed_kinds_page_is_sent() {
-        let sent = |acts: &[Act]| acts.iter().any(|a| matches!(a, Act::Mail { .. }));
-        let recorded = |acts: &[Act]| acts.iter().any(|a| matches!(a, Act::Event(e) if e.event == "shadow-page" && e.key == "fleet:a"));
-        let live = escalation_acts(&["disk"]);
-        assert!(sent(&live) && !recorded(&live));
-        let held = escalation_acts(&["fleet"]);
-        assert!(!sent(&held) && recorded(&held));
-    }
 
-    #[test_id(tvu6xgh)]
-    #[test]
-    fn a_page_held_while_shadowed_is_still_sent_once_the_kind_is_unshadowed() {
-        let raw = || RawStatus::Gap { desired: "up".into(), observed: "down".into(), since_hint: None };
-        let mut alerted = AlertedSinceMap::new();
-        let mut pass = |shadow: &[&str]| {
-            let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: shadow.iter().map(|k| k.to_string()).collect() };
-            decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), Check { key: "fleet:a".into(), raw: raw(), remedy: Remedy::Escalate })
-        };
-        assert!(!pass(&["fleet"]).iter().any(|a| matches!(a, Act::Mail { .. })));
-        assert!(pass(&[]).iter().any(|a| matches!(a, Act::Mail { .. })));
-    }
 
-    fn mails(acts: &[Act]) -> Vec<&Mail> {
-        acts.iter().filter_map(|a| if let Act::Mail { mail, .. } = a { Some(mail) } else { None }).collect()
-    }
 
-    #[test_id(txuby76)]
-    #[test]
-    fn another_remedys_no_effect_still_sends_its_note() {
-        let rules = Rules { now_secs: 0, grace_secs: 0, effect_passes: 1, shadow_kinds: vec![] };
-        let mut d: (StateMap, PendingMap, AlertedSinceMap, NotedMap) = Default::default();
-        let gap = || RawStatus::Gap { desired: "up".into(), observed: "down".into(), since_hint: None };
-        let remedy = || Remedy::Command { program: "fix".into(), args: vec![] };
-        let mut all = Vec::new();
-        for now in [10, 20, 30, 40] {
-            let rules = Rules { now_secs: now, ..rules.clone() };
-            all.extend(decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: "disk:/".into(), raw: gap(), remedy: remedy() }));
-        }
-        assert!(mails(&all).iter().any(|m| m.subject.contains("had no effect")), "{all:?}");
-    }
 
-    #[test_id(t9iebrb)]
-    #[test]
-    fn a_standing_gap_sends_one_no_effect_note_per_observed_state_and_one_more_after_recovery() {
-        let key = "units-daemon:spira-metrics-grafana-prod.service";
-        let mut d: (StateMap, PendingMap, AlertedSinceMap, NotedMap) = Default::default();
-        let mut now = 0;
-        let mut pass = |d: &mut (StateMap, PendingMap, AlertedSinceMap, NotedMap), raw: RawStatus, passes: u64| {
-            let mut all = Vec::new();
-            for _ in 0..passes {
-                now += 120;
-                let rules = Rules { now_secs: now, grace_secs: 0, effect_passes: 1, shadow_kinds: vec![] };
-                let remedy = Remedy::Command { program: "systemctl".into(), args: vec!["restart".into()] };
-                all.extend(decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: key.into(), raw: raw.clone(), remedy }));
-            }
-            all
-        };
-        let gap = |observed: &str| RawStatus::Gap { desired: "active".into(), observed: observed.into(), since_hint: None };
-        let notes = |acts: &[Act]| mails(acts).iter().filter(|m| m.subject.contains("had no effect")).count();
-        let rows = |acts: &[Act]| acts.iter().filter(|a| matches!(a, Act::Event(e) if e.event == "no-effect")).count();
-
-        let first = pass(&mut d, gap("enabled,activating"), 17);
-        assert_eq!(notes(&first), 1, "{first:?}");
-        assert!(first.iter().filter(|a| matches!(a, Act::Remedy { .. })).count() > 1);
-        assert!(rows(&first) > 1);
-        let changed = pass(&mut d, gap("enabled,failed"), 16);
-        assert_eq!(notes(&changed), 1, "{changed:?}");
-        assert!(pass(&mut d, RawStatus::Satisfied, 1).iter().all(|a| !matches!(a, Act::Mail { .. })));
-        let again = pass(&mut d, gap("enabled,failed"), 16);
-        assert_eq!(notes(&again), 1, "{again:?}");
-    }
 
     #[test_id(t50frkh)]
     #[test]
@@ -4440,15 +3635,10 @@ mod tests {
             spira_run: PathBuf::from(system_paths::TMP),
             spira_home: String::new(),
             log: PathBuf::from(system_paths::DEV_NULL),
-            state_path: PathBuf::from(system_paths::DEV_NULL),
-            alerted_path: PathBuf::from(system_paths::DEV_NULL),
             store: std::sync::Arc::new(tsd::store::Pusher::new(None)),
-            effect_state: PathBuf::from(system_paths::DEV_NULL),
             mail_root: PathBuf::new(),
             release: "r-test".into(),
             shadow_kinds: Vec::new(),
-            effect_passes: 2,
-            lock_path: PathBuf::from(system_paths::DEV_NULL),
             queue_dir: PathBuf::from(system_paths::DEV_NULL),
             repo_map: None,
             releases_dir: PathBuf::new(),
@@ -4468,7 +3658,6 @@ mod tests {
             now_iso: "2026-09-25T00:00:00Z".into(),
             ctrl_path: PathBuf::from(system_paths::DEV_NULL),
             instance: "prod".into(),
-            reminders_path: PathBuf::from(system_paths::DEV_NULL),
             breaker: Err("not configured".into()),
             hold_diagnosis_deadline_secs: 900,
             hold_diagnosis_fallback: true,
@@ -4547,30 +3736,5 @@ mod lane_tests {
         assert!(why.starts_with("reconciler: skipped") && why.contains("world stop"), "{why}");
     }
 
-    #[test_id(tzeje5u)]
-    #[test]
-    fn run_pass_stamps_and_takes_no_lock_while_the_remedies_lane_is_stopped_everywhere() {
-        let (_d, run, edits) = world("reconciler-run-pass");
-        let edits: Vec<(&str, Option<&str>)> = edits.iter().map(|(k, v)| (*k, v.as_deref())).collect();
-        let _env = testkit::env(&edits);
-        stop(&run, "spira");
-        stop(&run, "other");
-        assert_eq!(run_pass(), Ok(()));
-        assert!(paths::pass_stamp(&run).exists(), "a held pass still stamps");
-        assert!(!run.join("reconciler.lock").exists(), "a held pass went on to take its lock");
-    }
 
-    #[test_id(t33ikeb)]
-    #[test]
-    fn observe_reports_halted_and_stamps_while_the_remedies_lane_is_stopped_everywhere() {
-        let (_d, run, edits) = world("reconciler-observe");
-        let edits: Vec<(&str, Option<&str>)> = edits.iter().map(|(k, v)| (*k, v.as_deref())).collect();
-        let _env = testkit::env(&edits);
-        let cfg = Config { spira_run: run.clone(), ..tests::test_config() };
-        stop(&run, "spira");
-        stop(&run, "other");
-        let seen = observe(&cfg, &Default::default());
-        assert!(seen.halted && seen.groups.is_empty(), "a held pass observed nothing");
-        assert!(paths::pass_stamp(&run).exists(), "a held pass still stamps");
-    }
 }

@@ -8,7 +8,7 @@
 //! [`kit`] is the shape every family B and C task shares: the tick, the observe probe, the
 //! carried state and the acceptance helpers T1–T6 are written against.
 
-use super::{Duty, Period, Reads, Task};
+use super::{Reads, Task};
 
 /// `Stub` and `Handler` for a stub module's handler struct `$ty`, which has fields `cadence`
 /// and `cfg`, beside the module's `SPEC`, `KEYS`, `CADENCE_KEY`, `TICK`, `Snapshot`, `Carry`,
@@ -107,7 +107,6 @@ pub mod incident_alarms;
 pub mod incident_settle;
 pub mod mail_reconcile;
 pub mod reconcile_content;
-pub mod reconcile_goodput;
 pub mod reconcile_heimdall;
 pub mod reconcile_section;
 
@@ -117,7 +116,6 @@ use incident_settle::IncidentSettle;
 use kit::{build, cadence_ms};
 use mail_reconcile::MailReconcile;
 use reconcile_content::ReconcileContent;
-use reconcile_goodput::ReconcileGoodput;
 use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
@@ -137,29 +135,6 @@ pub static TASKS: &[Task] = &[
         runners: &[(reconcile_content::OBSERVE, |e, _, s| reconcile_content::observe(&lc(e), &e.world.run_dir, &s.input)), (reconcile_content::SKEW_CHECK, |e, _, _| reconcile_content::skew_check(&lc(e))), (reconcile_content::CLOSE, |e, _, s| reconcile_content::close(&lc(e), &s.input))],
         keys: &[reconcile_content::KEYS],
         build: build::<ReconcileContent>,
-    },
-    Task {
-        name: reconcile_goodput::NAME,
-        reads: Reads::Only(&["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: ReconcileGoodput::boot,
-        cadence_ms: cadence_ms::<ReconcileGoodput>,
-        files: run_files::<{ RUN_HALT }>, units: |_| vec![],
-        forge: &[],
-        period: None,
-        effects: reconcile_goodput::EFFECTS,
-        runners: &[
-            (reconcile_goodput::OBSERVE, |e, _, _| reconcile_goodput::observe(&lc(e), &e.world.run_dir)),
-            (reconcile_goodput::LOCK, |e, _, s| reconcile_goodput::lock(&lc(e), &s.input)),
-            (reconcile_goodput::STANDBY, |e, _, s| reconcile_goodput::standby(&lc(e), &s.input)),
-            (reconcile_goodput::JUDGE, |e, _, s| reconcile_goodput::judge(&lc(e), &s.input)),
-            (reconcile_goodput::PUT, |e, _, s| reconcile_goodput::put(&lc(e), &s.input)),
-            (reconcile_goodput::RECORD, |e, _, s| reconcile_goodput::record(&lc(e), &s.input)),
-            (reconcile_goodput::RELEASE, |e, _, s| reconcile_goodput::release(&lc(e), &s.input)),
-        ],
-        keys: &[reconcile_goodput::KEYS],
-        build: build::<ReconcileGoodput>,
     },
     Task {
         name: reconcile_heimdall::NAME,
@@ -261,10 +236,10 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
         forge: &[],
-        period: Some(Period::new(Duty::Poll, "the off-box heartbeat GET has no event source", cadence_ms::<IncidentAlarms>)), // the off-box heartbeat GET has no event source
+        period: None,
         effects: incident_alarms::EFFECTS,
         runners: &[
-            (incident_alarms::OBSERVE, |e, _, s| incident_alarms::observe_with(&lc(e), &e.world.run_dir, &s.input, now_ms())),
+            (incident_alarms::OBSERVE, |e, _, _| incident_alarms::observe_with(&lc(e), &e.world.run_dir, now_ms())),
             (incident_alarms::PAGE, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
             (incident_alarms::NOTE, |e, _, s| incident_alarms::note(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
             (incident_alarms::FLOOR_ASK, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
@@ -272,7 +247,6 @@ pub static TASKS: &[Task] = &[
             (incident_alarms::ATTEMPT, |e, _, s| incident_alarms::attempt(&e.world.run_dir, &s.input)),
             (incident_alarms::KNOB_INIT, |e, _, _| incident_alarms::knob_init(&lc(e))),
             (incident_alarms::PUBLISH, |e, _, s| incident_alarms::publish(&lc(e), &s.input)),
-            (incident_alarms::HEARTBEAT, |_, _, s| incident_alarms::heartbeat(&s.input)),
         ],
         keys: &[incident_alarms::KEYS],
         build: build::<IncidentAlarms>,
@@ -307,8 +281,7 @@ fn release_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
 
 fn alarms_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
     let run = &s.world.run_dir;
-    let causal_map = incident::intake::spira_home_dir().ok().and_then(|h| h.parent().map(|r| r.join("reconciler/causal-map.toml")));
-    [Some(tsd::family_path(run, "alarm-attempt")), Some(run.join(incident::alarms_pass::OBSERVABILITY_HALT)), causal_map].into_iter().flatten().collect()
+    vec![tsd::family_path(run, "alarm-attempt")]
 }
 
 /// Wall time in ms, for a runner whose reading is an age (the effect itself runs on the host).
@@ -966,7 +939,6 @@ pub mod kit {
             match effect {
                 reconcile_section::PUBLISH => r#"{"published":false,"reason":"unchanged within 5m"}"#,
                 reconcile_content::OBSERVE => r#"{"pass":"head","through_seq":null}"#,
-                reconcile_goodput::OBSERVE => r#"{"halted":false,"section_snapshot":{"sections":[],"intents":[]},"lock":{}}"#,
                 reconcile_heimdall::OBSERVE => r#"{"db_reachable":true,"sentinel":{"armed":true}}"#,
                 mail_reconcile::OBSERVE => r#"{"replies":[],"unread":{}}"#,
                 asks_verify::OBSERVE => r#"{"asks":[]}"#,
@@ -984,7 +956,6 @@ pub mod kit {
             }
             reads::<reconcile_section::Snapshot>(reconcile_section::PUBLISH);
             reads::<reconcile_content::Snapshot>(reconcile_content::OBSERVE);
-            reads::<reconcile_goodput::Snapshot>(reconcile_goodput::OBSERVE);
             reads::<reconcile_heimdall::Snapshot>(reconcile_heimdall::OBSERVE);
             reads::<mail_reconcile::Snapshot>(mail_reconcile::OBSERVE);
             reads::<asks_verify::Snapshot>(asks_verify::OBSERVE);
@@ -997,9 +968,7 @@ pub mod kit {
             use runtime::Executor;
             let s = crate::settings::fixture();
             let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.period.is_none()).collect();
-            let kept: Vec<&str> = b_rows().iter().filter(|row| row.period.is_some()).map(|row| row.name).collect();
-            assert_eq!(kept, [crate::tasks::b::incident_alarms::NAME], "only the row with an event-less duty keeps a period");
-            assert_eq!(rows.len(), 7);
+            assert_eq!(rows.len(), b_rows().len(), "no family B row keeps a period");
             let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
             let clock = runtime::ports::VirtualClock::new(0);
             let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());

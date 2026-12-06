@@ -27,7 +27,7 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine, and so are acted on by no structural check.
-pub const DUTY_ROWS: [&str; 9] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift"];
+pub const DUTY_ROWS: [&str; 15] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift", "cockpit", "release", "untagged-images", "queue-lock-age", "epic-edges", "main-health"];
 
 /// One entry per row, the duty rows then the invariants the structural pass still judges.
 pub const DECLARED: [Declared; 15] = [

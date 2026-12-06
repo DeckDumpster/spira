@@ -19,10 +19,30 @@ pub enum Duty {
     StrandedRuns,
     JunkRow,
     Disk,
+    Cockpit,
+    Release,
+    UntaggedImages,
+    QueueLockAge,
+    EpicEdges,
+    MainHealth,
 }
 
 impl Duty {
-    pub const ALL: [Duty; 7] = [Duty::Units, Duty::LcOrphans, Duty::BatchLanded, Duty::QueueMergeable, Duty::StrandedRuns, Duty::JunkRow, Duty::Disk];
+    pub const ALL: [Duty; 13] = [
+        Duty::Units,
+        Duty::LcOrphans,
+        Duty::BatchLanded,
+        Duty::QueueMergeable,
+        Duty::StrandedRuns,
+        Duty::JunkRow,
+        Duty::Disk,
+        Duty::Cockpit,
+        Duty::Release,
+        Duty::UntaggedImages,
+        Duty::QueueLockAge,
+        Duty::EpicEdges,
+        Duty::MainHealth,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +53,12 @@ impl Duty {
             Duty::StrandedRuns => "queue-stranded-runs",
             Duty::JunkRow => "junk-row",
             Duty::Disk => "disk",
+            Duty::Cockpit => "cockpit",
+            Duty::Release => "release",
+            Duty::UntaggedImages => "untagged-images",
+            Duty::QueueLockAge => "queue-lock-age",
+            Duty::EpicEdges => "epic-edges",
+            Duty::MainHealth => "main-health",
         }
     }
 
@@ -46,7 +72,18 @@ impl Duty {
             Duty::StrandedRuns => "ci-jobs",
             Duty::JunkRow => "ready-rows",
             Duty::Disk => "disk",
+            Duty::Cockpit => "cockpit",
+            Duty::Release => "release-checkout",
+            Duty::UntaggedImages => "untagged-images",
+            Duty::QueueLockAge => "queue-locks",
+            Duty::EpicEdges => "epic-edges",
+            Duty::MainHealth => "main-branch",
         }
+    }
+
+    /// Whether the owner has a verb that closes this gap; a duty without one is measured and handed to Ops.
+    pub fn declares_step(self) -> bool {
+        !matches!(self, Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth)
     }
 
     /// The step's own name in the record.
@@ -59,6 +96,9 @@ impl Duty {
             Duty::StrandedRuns => "rerun-job",
             Duty::JunkRow => "drop-row",
             Duty::Disk => "prune-path",
+            Duty::Cockpit => "rebuild-cockpit",
+            Duty::EpicEdges => "convert-edge",
+            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => "none declared",
         }
     }
 
@@ -72,6 +112,12 @@ impl Duty {
             Duty::StrandedRuns => "stranded jobs",
             Duty::JunkRow => "junk rows",
             Duty::Disk => "percentage points under the floor",
+            Duty::Cockpit => "missing sessions or dashboards",
+            Duty::Release => "checkouts off the activated release",
+            Duty::UntaggedImages => "dangling images over the cap",
+            Duty::QueueLockAge => "queue locks past their bound",
+            Duty::EpicEdges => "blocks edges onto open epics",
+            Duty::MainHealth => "fences red on the landing ref",
         }
     }
 
@@ -79,7 +125,7 @@ impl Duty {
         match self {
             Duty::Units => Reads { units: units.to_vec(), backstop: true, ..Reads::default() },
             Duty::StrandedRuns => Reads { forge: ["job_queued", "job_left_queue"].map(String::from).to_vec(), backstop: true, ..Reads::default() },
-            Duty::Disk => Reads::backstop_only(),
+            Duty::Disk | Duty::Cockpit | Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => Reads::backstop_only(),
             _ => Reads { backstop: true, ..reads_of(self.name()) },
         }
     }
@@ -130,7 +176,7 @@ pub fn duty_row(
 ) -> Parts {
     let seen: Arc<Mutex<Vec<Check>>> = Arc::default();
     let stepping = seen.clone();
-    Parts::named(duty.name())
+    let row = Parts::named(duty.name())
         .desired(|| Some(json!(0)))
         .observe(move || {
             let checks = match observe() {
@@ -147,18 +193,21 @@ pub fn duty_row(
             Observation::Known(json!(size))
         })
         .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
-        .step(duty.resource(), move |gap| {
-            let gaps = stepping.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let mut actionable = gaps.iter().filter(|c| acts(c));
-            if duty.steps_each() {
-                actionable.for_each(&mut run);
-            } else if let Some(check) = actionable.next() {
-                run(check);
-            }
-            Stepped { label: duty.verb().into(), expected_gap: (gap - 1.0).max(0.0), horizon_ms: judge_after_ms }
-        })
         .judge(judge_by_shrinkage)
-        .reads(duty.reads(units))
+        .reads(duty.reads(units));
+    if !duty.declares_step() {
+        return row.no_step(duty.resource());
+    }
+    row.step(duty.resource(), move |gap| {
+        let gaps = stepping.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut actionable = gaps.iter().filter(|c| acts(c));
+        if duty.steps_each() {
+            actionable.for_each(&mut run);
+        } else if let Some(check) = actionable.next() {
+            run(check);
+        }
+        Stepped { label: duty.verb().into(), expected_gap: (gap - 1.0).max(0.0), horizon_ms: judge_after_ms }
+    })
 }
 
 fn judge_by_shrinkage(awaiting: &Awaiting, now: f64) -> Judgement {
