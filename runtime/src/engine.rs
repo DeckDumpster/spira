@@ -370,6 +370,8 @@ fn is_staged_name(path: &str) -> bool {
 pub const STORE_KEY_PREFIX: &str = "store:";
 /// What it carries instead when more keys moved than the window, or every view was reloaded.
 pub const STORE_KEYS_OVERFLOW: &str = "store:*";
+/// What it carries for a `forge.changed` the task declared a kind of: this, then the kind.
+pub const FORGE_KIND_PREFIX: &str = "forge:";
 
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
@@ -1713,6 +1715,9 @@ impl Engine {
         for t in self.ticking.values_mut().filter(|t| t.wake.forge.contains(&change.kind)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.forge_heard.entry(change.kind).or_insert(ev.at);
+                if t.wake.keys {
+                    t.pending_keys.insert(format!("{FORGE_KIND_PREFIX}{}", change.kind.as_str()));
+                }
                 t.arm(now, delay, RunCause::new(CauseKind::Forge, &change.repository));
             }
         }

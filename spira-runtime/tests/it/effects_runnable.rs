@@ -80,7 +80,7 @@ fn every_handler_shape_asks_again_for_a_publish_lost_with_a_stopping_process() {
     a_lost_publish_is_asked_again(pattern, store_unit::WatchStoreUnit::boot(), store_unit::OBSERVE, serde_json::to_string(&down).unwrap(), 0);
 
     let target = intake_gh::Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok: false, existing_issues: None };
-    let bad = intake_gh::Snapshot { halted: false, targets: vec![target], store: vec![], now: 1, pages: Default::default(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
+    let bad = intake_gh::Snapshot { halted: false, targets: vec![target], store: vec![], now: 1, pages: Default::default(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![], offline: false };
     let cycle = || intake_gh::IntakeGh { config: Default::default() }.registration();
     a_lost_publish_is_asked_again(cycle, intake_gh::IntakeGh::boot(), intake_gh::OBSERVE, serde_json::to_string(&bad).unwrap(), 0);
 }
