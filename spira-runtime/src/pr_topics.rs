@@ -106,6 +106,10 @@ pub fn act(effect: &str, topics: &Topics) -> Act {
 /// connected for the life of the process.
 pub const SOURCE: &str = "spira-runtime";
 
+/// The families this process is resident for, announced by every publisher that takes `SOURCE`
+/// (they share one presence record, so each must say the same).
+pub const FAMILIES: &[&str] = &["pr/+/+"];
+
 /// The publisher of every task's pr/# topics: the topics each task holds open are what a
 /// reconnect says again.
 pub struct PrTopics {
@@ -115,6 +119,7 @@ pub struct PrTopics {
 
 impl PrTopics {
     pub fn new(publisher: Publisher) -> PrTopics {
+        publisher.resident_for(FAMILIES);
         let topics = ResidentTopics::new(publisher);
         topics.connect();
         PrTopics { topics, open: Mutex::new(BTreeMap::new()) }

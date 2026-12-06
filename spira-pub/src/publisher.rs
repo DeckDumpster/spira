@@ -142,6 +142,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     log: Log,
     shared: Mutex<Shared>,
+    families: Mutex<Vec<String>>,
     changed: Condvar,
     hook: Mutex<Option<Hook>>,
     telemetry: Telemetry,
@@ -231,6 +232,7 @@ impl Publisher {
                 pending: 0,
                 lost: 0,
             }),
+            families: Mutex::new(Vec::new()),
             changed: Condvar::new(),
             hook: Mutex::new(None),
             telemetry,
@@ -249,6 +251,13 @@ impl Publisher {
     /// when it is made.
     pub fn resident(&self) {
         lock(&self.inner.shared).resident = true;
+    }
+
+    /// Names the topic families this publisher is the resident source of, in the `up` record it
+    /// says at every connect. Call it before the first publish.
+    pub fn resident_for(&self, families: &[&str]) {
+        *lock(&self.inner.families) = families.iter().map(|f| f.to_string()).collect();
+        self.resident();
     }
 
     /// Runs `hook` on every connect, so this publisher's current state survives a broker that
@@ -509,7 +518,11 @@ impl Inner {
     /// `publisher/<name>` = up, then whatever the hook republishes.
     fn greeting(&self) -> Vec<Message> {
         let mut out = Republish::default();
-        let up = json!({"state": "up", "since_ms": self.clock.now_ms()});
+        let mut up = json!({"state": "up", "since_ms": self.clock.now_ms()});
+        let families = lock(&self.families).clone();
+        if !families.is_empty() {
+            up["families"] = json!(families);
+        }
         if let Err(e) = out.publish(Class::State, &format!("publisher/{}", self.name), &up) {
             self.failed(&e, "on connect");
         }

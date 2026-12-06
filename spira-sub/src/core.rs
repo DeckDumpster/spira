@@ -2101,6 +2101,26 @@ mod tests {
         assert!(out.lines.is_empty(), "a later subscription hears nothing either");
     }
 
+    #[test_id(tm3x8cj)]
+    #[test]
+    fn pr_with_the_runtime_alone_resident_is_told_blind_once_when_it_is_gone_past_the_grace_and_not_when_it_returns() {
+        let clock = VirtualClock::new(1_000_000);
+        let mut c = Core::new(Arc::new(clock.clone()), Saved::default(), GRACE);
+        c.set_topics(vec![row("pr/+/+", &["spira-runtime"]), row("pr/spira/+", &["spira-runtime"])]);
+        c.add("pr/#", "", false, Mode::Spending).unwrap();
+        for name in ["pr-notify", "publish"] {
+            say(&mut c, &format!("publisher/{name}"), gone());
+        }
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 1}));
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty());
+        say(&mut c, "publisher/spira-runtime", gone());
+        say(&mut c, "publisher/spira-runtime", json!({"state": "up", "since_ms": 2}));
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty(), "back inside the grace");
+        let told = outlasted(&mut c, &clock, "publisher/spira-runtime", Mode::Spending);
+        assert_eq!(told.lines.iter().filter(|l| l.contains("publisher/spira-runtime state=gone")).count(), 1, "{:?}", told.lines);
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty(), "told once");
+    }
+
     #[test_id(togwsgs)]
     #[test]
     fn a_family_of_two_residents_is_told_only_when_the_last_goes() {

@@ -349,3 +349,59 @@ fn the_store_bridge_is_listed_as_the_resident_publisher_of_bead_topics() {
     let got = row(&rows, "bead/+/state").unwrap();
     assert_eq!((&got["publishers"], &got["resident"]), (&json!(["lc-serve"]), &json!(["lc-serve"])), "{got}");
 }
+
+fn pr_source(broker: &Broker) -> spira_pub::Publisher {
+    let options = spira_pub::Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(7)));
+    let source = spira_pub::Publisher::with("spira-runtime", options).unwrap();
+    source.resident_for(&["pr/+/+"]);
+    source.connect().unwrap();
+    source
+}
+
+fn residents(rows: &[Value], family: &str) -> Value {
+    row(rows, family).map_or(Value::Null, |r| r["resident"].clone())
+}
+
+/// A retained `{"state":"gone"}` at `publisher/<name>`, as a retired publisher's last will left.
+fn leave_gone(broker: &Broker, names: &[&str]) {
+    testkit::broker::retain(broker.socket(), &names.iter().map(|n| (format!("publisher/{n}"), json!({"state": "gone"}).to_string())).collect::<Vec<_>>());
+}
+
+#[test_id(t9r2kd4)]
+#[test]
+fn a_pr_family_names_the_runtime_resident_before_any_pr_publish() {
+    let broker = Broker::up();
+    let _source = pr_source(&broker);
+    let home = Home::new();
+    let server = Server::start(&home, &broker, PINNED_NOW);
+    let rows = server.listed(|r| row(r, "pr/+/+").is_some_and(|p| p["resident"] == json!(["spira-runtime"])));
+    assert_eq!(residents(&rows, "pr/+/+"), json!(["spira-runtime"]));
+}
+
+#[test_id(tf6w0hn)]
+#[test]
+fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
+    let mut broker = Broker::up();
+    let home = Home::new();
+    let old = Server::start(&home, &broker, PINNED_NOW);
+    old.wait_said(SUBSCRIBED, 1);
+    for (topic, name) in [("pr/sp-a/1", "pr-notify"), ("pr/spira/2", "pr-notify"), ("pr/spira/3", "publish"), ("pr/deckdumpster/4", "pr-notify"), ("pr/deckdumpster/5", "queue.step")] {
+        publish_stamped(&broker, topic, &[("spira-publisher", name), ("spira-resident", "true")]);
+    }
+    leave_gone(&broker, &["pr-notify", "publish", "queue.step"]);
+    old.listed(|r| residents(r, "pr/deckdumpster/+") == json!(["pr-notify", "queue.step"]) && residents(r, "pr/spira/+") == json!(["pr-notify", "publish"]));
+    old.wait_said(SUBSCRIBED, 1);
+    drop(old);
+    broker.restart_clean();
+    let retired = ["publisher/pr-notify", "publisher/publish", "publisher/queue.step"];
+    let held = |broker: &Broker| broker.retained("publisher/+").into_iter().map(|(t, _)| t).filter(|t| retired.contains(&t.as_str())).count();
+    assert_eq!(held(&broker), 3, "the gone records persist");
+
+    let _source = pr_source(&broker);
+    let server = Server::start(&home, &broker, PINNED_NOW + 100);
+    let families = ["pr/+/+", "pr/spira/+", "pr/deckdumpster/+"];
+    let rows = server.listed(|r| families.iter().all(|f| residents(r, f) == json!(["spira-runtime"])));
+    assert_eq!(families.map(|f| residents(&rows, f)), [json!(["spira-runtime"]), json!(["spira-runtime"]), json!(["spira-runtime"])]);
+    server.wait_said("cleared publisher/", 3);
+    assert_eq!(held(&broker), 0);
+}
