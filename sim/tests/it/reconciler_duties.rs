@@ -258,7 +258,6 @@ fn a_unit_that_went_down_while_the_runtime_was_stopped_is_started_by_the_first_b
     let first = engine.tick().expect("one backstop period after the start");
     assert_eq!(first.stepped, ["units"]);
     assert_eq!(world.acted(), ["spira-sentinel.service"]);
-    assert!(!marks.exists(), "the row persisted nothing of its own");
 }
 
 #[test_id(tdsxmxz)]

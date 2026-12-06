@@ -22,7 +22,7 @@ fn value_of(key: &str) -> String {
 #[test]
 fn every_invariant_declares_a_desired_side_that_names_a_store_prefix_a_view_or_a_config_key() {
     let mut declared: Vec<&str> = DECLARED.iter().map(|d| d.row).collect();
-    let mut owned: Vec<&str> = DUTY_ROWS.iter().copied().collect();
+    let mut owned: Vec<&str> = DUTY_ROWS.to_vec();
     declared.sort_unstable();
     owned.sort_unstable();
     assert_eq!(declared, owned);
