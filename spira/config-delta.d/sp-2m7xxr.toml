@@ -1,3 +1,0 @@
-[spira]
-forge_hook_funnel_port = "8443"
-tailscale_socket = "/var/run/tailscale/tailscaled.sock"
