@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # gate-retry.sh <results-root> <rev> — re-run a failed batch's red suites once, serially.
 #
-# Red twice fails the gate. Red then green passes it and names each suite as flaky, so the
-# flake is recorded without holding the release. Exits 1 without retrying when the first batch
+# Red twice fails the gate. Red then green fails it too and names each suite as red-green: no
+# agent runs in CI to give such a suite a verdict, and with no verdict the result is the red.
+# Both outputs stay in the artifacts. Exits 1 without retrying when the first batch
 # recorded no red suite: a failure this cannot attribute to a suite is not a flake.
 #
 # GATE_RETRY_MAX_RETRY (default: 5): skip the serial re-run when more than this many suites
@@ -71,9 +72,9 @@ else
     printf '%s\n' $reds | SPIRA_BATCH_RESULTS="$ROOT-retry" "$BATCH" ${_art[@]+"${_art[@]}"} --mode serial --suites - "$REV" || rc=$?
 fi
 case "$rc" in
-    0)  for s in $reds; do printf '::warning title=flaky suite::%s was red, then green on a serial re-run\n' "$s"; done
-        printf 'gate-retry: flaky, not failing: %s\n' "$reds"
-        exit 0 ;;
+    0)  for s in $reds; do printf '::error title=red-green suite::%s was red on the batch, then green on the serial re-run\n' "$s"; done
+        printf 'gate-retry: red-green, failing: %s\n' "$reds" >&2
+        exit 1 ;;
     2|3) exit "$rc" ;;
     *)  _reds_retry="$(red_in "$ROOT-retry")"
         printf 'gate-retry: red twice: %s\n' "$_reds_retry" >&2
