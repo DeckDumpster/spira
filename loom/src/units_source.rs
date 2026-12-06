@@ -168,7 +168,6 @@ impl UnitsSource for HostUnitsSource {
                 metrics_endpoint: self.cfg.metrics_endpoint.clone(),
                 path: self.cfg.path.clone(),
                 budget: self.cfg.budget,
-                desired_dir: self.cfg.desired_dir.clone(),
                 units_install: self.cfg.units_install.clone(),
                 installed: self.installed.clone(),
             };
@@ -252,7 +251,7 @@ mod tests {
         for name in ["systemctl", "units-install"] {
             testkit::write_exe(d.join(name), &format!("#!/bin/sh\necho {name} >> '{}'\nexit 3\n", starts.display()));
         }
-        let cfg = Config { systemctl: d.join("systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("units-install").display().to_string(), ..crate::in_process_tests::test_config() };
+        let cfg = Config { systemctl: d.join("systemctl").display().to_string(), units_install: d.join("units-install").display().to_string(), ..crate::in_process_tests::test_config() };
         let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
         let started = || std::fs::read_to_string(&starts).unwrap();
         let taken = source.take().await;
@@ -286,7 +285,7 @@ mod tests {
     async fn a_host_recheck_whose_top_up_is_unfinished_answers_unsettled_though_nothing_moved() {
         let d = testkit::TempDir::new("loom-units-recheck-unfinished");
         std::fs::create_dir(d.join("desired")).unwrap();
-        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..crate::in_process_tests::test_config() };
+        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..crate::in_process_tests::test_config() };
         let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
         let taken = source.take().await;
         while source.syncing.load(Ordering::Acquire) {

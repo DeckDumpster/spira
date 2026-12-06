@@ -6,7 +6,6 @@
 //! run its own tests.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -490,38 +489,6 @@ pub fn dwell_regression_metrics(rows: &[Value], now: u64, window_hours: f64, bas
             }
         })
         .collect()
-}
-
-/// The optional per-stage overrides from the desired-state document (sp-xqhog): a velocity
-/// floor for the "queue" stage (events/hour) and a dwell limit for the "review" stage
-/// (seconds, judged against bead SUBMITTED) — the same stage names the document's own shipped example fragment uses. Any
-/// failure to read or parse the document falls back to `(None, None)`: these are optional
-/// overrides layered on top of a baseline comparison that works without them, not a required
-/// observation, so an absent or malformed document narrows coverage rather than blinding the
-/// invariant entirely.
-pub fn flow_floors(desired_dir: &Path) -> (Option<f64>, Option<u64>) {
-    read_flow_floors(desired_dir).unwrap_or((None, None))
-}
-
-fn read_flow_floors(desired_dir: &Path) -> Option<(Option<f64>, Option<u64>)> {
-    let current = fs::read_to_string(desired_dir.join("current")).ok()?;
-    let version: u64 = current.trim().parse().ok()?;
-    let doc_path = desired_dir.join("versions").join(format!("{version:06}.toml"));
-    let text = fs::read_to_string(&doc_path).ok()?;
-    let doc: toml::Value = toml::from_str(&text).ok()?;
-    let resources = doc.get("resource")?.as_array()?;
-    let flow = resources.iter().find(|r| r.get("kind").and_then(|k| k.as_str()) == Some("Flow"))?;
-    let spec = flow.get("spec")?;
-    let velocity_floor = spec
-        .get("velocity_floor")
-        .and_then(|v| v.get("queue"))
-        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
-    let dwell_limit = spec
-        .get("dwell_limit_seconds")
-        .and_then(|v| v.get("review"))
-        .and_then(|v| v.as_integer())
-        .map(|i| i as u64);
-    Some((velocity_floor, dwell_limit))
 }
 
 #[cfg(test)]

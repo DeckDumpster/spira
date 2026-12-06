@@ -38,7 +38,7 @@ const REFRESH_FETCH: std::time::Duration = std::time::Duration::from_secs(spira_
 const TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 const STORE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(250);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
     pub run_dir: PathBuf,
     /// `SPIRA_CR_TZ` and `SPIRA_CR_OPEN_HOUR` as configured; each is empty while unset.
@@ -66,7 +66,10 @@ pub struct World {
     pub tmux: PathBuf,
     pub metrics_endpoint: Option<String>,
     pub scope_label: String,
-    pub desired_dir: PathBuf,
+    /// Events per hour the queue stage must keep up; `None` when the operator declares none.
+    pub velocity_floor: Option<f64>,
+    /// Seconds a bead may stay SUBMITTED before review is overdue; `None` when none is declared.
+    pub dwell_limit: Option<u64>,
     pub export_bin: String,
     /// The batch machine is served from the control store, so a round the store does not hold is stale.
     pub batches_on_store: bool,
@@ -1181,7 +1184,7 @@ impl World {
             return serde_json::to_string(&FlowSnapshot::halted(p.now)).map_err(|e| e.to_string());
         }
         let export = self.flow_export();
-        let (velocity_floor, dwell_limit) = flow::flow_floors(&self.desired_dir);
+        let (velocity_floor, dwell_limit) = (self.velocity_floor, self.dwell_limit);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
         let live = self.flow_live();
         let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p));

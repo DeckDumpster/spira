@@ -16,12 +16,12 @@ Program `spira`:
 | Verb | Purpose |
 |---|---|
 | `apply <document>` | Install one fragment as the host's whole desired state. |
-| `compose [<fragment>...]` | Merge fragments and materialise the composite. With no arguments, merges every `*.toml` in `SPIRA_DESIRED_FRAGMENTS_DIR`, sorted by name. |
+| `compose [<fragment>...]` | Merge fragments and publish the section specs to the store. With no arguments, merges every `*.toml` in `SPIRA_DESIRED_FRAGMENTS_DIR`, sorted by name. |
 | `schema` | Print the JSON Schema every resource spec validates against (checked in as `schema/resources.schema.json`). |
 
 All three exit 0 on success and 1 on any refusal, with the reason on stderr prefixed `spira:`.
 
-Config keys: `SPIRA_DESIRED_DIR` (where the composite lives), `SPIRA_DESIRED_FRAGMENTS_DIR`,
+Config keys: `SPIRA_DESIRED_FRAGMENTS_DIR`,
 `SPIRA_METRICS_ENDPOINT`.
 
 Library modules:
@@ -31,7 +31,7 @@ Library modules:
 | `resource` | The resource kinds a fragment may carry: `Fleet`, `Units`, `Store`, `Cockpit`, `Release`, `Queue`, `Flow`, `Disk`. `API_VERSION` is `spira/v1`. |
 | `producer` | `Fragment` and `Provenance`; `parse_fragment`. |
 | `compose` | `compose`, `Composite`, `ComposeError`, `section_specs`, `publish_specs`. |
-| `store` | `FsStore`, `default_dir`, `MaterializeOutcome`, RFC 3339 helpers. |
+| `store` | `FsStore`, `MaterializeOutcome`, RFC 3339 helpers. |
 | `section` | `Section`, `Status`, `Condition`, `Flow`, `Distance`, `Action`, `ActionClass`, `admit`, `admit_publish`, `freshness`, `caught_up`, and the store key constants. |
 | `sections` | The registry of section kinds and each kind's typed spec and status. |
 | `distance` | The expression grammar for a section's distance. |
@@ -54,13 +54,7 @@ Registered section kinds and their owners:
 
 ## State it owns
 
-Under `SPIRA_DESIRED_DIR`:
-
-- `versions/<six-digit number>.toml`: one file per materialised version of the composite, with the
-  provenance of the fragments that produced it.
-- `current`: a pointer to the latest version.
-
-A new version is written only when the composite's content hash changes.
+The reconciler's rows read the store, not a composite document; `compose` writes no file.
 
 The crate also defines, but does not store, these lifecycle-store key spaces: `telemetry/sections/<Kind>/<name>`
 for sections (kept seven days), `intents/<Kind>/<name>/<id>` for intents (kept 48 hours),
@@ -112,9 +106,8 @@ writes its judgement. `admit_put` enforces this shape.
 - Compose conflict or invalid resource: one `spira: refused: <error>` line per problem, exit 1; nothing is
   written.
 - `compose` with no arguments and no fragments in the directory: an error naming the directory, exit 1.
-- `SPIRA_DESIRED_DIR` does not resolve: a refusal naming the key.
 - Publishing section specs fails or passes its deadline: `spira: publishing section specs: <error>`, exit 1.
-  The composite version is already written; running the verb again republishes.
+  Running the verb again republishes.
 - An unknown verb prints the usage and exits 1.
 - A section or intent write that breaks the schema returns a `Refusal` naming the field, the rule and a
   short code; the store returns it to the writer.

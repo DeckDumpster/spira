@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=flow
+DOC=Landings per hour the queue stage must sustain before the flow reconciler reports it slow; empty declares no floor.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FLOW_VELOCITY_FLOOR:=}"
+SPIRA_CONF_DEFAULT_EOF
