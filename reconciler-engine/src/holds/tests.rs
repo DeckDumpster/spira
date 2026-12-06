@@ -154,7 +154,6 @@ fn the_sweep_visits_every_kind_and_acts_on_the_ones_at_threshold() {
             ("m-old".to_string(), "remind-manual"),
             ("p-new".to_string(), "diagnose-poison"),
             ("p-old".to_string(), "diagnose-poison"),
-            ("w-due".to_string(), "lift-wait"),
         ]
     );
     assert_eq!(state.last_pass, NOW);
@@ -290,13 +289,14 @@ fn a_tripped_wait_is_asked_about_even_when_its_snooze_has_expired() {
     assert_eq!(env.acts, vec![("sp-x".to_string(), "trip-breaker")], "{report:?}");
 }
 
-#[test_id(tr9rgki)]
+#[test_id(t62rs8u)]
 #[test]
-fn an_untripped_wait_is_lifted_as_before() {
+fn an_untripped_wait_whose_snooze_has_expired_is_left_to_the_lift_row() {
     let mut env = Fake::new(vec![hold(Kind::Wait, Some(NOW - 7200), Some("snooze-until:100"))]);
     env.exits = exits_at(&[0, 1, 2]);
-    sweep(NOW, &mut env, &mut SweepState::default(), false, Some(breaker())).unwrap();
-    assert_eq!(env.acts[0].1, "lift-wait");
+    let report = sweep(NOW, &mut env, &mut SweepState::default(), false, Some(breaker())).unwrap();
+    assert!(env.acts.is_empty(), "{:?}", env.acts);
+    assert!(report.wanted.is_empty() && report.taken.is_empty(), "{report:?}");
 }
 
 #[test_id(t7gcjt3)]

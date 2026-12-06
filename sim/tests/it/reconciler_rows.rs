@@ -55,6 +55,7 @@ struct Rig {
     clock: VirtualClock,
     steps: Arc<Mutex<Vec<i64>>>,
     fleet_observes: Arc<AtomicU64>,
+    live: Arc<AtomicU64>,
 }
 
 impl Rig {
@@ -65,19 +66,19 @@ impl Rig {
         let (base, seen) = (Instant::now(), clock.clone());
         let projection = Arc::new(Projection::new(LcClient::over(Arc::new(Share(store.clone())), true), Duration::from_millis(STALE), Arc::new(move || base + Duration::from_millis(seen.now_ms()))));
         projection.poll().unwrap();
-        Rig { store, projection, clock, steps: Arc::default(), fleet_observes: Arc::default() }
+        Rig { store, projection, clock, steps: Arc::default(), fleet_observes: Arc::default(), live: Arc::default() }
     }
 
     fn engine(&self) -> Engine {
         let cfg = EngineConfig { backstop_ms: 300 * SECOND, step_budget: 3, handoff: 3, grace_ms: 600 * SECOND };
         let mut engine = Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(MemRecords::default()), Box::new(MemIncidents::default()));
-        let (steps, observes) = (self.steps.clone(), self.fleet_observes.clone());
+        let (steps, observes, live) = (self.steps.clone(), self.fleet_observes.clone(), self.live.clone());
         let fleet = fleet_row(
             self.projection.clone(),
             2,
             move || {
                 observes.fetch_add(1, Ordering::SeqCst);
-                Ok(0)
+                Ok(live.load(Ordering::SeqCst) as i64)
             },
             move |n| steps.lock().unwrap().push(n),
             120 * SECOND,
@@ -164,4 +165,21 @@ fn a_projection_that_cannot_vouch_leaves_its_row_unknown_and_stepless_until_it_r
     assert_eq!(passes[1], ("after-the-views-went-stale", fleet(), vec![], vec![]), "an unvouched picture is unknown: no step, no judgement");
     assert_eq!(passes[2], ("after-the-reload", vec![], vec![], fleet()), "the reloaded picture is measured again and the step awaiting judgement is judged");
     assert_eq!(*rig.steps.lock().unwrap(), [2]);
+}
+
+#[test_id(txmgbor)]
+#[test]
+fn a_fleet_short_of_the_ceiling_with_claimable_work_asks_for_one_builder_call_and_the_call_is_judged_effective() {
+    let rig = Rig::new();
+    let mut engine = rig.engine();
+    rig.clock.advance_to(300 * SECOND);
+    let first = engine.wake(&Wake::Backstop);
+    assert_eq!(first.gaps, [("fleet".to_string(), 2.0)], "three claimable and a ceiling of two, none live: two builders short");
+    assert_eq!(first.stepped, ["fleet"]);
+    assert_eq!(*rig.steps.lock().unwrap(), [2], "one call, not one from each of two actuators");
+    rig.live.store(2, Ordering::SeqCst);
+    rig.clock.advance_to(300 * SECOND + 120 * SECOND);
+    let second = engine.wake(&Wake::Backstop);
+    assert!(second.satisfied.contains(&"fleet".to_string()), "{second:?}");
+    assert_eq!(rig.steps.lock().unwrap().len(), 1);
 }

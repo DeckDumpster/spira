@@ -28,16 +28,22 @@ pub struct Stepped {
     pub horizon_ms: u64,
 }
 
-/// What wakes a row: store key prefixes, files, units and forge kinds it reads.
+/// What wakes a row: store key prefixes, files, units and forge kinds it reads. A row whose
+/// resource nothing announces a change of says so with `backstop`, and runs on the backstop alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reads {
     pub prefixes: Vec<String>,
     pub files: Vec<String>,
     pub units: Vec<String>,
     pub forge: Vec<String>,
+    pub backstop: bool,
 }
 
 impl Reads {
+    pub fn backstop_only() -> Reads {
+        Reads { backstop: true, ..Reads::default() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.prefixes.is_empty() && self.files.is_empty() && self.units.is_empty() && self.forge.is_empty()
     }
@@ -111,7 +117,8 @@ pub(super) fn validate(row: &dyn Row) -> Result<(), RegisterError> {
     if row.resource().trim().is_empty() {
         return Err(missing(Part::Step));
     }
-    if row.reads().is_empty() {
+    let reads = row.reads();
+    if reads.is_empty() && !reads.backstop {
         return Err(missing(Part::Reads));
     }
     Ok(())
@@ -175,7 +182,7 @@ impl Parts {
         self
     }
 
-    pub(super) fn build(self) -> Result<Box<dyn Row>, RegisterError> {
+    pub fn build(self) -> Result<Box<dyn Row>, RegisterError> {
         let absent = [
             (self.desired.is_none(), Part::Desired),
             (self.observe.is_none(), Part::Observe),

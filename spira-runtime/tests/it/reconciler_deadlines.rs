@@ -37,7 +37,7 @@ fn rig_arming_on(effect_passes: u32, gap: Option<Remedy>, armed: Option<u64>, fi
     rig.double(OBSERVE, move |input| {
         let asked: ObserveIn = serde_json::from_str(input).unwrap();
         *seen.lock().unwrap() += 1;
-        let groups = gap.iter().map(|remedy| Group { name: "disk".into(), checks: vec![Check { key: "disk:/".into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy: remedy.clone() }] }).collect();
+        let groups = gap.iter().map(|remedy| Group { name: "cockpit".into(), checks: vec![Check { key: "cockpit:/".into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy: remedy.clone() }] }).collect();
         let now_secs = asked.at / 1000;
         Ok(serde_json::to_string(&Observation { now_secs, groups, due_secs: armed.filter(|_| !first_only || *seen.lock().unwrap() == 1).map(|a| now_secs + a), ..Observation::default() }).unwrap())
     })

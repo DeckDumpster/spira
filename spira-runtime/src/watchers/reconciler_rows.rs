@@ -4,10 +4,12 @@
 
 use std::collections::BTreeSet;
 
+use runtime::ForgeKind;
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
 use runtime::units::{UnitRan, UNIT_RAN};
 
+use crate::tasks::a::sentinel_call;
 use super::reconciler::{Reconciler, STREAM, TICK};
 use crate::row_host::{PassIn, PassOut, Woken};
 use crate::settings::Settings;
@@ -57,19 +59,24 @@ impl Rows {
         out
     }
 
-    fn pass(&self, at: u64, tick: bool, woken: Vec<Woken>) -> Vec<Command> {
+    fn pass(&self, view: &Projection, stream: &StreamKey, at: u64, tick: bool, woken: Vec<Woken>) -> Vec<Command> {
         if !self.act {
             return vec![];
         }
-        let input = serde_json::to_string(&PassIn { at, tick, woken }).unwrap_or_default();
+        let stranded: BTreeSet<String> = Reconciler::book(view, stream).stranded.iter().filter(|(_, due)| **due <= at).map(|(key, _)| super::reconciler::slug_of(key).to_string()).collect();
+        let mut woken = woken;
+        if !stranded.is_empty() {
+            woken.push(Woken::Forge(ForgeKind::JobQueued.as_str().to_string()));
+        }
+        let input = serde_json::to_string(&PassIn { at, tick, woken, stranded }).unwrap_or_default();
         vec![Command::Probe(EffectSpec::probe(PASS, input, PASS_DEADLINE_MS))]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         match ev.kind.tag.as_str() {
-            TICK if ev.stream.0 == STREAM => self.pass(ev.at, true, self.woken(ctx.delivered())),
+            TICK if ev.stream.0 == STREAM => self.pass(view, &ev.stream, ev.at, true, self.woken(ctx.delivered())),
             UNIT_RAN => match UnitRan::from_event_kind(&ev.kind) {
-                Some(ran) if self.units.contains(&ran.handle.name) => self.pass(ev.at, false, vec![Woken::Unit(ran.handle.name.clone())]),
+                Some(ran) if self.units.contains(&ran.handle.name) => self.pass(view, &ev.stream, ev.at, false, vec![Woken::Unit(ran.handle.name.clone())]),
                 _ => vec![],
             },
             EFFECT_SUCCEEDED if ev.stream.0 == STREAM && super::answers_observe(view, ev, PASS) => {
@@ -77,7 +84,11 @@ impl Rows {
                 ctx.event().set("reconciler_rows.ran", out.ran.len() as u64);
                 ctx.event().set("reconciler_rows.stepped", out.stepped.len() as u64);
                 ctx.event().set("reconciler_rows.errors", out.errors.len() as u64);
-                out.due.map(|at| Command::Due { at }).into_iter().collect()
+                let call = (out.calls > 0).then(|| Command::EmitTo {
+                    stream: StreamKey(sentinel_call::STREAM.into()),
+                    kind: EventKind::new(sentinel_call::CALL_WANTED, r#"{"rune":"reconciler"}"#),
+                });
+                call.into_iter().chain(out.due.map(|at| Command::Due { at })).collect()
             }
             _ => vec![],
         }

@@ -352,25 +352,27 @@ impl Live<'_> {
     }
 }
 
+impl Live<'_> {
+    /// Every live hold of `kind` on a bead that has not ended.
+    pub fn holds_of(&self, kind: Kind) -> Result<Vec<Hold>, String> {
+        let mut out = Vec::new();
+        for id in bead_ids(&self.lc(&["list", "--hold", kind.as_str(), "--live"])?)? {
+            let history = self.lc(&["history", &id, "--machine", "bead"])?;
+            if ends_terminal(&history)? {
+                continue;
+            }
+            let placed = live_hold_from_history(&history, kind)?;
+            out.push(placed.map(|h| Hold { bead: id.clone(), ..h }).unwrap_or(Hold { bead: id, kind, since: None, detail: None, actor: None }));
+        }
+        Ok(out)
+    }
+}
+
 impl Env for Live<'_> {
     fn holds(&mut self) -> Result<Vec<Hold>, String> {
         let mut out = Vec::new();
         for kind in Kind::ALL {
-            let ids = bead_ids(&self.lc(&["list", "--hold", kind.as_str(), "--live"])?)?;
-            for id in ids {
-                let history = self.lc(&["history", &id, "--machine", "bead"])?;
-                if ends_terminal(&history)? {
-                    continue;
-                }
-                let placed = live_hold_from_history(&history, kind)?;
-                out.push(placed.map(|h| Hold { bead: id.clone(), ..h }).unwrap_or(Hold {
-                    bead: id,
-                    kind,
-                    since: None,
-                    detail: None,
-                    actor: None,
-                }));
-            }
+            out.extend(self.holds_of(kind)?);
         }
         Ok(out)
     }

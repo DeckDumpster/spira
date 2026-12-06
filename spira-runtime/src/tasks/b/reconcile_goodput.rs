@@ -217,7 +217,7 @@ fn secs(cfg: &Cfg, key: &str) -> Result<u64, String> {
 }
 
 fn shadow(cfg: &Cfg) -> Vec<String> {
-    cfg.get(SHADOW_KINDS_KEY).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default()
+    reconciler_engine::effect::shadowing_rows(cfg.get(SHADOW_KINDS_KEY).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default())
 }
 
 fn act(name: &str, key: &str, input: &impl Serialize) -> Result<Act, String> {
@@ -450,6 +450,15 @@ mod tests {
 
     fn quiet(next_expiry_ms: Option<u64>) -> Snapshot {
         Snapshot { section_snapshot: serde_json::json!({"sections": [], "intents": []}), next_expiry_ms, ..Snapshot::default() }
+    }
+
+    #[test_id(toywgn2)]
+    #[test]
+    fn the_goodput_loop_shadows_the_kinds_a_row_owns_whatever_the_config_says() {
+        let shadow = shadow(&cfg());
+        for kind in ["DwarfFleet", "Host"] {
+            assert!(shadow.iter().any(|k| k == kind), "{kind} in {shadow:?}");
+        }
     }
 
     #[test_id(twinicj)]

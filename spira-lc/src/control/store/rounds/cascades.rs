@@ -402,6 +402,22 @@ impl<B: Backend> Store<B> {
         live: &BTreeSet<String>,
         req: &Request,
     ) -> Result<Orphans> {
+        self.requeue_orphans_only(actor, apply, stale_secs, now, live, None, req)
+    }
+
+    /// As [`Self::requeue_orphans`], with `only` limiting what `apply` acts on to that bead and
+    /// the never-begun rounds that hold it; the answer still lists every orphan.
+    #[allow(clippy::too_many_arguments)]
+    pub fn requeue_orphans_only(
+        &self,
+        actor: &str,
+        apply: bool,
+        stale_secs: i64,
+        now: i64,
+        live: &BTreeSet<String>,
+        only: Option<&str>,
+        req: &Request,
+    ) -> Result<Orphans> {
         let records = self.in_state(BeadState::InDelivery)?;
         let rounds = self.open_batches()?;
         let named: BTreeSet<&str> = rounds
@@ -458,11 +474,11 @@ impl<B: Backend> Store<B> {
             .filter(|r| out.phantom_batches.contains(&r.row.batch_id))
             .map(|r| (r.row.batch_id.clone(), r.row.repo.clone()))
             .collect();
-        let phantom_members: BTreeSet<&str> = phantoms
+        let listed_members: BTreeSet<&str> = phantoms
             .iter()
             .flat_map(|r| r.members.iter().map(|m| m.bead_id.as_str()))
             .collect();
-        for m in &phantom_members {
+        for m in &listed_members {
             if !out.orphans.iter().any(|o| o == m) {
                 out.orphans.push(m.to_string());
             }
@@ -471,6 +487,13 @@ impl<B: Backend> Store<B> {
         if !apply {
             return Ok(out);
         }
+        if let Some(only) = only {
+            phantoms.retain(|r| r.members.iter().any(|m| m.bead_id == only));
+        }
+        let phantom_members: BTreeSet<&str> = phantoms
+            .iter()
+            .flat_map(|r| r.members.iter().map(|m| m.bead_id.as_str()))
+            .collect();
         for r in &phantoms {
             let id = &r.row.batch_id;
             let ev = BatchEvent {
@@ -494,6 +517,9 @@ impl<B: Backend> Store<B> {
         }
         let any_failed = !out.failed.is_empty();
         for id in out.orphans.clone() {
+            if only.is_some_and(|o| o != id && !phantom_members.contains(id.as_str())) {
+                continue;
+            }
             if phantom_members.contains(id.as_str()) {
                 if !any_failed {
                     out.requeued.push(id);

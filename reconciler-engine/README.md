@@ -91,14 +91,14 @@ routes the matter to the Concierge.
 
 | Hold kind | Action | When |
 |---|---|---|
-| `Wait` | `lift-wait` | the wait's recorded time has passed |
+| `Wait` | `lift-wait` (`decide` names it; the reconciler's `hold-lift` row takes it, the sweep does not) | the wait's recorded time has passed |
 | `Wait` | `trip-breaker` | the bead has the configured number of no-progress exits inside the window |
 | `Ask` | `raise-ask` | no question was delivered and the sweep has not acted in 24 h |
 | `Ask` | `resurface-ask` | the newest delivered question is 24 h old and not yet resurfaced |
 | `Poison` | `diagnose-poison` | the hold is 24 h old and not yet diagnosed |
 | `Operator` | `remind-manual` | the hold is 72 h old, and again every 72 h |
 
-The sweep never lifts an ask or a poison. A hold with no recorded start time gets no time-based action.
+The sweep never lifts an ask or a poison, nor a wait. A hold with no recorded start time gets no time-based action.
 
 ### The goodput loop
 

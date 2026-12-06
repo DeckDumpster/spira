@@ -240,8 +240,9 @@ fn requeue_orphans<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -
         .filter(|w| w[0] == "--live-round")
         .map(|w| w[1].clone())
         .collect();
+    let only = flag(args, "--only");
     let req = Request::new(call.request, &actor, "lc.requeue-orphans");
-    match store.requeue_orphans(&actor, apply, stale_secs, call.now, &live, &req) {
+    match store.requeue_orphans_only(&actor, apply, stale_secs, call.now, &live, only.as_deref(), &req) {
         Ok(o) => {
             if apply {
                 if let Some(said) = log_abandons(sweep_run_dir(), &o.abandoned, &o.repos, stale_secs, call.now) {

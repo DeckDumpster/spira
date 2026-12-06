@@ -293,3 +293,20 @@ fn an_orphan_released_from_a_round_whose_last_pass_was_red_carries_the_red_at_it
     assert_eq!(row.round_red_tip, row.tip);
     assert_eq!(row.round_red_cause.as_deref(), Some("round b-1 pass 1: tkfuiq1"));
 }
+
+#[test_id(tc09dic)]
+#[test]
+fn requeue_orphans_with_only_releases_that_bead_and_leaves_the_other_orphans_listed() {
+    let r = Rig::new();
+    r.certified("sp-a", T1);
+    r.certified("sp-b", T2);
+    let members = two();
+    let p = r.s.plan_cut(&r.cut_spec(&members)).unwrap();
+    r.s.run_planned(p, &r.req(), "cut").unwrap();
+    end_round(&r, "b-1", BatchState::Abandoned);
+    let out = r.s.requeue_orphans_only("test", true, 1800, AT + 3600, &none(), Some("sp-b"), &r.req()).unwrap();
+    assert_eq!(out.orphans, ["sp-a", "sp-b"], "the answer still lists every orphan");
+    assert_eq!(out.requeued, ["sp-b"], "{out:?}");
+    assert_eq!(r.state("sp-b"), BeadState::Certified);
+    assert_eq!(r.state("sp-a"), BeadState::InDelivery);
+}

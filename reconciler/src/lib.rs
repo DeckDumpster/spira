@@ -191,8 +191,6 @@ pub struct Config {
     pub hold_sweep_secs: u64,
     /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
     pub stranded_due: std::collections::BTreeSet<String>,
-    /// Builder starts in flight per rune: begun by the sentinel, no dwarf live yet.
-    pub starting: std::collections::BTreeMap<String, u64>,
 }
 
 pub const MAIN_REF: &str = "local/main";
@@ -257,22 +255,6 @@ pub trait Host: Send + Sync {
     }
     /// The branch HEAD names in the checkout at `path` (`HEAD` when detached); `None` when unreadable.
     fn head_branch(&self, _path: &Path) -> Option<String> {
-        None
-    }
-    /// Live dwarves of `rune`; `None` when this host cannot count them without `strand`.
-    fn dwarf_count(&self, _rune: &str) -> Option<i64> {
-        None
-    }
-    /// A guard under which every ready read the calling thread makes answers from one claim view.
-    fn one_claim_view(&self) -> Option<Box<dyn std::any::Any>> {
-        None
-    }
-    /// The runes the sentinel's last call pass left uncalled with ready work, each with its reason; `None` when this host cannot tell, `Err` when that pass cannot be read.
-    fn uncalled(&self) -> Option<Result<BTreeMap<String, String>, String>> {
-        None
-    }
-    /// Claimable beads under a partition as `(id, updated_at)`; `None` when this host cannot list them without `spira-claim`, `Err` when they cannot be read.
-    fn ready_rows(&self, _labels: &str, _exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
         None
     }
     /// Whether a leg of `batch`'s round in `repo` is running; true when that cannot be told.
@@ -450,7 +432,6 @@ impl Config {
             cancel_wait_secs: parsed::<u64>(get, "SPIRA_RECONCILER_CANCEL_WAIT_SECS")?,
             hold_sweep_secs: parsed::<u64>(get, "SPIRA_RECONCILER_HOLD_SWEEP_SECS")?,
             stranded_due: Default::default(),
-            starting: Default::default(),
             seams,
             spira_run,
             spira_home,
@@ -553,21 +534,6 @@ impl Config {
                 }
             }
             other => other,
-        }
-    }
-
-    fn dwarf_count(&self, rune: &str) -> i64 {
-        match self.host.as_ref().and_then(|h| h.dwarf_count(rune)) {
-            Some(n) => n,
-            None => count_of(&run_cmd(&self.seams.strand, &["dwarf-count", rune])),
-        }
-    }
-
-    /// The claimable beads under a partition, one read; an unreadable answer is an error, never no beads.
-    fn ready_rows(&self, labels: &str, exclude: &str) -> Result<Vec<(String, String)>, String> {
-        match self.host.as_ref().and_then(|h| h.ready_rows(labels, exclude)) {
-            Some(rows) => rows,
-            None => run_cmd_stdout(&self.seams.spira_claim, &["ready-count", labels, exclude, "--json"]).and_then(|out| parse_ready_rows(&out)),
         }
     }
 
@@ -744,8 +710,6 @@ pub fn log_print(cfg: &Config, msg: &str) {
 pub enum Remedy {
     /// No deterministic fix — a gap here always escalates to the Concierge.
     Escalate,
-    /// Asks the sentinel's call pass to run, for a gap that is a refill it has not yet made.
-    CallWanted,
     Command { program: String, args: Vec<String> },
     /// A command whose act the host records as `note` once it has run.
     Noted { note: String, program: String, args: Vec<String> },
@@ -756,7 +720,7 @@ pub enum Remedy {
 impl Remedy {
     pub fn steps(&self) -> Vec<(&str, Vec<&str>)> {
         match self {
-            Remedy::Escalate | Remedy::CallWanted => Vec::new(),
+            Remedy::Escalate => Vec::new(),
             Remedy::Command { program, args } | Remedy::Noted { program, args, .. } => vec![(program.as_str(), args.iter().map(String::as_str).collect())],
             Remedy::Sequence(steps) => steps
                 .iter()
@@ -773,9 +737,6 @@ impl Remedy {
     }
 
     pub fn describe(&self) -> String {
-        if matches!(self, Remedy::CallWanted) {
-            return "asked the sentinel's call pass to run (call.wanted)".into();
-        }
         self.steps().iter().map(|(p, a)| format!("{} {}", p, a.join(" "))).collect::<Vec<_>>().join(" ; ")
     }
 }
@@ -1256,151 +1217,6 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
             Remedy::Escalate
         };
         checks.push(Check { key: format!("units-daemon:{}", unit), raw, remedy });
-    }
-    checks
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Fleet: ready work per builder partition vs live builders under it.
-// ──────────────────────────────────────────────────────────────────────────────
-
-struct FleetReadings {
-    /// `(labels, ready beads as (id, updated_at), live, is_task, runes)` per builder partition.
-    rows: Vec<FleetRow>,
-    live_reactive: i64,
-    live_total: i64,
-    max_live: Option<i64>,
-    pool: Option<i64>,
-}
-
-/// One partition: `(labels, ready, live, is_task, rune names)`.
-type FleetRow = (String, Result<Vec<ReadyBead>, String>, i64, bool, Vec<String>);
-
-/// A claimable bead: `(id, updated_at)`.
-pub type ReadyBead = (String, String);
-
-pub fn parse_ready_rows(json: &str) -> Result<Vec<(String, String)>, String> {
-    let rows = match serde_json::from_str(json.trim()) {
-        Ok(serde_json::Value::Array(rows)) => rows,
-        _ => return Err(format!("not a list of ready rows: {:?}", json.trim())),
-    };
-    let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    Ok(rows.iter().map(|r| (text(r, "id"), text(r, "updated_at"))).filter(|(id, _)| !id.is_empty()).collect())
-}
-
-const GAP_BEADS_NAMED: usize = 5;
-
-fn age_label(secs: u64) -> String {
-    match secs {
-        0..=59 => format!("{secs}s"),
-        60..=3599 => format!("{}m", secs / 60),
-        3600..=86_399 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86_400),
-    }
-}
-
-/// `"<n> (<id> updated <age> ago, …)"`: the beads that make a partition's desired count, at most five, then `+N more`.
-fn desired_with_beads(desired: i64, beads: &[(String, String)], now_secs: u64) -> String {
-    let named: Vec<String> = beads
-        .iter()
-        .take(GAP_BEADS_NAMED)
-        .map(|(id, updated)| match clock::epoch_of_iso(updated) {
-            Some(at) => format!("{id} updated {} ago", age_label(now_secs.saturating_sub(at))),
-            None => id.clone(),
-        })
-        .collect();
-    if named.is_empty() {
-        return desired.to_string();
-    }
-    let more = beads.len().saturating_sub(GAP_BEADS_NAMED);
-    let tail = if more > 0 { format!(", +{more} more") } else { String::new() };
-    format!("{desired} ({}{tail})", named.join(", "))
-}
-
-fn count_of(out: &str) -> i64 {
-    out.trim().parse().unwrap_or(0)
-}
-
-/// Observed fleet occupancy from the same tools the sentinel decides calls with: the runes
-/// supplies the partitions, `spira-claim` the claimable work under each, `strand` the dwarves live.
-fn fleet_readings(cfg: &Config) -> FleetReadings {
-    let words = |out: String| out.split_whitespace().map(String::from).collect::<Vec<_>>();
-    let task_runes = words(cfg.config(&["rune", "task"]));
-    let live_of = |rune: &str| cfg.dwarf_count(rune) + cfg.starting.get(rune).map_or(0, |n| *n as i64);
-
-    let reactive_runes: Vec<String> = words(cfg.config(&["rune", "reactive"])).into_iter().filter(|f| !task_runes.contains(f)).collect();
-    let live_reactive: i64 = reactive_runes.iter().map(|f| live_of(f)).sum();
-    let live_total = live_reactive + task_runes.iter().map(|f| live_of(f)).sum::<i64>();
-
-    // Held here: the fleet invariant observes on its own thread, and the view is per thread.
-    let _one_view = cfg.host.as_ref().and_then(|h| h.one_claim_view());
-    let mut rows = Vec::new();
-    for line in cfg.config(&["rune", "partitions"]).lines() {
-        let (labels, exclude) = line.split_once('\t').unwrap_or((line, ""));
-        if labels.is_empty() {
-            continue;
-        }
-        let ready = cfg.ready_rows(labels, exclude);
-        let runes = cfg.config(&["rune", "for-labels", labels]);
-        let runes: Vec<&str> = runes.split_whitespace().collect();
-        let live = runes.iter().map(|f| live_of(f)).sum();
-        let is_task = runes.iter().any(|f| task_runes.iter().any(|t| t == f));
-        rows.push((labels.to_string(), ready, live, is_task, runes.iter().map(|r| r.to_string()).collect()));
-    }
-
-    FleetReadings {
-        rows,
-        live_reactive,
-        live_total,
-        max_live: cfg.max_live_dwarves,
-        pool: cfg.max_dwarves,
-    }
-}
-
-fn fleet_gap(desired_live: i64, ready: &[ReadyBead], live: i64, now_secs: u64) -> RawStatus {
-    RawStatus::Gap { desired: desired_with_beads(desired_live, ready, now_secs), observed: live.to_string(), since_hint: None }
-}
-
-fn observe_fleet(cfg: &Config) -> Vec<Check> {
-    let FleetReadings { rows, live_reactive, live_total, max_live, pool } = fleet_readings(cfg);
-
-    let mut checks = Vec::new();
-    let Some(max_live) = max_live else {
-        if !rows.is_empty() {
-            checks.push(Check { key: "fleet".into(), raw: RawStatus::Unobservable { reason: "SPIRA_MAX_LIVE_DWARVES is declared empty: no fleet ceiling".into() }, remedy: Remedy::Escalate });
-        }
-        return checks;
-    };
-
-    let uncalled = if rows.is_empty() { None } else { cfg.host.as_ref().and_then(|h| h.uncalled()) };
-    for (labels, ready, live, is_task, runes) in rows {
-        let ready = match ready {
-            Ok(ready) => ready,
-            Err(reason) => {
-                checks.push(Check { key: format!("fleet:{}", labels), raw: RawStatus::Unobservable { reason }, remedy: Remedy::CallWanted });
-                continue;
-            }
-        };
-        let headroom = (max_live - live_reactive).max(0);
-        // A task partition draws from the pool the sentinel bounds task starts by, so the pool
-        // bounds what is desired of it; pool 0 is an operator pause and leaves nothing desired.
-        // A reactive partition draws outside the pool.
-        let free = if is_task { sentinel::plan::ck7_pool(pool, live_total - live_reactive) } else { None };
-        let desired_live = (ready.len() as i64).min(headroom).min(free.map_or(i64::MAX, |f| live + f));
-        let slot_free = live_total < max_live && free.is_none_or(|f| f > 0);
-        let raw = if live >= desired_live || !slot_free {
-            RawStatus::Satisfied
-        } else {
-            match &uncalled {
-                Some(Err(e)) => RawStatus::Unobservable { reason: e.clone() },
-                Some(Ok(left)) => match runes.iter().find_map(|r| left.get(r).map(|why| format!("{r}: {why}"))) {
-                    Some(reason) => RawStatus::Deliberate { reason },
-                    None => fleet_gap(desired_live, &ready, live, cfg.now_secs),
-                },
-                None => fleet_gap(desired_live, &ready, live, cfg.now_secs),
-            }
-        };
-        checks.push(Check { key: format!("fleet:{}", labels), raw, remedy: Remedy::CallWanted });
     }
     checks
 }
@@ -1953,10 +1769,65 @@ fn observe_landed_batches(cfg: &Config) -> Vec<Check> {
 fn observe_lc_orphans(cfg: &Config) -> Check {
     let actor = "reconciler";
     let raw = orphan_reading(&cfg.lc(&["requeue-orphans", "--actor", actor]).unwrap_or_default());
-    Check {
-        key: "lc-orphan-in-delivery".into(),
-        raw,
-        remedy: Remedy::Command { program: cfg.seams.spira_lc.clone(), args: vec!["requeue-orphans".into(), "--actor".into(), actor.into(), "--apply".into()] },
+    let first = match &raw {
+        RawStatus::Gap { observed, .. } => observed.split_whitespace().next().map(String::from),
+        _ => None,
+    };
+    let mut args: Vec<String> = ["requeue-orphans", "--actor", actor, "--apply"].map(String::from).to_vec();
+    args.extend(first.into_iter().flat_map(|id| ["--only".to_string(), id]));
+    Check { key: "lc-orphan-in-delivery".into(), raw, remedy: Remedy::Command { program: cfg.seams.spira_lc.clone(), args } }
+}
+
+/// The units the installer declares and this pass judges.
+pub fn declared_units(cfg: &Config) -> Vec<String> {
+    cfg.list_enable().lines().map(str::trim).filter(|u| !u.is_empty() && !cfg.skip_units.iter().any(|s| s == u)).map(String::from).collect()
+}
+
+fn wait_live<'a>(
+    cfg: &Config,
+    lc: &'a dyn Fn(&[&str]) -> Result<String, String>,
+    send: &'a dyn Fn(&Mail) -> Result<(), String>,
+    file: &'a dyn Fn(&hold_sweep::Filing) -> Result<String, String>,
+    arm: &'a dyn Fn(u64),
+) -> hold_sweep::Live<'a> {
+    hold_sweep::Live {
+        lc,
+        send,
+        file,
+        arm,
+        mail_root: cfg.mail_root.clone(),
+        run: cfg.spira_run.clone(),
+        actor: "reconciler".to_string(),
+        now: cfg.now_secs,
+        deadline_secs: cfg.hold_diagnosis_deadline_secs,
+        fallback: cfg.hold_diagnosis_fallback,
+        call_labels: String::new(),
+    }
+}
+
+/// The waits whose recorded time has passed and whose bead the no-progress breaker has not tripped.
+pub fn elapsed_waits(cfg: &Config) -> Result<Vec<rows::duties::ElapsedWait>, String> {
+    let (claims, minutes) = cfg.breaker.clone()?;
+    let breaker = holds::Breaker::new(claims, minutes)?;
+    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let mut live = wait_live(cfg, &lc, &send, &file, &arm);
+    let mut out = Vec::new();
+    for hold in live.holds_of(holds::Kind::Wait)? {
+        let Some(holds::Action::LiftWait { until }) = holds::decide(cfg.now_secs, &hold, None, None) else { continue };
+        if holds::Env::exits(&mut live, &hold.bead).is_ok_and(|exits| breaker.tripped(&exits).is_none()) {
+            out.push(rows::duties::ElapsedWait { bead: hold.bead, until });
+        }
+    }
+    Ok(out)
+}
+
+/// One elapsed wait lifted; a bead that has ended since is as lifted as it can be.
+pub fn lift_wait(cfg: &Config, wait: &rows::duties::ElapsedWait) {
+    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let mut live = wait_live(cfg, &lc, &send, &file, &arm);
+    let hold = holds::Hold { bead: wait.bead.clone(), kind: holds::Kind::Wait, since: None, detail: None, actor: None };
+    if let Err(e) = holds::Env::act(&mut live, &hold, &holds::Action::LiftWait { until: wait.until }) {
+        log_print(cfg, &format!("reconciler: holds: lift of {} failed: {e}", wait.bead));
     }
 }
 
@@ -2381,8 +2252,6 @@ pub enum Act {
     Event(EventRow),
     /// Every step runs, in order, whether or not an earlier one succeeded.
     Remedy { key: String, steps: Vec<(String, Vec<String>)>, note: Option<String> },
-    /// The redrive of the sentinel's call pass; only the scheduler can send it.
-    CallWanted { key: String },
     /// `unalert` is the escalation to forget when the mail does not go, so the next pass sends it again.
     Mail { mail: Mail, unalert: Option<String>, what: String },
 }
@@ -2425,7 +2294,7 @@ fn note_concierge(subject: String, body: String, what: String) -> Act {
     Act::Mail { mail: Mail { mailbox: "concierge".into(), subject, kind: "note".into(), default: None, class: None, bead: None, body }, unalert: None, what }
 }
 
-fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: Option<(&mut NotedMap, &str)>, key: &str, after: f64, remedy: &Remedy) {
+fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, noted: Option<(&mut NotedMap, &str)>, key: &str, after: f64) {
     let Some(prior) = pending.remove(key) else { return };
     match measure(prior.clone(), after, rules.effect_passes) {
         Outcome::Pending(p) => {
@@ -2437,9 +2306,6 @@ fn judge_pending(rules: &Rules, acts: &mut Vec<Act>, pending: &mut PendingMap, n
         Outcome::NoEffect { before, after } => {
             event(acts, "no-effect", key, &prior.action, before, Some(after));
             acts.push(Act::Log(format!("reconciler: {} → remedy had no effect", key)));
-            if matches!(remedy, Remedy::CallWanted) {
-                return;
-            }
             if let Some((noted, observed)) = noted {
                 if noted.get(key).map(String::as_str) == Some(observed) {
                     return;
@@ -2458,15 +2324,10 @@ pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, ale
     let prev = state.remove(&check.key).unwrap_or_default();
     let prev_remedy = last_remedy(&prev).map(str::to_string);
     let metric_now = gap_metric(&check.raw);
-    let first_unobservable_unit_read =
-        kind_of(&check.key) == "units" && matches!(check.raw, RawStatus::Unobservable { .. }) && prev == HysteresisState::default();
     let observed = observed_state(&check.raw);
-    let (mut verdict, mut next) = step(rules.now_secs, check.raw.clone(), rules.grace_secs, prev);
-    if first_unobservable_unit_read {
-        verdict.is_gap = false;
-    }
+    let (verdict, mut next) = step(rules.now_secs, check.raw.clone(), rules.grace_secs, prev);
     acts.push(Act::Status(status_record(&check.key, &verdict)));
-    judge_pending(rules, &mut acts, pending, Some((noted, &observed)), &check.key, metric_now, &check.remedy);
+    judge_pending(rules, &mut acts, pending, Some((noted, &observed)), &check.key, metric_now);
 
     if verdict.is_gap {
         if verdict.remedy_failed {
@@ -2483,12 +2344,8 @@ pub fn decide(rules: &Rules, state: &mut StateMap, pending: &mut PendingMap, ale
                     } else {
                         acts.push(Act::Log(format!("reconciler: {} → remedy: {}", check.key, desc)));
                         event(&mut acts, "remedy", &check.key, &desc, metric_now, None);
-                        if matches!(remedy, Remedy::CallWanted) {
-                            acts.push(Act::CallWanted { key: check.key.clone() });
-                        } else {
-                            let steps = remedy.steps().into_iter().map(|(p, a)| (p.to_string(), a.into_iter().map(String::from).collect())).collect();
-                            acts.push(Act::Remedy { key: check.key.clone(), steps, note: remedy.note() });
-                        }
+                        let steps = remedy.steps().into_iter().map(|(p, a)| (p.to_string(), a.into_iter().map(String::from).collect())).collect();
+                        acts.push(Act::Remedy { key: check.key.clone(), steps, note: remedy.note() });
                         record_remedy(&mut next, rules.now_secs, &desc);
                         pending.insert(
                             check.key.clone(),
@@ -2547,7 +2404,6 @@ pub fn perform(cfg: &Config, alerted: &mut AlertedSinceMap, acts: Vec<Act>) {
                     }
                 }
             }
-            Act::CallWanted { key } => log_print(cfg, &format!("reconciler: {key} → call.wanted needs the scheduler; not sent")),
             Act::Mail { mail, unalert, what } => {
                 if let Err(e) = cfg.send_mail(&mail) {
                     log_print(cfg, &format!("reconciler: {what} failed: {e}"));
@@ -2716,7 +2572,7 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
     }
     let judged: Vec<String> = pending.keys().filter(|k| k.starts_with("holds:")).cloned().collect();
     for key in judged {
-        judge_pending(rules, &mut acts, pending, None, &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 }, &Remedy::Escalate);
+        judge_pending(rules, &mut acts, pending, None, &key, if report.wanted.contains(&key) { 1.0 } else { 0.0 });
     }
     for note in &report.skipped {
         acts.push(Act::Log(format!("reconciler: holds: skipped {note}")));
@@ -2768,19 +2624,11 @@ fn run_hold_sweep(cfg: &Config, pending: &mut PendingMap) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /// The invariants, in the order their checks are decided.
-pub const INVARIANTS: [&str; 14] = [
-    "units", "fleet", "cockpit", "release", "disk", "untagged-images", "queue-mergeable", "queue-lock-age",
-    "queue-stranded-runs", "lc-orphans", "batch-landed", "junk-row", "epic-edges", "main-health",
-];
+pub const INVARIANTS: [&str; 6] = ["cockpit", "release", "untagged-images", "queue-lock-age", "epic-edges", "main-health"];
 
 /// Invariants whose keys name a thing that comes and goes: the key of one no longer reported
 /// is dropped from the state.
-const VANISHING: [(&str, &str); 4] = [
-    ("queue-stranded-runs", STRANDED_RUN_PREFIX),
-    ("batch-landed", LANDED_BATCH_PREFIX),
-    ("junk-row", JUNK_ROW_PREFIX),
-    ("epic-edges", EPIC_EDGE_PREFIX),
-];
+const VANISHING: [(&str, &str); 1] = [("epic-edges", EPIC_EDGE_PREFIX)];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
@@ -2821,18 +2669,10 @@ fn observed(cfg: &Config, name: &str, observe: impl FnOnce() -> Vec<Check>) -> V
 pub fn observe_groups(cfg: &Config) -> Vec<Group> {
     type Job<'a> = (&'static str, Box<dyn FnOnce() -> Vec<Check> + Send + 'a>);
     let jobs: Vec<Job> = vec![
-        ("units", Box::new(|| observe_units(cfg))),
-        ("fleet", Box::new(|| observe_fleet(cfg))),
         ("cockpit", Box::new(|| vec![observe_cockpit(cfg)])),
         ("release", Box::new(|| vec![observe_release(cfg)])),
-        ("disk", Box::new(|| observe_disk(cfg))),
         ("untagged-images", Box::new(|| observe_untagged_images(cfg))),
-        ("queue-mergeable", Box::new(|| observe_queue_mergeable(cfg))),
         ("queue-lock-age", Box::new(|| observe_queue_lock_age(cfg))),
-        ("queue-stranded-runs", Box::new(|| observe_queue_stranded_runs(cfg))),
-        ("lc-orphans", Box::new(|| vec![observe_lc_orphans(cfg)])),
-        ("batch-landed", Box::new(|| observe_landed_batches(cfg))),
-        ("junk-row", Box::new(|| observe_junk_rows(cfg))),
         ("epic-edges", Box::new(|| observe_epic_edges(cfg))),
         ("main-health", Box::new(|| observe_main_health(cfg))),
     ];
@@ -3538,6 +3378,10 @@ mod tests {
         let (cfg, host, _dir) = stranded_world("stranded-idle", &[]);
         assert!(observe_queue_stranded_runs(&cfg).is_empty());
         assert_eq!(asked(&host), Vec::<String>::new());
+        let (mut engine, _clock) = rows_over(cfg, Default::default());
+        let report = engine.wake(&reconciler_engine::table::Wake::Forge("job_queued".into()));
+        assert_eq!(report.ran, ["queue-stranded-runs"]);
+        assert_eq!(asked(&host), Vec::<String>::new(), "the stranded-job row asks the forge at no deadline that is not due");
     }
 
     #[test_id(tgyy7br)]
@@ -3778,13 +3622,6 @@ mod tests {
         fn send_mail(&self, _: &Mail) -> Result<(), String> {
             Ok(())
         }
-        fn dwarf_count(&self, rune: &str) -> Option<i64> {
-            Some(if rune == "builder" { 2 } else { 1 })
-        }
-        fn ready_rows(&self, labels: &str, exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
-            assert_eq!((labels, exclude), ("plan", "poison"));
-            Some(Ok((0..5).map(|i| (format!("sp-r{i}"), "2026-11-19T00:00:00Z".to_string())).collect()))
-        }
         fn tmux_server(&self) -> Option<Option<String>> {
             self.server.clone()
         }
@@ -3873,9 +3710,6 @@ mod tests {
         let mut cfg = cfg.with_memo(Arc::default());
         for tick in 0..10 {
             cfg.now_secs = 1_000 + tick * 60;
-            let fleet = fleet_readings(&cfg);
-            assert_eq!(fleet.live_total, 3);
-            assert_eq!(fleet.rows.iter().map(|(l, r, live, t, _)| (l.as_str(), r.as_ref().map_or(0, Vec::len), *live, *t)).collect::<Vec<_>>(), vec![("plan", 5, 2, true)]);
             assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
             let edges = observe_epic_edges(&cfg);
             assert_eq!(edges.len(), 1, "{edges:?}");
@@ -3889,11 +3723,8 @@ mod tests {
 
         let oracle_dir = scratch_dir("quiet-oracle");
         let (bare, log) = tripwired(&oracle_dir, None);
-        let _ = fleet_readings(&bare);
         let _ = observe_cockpit(&bare);
-        for program in ["strand", "spira-claim", "tmux"] {
-            assert!(launched(&log, program) > 0, "the unhosted pass must launch {program}: {}", launches(&log));
-        }
+        assert!(launched(&log, "tmux") > 0, "the unhosted pass must launch tmux: {}", launches(&log));
     }
 
     #[test_id(th0vyib)]
@@ -4367,6 +4198,29 @@ mod tests {
         (checks, acts, asked)
     }
 
+    /// The rows registered over `cfg`, every one on a virtual clock one backstop period past start.
+    fn rows_over(cfg: Config, stranded_due: std::collections::BTreeSet<String>) -> (reconciler_engine::table::Engine, runtime::ports::VirtualClock) {
+        use reconciler_engine::table::{Engine, EngineConfig, MemIncidents, MemRecords};
+        let clock = runtime::ports::VirtualClock::new(0);
+        let engine_cfg = EngineConfig { backstop_ms: 300_000, step_budget: 8, handoff: 3, grace_ms: 600_000 };
+        let mut engine = Engine::new(engine_cfg, Arc::new(clock.clone()), Box::new(MemRecords::default()), Box::new(MemIncidents::default()));
+        let world = rows::world::World { config: Arc::new(move || Ok(cfg.clone())), stranded_due: Arc::new(move || stranded_due.clone()) };
+        for parts in rows::world::duties(&world, 120_000).unwrap() {
+            engine.register_parts(parts).unwrap();
+        }
+        (engine, clock)
+    }
+
+    fn starting_row_pass(answer: Result<Option<Activation>, String>) -> (reconciler_engine::table::PassReport, u32) {
+        let host = Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) });
+        let mut cfg = test_config();
+        cfg.host = Some(host.clone());
+        let (mut engine, _clock) = rows_over(cfg, Default::default());
+        let report = engine.wake(&reconciler_engine::table::Wake::Unit(STARTING_UNIT.into()));
+        let asked = *host.asked.lock().unwrap();
+        (report, asked)
+    }
+
     fn live_activation() -> Activation {
         Activation { sha: "17965beb22".into(), units: vec![STARTING_UNIT.into()] }
     }
@@ -4379,6 +4233,8 @@ mod tests {
         let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
         assert_eq!(check.raw, RawStatus::Deliberate { reason: "waiting on activation 17965beb22".into() });
         assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. } | Act::Mail { .. })), "{acts:?}");
+        let (report, asked) = starting_row_pass(Ok(Some(live_activation())));
+        assert_eq!((asked, report.stepped, report.satisfied), (1, Vec::<String>::new(), vec!["units".to_string()]), "the units row finds a unit the activation waits on deliberate, and starts nothing");
     }
 
     #[test_id(tzznm9a)]
@@ -4400,6 +4256,8 @@ mod tests {
         assert!(matches!(&check.raw, RawStatus::Unobservable { reason } if reason.contains("release activating exited 1")), "{check:?}");
         assert!(!matches!(check.remedy, Remedy::Command { .. }));
         assert!(acts.iter().all(|a| !matches!(a, Act::Remedy { .. })), "{acts:?}");
+        let (report, _) = starting_row_pass(Err("release activating exited 1".into()));
+        assert_eq!((report.unknown, report.stepped), (vec!["units".to_string()], Vec::<String>::new()), "the units row reads the unit unknown and starts nothing");
     }
 
     #[test_id(tlfv294)]
@@ -4465,325 +4323,8 @@ mod tests {
         assert!(pass(&[]).iter().any(|a| matches!(a, Act::Mail { .. })));
     }
 
-    /// A fleet of one planned and one reactive partition: `live` dwarves under the planned rune,
-    /// `reactive_live` under the reactive one, each with work ready.
-    /// A `Fleet::ready` whose partition cannot be read.
-    const UNREAD: i64 = -1;
-
-    struct Fleet {
-        planned_live: i64,
-        reactive_live: i64,
-        partition_rune: &'static str,
-        ready: i64,
-        named: Vec<(String, String)>,
-        uncalled: Option<Result<std::collections::BTreeMap<String, String>, String>>,
-    }
-
-    impl Host for Fleet {
-        fn uncalled(&self) -> Option<Result<std::collections::BTreeMap<String, String>, String>> {
-            self.uncalled.clone()
-        }
-        fn unit_state(&self, _: &str, _: &str) -> Result<String, String> {
-            Ok("active".into())
-        }
-        fn list_enable(&self) -> String {
-            String::new()
-        }
-        fn free_pct(&self, _: &str) -> Option<i64> {
-            Some(90)
-        }
-        fn lc(&self, _: &[&str]) -> Result<String, String> {
-            Err("unexpected".into())
-        }
-        fn certified_list(&self, _: &Path) -> String {
-            String::new()
-        }
-        fn config(&self, argv: &[&str]) -> String {
-            match argv {
-                ["rune", "task"] => "builder\n".into(),
-                ["rune", "reactive"] => "ops\n".into(),
-                ["rune", "partitions"] => format!("{}\t\n", self.partition_rune),
-                ["rune", "for-labels", _] => format!("{}\n", self.partition_rune),
-                _ => String::new(),
-            }
-        }
-        fn stranded_runners(&self, _: &Path) -> Result<String, String> {
-            Ok(String::new())
-        }
-        fn send_mail(&self, _: &Mail) -> Result<(), String> {
-            Ok(())
-        }
-        fn dwarf_count(&self, rune: &str) -> Option<i64> {
-            Some(if rune == "builder" { self.planned_live } else { self.reactive_live })
-        }
-        fn ready_rows(&self, _: &str, _: &str) -> Option<Result<Vec<(String, String)>, String>> {
-            if self.ready == UNREAD {
-                return Some(Err("claim view unreadable".into()));
-            }
-            Some(Ok(if self.named.is_empty() { (0..self.ready).map(|i| (format!("sp-r{i}"), String::new())).collect() } else { self.named.clone() }))
-        }
-    }
-
-    fn reactive_check(planned_live: i64, ceiling: &str) -> RawStatus {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = ceiling.parse().ok();
-        cfg.host = Some(Arc::new(Fleet { planned_live, reactive_live: 0, partition_rune: "ops", ready: 3, named: vec![], uncalled: None }));
-        let checks = observe_fleet(&cfg);
-        assert_eq!(checks.len(), 1, "{checks:?}");
-        checks[0].raw.clone()
-    }
-
-    #[test_id(tpzfw90)]
-    #[test]
-    fn a_reactive_partition_with_ready_work_below_the_ceiling_is_a_gap() {
-        assert!(matches!(reactive_check(3, "5"), RawStatus::Gap { .. }));
-    }
-
-    fn uncalled_check(uncalled: Option<Result<std::collections::BTreeMap<String, String>, String>>) -> RawStatus {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = Some(9);
-        cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "mender", ready: 4, named: vec![], uncalled }));
-        observe_fleet(&cfg).remove(0).raw
-    }
-
-    #[test_id(thi42kb)]
-    #[test]
-    fn a_partition_whose_ready_rows_cannot_be_read_is_unobservable_never_satisfied() {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = Some(9);
-        cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "builder", ready: UNREAD, named: vec![], uncalled: None }));
-        assert_eq!(observe_fleet(&cfg).remove(0).raw, RawStatus::Unobservable { reason: "claim view unreadable".into() });
-    }
-
-    #[test_id(tndyt4j)]
-    #[test]
-    fn an_unhosted_ready_count_that_exits_non_zero_is_an_error_carrying_its_stderr_whatever_it_printed() {
-        let dir = scratch_dir("ready-rows-exit");
-        let script = dir.join("spira-claim");
-        testkit::write_exe(&script, "#!/bin/sh\necho '[]'\necho 'store gone' >&2\nexit 1\n");
-        let mut cfg = test_config();
-        cfg.seams = Seams::resolving(|_| Ok(script.display().to_string())).unwrap();
-        let why = cfg.ready_rows("plan", "").unwrap_err();
-        assert!(why.contains("store gone"), "{why}");
-    }
-
-    #[test_id(tzxma1z)]
-    #[test]
-    fn a_partition_the_sentinel_left_uncalled_with_a_reason_is_deliberate_not_a_gap() {
-        let left = BTreeMap::from([("mender".to_string(), "yielding — urgent bead(s) unclaimed: sp-x".to_string())]);
-        match uncalled_check(Some(Ok(left))) {
-            RawStatus::Deliberate { reason } => assert!(reason.starts_with("mender: ") && reason.contains("yielding"), "{reason}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test_id(tzu4c5m)]
-    #[test]
-    fn a_partition_the_sentinel_did_not_account_for_stays_a_gap() {
-        assert!(matches!(uncalled_check(Some(Ok(BTreeMap::from([("other".to_string(), "full".to_string())])))), RawStatus::Gap { .. }));
-        assert!(matches!(uncalled_check(Some(Ok(BTreeMap::new()))), RawStatus::Gap { .. }));
-    }
-
-    #[test_id(t3fux1s)]
-    #[test]
-    fn an_unreadable_sentinel_pass_makes_the_gap_unobservable() {
-        assert_eq!(uncalled_check(Some(Err("no sentinel pass yet".into()))), RawStatus::Unobservable { reason: "no sentinel pass yet".into() });
-    }
-
-    #[test_id(tafy6v7)]
-    #[test]
-    fn a_host_that_cannot_read_the_sentinel_leaves_the_gap_as_it_was() {
-        assert!(matches!(uncalled_check(None), RawStatus::Gap { .. }));
-    }
-
-    #[test_id(tsbkz55)]
-    #[test]
-    fn a_reactive_partition_at_the_ceiling_is_satisfied() {
-        assert_eq!(reactive_check(5, "5"), RawStatus::Satisfied);
-    }
-
-    fn desired_count(raw: &RawStatus) -> (String, String) {
-        match raw {
-            RawStatus::Gap { desired, observed, .. } => (desired.split_whitespace().next().unwrap().to_string(), observed.clone()),
-            other => panic!("not a gap: {other:?}"),
-        }
-    }
-
-    fn plan_fleet(named: &[(&str, &str)]) -> Config {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = Some(5);
-        cfg.max_dwarves = Some(3);
-        cfg.now_secs = 1_793_166_343;
-        let named: Vec<(String, String)> = named.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "plan", ready: named.len() as i64, named, uncalled: None }));
-        cfg
-    }
-
-    #[test_id(t4utjju)]
-    #[test]
-    fn a_fleet_gap_names_the_claimable_bead_behind_it_and_its_age() {
-        let cfg = plan_fleet(&[("sp-x", "2026-10-28T03:45:43Z")]);
-        let check = observe_fleet(&cfg).remove(0);
-        assert_eq!(check.key, "fleet:plan");
-        assert_eq!(check.raw, RawStatus::Gap { desired: "1 (sp-x updated 2h ago)".into(), observed: "0".into(), since_hint: None });
-        let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: vec![] };
-        let (mut state, mut pending, mut alerted) = (StateMap::new(), PendingMap::new(), AlertedSinceMap::new());
-        let mut subject = None;
-        for pass in 0..4 {
-            let rules = Rules { now_secs: 100 + pass, ..rules.clone() };
-            let acts = decide(&rules, &mut state, &mut pending, &mut alerted, &mut NotedMap::new(), observe_fleet(&cfg).remove(0));
-            subject = subject.or(acts.iter().find_map(|a| if let Act::Mail { mail, .. } = a { Some(mail.subject.clone()) } else { None }));
-        }
-        let subject = subject.expect("a page");
-        assert!(subject.contains("sp-x"), "{subject}");
-    }
-
-    #[test_id(t1g3aqb)]
-    #[test]
-    fn ready_rows_read_from_the_json_and_an_unreadable_answer_is_an_error() {
-        assert_eq!(parse_ready_rows(r#"[{"id":"sp-a","updated_at":"2026-11-19T00:00:00Z"},{"id":"sp-b"}]"#), Ok(vec![("sp-a".into(), "2026-11-19T00:00:00Z".into()), ("sp-b".into(), String::new())]));
-        assert_eq!(parse_ready_rows("[]"), Ok(vec![]));
-        for unread in ["0", "", r#"{"error":"store gone"}"#] {
-            assert!(parse_ready_rows(unread).is_err(), "{unread:?}");
-        }
-    }
-
-    #[test_id(tt7x10k)]
-    #[test]
-    fn a_fleet_gap_names_at_most_five_beads_and_counts_the_rest() {
-        let named: Vec<(String, String)> = (0..7).map(|i| (format!("sp-{i}"), String::new())).collect();
-        let named: Vec<(&str, &str)> = named.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let mut cfg = plan_fleet(&named);
-        cfg.max_dwarves = Some(9);
-        cfg.max_live_dwarves = Some(9);
-        match observe_fleet(&cfg).remove(0).raw {
-            RawStatus::Gap { desired, .. } => assert_eq!(desired, "7 (sp-0, sp-1, sp-2, sp-3, sp-4, +2 more)"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test_id(tvmkxyq)]
-    #[test]
-    fn a_lane_with_no_claimable_bead_is_satisfied_and_pages_nothing_even_after_a_gap_streak() {
-        let rules = Rules { now_secs: 100, grace_secs: 0, effect_passes: 2, shadow_kinds: vec![] };
-        let mut alerted = AlertedSinceMap::new();
-        alerted.insert("fleet:plan".into(), 10);
-        let check = observe_fleet(&plan_fleet(&[])).remove(0);
-        assert_eq!(check.raw, RawStatus::Satisfied);
-        let acts = decide(&rules, &mut StateMap::new(), &mut PendingMap::new(), &mut alerted, &mut NotedMap::new(), check);
-        assert!(!acts.iter().any(|a| matches!(a, Act::Mail { .. })), "{acts:?}");
-    }
-
-    fn task_check(pool: &str, builders_live: i64) -> RawStatus {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = Some(5);
-        cfg.max_dwarves = pool.parse().ok();
-        cfg.host = Some(Arc::new(Fleet { planned_live: builders_live, reactive_live: 0, partition_rune: "builder", ready: 10, named: vec![], uncalled: None }));
-        let checks = observe_fleet(&cfg);
-        assert_eq!(checks.len(), 1, "{checks:?}");
-        checks[0].raw.clone()
-    }
-
-    #[test_id(tjp22oq)]
-    #[test]
-    fn a_task_partition_above_the_pool_cap_is_satisfied() {
-        assert_eq!(task_check("3", 4), RawStatus::Satisfied);
-    }
-
-    #[test_id(txrj7z1)]
-    #[test]
-    fn a_task_partition_at_the_pool_cap_is_satisfied() {
-        assert_eq!(task_check("3", 3), RawStatus::Satisfied);
-    }
-
-    #[test_id(t3edafe)]
-    #[test]
-    fn a_task_partition_below_the_pool_cap_is_a_gap_desiring_the_pool() {
-        assert_eq!(desired_count(&task_check("3", 2)), ("3".to_string(), "2".to_string()));
-    }
-
-    #[test_id(tt1znpv)]
-    #[test]
-    fn reactive_dwarves_do_not_spend_the_task_pool() {
-        let mut cfg = test_config();
-        cfg.max_live_dwarves = Some(9);
-        cfg.max_dwarves = Some(3);
-        cfg.host = Some(Arc::new(Fleet { planned_live: 2, reactive_live: 4, partition_rune: "builder", ready: 10, named: vec![], uncalled: None }));
-        assert_eq!(desired_count(&observe_fleet(&cfg)[0].raw), ("3".to_string(), "2".to_string()));
-    }
-
-    #[test_id(to7uc8r)]
-    #[test]
-    fn a_paused_task_pool_is_satisfied() {
-        assert_eq!(task_check("0", 0), RawStatus::Satisfied);
-    }
-
-
-    #[test_id(toesh2v)]
-    #[test]
-    fn a_task_partition_with_a_start_in_flight_is_satisfied_and_without_it_a_gap() {
-        let check = |starting: &[(&str, u64)]| {
-            let mut cfg = test_config();
-            cfg.max_live_dwarves = Some(5);
-            cfg.max_dwarves = Some(3);
-            cfg.starting = starting.iter().map(|(r, n)| (r.to_string(), *n)).collect();
-            cfg.host = Some(Arc::new(Fleet { planned_live: 2, reactive_live: 0, partition_rune: "builder", ready: 5, named: vec![], uncalled: None }));
-            observe_fleet(&cfg)[0].raw.clone()
-        };
-        assert_eq!(check(&[("builder", 1)]), RawStatus::Satisfied);
-        assert_eq!(check(&[]), RawStatus::Gap { desired: "3 (sp-r0, sp-r1, sp-r2, sp-r3, sp-r4)".into(), observed: "2".into(), since_hint: None });
-    }
-
-    fn redrive_pass(d: &mut (StateMap, PendingMap, AlertedSinceMap, NotedMap), now_secs: u64, gap: bool) -> Vec<Act> {
-        let rules = Rules { now_secs, grace_secs: 100, effect_passes: 2, shadow_kinds: vec![] };
-        let raw = if gap { RawStatus::Gap { desired: "3".into(), observed: "2".into(), since_hint: None } } else { RawStatus::Satisfied };
-        decide(&rules, &mut d.0, &mut d.1, &mut d.2, &mut d.3, Check { key: "fleet:a".into(), raw, remedy: Remedy::CallWanted })
-    }
-
     fn mails(acts: &[Act]) -> Vec<&Mail> {
         acts.iter().filter_map(|a| if let Act::Mail { mail, .. } = a { Some(mail) } else { None }).collect()
-    }
-
-    #[test_id(tn35aki)]
-    #[test]
-    fn a_fleet_gap_past_grace_redrives_the_sentinel_then_pages_once_naming_the_redrive() {
-        let mut d = Default::default();
-        assert!(redrive_pass(&mut d, 1000, true).iter().all(|a| !matches!(a, Act::CallWanted { .. } | Act::Mail { .. })));
-        let first = redrive_pass(&mut d, 1200, true);
-        assert!(first.contains(&Act::CallWanted { key: "fleet:a".into() }));
-        assert!(mails(&first).is_empty());
-        let mut sent = Vec::new();
-        for i in 1..=6 {
-            let acts = redrive_pass(&mut d, 1200 + i * 100, true);
-            sent.extend(mails(&acts).into_iter().cloned());
-        }
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0].mailbox, "concierge");
-        assert!(sent[0].body.contains("last remedy tried: asked the sentinel's call pass to run (call.wanted)"), "{}", sent[0].body);
-    }
-
-    #[test_id(to9610a)]
-    #[test]
-    fn a_fleet_gap_that_closes_after_the_redrive_sends_no_mail() {
-        let mut d = Default::default();
-        redrive_pass(&mut d, 1000, true);
-        assert!(redrive_pass(&mut d, 1200, true).contains(&Act::CallWanted { key: "fleet:a".into() }));
-        for now in [1300, 1400, 1500, 1600] {
-            assert!(mails(&redrive_pass(&mut d, now, false)).is_empty());
-        }
-    }
-
-    #[test_id(tdwdmmj)]
-    #[test]
-    fn a_redrive_with_no_effect_is_paged_once_by_the_escalation_and_not_by_a_second_note() {
-        let mut d = Default::default();
-        let mut all = Vec::new();
-        for now in [1000, 1200, 1300, 1400, 1500, 1600, 1700] {
-            all.extend(redrive_pass(&mut d, now, true));
-        }
-        assert_eq!(mails(&all).len(), 1);
-        assert!(!mails(&all)[0].subject.contains("had no effect"));
-        assert!(all.iter().any(|a| matches!(a, Act::Event(e) if e.event == "no-effect")));
     }
 
     #[test_id(txuby76)]
@@ -4830,16 +4371,6 @@ mod tests {
         assert!(pass(&mut d, RawStatus::Satisfied, 1).iter().all(|a| !matches!(a, Act::Mail { .. })));
         let again = pass(&mut d, gap("enabled,failed"), 16);
         assert_eq!(notes(&again), 1, "{again:?}");
-    }
-
-    #[test_id(tmud739)]
-    #[test]
-    fn the_shell_pass_logs_the_redrive_it_cannot_send() {
-        let d = testkit::TempDir::new("redrive-log");
-        let mut cfg = test_config();
-        cfg.log = d.join("log");
-        perform(&cfg, &mut AlertedSinceMap::new(), vec![Act::CallWanted { key: "fleet:a".into() }]);
-        assert!(fs::read_to_string(&cfg.log).unwrap().contains("reconciler: fleet:a → call.wanted needs the scheduler; not sent"));
     }
 
     #[test_id(t50frkh)]
@@ -4952,7 +4483,6 @@ mod tests {
             cancel_wait_secs: 120,
             hold_sweep_secs: 600,
             stranded_due: Default::default(),
-            starting: Default::default(),
         }
     }
 
