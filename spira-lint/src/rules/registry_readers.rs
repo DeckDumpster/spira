@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use crate::lex::cover::Shape;
 use crate::lex::rust::classify;
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
@@ -24,19 +25,32 @@ const HOME_DOOR: &str = "locate_home_for_process";
 const HOME_PATHS: [&str; 2] = ["\"conf.d", "\"config-delta"];
 const DELTA_LOAD: &str = concat!("config_delta::", "load(");
 
-/// The 1-based line of the file's first registry read, in its comment-stripped text.
+/// The 1-based line of the file's first registry read: a statement of its comment-stripped text
+/// that names both the door and the path, however many lines rustfmt gives it.
 fn first_read(src: &[u8]) -> Option<usize> {
-    let code = String::from_utf8_lossy(&classify(src).without_comments()).into_owned();
+    let cl = classify(src);
+    let code = String::from_utf8_lossy(&cl.without_comments()).into_owned();
     if !code.contains(MANIFEST_DIR) && !code.contains(HOME_DOOR) {
         return None;
     }
-    code.lines()
-        .position(|l| {
-            (l.contains(MANIFEST_DIR) && REGISTRY_PATHS.iter().any(|p| l.contains(p)))
-                || (l.contains(HOME_DOOR) && HOME_PATHS.iter().any(|p| l.contains(p)))
-                || l.contains(DELTA_LOAD)
-        })
-        .map(|i| i + 1)
+    let shape = Shape::new(&cl);
+    let text = cl.without_comments();
+    let mut at = 0;
+    while at < text.len() {
+        let (from, to) = shape.statement(at);
+        let s = String::from_utf8_lossy(&text[from..to]);
+        let needle = [(MANIFEST_DIR, &REGISTRY_PATHS), (HOME_DOOR, &HOME_PATHS)]
+            .into_iter()
+            .find(|(door, paths)| s.contains(door) && paths.iter().any(|p| s.contains(p)))
+            .map(|(door, _)| door)
+            .or_else(|| s.contains(DELTA_LOAD).then_some(DELTA_LOAD));
+        if let Some(n) = needle {
+            let offset = text[from..to].windows(n.len()).position(|w| w == n.as_bytes()).unwrap_or(0);
+            return Some(cl.line_of(from + offset));
+        }
+        at = to + 1;
+    }
+    None
 }
 
 fn package_name(tree: &Tree, dir: &str) -> Result<String, LintError> {

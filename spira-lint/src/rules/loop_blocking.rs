@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use regex::bytes::Regex;
 
 use super::call_deadline::{fn_spans, is_marked, marked_lines, trimmed};
+use crate::lex::cover::Covered;
 use crate::lex::rust::{self, Class};
 use crate::rust_test::{shape, whole_test_files, Shape};
 use crate::{Entry, Finding, LintError, Rule, Tree};
@@ -167,15 +168,16 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
     };
 
     let on_loop = |at: usize| kind != Kind::Other || within(&asyncs, at);
+    let covered = Covered::new(&cl, |c| marker_re().is_match(c));
     let exempt = |at: usize| {
-        kind != Kind::Handler && (within(&offloads, at) || is_marked(&lines, &marked, cl.line_of(at), skip_above))
+        kind != Kind::Handler && (within(&offloads, at) || covered.has(at) || is_marked(&lines, &marked, cl.line_of(at), skip_above))
     };
 
     let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
     let mut out = Vec::new();
     let mut add = |at: usize, what: String, why: &str| {
-        let line = cl.line_of(at);
-        if seen.insert((line, what.clone())) {
+        if seen.insert((at, what.clone())) {
+            let line = cl.line_of(at);
             out.push(Hit { line, message: format!("{what} {why}") });
         }
     };

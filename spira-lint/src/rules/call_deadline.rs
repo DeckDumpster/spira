@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use regex::bytes::Regex;
 
+use crate::lex::cover::Covered;
 use crate::lex::rust::{self, Class};
 use crate::lex::shell;
 use crate::rust_test::{shape, whole_test_files, Shape};
@@ -178,9 +179,11 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         let t = trimmed(t);
         t.starts_with(b"//") || t.starts_with(b"/*") || t.starts_with(b"*") || re(&ATTR, r"^#!?\[").is_match(t)
     };
+    let covered = Covered::new(&cl, |c| marker_re().is_match(c));
     let exempt = |at: usize, fn_at: Option<&FnSpan>| {
         let line = cl.line_of(at);
-        is_marked(&lines, &marked, line, skip_above)
+        covered.has(at)
+            || is_marked(&lines, &marked, line, skip_above)
             || fn_at.is_some_and(|f| is_marked(&lines, &marked, cl.line_of(f.start), skip_above))
     };
 
@@ -200,10 +203,10 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         if exempt(at, f) {
             continue;
         }
-        let tail = &kept[m.end()..kept.len().min(m.end() + 240)];
-        if tail.trim_ascii_start().starts_with(b"\"timeout\"") {
+        let tail: Vec<u8> = kept[m.end()..].iter().copied().filter(|b| !b.is_ascii_whitespace()).take(240).collect();
+        if tail.starts_with(b"\"timeout\"") {
             let arg = re(&TIMEOUT_ARG, r#""(\d+(?:\.\d+)?)([smhd]?)""#);
-            if let Some(c) = arg.captures(tail) {
+            if let Some(c) = arg.captures(&tail) {
                 let secs = duration_secs(&c[1], &c[2]);
                 if secs > CAP_SECS {
                     out.push(hit(cl.line_of(at), over(secs)));

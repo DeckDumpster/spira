@@ -284,11 +284,10 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         Class::Output => 3,
     };
     let mut put = |at: usize, class: Class, what: String| {
-        let line = cl.line_of(at);
-        match hits.get(&line) {
+        match hits.get(&at) {
             Some((c, _)) if rank(*c) <= rank(class) => {}
             _ => {
-                hits.insert(line, (class, what));
+                hits.insert(at, (class, what));
             }
         }
     };
@@ -585,7 +584,7 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             }
         }
     }
-    hits.into_iter().map(|(line, (class, what))| Hit { line, class, message: class.message(&what) }).collect()
+    hits.into_iter().map(|(at, (class, what))| Hit { line: cl.line_of(at), class, message: class.message(&what) }).collect()
 }
 
 fn in_scope(path: &str) -> bool {
