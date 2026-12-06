@@ -316,12 +316,10 @@ unset _spira_env_bootstrap _spira_env_bootstrap_rc
 # SPIRA_HOME/SPIRA_REPO fence above SPIRA_CONF_KEYS: those are facts about where the caller
 # itself lives, never configuration: these are ordinary operational config, exactly like
 # SPIRA_RUN and SPIRA_DB already exported below.
-export COCKPIT_BOTTOM_PCT \
-    COCKPIT_CLIENT_IDLE_SECS \
+export COCKPIT_CLIENT_IDLE_SECS \
     COCKPIT_CLIPBOARD \
     COCKPIT_CWD \
     COCKPIT_DB \
-    COCKPIT_MAIL \
     COCKPIT_MOUSE \
     COCKPIT_RIGHT_PCT \
     SPIRA_ALERT_GLOB \

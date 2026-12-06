@@ -6,7 +6,7 @@
 
 /// Splits at the first blank line. `(headers, body)`; `body` is `""` if there is none.
 pub fn split_headers_body(text: &str) -> (&str, &str) {
-    // RFC 5322 mail is CRLF-terminated (aerc sends it that way); the blank line ending the
+    // RFC 5322 mail is CRLF-terminated (a Maildir client may send it that way); the blank line ending the
     // headers is then "\r\n\r\n". Whichever separator comes first wins.
     let lf = text.find("\n\n").map(|i| (i, 2));
     let crlf = text.find("\r\n\r\n").map(|i| (i, 4));

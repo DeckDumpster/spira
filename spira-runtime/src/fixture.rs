@@ -134,7 +134,7 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "SPIRA_RECONCILER_SHADOW_KINDS" | "SPIRA_DOLT_DATA" | "SPIRA_MAX_LIVE_DWARVES" | "SPIRA_MAX_DWARVES" | "SPIRA_LIMIT_CPU" | "SPIRA_LIMIT_MEMORY" | "SPIRA_LIMIT_NETWORK" => "",
         "SPIRA_RELEASES" | "SPIRA_CTRL" | "SPIRA_ROUND_VM_STATE_DIR" | "SPIRA_RUNES" | "SPIRA_LC_PASSWORD_FILE" => "q",
         "SPIRA_INSTANCE" => "prod",
-        "COCKPIT_DASHBOARDS" => "health mail",
+        "COCKPIT_DASHBOARDS" => "health queue",
         "SPIRA_DISK_PATHS" => "/",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS" => "125",
         "SPIRA_RECONCILER_HOLD_SWEEP_SECS" => "610",

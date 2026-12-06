@@ -132,53 +132,8 @@ fn sccache_help_has_webdav(help: &str) -> bool {
     help.lines().find(|l| l.trim_start().starts_with("WebDAV:")).is_some_and(|l| l.trim_end().ends_with("true"))
 }
 
-/// The pinned aerc tag (git.sr.ht/~rjarry/aerc). NOT a "v"-prefixed go module version (its
-/// tags are bare "0.22.0", which `go install git.sr.ht/~rjarry/aerc@0.22.0` cannot resolve —
-/// go module version queries require a canonical `vX.Y.Z` — and aerc publishes no prebuilt
-/// binary release either), so `spira/build-tarball.sh` builds it ONCE, at release-build
-/// time, from the tag's own source archive, and ships the resulting binary inside the
-/// release tarball at [`AERC_VENDORED_REL`]. Install's phase -1 (`install_aerc`, below)
-/// only ever COPIES that already-built binary — never a network fetch, never a Go
-/// toolchain, never `go install`, not even when no usable one is already present.
-///
-/// Before sp-41so3 this constant named a version install itself built from source at
-/// install time: a fetched Go toolchain, then `go install` resolving ~95 of aerc's own
-/// module dependencies over the network. law-install-installs-every-dependency still
-/// requires install to provide aerc — there is no optional tier — but an install that needs
-/// ~95 network round-trips to proxy.golang.org is fragile by construction: on 2026-10-04
-/// local acceptance failed when every one of those fetches hit "net/http: TLS handshake
-/// timeout" (this host's IPv6 is unreachable; load was high) — the identical build had
-/// passed earlier the same day. Building once, on the release-build machine, and shipping
-/// the binary removes the fragility without touching the law: install still provides aerc,
-/// it just never has to build it.
 /// Deadline for a tool's first run on a cold machine, in seconds as `timeout` takes them.
 const FIRST_RUN_SECS: &str = "120";
-
-const AERC_VERSION: &str = "0.22.0";
-
-/// Where the release build (`spira/build-tarball.sh`) ships the aerc binary it built once,
-/// relative to the release root — the same ancestor whose `bin/` holds this very
-/// `spira-install` binary, and what
-/// `$SPIRA_RELEASE` names for it. Deliberately
-/// NOT under `bin/`: `release::build::clashes` (and anything else that assumes `bin/` holds
-/// only this workspace's own `[[bin]]` targets) never has to learn that aerc is not one of
-/// them, and `spira/build-tarball.sh`'s own compat-symlink pass over `bin/` never has to
-/// skip it either.
-const AERC_VENDORED_REL: &str = "vendor/bin/aerc";
-
-/// Parses `aerc -v`'s stdout (`"aerc 0.22.0 (go1.27.1 amd64 linux)\n"`, from main.go's
-/// `ShowVersion`/`buildInfo` — main.Version is what `-ldflags "-X main.Version=..."` sets)
-/// and reports whether it names exactly `version`.
-fn aerc_reports_version(output: &str, version: &str) -> bool {
-    output.split_whitespace().nth(1) == Some(version)
-}
-
-/// Whether `install_aerc` can skip the copy entirely: the aerc already at
-/// `~/.local/bin/aerc` (the exact path `install_aerc` would overwrite) already reports the
-/// pinned AERC_VERSION. `current` is `None` when that path is absent or did not run.
-fn aerc_install_can_be_skipped(current: Option<&str>) -> bool {
-    current.is_some_and(|s| aerc_reports_version(s, AERC_VERSION))
-}
 
 /// Puts `<home>/.local/bin`, where the client and the fetched tools live, ahead on `PATH`.
 fn put_local_bin_on_path(home: &str) -> PathBuf {
@@ -194,8 +149,7 @@ fn put_local_bin_on_path(home: &str) -> PathBuf {
 /// metrics.disabled, and fetch every dependency doctor would otherwise FAIL on
 /// (law-install-installs-every-dependency, operator ruling 2026-10-03: install provides every
 /// dependency, there is no optional tier) — duckdb, sccache (with its webdav backend),
-/// inotifywait, and aerc (copied from this release's own vendored binary — sp-41so3; see
-/// AERC_VERSION's comment — never built here, never a network fetch).
+/// and inotifywait.
 fn dependencies(dry: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is unset".to_string())?;
     let bin = put_local_bin_on_path(&home);
@@ -219,8 +173,6 @@ fn dependencies(dry: bool) -> Result<(), String> {
     fetch_duckdb(dry, &bin)?;
     fetch_sccache(dry, &bin)?;
     fetch_inotifywait(dry, &bin)?;
-    install_aerc(dry, &bin, Some(&release_root))?;
-    install_sendmail(dry, &home, &bin)?;
     Ok(())
 }
 
@@ -316,76 +268,6 @@ fn build_spira_env_with(dry: bool, home: &str, root: &Path, run: Runner, units: 
         match collect_nix_garbage(units, gc, &out) {
             Ok(name) => info(&format!("started nix garbage collection as {name}")),
             Err(w) => warn(&w),
-        }
-    }
-    Ok(())
-}
-
-fn render_sendmail_wrapper(releases: &str, toml: &str) -> String {
-    format!(
-        "#!/bin/sh\n\
-         # spira-sendmail — aerc's outgoing command; written by spira-install, rewritten on every install.\n\
-         R=$(readlink -f '{releases}/current') || exit 1\n\
-         [ -x \"$R/bin/mail\" ] || {{ echo \"spira-sendmail: $R/bin/mail is not executable\" >&2; exit 1; }}\n\
-         exec env SPIRA_RELEASE=\"$R\" SPIRA_TOML='{toml}' PATH=\"$R/bin:$R/spira:/usr/local/bin:/usr/bin:/bin\" \"$R/bin/mail\" sendmail \"$@\"\n"
-    )
-}
-
-/// Returns `conf` with every `outgoing =` line pointing at `wrapper`, or `None` when there was
-/// nothing to change.
-fn rewrite_aerc_outgoing(conf: &str, wrapper: &str) -> Option<String> {
-    let want = format!("outgoing = {wrapper}");
-    let mut changed = false;
-    let out: Vec<String> = conf
-        .lines()
-        .map(|l| {
-            let is_outgoing = l.trim_start().strip_prefix("outgoing").is_some_and(|r| r.trim_start().starts_with('='));
-            if is_outgoing && l.trim() != want {
-                changed = true;
-                want.clone()
-            } else {
-                l.to_string()
-            }
-        })
-        .collect();
-    changed.then(|| out.join("\n") + "\n")
-}
-
-/// Installs `spira-sendmail` into `bin` and points an existing aerc account at it, so a release
-/// cut cannot leave the operator's reply path at a binary that no longer exists. An absent
-/// accounts.conf is left alone: no aerc account, nothing to repoint.
-fn install_sendmail(dry: bool, home: &str, bin: &Path) -> Result<(), String> {
-    let (Some(releases), Some(toml)) = (nonempty_env("SPIRA_RELEASES"), nonempty_env("SPIRA_TOML")) else {
-        info("spira-sendmail NOT installed — SPIRA_RELEASES or SPIRA_TOML is unset");
-        return Ok(());
-    };
-    let wrapper = bin.join("spira-sendmail");
-    let body = render_sendmail_wrapper(releases.trim_end_matches('/'), &toml);
-    if dry {
-        would(&format!("write {}", wrapper.display()));
-    } else if std::fs::read_to_string(&wrapper).ok().as_deref() == Some(body.as_str()) {
-        skip(&format!("{} is current", wrapper.display()));
-    } else {
-        std::fs::create_dir_all(bin).map_err(|e| format!("mkdir {}: {e}", bin.display()))?;
-        let tmp = bin.join(".spira-sendmail.new");
-        std::fs::write(&tmp, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod spira-sendmail: {e}"))?;
-        std::fs::rename(&tmp, &wrapper).map_err(|e| format!("install {}: {e}", wrapper.display()))?;
-        info(&format!("installed {}", wrapper.display()));
-    }
-
-    let conf_dir = nonempty_env("XDG_CONFIG_HOME").unwrap_or_else(|| format!("{home}/.config"));
-    let conf = Path::new(&conf_dir).join("aerc/accounts.conf");
-    let Ok(text) = std::fs::read_to_string(&conf) else {
-        skip(&format!("no {} — nothing to repoint", conf.display()));
-        return Ok(());
-    };
-    match rewrite_aerc_outgoing(&text, &wrapper.display().to_string()) {
-        None => skip(&format!("aerc outgoing already {}", wrapper.display())),
-        Some(_) if dry => would(&format!("repoint aerc outgoing in {} at {}", conf.display(), wrapper.display())),
-        Some(new) => {
-            std::fs::write(&conf, new).map_err(|e| format!("write {}: {e}", conf.display()))?;
-            info(&format!("repointed aerc outgoing in {} at {}", conf.display(), wrapper.display()));
         }
     }
     Ok(())
@@ -530,79 +412,6 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
         return Err(format!("installed {} does not run", dest.display()));
     }
     info(&format!("installed inotifywait {INOTIFY_TOOLS_VERSION} at {}", dest.display()));
-    Ok(())
-}
-
-/// Phase -1's aerc step (sp-41so3): copy the release's own vendored aerc
-/// ([`AERC_VENDORED_REL`], built once at release-build time by
-/// `spira/build-tarball.sh`) to `bin`/aerc, unless the aerc already there already
-/// reports [`AERC_VERSION`]. No network, no Go toolchain, no `go install` — ever; see
-/// `AERC_VERSION`'s comment for why.
-///
-/// `release_root` is this `spira-install` binary's own release
-/// (`$SPIRA_RELEASE`, resolved once by the
-/// caller). `None` means this process is not running from a built release at all — a dev
-/// checkout, `cargo run --bin spira-install` with no `spira/build-tarball.sh` output
-/// anywhere above it — and that is a FAIL-CLOSED condition: law-install-installs-every-
-/// dependency still requires install to provide aerc, so this names exactly what is
-/// missing and how to produce it rather than silently skipping the dependency. Likewise
-/// when `release_root` resolves but that release's tarball predates sp-41so3 (or was built
-/// by something other than `spira/build-tarball.sh`) and simply has no
-/// `AERC_VENDORED_REL` file.
-fn install_aerc(dry: bool, bin: &Path, release_root: Option<&Path>) -> Result<(), String> {
-    let dest = bin.join("aerc");
-    let current = Command::new("timeout")
-        .args([FIRST_RUN_SECS, dest.to_str().unwrap_or("aerc"), "-v"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    if aerc_install_can_be_skipped(current.as_deref()) {
-        skip(&format!("aerc {AERC_VERSION} at {}", dest.display()));
-        return Ok(());
-    }
-    // SPIRA_INSTALL_AERC_CONSIDERED (sp-41so3, same shape as phase 4.5's
-    // SPIRA_INSTALL_LC_STORE_CONSIDERED): an install-suite fixture that installs from a
-    // plain tree or a `release build --bin-dir` stage carries no AERC_VENDORED_REL at all
-    // — that path is for production's own build-tarball.sh tarballs, never these fixtures
-    // — so the fail-closed refusal below would stop every such suite at phase -1, long
-    // before the phase it actually means to test. This is a NAMED, loud opt-out: one line
-    // saying aerc was not installed and why, never a silent skip, and it never fires
-    // against a real release (where no caller has reason to set it).
-    if nonempty_env("SPIRA_INSTALL_AERC_CONSIDERED").is_some() {
-        info("aerc NOT installed — SPIRA_INSTALL_AERC_CONSIDERED is set (a fixture with no release-vendored binary); aerc will not run until install runs without it");
-        return Ok(());
-    }
-    let Some(release_root) = release_root else {
-        return Err(format!(
-            "cannot install aerc {AERC_VERSION}: this process is not running from a built release (no ancestor holds both bin/ and spira/conf.sh), so there is no {AERC_VENDORED_REL} to copy — build a release tarball first (bash spira/build-tarball.sh build --workspace <repo>), which builds aerc {AERC_VERSION} once and ships it there; install never builds it"
-        ));
-    };
-    let src = release_root.join(AERC_VENDORED_REL);
-    if !src.is_file() {
-        return Err(format!(
-            "release at {} does not carry {AERC_VENDORED_REL} — rebuild its tarball with spira/build-tarball.sh, which builds aerc {AERC_VERSION} once at release-build time and ships the binary there; install never builds it",
-            release_root.display()
-        ));
-    }
-    if dry {
-        would(&format!("copy aerc {AERC_VERSION} from {} to {}", src.display(), dest.display()));
-        return Ok(());
-    }
-    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let tmp = bin.join(".aerc.new");
-    std::fs::copy(&src, &tmp).map_err(|e| format!("cannot copy {} to {}: {e}", src.display(), tmp.display()))?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod aerc: {e}"))?;
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    let verify = Command::new("timeout")
-        .args([FIRST_RUN_SECS, dest.to_str().unwrap_or("aerc"), "-v"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    if !aerc_reports_version(&verify, AERC_VERSION) {
-        return Err(format!("installed {} does not report version {AERC_VERSION}", dest.display()));
-    }
-    info(&format!("installed aerc {AERC_VERSION} (copied from the release) at {}", dest.display()));
     Ok(())
 }
 
@@ -2301,79 +2110,25 @@ mod dependency_fetch_tests {
     fn sccache_help_has_webdav_missing_line_fails() {
         assert!(!sccache_help_has_webdav("sccache: error: no such option --help\n"));
     }
-
-    #[test_id(tmrtdod)]
+    #[test_id(t208dyl)]
     #[test]
-    fn aerc_outgoing_at_a_deleted_checkout_path_is_rewritten() {
-        let conf = "[spira]\nsource = maildir:///m\noutgoing = /co/spira/mail.sh\nfrom = O <o@s>\n";
-        let new = rewrite_aerc_outgoing(conf, "h/.local/bin/spira-sendmail").unwrap();
-        assert_eq!(new, "[spira]\nsource = maildir:///m\noutgoing = h/.local/bin/spira-sendmail\nfrom = O <o@s>\n");
-        assert!(rewrite_aerc_outgoing(&new, "h/.local/bin/spira-sendmail").is_none());
-    }
-
-    #[test_id(t8av0v5)]
-    #[test]
-    fn sendmail_wrapper_names_release_and_toml_and_passes_check_through() {
-        let w = render_sendmail_wrapper("r", "t.toml");
-        assert!(w.contains("readlink -f 'r/current'") && w.contains("SPIRA_TOML='t.toml'") && w.contains("sendmail \"$@\""));
-        assert!(!w.contains("--check"), "the wrapper must hand --check to mail, not answer it");
-    }
-
-    // covers: UC-operator-channel-46
-    #[test_id(t786b4f)]
-    #[test]
-    fn aerc_outgoing_line_runs_the_releases_mail_with_nothing_of_the_developers_shell() {
-        let td = testkit::TempDir::new("aerc-outgoing");
-        let (releases, toml) = (td.path().join("releases"), td.path().join("one-source.toml"));
-        let release = releases.join("rel1");
+    fn the_dependency_phase_completes_on_a_release_with_no_vendored_aerc() {
+        let td = testkit::TempDir::new("deps-no-aerc");
+        let (release, home) = (td.path().join("release"), td.path().join("home"));
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        std::os::unix::fs::symlink(&release, releases.join("current")).unwrap();
-        let record = td.path().join("record");
-        let mail = release.join("bin/mail");
-        testkit::write_exe(&mail, &format!("#!/bin/sh\necho \"$* | $SPIRA_RELEASE | $SPIRA_TOML\" > {}\n", record.display()));
-        let wrapper = td.path().join("spira-sendmail");
-        testkit::write_exe(&wrapper, &render_sendmail_wrapper(releases.to_str().unwrap(), toml.to_str().unwrap()));
-
-        let aerc_runs_it = |wrapper: &Path| {
-            let mut c = std::process::Command::new(wrapper);
-            c.env_clear().env("HOME", td.path()).env("PATH", format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)).args(["-f", "concierge@spira", "operator@spira"]);
-            c.output().unwrap()
-        };
-        let out = aerc_runs_it(&wrapper);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let seen = std::fs::read_to_string(&record).unwrap();
-        assert_eq!(
-            seen.trim(),
-            format!("sendmail -f concierge@spira operator@spira | {} | {}", release.display(), toml.display())
-        );
-
-        std::fs::remove_file(&mail).unwrap();
-        let broken = aerc_runs_it(&wrapper);
-        assert!(!broken.status.success());
-        assert!(String::from_utf8_lossy(&broken.stderr).contains("is not executable"), "{}", String::from_utf8_lossy(&broken.stderr));
-
-        let shipped = include_str!("../../../aerc/accounts.conf");
-        let repointed = rewrite_aerc_outgoing(shipped, &wrapper.display().to_string()).expect("the shipped account is repointed");
-        assert!(repointed.contains(&format!("outgoing = {}", wrapper.display())), "{repointed}");
+        std::fs::create_dir_all(release.join("spira")).unwrap();
+        std::fs::write(release.join("spira/conf.sh"), "").unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let _env = testkit::env(&[("HOME", home.to_str()), (spira_config::RELEASE_ENV, release.to_str())]);
+        dependencies(true).expect("a release with no vendor/bin/aerc installs its dependencies");
+        let named = |n: &str| ["aerc", "spira-sendmail"].iter().any(|w| n.contains(w));
+        let found: Vec<_> = walk(&home).into_iter().filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy()))).collect();
+        assert!(found.is_empty(), "{found:?}");
     }
 
-    #[test_id(t5un6ri)]
-    #[test]
-    fn aerc_reports_version_matches_the_real_dash_v_output_shape() {
-        assert!(aerc_reports_version("aerc 0.22.0 (go1.27.1 amd64 linux)\n", "0.22.0"));
-        assert!(!aerc_reports_version("aerc 0.21.0 (go1.25.0 amd64 linux)\n", "0.22.0"));
-        assert!(!aerc_reports_version("", "0.22.0"));
-        assert!(!aerc_reports_version("aerc\n", "0.22.0"));
-    }
-
-    /// sp-x6v17: the coordinator asked specifically for this case — a present-at-the-
-    /// pinned-version aerc must skip install_aerc's copy entirely.
-    #[test_id(tfa4df5)]
-    #[test]
-    fn a_present_at_pinned_version_aerc_skips_the_install() {
-        assert!(aerc_install_can_be_skipped(Some("aerc 0.22.0 (go1.27.1 amd64 linux)\n")));
-        assert!(!aerc_install_can_be_skipped(Some("aerc 0.21.0 (go1.25.0 amd64 linux)\n")));
-        assert!(!aerc_install_can_be_skipped(None));
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.flatten().flat_map(|e| { let p = e.path(); let mut v = vec![p.clone()]; if p.is_dir() { v.extend(walk(&p)); } v }).collect()
     }
 }
 

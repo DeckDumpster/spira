@@ -16,7 +16,7 @@ nothing is known, and it must not be read as "no").
 ## Seeing state
 
 **To open the cockpit:** run `cockpit.sh`. It heals or builds the terminal layout, starts the Concierge (the
-operator's long-lived agent session) and attaches. The window has a session pane, an optional mail pane
+operator's long-lived agent session) and attaches. The window has a session pane
 and an ops pane running `lc-view tui`, a foldable tree of the loop's state. `cockpit.sh status` only
 reports; `cockpit.sh --no-attach` repairs without attaching; `cockpit.sh --force` clears a wedged terminal
 server. In the ops pane `j`/`k` move, `Tab` jumps between sections, `Enter` cycles a node between AUTO,

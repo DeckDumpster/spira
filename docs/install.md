@@ -20,7 +20,7 @@ for the account that will own the installation. Everything else falls into three
 package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `python3`, `tmux`, `flock` and
 `ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
 server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
-`cargo-nextest`, `aws`, `inotifywait`, `aerc` (the mail client), `hunk`, `go`, `tailscale`, `node`,
+`cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`, `node`,
 `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `clang` and `terraform`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
 must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
@@ -47,7 +47,7 @@ a tier, a purpose and a version probe. The tier does not say who supplies it.
 |---|---|---|
 | `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
 | `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` |
-| `operator` | Needed by the person at the cockpit. | `aerc`, `hunk`, `inotifywait`, `sccache` |
+| `operator` | Needed by the person at the cockpit. | `hunk`, `inotifywait`, `sccache` |
 | `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
 | `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 

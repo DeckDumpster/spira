@@ -287,28 +287,12 @@ version_probe = "inotifywait --version"
 absent = "no mail is delivered to registered readers mid-session — escalations and verdict replies wait for the next session start."
 
 [[dep]]
-name = "aerc"
-tier = "operator"
-provider = "spira-env"
-purpose = "the operator's mail client for reading and answering; any Maildir client works. Provided by spira-env (flake.nix). install also copies the release's own static build (vendor/bin/aerc, built once by spira/build-tarball.sh) to ~/.local/bin/aerc, and never builds it: aerc publishes no prebuilt release, and an install-time `go install` depends on fetching its module dependencies from the network."
-version_min = ""
-version_probe = "aerc --version"
-
-[[dep]]
 name = "hunk"
 tier = "operator"
 provider = "spira-env"
 purpose = "the review pane: designs and diffs are read and commented on in hunk (npm hunkdiff, needs node)"
 version_min = ""
 version_probe = "hunk --version"
-
-[[dep]]
-name = "go"
-tier = "operator"
-provider = "spira-env"
-purpose = "building aerc once at release-build time (spira/build-tarball.sh); a running box needs no Go toolchain"
-version_min = ""
-version_probe = "go version"
 
 [[dep]]
 name = "terraform"
@@ -324,7 +308,7 @@ name = "nix"
 tier = "dev"
 provider = "host"
 host_reason = "it builds spira-env itself"
-purpose = "builds the pinned spira-env and spira-dev-env (flake.nix); build-aerc.sh takes go from spira-env at release-build time"
+purpose = "builds the pinned spira-env and spira-dev-env (flake.nix)"
 version_min = ""
 version_probe = "nix --version"
 

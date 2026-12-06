@@ -66,7 +66,7 @@ never to code.
     mail list <mailbox> [--unread]       one line per message: sender, subject, age
     mail read <mailbox> [<message>]      prints, and moves new -> cur
     mail count <mailbox>                 number of unread messages
-    mail sendmail                        RFC 5322 on stdin — the mail client's outgoing command
+    mail sendmail                        RFC 5322 on stdin — a reply, from any sender
 
 **Send refuses**, naming the rule:
 
@@ -113,12 +113,13 @@ message's age above `SPIRA_MAIL_UNREAD_AGE` (default 1800) mails the operator on
 
 ## The operator's side
 
-- **Reading.** aerc on the `operator` Maildir. The harness ships an example
-  `aerc/accounts.conf` and `aerc/binds.conf`; `outgoing` is `mail sendmail`.
+- **Reading.** Any Maildir client on the `operator` Maildir, or `mail read operator`. The
+  harness ships no client.
 - **Answering.** A reply goes through `mail sendmail`: it closes the tracking bead with the
   reply's first paragraph as the verdict (or executes `uphold` / `retire` / `amend: …` for a
   suit), then delivers the reply to the original sender's mailbox, or to `concierge` when the
-  sender has none. A key binding sends "accept default".
+  sender has none. The operator answers the Concierge in the session pane, which runs `reply`;
+  taking the ask's default is the same call with the default as the text.
 
 ## Retirement
 
@@ -134,7 +135,7 @@ the attention pane from the cockpit layout, and the Monitor guidance from the co
 4. The session hook prints the unread count.
 5. The unread-mail health check over registered mailboxes.
 6. Senders move to `mail send`: every `ask.sh` caller migrated, `ask.sh` deleted.
-7. Replies: `mail sendmail`, verdict execution, aerc example config.
+7. Replies: `mail sendmail`, verdict execution.
 8. The fence: writes into `SPIRA_MAIL` only through `mail`.
 9. Retirement of the answers watcher, the attention pane and Monitor guidance.
 
@@ -157,5 +158,5 @@ Every suite runs through `testenv-batch.sh` and plants its offender before trust
 
 ## Dependencies
 
-`inotify-tools` and `aerc` are declared in the dependency list; `doctor.sh` reports them
+`inotify-tools` is declared in the dependency list; `doctor.sh` reports them
 missing and never installs.

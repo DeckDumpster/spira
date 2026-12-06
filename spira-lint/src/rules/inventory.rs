@@ -35,8 +35,7 @@ fn is_own(path: &str) -> bool {
     path == OWN_SOURCE || path == DENY_FILE
 }
 
-/// The release's vendored third-party binaries (`vendor/bin/**`: the aerc build-tarball.sh
-/// builds into a release tree, never tracked in git). Their bytes are someone else's — an
+/// The release's vendored third-party binaries (`vendor/bin/**`, never tracked in git). Their bytes are someone else's — an
 /// upstream's test addresses and maintainers' mail — not this harness's history, and no
 /// edit here could change them; the fast tier scans a release tree, where they sit.
 const VENDORED: &str = "vendor/bin/";

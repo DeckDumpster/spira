@@ -380,8 +380,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [mail](../mail/README.md)
 - **Ops document**: `snapshot.json` in the runtime directory, written by the scheduler and drawn by the ops
   pane and the web view. [cockpit](components/cockpit.md)
-- **Ops pane / session pane / mail pane**: the cockpit's three panes: the lifecycle tree, the Concierge,
-  and the mail client. [cockpit](components/cockpit.md)
+- **Ops pane / session pane**: the cockpit's two panes: the lifecycle tree and the Concierge. [cockpit](components/cockpit.md)
 - **Orphan**: (1) a use case that something used to cover and nothing covers now; (2) a round or worktree
   whose driver or holder is gone. [test-plan](../test-plan/README.md), [hel](../hel/README.md)
 - **Outbox**: the control store's on-disk change log the shipper reads, one checksummed record per commit.

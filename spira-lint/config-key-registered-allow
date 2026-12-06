@@ -279,7 +279,6 @@ SPIRA_INCIDENT_TYPE incident/src/intake.rs
 SPIRA_INCIDENT_TYPE testenv/src/run.rs
 SPIRA_INCIDENT_UNIT incident/src/intake.rs
 SPIRA_INFERENCE_EVERY spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_INSTALL_AERC_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_CONFLICT_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_DB_READY_WAIT install/src/install_units.rs
 SPIRA_INSTALL_DB_WAIT install/src/bin/install.rs

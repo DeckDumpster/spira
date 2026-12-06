@@ -269,7 +269,6 @@ mod tests {
     }
 
     #[test_id(tu4pjxs)]
-    // covers: UC-operator-channel-16
     #[test]
     fn taking_the_messages_own_default_as_the_reply_closes_the_decision_with_that_default_as_the_verdict() {
         let fx = Fx::new();

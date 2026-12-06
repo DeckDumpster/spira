@@ -3826,8 +3826,8 @@ mod tests {
         let (cfg, _log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
         let mut cfg = cfg.with_memo(Arc::default());
         assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
-        cfg.cockpit_dashboards = vec!["health".into(), "mail".into()];
-        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,mail"));
+        cfg.cockpit_dashboards = vec!["health".into(), "queue".into()];
+        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,queue"));
     }
 
     #[test_id(t9s5odm)]

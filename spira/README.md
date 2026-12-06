@@ -109,8 +109,7 @@ settings a launcher passes to the agent client.
 | File | What it does | What calls it |
 |---|---|---|
 | `build.sh` | Runs `make build` in the repository; `--skip-build` only prints the expected binaries. | `install` |
-| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, a vendored `aerc`, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `release smoke-local` |
-| `build-aerc.sh` | Builds the static mail client from the flake and places it under the tarball's `vendor/bin`; fails when the result refers into the nix store or reports the wrong version. | `build-tarball.sh` |
+| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `release smoke-local` |
 | `release.sh` | `cut` creates an annotated release tag naming every bead landed since the previous tag; `show` prints one. Refuses a cut when the forge release list cannot be read. | `gate.yml` (cut job), operator |
 | `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next`, `stem`, `tag`). | `release.sh`, `deploy.sh`, `release.yml` |
 | `release-notes.sh` | Generates a release body from the landed beads between two commits, scrubbed of home paths, the host name and `inventory-deny` matches, and cut at a whole line to the forge body limit with a count of items left out and a compare link. | `release.yml` |

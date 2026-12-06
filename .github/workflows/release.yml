@@ -76,8 +76,6 @@ jobs:
             --repo-name "$reponame" \
             --release-repo "$GITHUB_REPOSITORY")
           printf 'path=%s\n' "$tarball" >> "$GITHUB_OUTPUT"
-          tar -tzf "$tarball" | grep -q '/vendor/bin/aerc$' || {
-            printf 'release: %s carries no vendor/bin/aerc\n' "$tarball" >&2; exit 1; }
           tar -tzf "$tarball" | grep -q '/LICENSE$' || {
             printf 'release: %s carries no LICENSE\n' "$tarball" >&2; exit 1; }
           tar -tzf "$tarball" | grep -q '/NOTICE$' || {

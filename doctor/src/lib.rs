@@ -1135,16 +1135,6 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
         None => out.push(make("inotifywait is not on PATH — no mail reaches you until a session starts".into(), "Install: apt install inotify-tools".into())),
     }
 
-    if let Some(mailer) = w.env("COCKPIT_MAIL").filter(|v| !v.is_empty()) {
-        match w.which(&mailer) {
-            Some(p) => out.push(ok(format!("{mailer} (COCKPIT_MAIL) — {}", p.display()))),
-            None => out.push(make(
-                format!("{mailer} (COCKPIT_MAIL) is not on PATH — the cockpit mail pane is dead; escalations and answers have no delivery path"),
-                format!("Install {mailer}, or set COCKPIT_MAIL in {} to a mail client that is present.", conf_display(w)),
-            )),
-        }
-    }
-
     let sessions = w.env("COCKPIT_SESSIONS").unwrap_or_default();
     if sessions.split_whitespace().any(|s| s == "hunk") {
         match w.which("hunk") {

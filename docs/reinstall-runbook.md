@@ -205,11 +205,8 @@ release session-hook status
 `STALE` clears with `release session-hook install`. Hook commands must go through `current`,
 never a release directory, so they survive an upgrade.
 
-Mail client: create `~/.config/aerc/accounts.conf` from `$SPIRA_RELEASE/aerc/accounts.conf`
-(substituting the Maildir and `~/.local/bin/spira-sendmail` paths), then
-`~/.local/bin/spira-sendmail --check` and the mail-health check (exit 0 or 1). A missing
-`spira-sendmail` means `SPIRA_RELEASES`/`SPIRA_TOML` were unexported during 5b: export them and
-re-run `spira-install --skip-build`.
+Mail: the mail-health check returns exit 0 or 1. Mail needs no client: asks are answered with
+`reply` and `resolve` in the session pane, and any Maildir client can read `<mail>/operator`.
 
 ## 7. Ready, then verify with one bead
 

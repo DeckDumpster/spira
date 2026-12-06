@@ -69,11 +69,10 @@ One target, which refuses when `cargo` is not on `PATH`.
 
 ### `flake.nix`
 
-The flake pins the third-party tools the harness runs to one nixpkgs revision. It defines three packages.
+The flake pins the third-party tools the harness runs to one nixpkgs revision. It defines two packages.
 `spira-env` is the tool environment a host installs and that units put on `PATH`: the SQL server, the
 message broker, DuckDB, `gh`, `jq`, the compiler cache, the test runner, the linker and others.
-`spira-dev-env` carries the bead CLI that only test fixtures use. `aerc-static` is a statically linked build
-of the mail client, which `spira/build-aerc.sh` places in every release tarball. `spira/deps.toml` marks the
+`spira-dev-env` carries the bead CLI that only test fixtures use. `spira/deps.toml` marks the
 programs the environment provides, and `doctor` flags one that resolves from anywhere else.
 
 ### `gate.steps`

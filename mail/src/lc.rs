@@ -3,7 +3,7 @@
 //! `work ask` (and `work blocked`) place `Hold { Ask }` on the asking session's own bead, and
 //! only a `Reply` or an `AskWithdrawn` event lifts it — so every path by which an answer
 //! arrives has to emit one, or the bead waits forever. mail's path is a reply through
-//! `sendmail` (aerc's reply, its accept-default, any `In-Reply-To` answer). The work bead an
+//! `sendmail` (`reply`, taking an ask's default, any `In-Reply-To` answer). The work bead an
 //! ask is about travels on the ask mail as `X-Spira-Work-Bead` and in the index's sixth field.
 //!
 //! A refusal is not a failure here: a bead whose session never held (a question citing

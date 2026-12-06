@@ -51,8 +51,6 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
         run: dir.path().to_path_buf(),
         cwd: dir.path().display().to_string(),
         right_pct: 33,
-        bottom_pct: 28,
-        mail_cmd: None,
         idle_secs: 600,
         mouse_on: true,
         clipboard_on: true,

@@ -86,6 +86,11 @@ id = "UC-operator-channel-16"
 tier = "T3"
 statement = "The mail client's accept-default key (aerc/accept-default.sh) closes the decision with the message's X-Spira-Default as the verdict, using a real spira.conf."
 
+[use_case.uncovered]
+reason = "retired: the aerc example configuration and its accept-default key left the distribution. Taking an ask's default is `reply <bead> \"<default>\"`, which sends the threaded mail answer."
+date = "2026-12-06"
+bead = "sp-yn8lxr"
+
 [[use_case]]
 id = "UC-operator-channel-17"
 tier = "T2"
@@ -320,7 +325,11 @@ bead = "sp-8fsql"
 id = "UC-operator-channel-46"
 tier = "T2"
 statement = "The outgoing line of the operator's aerc account, run as aerc runs it (an environment carrying none of the developer's shell), sends a reply and the original is marked answered."
-launcher = { site = "aerc/accounts.conf", needle = "outgoing" }
+
+[use_case.uncovered]
+reason = "retired: the aerc example configuration and install's spira-sendmail wrapper left the distribution; no client's outgoing command is run by Spira."
+date = "2026-12-06"
+bead = "sp-yn8lxr"
 
 [[use_case]]
 id = "UC-operator-channel-47"

@@ -44,9 +44,6 @@ pub struct Rebuild {
     pub sessions: Vec<String>,
     pub concierge: PathBuf,
     pub force: bool,
-    /// Whether a mail pane should exist, from `COCKPIT_MAIL` — resolved once here rather
-    /// than re-read where `verify` checks for the pane.
-    pub mail_wanted: bool,
     pub watchd_bin: String,
 }
 
@@ -341,9 +338,6 @@ impl Rebuild {
             brain_panes.iter().any(|l| l.is_empty()),
         );
         chk(&mut fail, &mut out, "a pane is tagged health", brain_panes.iter().any(|l| l == "health"));
-        if self.mail_wanted {
-            chk(&mut fail, &mut out, "brain:0 has a mail pane", brain_panes.iter().any(|l| l == "mail"));
-        }
         let brain_win = self.tmux.list_windows("=brain", "#{window_id}").into_iter().next();
         let hunk_win = self.tmux.list_windows("=hunk", "#{window_id}").into_iter().next();
         let cockpit_wins = self.tmux.list_windows("=cockpit", "#{window_id}");
@@ -448,7 +442,7 @@ fn first_untagged_pane(tmux: &Tmux, window: &str) -> Option<String> {
         let parts: Vec<&str> = l.split_whitespace().collect();
         match parts.len() {
             1 => Some(parts[0].to_string()),
-            2 if parts[0] != "health" && parts[0] != "mail" => Some(parts[1].to_string()),
+            2 if parts[0] != "health" && parts[0] != crate::layout::RETIRED_MAIL_TAG => Some(parts[1].to_string()),
             _ => None,
         }
     })
@@ -495,7 +489,6 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
-    let mail_wanted = !need("COCKPIT_MAIL").is_empty();
     let concierge = std::env::var("COCKPIT_CONCIERGE")
         .ok()
         .filter(|s| !s.is_empty())
@@ -512,7 +505,6 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
         sessions,
         concierge,
         force,
-        mail_wanted,
         watchd_bin: std::env::var("WATCHD_BIN").unwrap_or_else(|_| "watchd".to_string()),
     }
 }
@@ -561,9 +553,9 @@ mod tests {
 
     /// A cockpit as the fake tmux describes it: a session pane running `sleep` (carrying the
     /// composed-brief flag in its argv when `briefed`), a health pane, the linked windows,
-    /// and a mail pane when `mail`. `server_dead` makes the first three `has-session` calls
+    /// `server_dead` makes the first three `has-session` calls
     /// fail, the sessions `rebuild` is to create.
-    fn world(name: &str, briefed: bool, mail: bool, mail_wanted: bool, server_dead: bool) -> World {
+    fn world(name: &str, briefed: bool, server_dead: bool) -> World {
         let dir = testkit::TempDir::new(name);
         // The flag rides as sh's $0, not sleep's argv[0]: a multicall coreutils dispatches on argv[0].
         let mut sleeper = std::process::Command::new("sh");
@@ -572,7 +564,6 @@ mod tests {
             sleeper.arg("--append-system-prompt");
         }
         let session = testkit::ChildGuard::spawn(&mut sleeper);
-        let tags = if mail { "\nhealth\nmail\n" } else { "\nhealth\n" };
         let mut fake = FakeTmux::new(&dir);
         if server_dead {
             fake = fake.fail("list-sessions", "no server running on /sock", 1).fail_first("has-session", 3, 1);
@@ -581,7 +572,7 @@ mod tests {
             .answer("-F #{@cockpit} #{pane_id}", "%1\nhealth %2\n")
             .answer("-F #{pane_id} #{@cockpit}", "%1\n%2 health\n")
             .answer("-F #{pane_id} #{pane_pid}", &format!("%1 {}\n%2 1\n", session.id()))
-            .answer("-F #{@cockpit}", tags)
+            .answer("-F #{@cockpit}", "\nhealth\n")
             .answer("list-windows -t =brain", "@1\n")
             .answer("list-windows -t =hunk", "@2\n")
             .answer("list-windows -t =cockpit", "@1\n@2\n")
@@ -599,7 +590,6 @@ mod tests {
             sessions: ["brain", "hunk", "chat"].map(String::from).to_vec(),
             concierge: dir.join("no-concierge.sh"),
             force: false,
-            mail_wanted,
             watchd_bin: dir.join("no-watchd").to_str().unwrap().into(),
         };
         World { _dir: dir, fake, rebuild, _session: session }
@@ -616,7 +606,7 @@ mod tests {
     #[test_id(t6meucy)]
     #[test]
     fn rebuild_makes_the_sessions_then_the_dashboards_then_the_links_and_verifies_itself() {
-        let w = world("rebuild-from-nothing", true, false, false, true);
+        let w = world("rebuild-from-nothing", true, true);
         let (fail, out) = verified(&w);
         let steps: Vec<String> = w
             .fake
@@ -652,27 +642,23 @@ mod tests {
     #[test_id(t4qx56n)]
     #[test]
     fn rebuild_names_the_session_pane_when_its_brief_is_missing() {
-        let w = world("rebuild-no-brief", false, false, false, true);
+        let w = world("rebuild-no-brief", false, true);
         let (fail, out) = verified(&w);
         assert_eq!(fail, 1, "{out}");
         assert!(out.contains("FAIL  session pane carries composed brief"), "{out}");
     }
 
     // covers: UC-cockpit-observability-46
-    #[test_id(t9zzsuv)]
+    #[test_id(t0wb3j5)]
     #[test]
-    fn rebuild_leaves_a_healthy_server_alone_and_wants_the_mail_pane_only_when_configured() {
-        let w = world("rebuild-healthy", true, true, true, false);
+    fn rebuild_leaves_a_healthy_two_pane_server_alone() {
+        let w = world("rebuild-healthy", true, false);
         let (fail, out) = verified(&w);
         assert!(out.contains("answering — leaving it alone"), "{out}");
-        assert!(out.contains("ok    brain:0 has a mail pane"), "{out}");
+        assert!(!out.contains("mail"), "{out}");
         assert_eq!(fail, 0, "{out}");
         let calls = w.fake.calls();
         assert!(!calls.iter().any(|c| c.starts_with("new-session") || c.contains("kill")), "{calls:?}");
-
-        let (fail, out) = verified(&world("rebuild-no-mail", true, false, true, false));
-        assert!(out.contains("FAIL  brain:0 has a mail pane"), "{out}");
-        assert_eq!(fail, 1);
     }
 
     // covers: UC-cockpit-observability-46

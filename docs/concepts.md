@@ -251,8 +251,8 @@ Read more for both: [messaging and law](components/messaging-and-law.md).
 
 ### The operator's cockpit
 
-The cockpit is what the operator looks at and types into: a terminal layout with a session pane, an
-optional mail pane and an ops pane. The session pane is attached to the Concierge, the operator's own
+The cockpit is what the operator looks at and types into: a terminal layout with a session pane and an
+ops pane. The session pane is attached to the Concierge, the operator's own
 long-lived agent session, which supervises the harness on the operator's behalf and claims no beads. The
 panes gather nothing themselves; the scheduler reads the system on three cadences and writes snapshot
 files that the panes and a read-only web view draw. A value that could not be read is shown as unknown or

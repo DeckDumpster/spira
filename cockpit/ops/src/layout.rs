@@ -1,4 +1,4 @@
-//! `layout` — build the cockpit: session pane top-left, mail bottom-left, health down the
+//! `layout` — build the cockpit: the session pane filling the left column, health down the
 //! right. Replaces `cockpit/layout.sh` (sp-llbmi). See `../DESIGN.md`.
 //! ```text
 //!
@@ -14,9 +14,8 @@
 //!              +------------------------------------------+---------------+
 //!              |   claude session                         |               |
 //!              |   (flips to hunk for review)             |  ops health   |
-//!              |                                          |               |
-//!              +------------------------------------------+  full height  |
-//!              |   mail (COCKPIT_MAIL), COCKPIT_BOTTOM_PCT |  ~33% wide    |
+//!              |                                          |  full height  |
+//!              |                                          |  ~33% wide    |
 //!              +------------------------------------------+---------------+
 //!               <-------- 100% - COCKPIT_RIGHT_PCT -------> <-- RIGHT_PCT ->
 //! ```
@@ -27,7 +26,7 @@
 //!
 //! PANES ARE ADDRESSED BY TAG, NEVER BY INDEX. tmux renumbers pane indices the moment a pane
 //! dies, and the session pane is the one most likely to die (it holds a shell the operator
-//! can exit). The dashboard pane carries a pane-scoped option `@cockpit` (`health`/`mail`)
+//! can exit). The dashboard pane carries a pane-scoped option `@cockpit` (`health`)
 //! and is resolved by pane id through it. Identity survives renumbering; an index does not.
 //!
 //! `up` is a REPAIR, not just a create: it normalises whatever it finds. The window must
@@ -52,31 +51,31 @@ pub const HEALTH_BIN: &str = "lc-view";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Health,
-    Mail,
 }
 
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Health => "health",
-            Role::Mail => "mail",
         }
     }
-    /// The release binary this role's pane runs; the mail pane runs the operator's own client.
-    pub fn release_bin(self) -> Option<&'static str> {
+    /// The release binary this role's pane runs.
+    pub fn release_bin(self) -> &'static str {
         match self {
-            Role::Health => Some(HEALTH_BIN),
-            Role::Mail => None,
+            Role::Health => HEALTH_BIN,
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
         match s {
             "health" => Some(Role::Health),
-            "mail" => Some(Role::Mail),
             _ => None,
         }
     }
 }
+
+/// The tag a cockpit built before the mail pane left still carries on that pane; `ensure` and
+/// `up` close it.
+pub const RETIRED_MAIL_TAG: &str = "mail";
 
 /// Seconds after a rebuild attempt before `ensure` tries another.
 const HEAL_COOLDOWN_SECS: i64 = 60;
@@ -90,8 +89,6 @@ pub struct Conf {
     pub run: PathBuf,
     pub cwd: String,
     pub right_pct: u32,
-    pub bottom_pct: u32,
-    pub mail_cmd: Option<String>,
     pub idle_secs: i64,
     pub mouse_on: bool,
     pub clipboard_on: bool,
@@ -127,27 +124,6 @@ impl Conf {
 
 fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
-}
-
-/// The mail client's command if its program is installed: a pane whose program is missing
-/// dies at once, and `ensure` would respawn it every minute.
-fn installed_mail_cmd(cmd: Option<String>) -> Option<String> {
-    cmd.filter(|c| on_path(c.split_whitespace().next().unwrap_or("")))
-}
-
-/// Is `exe`'s basename (after stripping any leading path) found on `PATH`?
-fn on_path(exe: &str) -> bool {
-    if exe.is_empty() {
-        return false;
-    }
-    if exe.contains('/') {
-        return std::path::Path::new(exe).is_file();
-    }
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file())
-        })
-        .unwrap_or(false)
 }
 
 impl Conf {
@@ -186,20 +162,9 @@ impl Conf {
             .map_err(|_| format!("cockpit: runtime directory {} is not writable", run.display()))?;
 
         let cwd = cfg("COCKPIT_CWD").unwrap_or_default();
-        // COCKPIT_RIGHT_PCT/COCKPIT_BOTTOM_PCT each carry a fixed toml-level default (33/28);
+        // COCKPIT_RIGHT_PCT carries a fixed toml-level default (33);
         // a value that fails to parse is a bad config document, not a case to paper over.
         let right_pct: u32 = cfg_parse("COCKPIT_RIGHT_PCT")?;
-        let bottom_pct: u32 = cfg_parse("COCKPIT_BOTTOM_PCT")?;
-
-        // The mail pane exists only when its client does: a pane whose program is missing
-        // dies at once, and `ensure` would respawn it every minute.
-        // `${COCKPIT_MAIL:-}` in the original: unset/empty means no mail pane, full stop.
-        // conf.sh (sourced at process start, see ../conf.rs) is the only place a default for
-        // this key belongs; a second, hardcoded default here would silently override an
-        // operator's deliberate "no mail pane" (COCKPIT_MAIL set empty) the moment conf.sh
-        // agreed with bash and left it that way.
-        let mail_cmd = cfg("COCKPIT_MAIL").ok().filter(|s| !s.is_empty());
-        let mail_cmd = installed_mail_cmd(mail_cmd);
 
         let idle_secs = cfg("COCKPIT_CLIENT_IDLE_SECS")
             .ok()
@@ -218,8 +183,6 @@ impl Conf {
             run,
             cwd,
             right_pct,
-            bottom_pct,
-            mail_cmd,
             idle_secs,
             mouse_on,
             clipboard_on,
@@ -273,26 +236,18 @@ impl Conf {
 /// a substring of the whole command line (a session launched with a system prompt that
 /// merely MENTIONS `cockpit/health.sh` must not be classified `health`). `exe` is argv[0];
 /// `script` is argv[1] when `exe` is a shell running a script.
-pub fn classify_argv(exe: &str, script: &str, mail_exe: Option<&str>) -> Option<Role> {
+pub fn classify_argv(exe: &str, script: &str) -> Option<Role> {
     if exe.ends_with("/health") || exe == "health" || script.ends_with("/health.sh") || script.ends_with("/health")
         || exe.ends_with("/lc-view") || exe == "lc-view"
     {
         return Some(Role::Health);
-    }
-    if let Some(mail_exe) = mail_exe {
-        fn base(s: &str) -> &str {
-            s.rsplit('/').next().unwrap_or(s)
-        }
-        if base(exe) == base(mail_exe) {
-            return Some(Role::Mail);
-        }
     }
     None
 }
 
 /// The role a pane at `pid` is running, read from its own process and its immediate
 /// children (its own children lists, via `procfs::children_of`).
-pub fn pane_role(pid: i32, mail_exe: Option<&str>) -> Option<Role> {
+pub fn pane_role(pid: i32) -> Option<Role> {
     let mut candidates = vec![pid];
     candidates.extend(procfs::children_of(pid));
     for p in candidates {
@@ -306,7 +261,7 @@ pub fn pane_role(pid: i32, mail_exe: Option<&str>) -> Option<Role> {
         if matches!(base, "bash" | "sh" | "dash") && argv.len() > 1 && !argv[1].starts_with('-') {
             script = &argv[1];
         }
-        if let Some(role) = classify_argv(exe, script, mail_exe) {
+        if let Some(role) = classify_argv(exe, script) {
             return Some(role);
         }
     }
@@ -347,7 +302,7 @@ pub fn cockpit_window_targets(
         if cols.len() != 3 {
             continue;
         }
-        let matches = cols[2] == "health" || cols[2] == "mail" || cols[2] == "1";
+        let matches = cols[2] == "health" || cols[2] == RETIRED_MAIL_TAG || cols[2] == "1";
         if matches && seen.insert(cols[0].to_string()) {
             out.push(cols[1].to_string());
         }
@@ -521,13 +476,12 @@ fn change_hook_writes(listing: &str, run: &Path) -> Vec<Vec<String>> {
 
 /// What `window_is_healthy` needs to know that the snapshot cannot say.
 pub struct HealthFacts<'a> {
-    pub mail_wanted: bool,
     pub role_of: &'a dyn Fn(i32) -> Option<Role>,
     pub health_stale: &'a dyn Fn(i32) -> bool,
 }
 
 /// True when every per-window repair step would find nothing to do: panes tagged as what they
-/// run, a session pane, exactly one health pane at full height, mail when wanted, an active
+/// run, a session pane, exactly one health pane at full height, an active
 /// pane, and a health pane running current code. False sends the window down the repairing
 /// path, which reads tmux for itself.
 pub fn window_is_healthy(rows: &[&PaneRow], facts: &HealthFacts) -> bool {
@@ -543,10 +497,7 @@ pub fn window_is_healthy(rows: &[&PaneRow], facts: &HealthFacts) -> bool {
     }
     let health: Vec<&&PaneRow> = rows.iter().filter(|r| r.tag == "health").collect();
     let [health] = health.as_slice() else { return false };
-    if !rows.iter().any(|r| r.tag != "health" && r.tag != "mail") {
-        return false;
-    }
-    if facts.mail_wanted && !rows.iter().any(|r| r.tag == "mail") {
+    if !rows.iter().any(|r| r.tag != "health") {
         return false;
     }
     if let (Some(ph), Some(wh)) = (health.pane_height, health.window_height) {
@@ -635,7 +586,7 @@ impl Layout {
             .filter_map(|l| {
                 let mut it = l.split_whitespace();
                 let (Some(t), Some(id)) = (it.next(), it.next()) else { return None };
-                (t == "health" || t == "mail").then(|| id.to_string())
+                (t == "health" || t == RETIRED_MAIL_TAG).then(|| id.to_string())
             })
             .collect()
     }
@@ -652,7 +603,7 @@ impl Layout {
                 let parts: Vec<&str> = l.split_whitespace().collect();
                 match parts.len() {
                     1 => Some(parts[0].to_string()),
-                    2 if parts[0] != "health" && parts[0] != "mail" => Some(parts[1].to_string()),
+                    2 if parts[0] != "health" && parts[0] != RETIRED_MAIL_TAG => Some(parts[1].to_string()),
                     _ => None,
                 }
             })
@@ -682,14 +633,13 @@ impl Layout {
         ]) else {
             return;
         };
-        let mail_exe = self.mail_exe();
         for line in out.lines() {
             let cols: Vec<&str> = line.split('|').collect();
             if cols.len() != 3 || !cols[0].is_empty() {
                 continue;
             }
             let Ok(pid) = cols[2].parse::<i32>() else { continue };
-            if let Some(role) = pane_role(pid, mail_exe.as_deref()) {
+            if let Some(role) = pane_role(pid) {
                 self.tag_pane(cols[1], role);
             }
         }
@@ -708,7 +658,6 @@ impl Layout {
         ]) else {
             return;
         };
-        let mail_exe = self.mail_exe();
         for line in out.lines() {
             let cols: Vec<&str> = line.split('|').collect();
             if cols.len() != 4 {
@@ -716,7 +665,7 @@ impl Layout {
             }
             let (id, pid_s, dead, tag) = (cols[0], cols[1], cols[2], cols[3]);
             let Ok(pid) = pid_s.parse::<i32>() else { continue };
-            match pane_role(pid, mail_exe.as_deref()) {
+            match pane_role(pid) {
                 Some(role) => {
                     if tag != role.as_str() {
                         self.tag_pane(id, role);
@@ -732,14 +681,6 @@ impl Layout {
                 }
             }
         }
-    }
-
-    fn mail_exe(&self) -> Option<String> {
-        self.conf
-            .mail_cmd
-            .as_deref()
-            .and_then(|c| c.split_whitespace().next())
-            .map(str::to_string)
     }
 
     fn health_width(&self, target: &str) -> String {
@@ -778,26 +719,6 @@ impl Layout {
             "-c",
             &self.conf.cwd,
             &self.conf.health_cmd(),
-        ])
-    }
-
-    fn split_mail(&self, target: &str) -> Option<String> {
-        let mail_cmd = self.conf.mail_cmd.as_ref()?;
-        let cmd = format!("{}{}", self.conf.rel_prefix_conf_only(), mail_cmd);
-        self.tmux.run(&[
-            "split-window",
-            "-P",
-            "-F",
-            "#{pane_id}",
-            "-d",
-            "-v",
-            "-l",
-            &format!("{}%", self.conf.bottom_pct),
-            "-t",
-            target,
-            "-c",
-            &self.conf.cwd,
-            &cmd,
         ])
     }
 
@@ -840,18 +761,7 @@ impl Layout {
             .split_health(&sess)
             .ok_or_else(|| "cockpit: health split failed".to_string())?;
         self.tag_pane(&hea, Role::Health);
-        let mut mai = None;
-        if self.conf.mail_cmd.is_some() {
-            let m = self.split_mail(&sess).ok_or_else(|| "cockpit: mail split failed".to_string())?;
-            self.tag_pane(&m, Role::Mail);
-            mai = Some(m);
-        }
-
-        let mut msg = format!("cockpit: up in {window} (session {sess} · health {hea}");
-        if let Some(m) = &mai {
-            msg.push_str(&format!(" · mail {m}"));
-        }
-        msg.push(')');
+        let msg = format!("cockpit: up in {window} (session {sess} · health {hea})");
 
         self.tmux
             .run_ok(&["set-option", "-w", "-t", window, "@cockpit_up", "1"]);
@@ -895,14 +805,6 @@ impl Layout {
         match self.tagged(window, Role::Health) {
             Some(p) => out.push_str(&format!("health:    {p}\n")),
             None => out.push_str("health:    absent\n"),
-        }
-        if self.conf.mail_cmd.is_none() {
-            out.push_str("mail:      off (COCKPIT_MAIL is empty or not on PATH)\n");
-        } else {
-            match self.tagged(window, Role::Mail) {
-                Some(p) => out.push_str(&format!("mail:      {p}\n")),
-                None => out.push_str("mail:      absent\n"),
-            }
         }
         out
     }
@@ -1054,22 +956,25 @@ impl Layout {
             }
         }
 
-        let mail_exe = self.mail_exe();
         let role_of = |pid: i32| match &self.pane_facts {
             Some(f) => f.roles.get(&pid).copied(),
-            None => pane_role(pid, mail_exe.as_deref()),
+            None => pane_role(pid),
         };
         let health_stale = |pid: i32| match &self.pane_facts {
             Some(f) => f.health_stale,
             None => self.health_needs_restart(pid),
         };
         let facts = HealthFacts {
-            mail_wanted: self.conf.mail_cmd.is_some(),
             role_of: &role_of,
             health_stale: &health_stale,
         };
         for w in &windows {
-            let window_rows: Vec<&PaneRow> = rows.iter().filter(|r| r.target == *w).collect();
+            let mut window_rows: Vec<&PaneRow> = rows.iter().filter(|r| r.target == *w).collect();
+            for old in window_rows.iter().filter(|r| r.tag == RETIRED_MAIL_TAG) {
+                self.heal_log(&format!("{w}: closing the retired mail pane {}", old.pane_id));
+                self.tmux.run_ok(&["kill-pane", "-t", &old.pane_id]);
+            }
+            window_rows.retain(|r| r.tag != RETIRED_MAIL_TAG);
             if window_is_healthy(&window_rows, &facts) {
                 for write in hook_writes(&window_rows, self.conf.right_pct, &self.conf.run) {
                     let a: Vec<&str> = write.iter().map(String::as_str).collect();
@@ -1131,12 +1036,6 @@ impl Layout {
             }
         }
         self.normalize_geometry(window);
-        if self.conf.mail_cmd.is_some() && self.tagged(window, Role::Mail).is_none() {
-            self.heal_log(&format!("{window}: mail pane gone — respawning under the session"));
-            if let Some(m) = self.split_mail(&sess) {
-                self.tag_pane(&m, Role::Mail);
-            }
-        }
         if let Some(active) = active {
             let still_there = self
                 .tmux
@@ -1177,7 +1076,7 @@ impl Layout {
 
     /// The installed binary `role`'s pane runs.
     fn pane_binary(&self, role: Role) -> Option<PathBuf> {
-        Some(Path::new(&self.conf.spira_release).join("bin").join(role.release_bin()?))
+        Some(Path::new(&self.conf.spira_release).join("bin").join(role.release_bin()))
     }
 
     /// Would `restart_if_stale` respawn the health pane whose process is `pid`? An unreadable
@@ -1247,17 +1146,6 @@ fn proc_start(pid: i32) -> Option<i64> {
     let now = now_epoch();
     let boot_time = now - uptime_secs as i64;
     Some(boot_time + starttime_ticks / hz)
-}
-
-/// `Conf::rel_prefix`, minus the `PATH`/`SPIRA_RELEASE` clause — the mail pane runs the
-/// operator's own client, not a Spira tool, and keeps the tmux server's inherited `PATH`.
-impl Conf {
-    fn rel_prefix_conf_only(&self) -> String {
-        match &self.spira_conf {
-            Some(c) => format!("SPIRA_CONF='{c}' "),
-            None => String::new(),
-        }
-    }
 }
 
 fn chrono_like_timestamp() -> String {
@@ -1338,27 +1226,20 @@ mod tests {
     #[test_id(t3lb0yt)]
     #[test]
     fn classify_argv_matches_health_by_script_suffix_never_substring() {
-        assert_eq!(classify_argv("bash", "opt/spira/cockpit/health.sh", None), Some(Role::Health));
+        assert_eq!(classify_argv("bash", "opt/spira/cockpit/health.sh"), Some(Role::Health));
         // The lifecycle lens is the ops pane now (sp-lpw5ol).
-        assert_eq!(classify_argv("opt/bin/lc-view", "loop", None), Some(Role::Health));
-        assert_eq!(classify_argv("lc-view", "", None), Some(Role::Health));
+        assert_eq!(classify_argv("opt/bin/lc-view", "loop"), Some(Role::Health));
+        assert_eq!(classify_argv("lc-view", ""), Some(Role::Health));
         // A system prompt that merely mentions the path as argv text (not argv[0]/[1] of a
         // shell) must not classify — callers only ever pass exe/script, not the whole line,
         // which is what makes this safe: "argv position, never substring".
-        assert_eq!(classify_argv("claude", "", None), None);
-    }
-
-    #[test_id(tnzowy2)]
-    #[test]
-    fn classify_argv_matches_mail_by_basename_only() {
-        assert_eq!(classify_argv("usr/bin/aerc", "", Some("aerc")), Some(Role::Mail));
-        assert_eq!(classify_argv("usr/bin/aerclike", "", Some("aerc")), None);
+        assert_eq!(classify_argv("claude", ""), None);
     }
 
     #[test_id(tyeyn1s)]
     #[test]
     fn classify_argv_neither() {
-        assert_eq!(classify_argv("zsh", "", Some("aerc")), None);
+        assert_eq!(classify_argv("zsh", ""), None);
     }
 
     #[test_id(tvc3lrs)]
@@ -1399,8 +1280,6 @@ mod tests {
             run: PathBuf::new(),
             cwd: String::new(),
             right_pct: 33,
-            bottom_pct: 28,
-            mail_cmd: None,
             idle_secs: 0,
             mouse_on: true,
             clipboard_on: false,
@@ -1435,8 +1314,6 @@ mod tests {
             run: PathBuf::new(),
             cwd: String::new(),
             right_pct: 33,
-            bottom_pct: 28,
-            mail_cmd: None,
             idle_secs: 21600,
             mouse_on: true,
             clipboard_on: true,
@@ -1462,30 +1339,27 @@ mod tests {
     /// Runs `ensure` once over `rows` with a fake tmux, a live health pane and a live
     /// session pane, and returns what tmux was asked.
     fn ensure_calls(name: &str, rows: impl Fn(u32, u32) -> Vec<String>, idle_secs: i64) -> Vec<String> {
-        ensure_over(name, rows, idle_secs, None, |f| f)
+        ensure_over(name, rows, idle_secs, |f| f)
     }
 
     const SESS_PID: u32 = 4001;
     const HEALTH_PID: u32 = 4002;
 
-    /// `ensure_calls` with the mail client set to `mail`, and `script` adding what the fake
-    /// tmux answers beyond the snapshot.
+    /// `ensure_calls`, with `script` adding what the fake tmux answers beyond the snapshot.
     fn ensure_over(
         name: &str,
         rows: impl Fn(u32, u32) -> Vec<String>,
         idle_secs: i64,
-        mail: Option<&str>,
         script: impl FnOnce(FakeTmux) -> FakeTmux,
     ) -> Vec<String> {
         let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
-        ensure_with_facts(name, rows, idle_secs, mail, script, facts)
+        ensure_with_facts(name, rows, idle_secs, script, facts)
     }
 
     fn ensure_with_facts(
         name: &str,
         rows: impl Fn(u32, u32) -> Vec<String>,
         idle_secs: i64,
-        mail: Option<&str>,
         script: impl FnOnce(FakeTmux) -> FakeTmux,
         pane_facts: PaneFacts,
     ) -> Vec<String> {
@@ -1498,7 +1372,6 @@ mod tests {
         conf.run = PathBuf::from(TEST_RUN);
         conf.clipboard_on = true;
         conf.idle_secs = idle_secs;
-        conf.mail_cmd = mail.map(str::to_string);
         let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(pane_facts) };
         let me = std::env::current_exe().unwrap();
         let out = layout.ensure(&me, &me);
@@ -1519,7 +1392,7 @@ mod tests {
         let gone = PaneFacts { roles: Default::default(), health_stale: false };
         let stale = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: true };
         for (name, facts) in [("layout-facts-no-role", gone), ("layout-facts-stale", stale)] {
-            let calls = ensure_with_facts(name, healthy_fixture, 0, None, |f| f, facts);
+            let calls = ensure_with_facts(name, healthy_fixture, 0, |f| f, facts);
             assert!(calls.len() > 1, "{name}: the repair path reads tmux again: {calls:?}");
         }
     }
@@ -1560,7 +1433,6 @@ mod tests {
             "layout-ensure-scrub",
             |s, h| healthy_fixture(s, h).into_iter().chain([ENV_MARK.to_string(), "CLAUDECODE=1".into(), "PATH=/bin".into()]).collect(),
             0,
-            None,
             |f| f,
         );
         assert_eq!(calls.len(), 2, "{calls:?}");
@@ -1632,82 +1504,32 @@ mod tests {
             .collect()
     }
 
-    const SESSION_AND_HEALTH: &str = "%1\nhealth %2\n";
 
     // covers: UC-cockpit-observability-42
-    #[test_id(toyprx8)]
+    #[test_id(t4z2bfo)]
     #[test]
-    fn mail_sits_below_the_session_pane_and_health_keeps_the_full_height() {
-        let dir = testkit::TempDir::new("layout-mail-up");
-        let fake = FakeTmux::new(&dir)
-            .answer("#{@cockpit} #{pane_id}", "%1\n")
-            .answer("-d -h -f", "%2\n")
-            .answer("-d -v -l", "%3\n");
+    fn up_makes_one_split_for_the_full_height_health_pane_and_no_other() {
+        let dir = testkit::TempDir::new("layout-up-two-panes");
+        let fake = FakeTmux::new(&dir).answer("#{@cockpit} #{pane_id}", "%1\n").answer("-d -h -f", "%2\n");
         let mut conf = conf_with("", "");
         conf.run = dir.path().to_path_buf();
         conf.cwd = "work".into();
-        conf.mail_cmd = Some("fakemail".into());
         Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
         assert_eq!(
             pane_writes(&fake.calls()),
-            [
-                "split-window -P -F #{pane_id} -d -h -f -l 33% -t %1",
-                "set-option -p -t %2 @cockpit health",
-                "split-window -P -F #{pane_id} -d -v -l 28% -t %1",
-                "set-option -p -t %3 @cockpit mail",
-            ],
-            "health is cut full-height first, then mail under the session pane alone"
+            ["split-window -P -F #{pane_id} -d -h -f -l 33% -t %1", "set-option -p -t %2 @cockpit health"],
+            "health is cut full-height off the whole window, and nothing is cut under the session pane"
         );
-
-        let bare = testkit::TempDir::new("layout-no-mail-up");
-        let fake = FakeTmux::new(&bare).answer("#{@cockpit} #{pane_id}", "%1\n").answer("-d -h -f", "%2\n");
-        let mut conf = conf_with("", "");
-        conf.run = bare.path().to_path_buf();
-        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
-        let writes = pane_writes(&fake.calls());
-        assert_eq!(writes.len(), 2, "no mail client, no mail pane: {writes:?}");
-        assert!(writes.iter().all(|w| !w.contains(" -v ") && !w.contains("mail")), "{writes:?}");
-
-        let installed = dir.join("fakemail");
-        fs::write(&installed, "").unwrap();
-        let installed = installed.to_str().unwrap().to_string();
-        assert_eq!(installed_mail_cmd(Some(installed.clone())), Some(installed));
-        assert_eq!(installed_mail_cmd(Some(dir.join("absent").to_str().unwrap().to_string())), None);
-        assert_eq!(installed_mail_cmd(Some(String::new())), None);
-        assert_eq!(installed_mail_cmd(None), None);
-
-        let resolved = |mail: &str| {
-            let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_RUN", &dir.join("run").display().to_string()), ("COCKPIT_MAIL", mail)]);
-            let _env = testkit::env(&[
-                ("SPIRA_TOML", Some(toml.to_str().unwrap())),
-                ("SPIRA_RELEASE", Some("rel")),
-                ("COCKPIT_MAIL", None),
-                ("SPIRA_RUN", None),
-            ]);
-            spira_config::process::with_fresh(|| Conf::from_env().unwrap().mail_cmd).unwrap()
-        };
-        let present = dir.join("present-mail");
-        fs::write(&present, "").unwrap();
-        assert_eq!(resolved(present.to_str().unwrap()), Some(present.display().to_string()));
-        assert_eq!(resolved(dir.join("absent-mail").to_str().unwrap()), None, "an uninstalled client gets no pane");
-        assert_eq!(resolved(""), None);
     }
 
     // covers: UC-cockpit-observability-42
-    #[test_id(t2o6m6t)]
+    #[test_id(tg2jyl4)]
     #[test]
-    fn ensure_cuts_a_closed_mail_pane_back_in_under_the_session_pane() {
-        let rows = |s, h| healthy_fixture(s, h);
-        let script = |f: FakeTmux| f.answer("#{@cockpit} #{pane_id}", SESSION_AND_HEALTH).answer("-d -v -l", "%3\n");
-        let calls = ensure_over("layout-ensure-mail", rows, 0, Some("fakemail"), script);
-        assert_eq!(
-            pane_writes(&calls),
-            ["split-window -P -F #{pane_id} -d -v -l 28% -t %1", "set-option -p -t %3 @cockpit mail"],
-            "{calls:?}"
-        );
-
-        let calls = ensure_over("layout-ensure-no-mail", rows, 0, None, script);
-        assert!(pane_writes(&calls).is_empty(), "{calls:?}");
+    fn ensure_closes_the_mail_pane_of_a_cockpit_built_before_it_left_and_writes_nothing_else() {
+        let rows = |s, h| healthy_fixture(s, h).into_iter().chain([snapshot_row("@1", "cockpit:0", "mail", "%3", 4003, "0", 7)]).collect();
+        let calls = ensure_over("layout-ensure-retired-mail", rows, 0, |f| f);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1], "kill-pane -t %3");
     }
 
     #[test_id(t68gges)]
@@ -1736,10 +1558,9 @@ mod tests {
 
     fn healthy_rows() -> Vec<PaneRow> {
         let text = format!(
-            "{}\n{}\n{}\n",
+            "{}\n{}\n",
             snapshot_row("@1", "cockpit:0", "", "%1", 10, "1", 24),
             snapshot_row("@1", "cockpit:0", "health", "%2", 11, "0", 24),
-            snapshot_row("@1", "cockpit:0", "mail", "%3", 12, "0", 7),
         );
         parse_snapshot(&text)
     }
@@ -1747,15 +1568,13 @@ mod tests {
     fn facts<'a>(
         role_of: &'a dyn Fn(i32) -> Option<Role>,
         stale: &'a dyn Fn(i32) -> bool,
-        mail_wanted: bool,
     ) -> HealthFacts<'a> {
-        HealthFacts { mail_wanted, role_of, health_stale: stale }
+        HealthFacts { role_of, health_stale: stale }
     }
 
     fn role_by_pid(pid: i32) -> Option<Role> {
         match pid {
             11 => Some(Role::Health),
-            12 => Some(Role::Mail),
             _ => None,
         }
     }
@@ -1768,7 +1587,7 @@ mod tests {
         assert!(window_size_writes(&rows, &["cockpit:0".to_string()]).is_empty());
         let refs: Vec<&PaneRow> = rows.iter().collect();
         assert!(hook_writes(&refs, 33, Path::new(TEST_RUN)).is_empty());
-        assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+        assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }
 
     #[test_id(tm5q2zr)]
@@ -1825,7 +1644,7 @@ mod tests {
     fn a_window_whose_session_pane_is_gone_takes_the_repair_path() {
         let rows: Vec<PaneRow> = healthy_rows().into_iter().filter(|r| !r.tag.is_empty()).collect();
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }
 
     #[test_id(tq4d8wm)]
@@ -1833,13 +1652,13 @@ mod tests {
     fn an_untagged_dashboard_a_stale_health_or_a_short_health_takes_the_repair_path() {
         let rows = healthy_rows();
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        let untagged = |pid: i32| if pid == 10 { Some(Role::Mail) } else { role_by_pid(pid) };
-        assert!(!window_is_healthy(&refs, &facts(&untagged, &|_| false, true)));
-        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| true, true)));
+        let untagged = |pid: i32| if pid == 10 { Some(Role::Health) } else { role_by_pid(pid) };
+        assert!(!window_is_healthy(&refs, &facts(&untagged, &|_| false)));
+        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| true)));
         let mut short = healthy_rows();
         short[1].pane_height = Some(12);
         let refs: Vec<&PaneRow> = short.iter().collect();
-        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }
 
     #[test_id(tryz116)]
@@ -1893,12 +1712,16 @@ mod tests {
         assert!(respawns[0].contains("-k -t %2") && respawns[0].contains("lc-view tui 15"), "{respawns:?}");
     }
 
-    #[test_id(tn6v3ho)]
+    #[test_id(tj50nn8)]
     #[test]
-    fn a_missing_mail_pane_is_only_a_fault_when_mail_is_wanted() {
-        let rows: Vec<PaneRow> = healthy_rows().into_iter().filter(|r| r.tag != "mail").collect();
+    fn a_two_pane_window_is_healthy_and_a_leftover_mail_pane_is_not() {
+        let rows = healthy_rows();
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, false)));
-        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+        assert_eq!(refs.len(), 2);
+        assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
+        let mut old = healthy_rows();
+        old.extend(parse_snapshot(&snapshot_row("@1", "cockpit:0", "mail", "%3", 12, "0", 7)));
+        let refs: Vec<&PaneRow> = old.iter().collect();
+        assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false)));
     }
 }

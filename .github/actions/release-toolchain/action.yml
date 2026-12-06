@@ -1,5 +1,5 @@
 name: Release build toolchain
-description: Pinned Rust (rust-toolchain.toml) plus a nix for build-aerc.sh's go. Used by every workflow that builds the release tarball.
+description: Pinned Rust (rust-toolchain.toml) plus a nix. Used by every workflow that builds the release tarball.
 
 runs:
   using: composite
