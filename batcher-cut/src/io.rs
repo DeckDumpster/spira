@@ -4936,12 +4936,12 @@ pub fn disable_flips_with(
     disable: &mut dyn FnMut(&str, &str, &str) -> Result<DisabledRow, String>,
     results: &Path,
     round_branch: &str,
-    tests: &[String],
+    flips: &[(String, String)],
 ) -> Result<Vec<DisabledRow>, String> {
     let mut rows = vec![];
-    for id in tests {
+    for (id, diagnosis) in flips {
         let bead = file_bead(id).map_err(|e| format!("cannot file the follow-up for flipped {id}: {e}"))?;
-        let reason = format!("{id} flipped in {round_branch} (red on the round tree, green rerun unchanged, green on the base and on every member alone)");
+        let reason = format!("{id} flipped in {round_branch}; its mender answered flaky: {diagnosis}");
         let row = disable(id, &bead, &reason)
             .map_err(|e| format!("cannot disable flipped {id} (follow-up {bead}): {e}"))?;
         let list = crate::vm::DenySnapshot::from_pass(results)
@@ -4956,13 +4956,13 @@ pub fn disable_flips_with(
 
 /// [`disable_flips_with`] for the batcher's own round: each flip's bead quotes the failing lines
 /// of `red`, the red pass's kept output, and its row goes through `registry`.
-pub fn disable_flips_quoting(env: &Env, repo: &Repo, registry: &str, results: &Path, round_branch: &str, red: Option<&Path>, tests: &[String]) -> Result<Vec<DisabledRow>, String> {
+pub fn disable_flips_quoting(env: &Env, repo: &Repo, registry: &str, results: &Path, round_branch: &str, red: Option<&Path>, flips: &[(String, String)]) -> Result<Vec<DisabledRow>, String> {
     disable_flips_with(
         &mut |id| file_flip_bead(env, repo, id, round_branch, red),
         &mut through_registry(registry, env),
         results,
         round_branch,
-        tests,
+        flips,
     )
 }
 

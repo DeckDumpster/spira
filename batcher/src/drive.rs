@@ -352,9 +352,12 @@ pub trait RoundOps {
     }
     /// The members whose diff touches `suite`.
     fn touching(&self, suite: &str, members: &[Id]) -> Vec<Id>;
-    /// Disables every proven flip (registry ids) for the registry's hold, naming a follow-on
-    /// bead for each, and puts the rows on the round's deny list; an error blocks the round.
-    fn disable_flips(&mut self, tests: &[String]) -> Result<(), String>;
+    /// Disables each flip a mender answered `flaky` (registry id, the mender's diagnosis as the
+    /// row's reason) for the registry's hold, naming a follow-on bead for each, and puts the rows
+    /// on the round's deny list; an error blocks the round.
+    fn disable_flips(&mut self, flips: &[(String, String)]) -> Result<(), String>;
+    /// Leaves the flip proof's runs on the failure of `suite`, where its mender reads them.
+    fn record_flip_proof(&mut self, _suite: &str, _runs: &[ProofRun]) {}
     /// The registry rows this round lifted, each as (registry test id, owner member).
     fn lifted(&self) -> Vec<(String, Id)> {
         vec![]
@@ -706,17 +709,38 @@ const FLIP_JOB_BASE: u64 = 1 << 40;
 /// A red naming more tests than this is not a flip: a flip is one or two flaky tests, not a broken package.
 const MAX_FLIP_TESTS: usize = 5;
 
-/// A flip is never shipped (law-a-test-that-flips-is-deleted): each flaky suite must run green
-/// alone twice on the round tree, alone on the base, and alone on every member that touches
-/// it; then it is deleted from the round. A plain run that is red while its twin is green is
-/// the suite flipping again, which the law deletes; any other red blocks the round.
+/// One proof run: the members it left out and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofRun {
+    pub removal: Vec<Id>,
+    pub result: String,
+}
+
+impl ProofRun {
+    pub fn label(&self) -> String {
+        format!("without [{}]: {}", self.removal.join(","), self.result)
+    }
+}
+
+fn result_word(r: JobResult) -> &'static str {
+    match r {
+        JobResult::Green => "green",
+        JobResult::Red => "red",
+        JobResult::Fault => "fault",
+    }
+}
+
+/// The deterministic detector of a flip, and the evidence a mender judges it by: each flaky
+/// suite runs alone twice on the round tree, alone on the base, and alone on every member that
+/// touches it. It disables nothing; `Ok` says every run was green (a plain run that is red
+/// while its twin is green is the suite flipping again), `Err` that one was not.
 fn remove_flips<R: RoundRunner, O: RoundOps>(
     runner: &mut R,
     ops: &mut O,
     flaky: &[String],
     members: &[Member],
     budget: Budget,
-) -> Result<(), NotAFlip> {
+) -> Result<Proven, NotAFlip> {
     let ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
     let mut queue: VecDeque<Job> = VecDeque::new();
     let mut next = FLIP_JOB_BASE;
@@ -751,6 +775,8 @@ fn remove_flips<R: RoundRunner, O: RoundOps>(
         }
     }
     let suite_of: BTreeMap<u64, String> = queue.iter().map(|j| (j.id, j.suite.clone())).collect();
+    let removal_of: BTreeMap<u64, Vec<Id>> = queue.iter().map(|j| (j.id, j.removal.clone())).collect();
+    let mut runs: BTreeMap<String, Vec<ProofRun>> = BTreeMap::new();
     let base_jobs: BTreeSet<u64> = queue
         .iter()
         .filter(|j| j.purpose == Purpose::Base)
@@ -796,6 +822,10 @@ fn remove_flips<R: RoundRunner, O: RoundOps>(
             flying.remove(&id);
             if let Some(suite) = suite_of.get(&id) {
                 running = running.saturating_sub(1);
+                runs.entry(suite.clone()).or_default().push(ProofRun {
+                    removal: removal_of.get(&id).cloned().unwrap_or_default(),
+                    result: result_word(r).into(),
+                });
                 let plain = plain_jobs.contains(&id);
                 match r {
                     JobResult::Green => {
@@ -825,19 +855,21 @@ fn remove_flips<R: RoundRunner, O: RoundOps>(
         }
     }
     unproven.extend(plain_red.into_iter().filter(|s| !plain_green.contains(s)));
+    let member_owns = base_green && !faulted;
     if !unproven.is_empty() {
-        let reds: Vec<String> = unproven.into_iter().collect();
         return Err(NotAFlip {
-            reds,
-            member_owns: base_green && !faulted,
+            reds: unproven.into_iter().collect(),
+            member_owns,
+            runs,
         });
     }
-    println!(
-        "batcher: flip proven, disabling for the round: {}",
-        flaky.join(",")
-    );
-    let ids: Vec<String> = flaky.iter().map(|s| format!("suite:{s}")).collect();
-    ops.disable_flips(&ids).map_err(NotAFlip::fault)
+    Ok(Proven { member_owns, runs })
+}
+
+/// Every flaky suite ran green on every proof run.
+struct Proven {
+    member_owns: bool,
+    runs: BTreeMap<String, Vec<ProofRun>>,
 }
 
 /// A flaky suite that did not prove green. `member_owns`: the base ran green and no job faulted,
@@ -845,6 +877,7 @@ fn remove_flips<R: RoundRunner, O: RoundOps>(
 struct NotAFlip {
     reds: Vec<String>,
     member_owns: bool,
+    runs: BTreeMap<String, Vec<ProofRun>>,
 }
 
 impl NotAFlip {
@@ -852,6 +885,7 @@ impl NotAFlip {
         NotAFlip {
             reds: vec![why],
             member_owns: false,
+            runs: BTreeMap::new(),
         }
     }
 
@@ -860,8 +894,93 @@ impl NotAFlip {
     }
 }
 
+/// What the menders of this pass answered, once every one has or the last deadline has passed;
+/// none when no mending batch holds the round.
+fn settled_failures<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    d: &Decision,
+    members: &[Member],
+) -> Result<Vec<crate::mender::Failure>, String> {
+    let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
+    let mut serve = || {
+        if let Some(dir) = &probe_dir {
+            serve_probe_requests(runner, dir, members, graph.as_ref());
+        }
+    };
+    Ok(match ops.settle_mending(d, members, &mut serve) {
+        Some(m) => m?.failures,
+        None => vec![],
+    })
+}
+
+/// A red the detectors call a flip is disabled only on its mender's `flaky`, with the mender's
+/// diagnosis as the row's reason. A mender's return ejects the members it names; any other
+/// answer, or none, is the red of a suite that did not flip. `None`: every flaky suite was
+/// disabled and the round lands as it is.
+fn settle_flips<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    d: &Decision,
+    members: &[Member],
+    budget: Budget,
+) -> Result<Option<RoundEnd>, String> {
+    use crate::mender::Outcome as Said;
+    let (proven, runs, owns) = match remove_flips(runner, ops, &d.flaky, members, budget) {
+        Ok(p) => (d.flaky.clone(), p.runs, p.member_owns),
+        Err(n) => {
+            let proven = d.flaky.iter().filter(|s| !n.reds.contains(s)).cloned().collect();
+            (proven, n.runs, n.member_owns)
+        }
+    };
+    for (suite, runs) in &runs {
+        ops.record_flip_proof(suite, runs);
+    }
+    let settled = settled_failures(runner, ops, d, members)?;
+    let said = |suite: &String| settled.iter().find(|f| &f.suite == suite);
+    let flips: Vec<(String, String)> = proven
+        .iter()
+        .filter_map(|s| said(s).filter(|f| f.outcome == Said::Flaky).map(|f| (format!("suite:{s}"), f.diagnosis.clone())))
+        .collect();
+    if !flips.is_empty() {
+        println!(
+            "batcher: flip, answered flaky by its mender, disabling for the round: {}",
+            flips.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(",")
+        );
+        if let Err(e) = ops.disable_flips(&flips) {
+            ops.incident("unattributed", std::slice::from_ref(&e));
+            return Ok(Some(RoundEnd::Blocked(NotAFlip::fault(e).reason())));
+        }
+    }
+    let disabled = |s: &String| flips.iter().any(|(t, _)| t == &format!("suite:{s}"));
+    let open: Vec<String> = d.flaky.iter().filter(|s| !disabled(s)).cloned().collect();
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let returned: Vec<crate::mender::Failure> = settled.iter().filter(|f| open.contains(&f.suite)).cloned().collect();
+    let unowned: Vec<String> = open
+        .iter()
+        .filter(|s| !returned.iter().any(|f| &f.suite == *s && f.outcome == Said::Returned && !f.members.is_empty() && f.members.iter().all(|id| members.iter().any(|m| &m.id == id))))
+        .cloned()
+        .collect();
+    if unowned.is_empty() {
+        if let Some(end) = eject_returns(ops, members, &open, None, &returned)? {
+            return Ok(Some(end));
+        }
+    }
+    let red = NotAFlip { reds: open, member_owns: owns, runs: BTreeMap::new() };
+    if let ([only], true) = (members, red.member_owns) {
+        eject_owner(ops, only, &red.reds, &[], None, true).map_err(refused)?;
+        return Ok(Some(RoundEnd::Emptied("round emptied by ejection".into())));
+    }
+    ops.incident("unattributed", &red.reds);
+    Ok(Some(RoundEnd::Blocked(red.reason())))
+}
+
 pub struct Mended {
     pub next: crate::mender::Next,
+    /// Every failure the pass's menders settled, as they answered.
+    pub failures: Vec<crate::mender::Failure>,
     pub unattributed: Vec<String>,
     /// Every suite the pass's menders handled: what the next pass must prove green.
     pub suites: Vec<String>,
@@ -1066,6 +1185,19 @@ impl Probes {
                     .is_some_and(|p| p.verdict == Some(true))
             })
             .unwrap_or(0)
+    }
+
+    /// Every verdict had, as the run that left out the members it did not hold.
+    fn runs(&self, members: &[Member]) -> Vec<ProofRun> {
+        self.seen
+            .iter()
+            .filter_map(|((_, held), p)| {
+                Some(ProofRun {
+                    removal: members.iter().map(|m| m.id.clone()).filter(|id| !held.contains(id)).collect(),
+                    result: if p.verdict? { "green" } else { "red" }.into(),
+                })
+            })
+            .collect()
     }
 
     /// The full-membership probe that must reproduce the red before anything is searched; a
@@ -1726,10 +1858,37 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
             let ids = flip_ids(&f.failed);
             if let Some(ids) = ids.filter(|ids| ids.len() <= MAX_FLIP_TESTS) {
                 println!(
-                    "batcher: {} red{tests} is red on the round tree, green on rerun, on the base and on every member alone — a flip",
+                    "batcher: {} red{tests} is red on the round tree, green on rerun, on the base and on every member alone — shaped like a flip, asking its mender",
                     f.name
                 );
-                return Ok(FilterEject::Flipped(ids));
+                ops.record_flip_proof(&f.name, &probes.runs(members));
+                let settled = settled_failures(runner, ops, &Decision::default(), members)?;
+                if let Some(said) = settled.into_iter().find(|s| s.suite == f.name) {
+                    match said.outcome {
+                        crate::mender::Outcome::Flaky => {
+                            return Ok(FilterEject::Flipped(ids, said.diagnosis));
+                        }
+                        crate::mender::Outcome::Returned => {
+                            let line = format!("{} — returned by the mender of {}", said.diagnosis, f.name);
+                            let actions: Vec<Action> = said
+                                .members
+                                .iter()
+                                .filter(|id| members.iter().any(|m| &m.id == *id))
+                                .map(|id| Action::Eject { id: id.clone(), line: line.clone() })
+                                .collect();
+                            if !actions.is_empty() {
+                                let left = who_left(members, &leaving(members, &actions, &f.name));
+                                return Ok(
+                                    match apply_build_actions(ops, members, &actions, &f.name, &f.failed)? {
+                                        Some(next) => FilterEject::Survivors(next),
+                                        None => FilterEject::Emptied(left),
+                                    },
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
             kind = "unattributed";
         }
@@ -1807,6 +1966,10 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
     } else {
         FilterEject::Survivors(rebuilt)
     })
+}
+
+fn flips_with(ids: &[String], why: &str) -> Vec<(String, String)> {
+    ids.iter().map(|id| (id.clone(), why.to_string())).collect()
 }
 
 /// The registry id of each failing test line, `None` when one cannot be named: a line that is
@@ -2105,8 +2268,9 @@ enum FilterEject {
     Survivors(Vec<Member>),
     /// Lint lines no member owns were left after the named members were ejected.
     BaseLines(String),
-    /// The registry ids of tests proven to flip: they are disabled and the same members certify again.
-    Flipped(Vec<String>),
+    /// The registry ids of tests whose mender answered `flaky`, and its diagnosis: they are
+    /// disabled and the same members certify again.
+    Flipped(Vec<String>, String),
     /// The control probe on the full membership gave no verdict twice: the round is not judged.
     Faulted(String),
     /// Green on the host the tier last ran green on: nobody is charged.
@@ -2787,8 +2951,23 @@ fn eject_returned_owners<O: RoundOps>(
     red_suites: &[String],
     red_filter: Option<&FilterRed>,
 ) -> Result<Option<RoundEnd>, String> {
+    let returned = ops.returned_for_attribution();
+    eject_returns(ops, members, red_suites, red_filter, &returned)
+}
+
+fn eject_returns<O: RoundOps>(
+    ops: &mut O,
+    members: &[Member],
+    red_suites: &[String],
+    red_filter: Option<&FilterRed>,
+    returned: &[crate::mender::Failure],
+) -> Result<Option<RoundEnd>, String> {
     let in_round = |id: &Id| members.iter().any(|m| &m.id == id);
-    for f in ops.returned_for_attribution() {
+    for f in returned {
+        use crate::mender::Outcome as Said;
+        if f.outcome != Said::Returned {
+            continue;
+        }
         let red = if is_filter_suite(&f.suite) {
             red_filter.is_some_and(|r| r.name == f.suite)
         } else {
@@ -2941,8 +3120,8 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             f.name
         );
         match eject_filter_owners(runner, ops, &f, &members)? {
-            FilterEject::Flipped(ids) => {
-                if let Err(e) = ops.disable_flips(&ids) {
+            FilterEject::Flipped(ids, why) => {
+                if let Err(e) = ops.disable_flips(&flips_with(&ids, &why)) {
                     return Ok(RoundEnd::Blocked(format!(
                         "cannot disable the flip {}: {e}",
                         ids.join(", ")
@@ -3208,8 +3387,8 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             let next = match eject_filter_owners(runner, ops, f, &members)? {
                 FilterEject::Survivors(next) => next,
                 FilterEject::BaseLines(why) => return Ok(RoundEnd::Blocked(why)),
-                FilterEject::Flipped(ids) => {
-                    if let Err(e) = ops.disable_flips(&ids) {
+                FilterEject::Flipped(ids, why) => {
+                    if let Err(e) = ops.disable_flips(&flips_with(&ids, &why)) {
                         return Ok(RoundEnd::Blocked(format!(
                             "cannot disable the flip {}: {e}",
                             ids.join(", ")
@@ -3489,13 +3668,8 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         }
         if d.owners.is_empty() {
             if !d.flaky.is_empty() {
-                if let Err(red) = remove_flips(runner, ops, &d.flaky, &members, budget) {
-                    if let ([only], true) = (members.as_slice(), red.member_owns) {
-                        eject_owner(ops, only, &red.reds, &[], None, true).map_err(refused)?;
-                        return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
-                    }
-                    ops.incident("unattributed", &red.reds);
-                    return Ok(RoundEnd::Blocked(red.reason()));
+                if let Some(end) = settle_flips(runner, ops, &d, &members, budget)? {
+                    return Ok(end);
                 }
             }
             return Ok(RoundEnd::Land {
@@ -4120,6 +4294,10 @@ pub(crate) mod tests {
         pub fixed: Option<std::rc::Rc<std::cell::Cell<bool>>>,
         pub recorded: Vec<(u32, Decision)>,
         pub disabled: Vec<Vec<String>>,
+        /// Each disabled registry id with the reason its row carries.
+        pub disabled_why: Vec<(String, String)>,
+        /// The flip proof runs left for each suite's mender.
+        pub proofs: Vec<(String, Vec<ProofRun>)>,
         pub judged: Vec<(Vec<String>, Vec<String>)>,
         /// Base shas the base will move to, one per `base_moved` call; empty means it never moves.
         pub moves: Vec<String>,
@@ -4308,12 +4486,16 @@ pub(crate) mod tests {
             let t = self.touch.get(suite).cloned().unwrap_or_default();
             members.iter().filter(|m| t.contains(m)).cloned().collect()
         }
-        fn disable_flips(&mut self, tests: &[String]) -> Result<(), String> {
+        fn disable_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
             if let Some(line) = &self.refuse_disable {
                 return Err(line.clone());
             }
-            self.disabled.push(tests.to_vec());
+            self.disabled.push(flips.iter().map(|(t, _)| t.clone()).collect());
+            self.disabled_why.extend(flips.iter().cloned());
             Ok(())
+        }
+        fn record_flip_proof(&mut self, suite: &str, runs: &[ProofRun]) {
+            self.proofs.push((suite.to_string(), runs.to_vec()));
         }
         fn lifted(&self) -> Vec<(String, Id)> {
             self.lifted.clone()
@@ -4347,7 +4529,7 @@ pub(crate) mod tests {
             if self.merge_menders.is_empty() {
                 return None;
             }
-            Some(Ok(Mended { next: self.merge_menders.remove(0), unattributed: vec![], suites: vec![] }))
+            Some(Ok(Mended { next: self.merge_menders.remove(0), failures: vec![], unattributed: vec![], suites: vec![] }))
         }
         fn settle_mending(&mut self, d: &Decision, members: &[Member], serve: &mut dyn FnMut()) -> Option<Result<Mended, String>> {
             serve();
@@ -4363,6 +4545,7 @@ pub(crate) mod tests {
                 self.mender_prior = decided.prior;
                 return Some(Ok(Mended {
                     next: decided.next,
+                    failures,
                     unattributed: decided.unattributed,
                     suites: d.owned_suites(),
                 }));
@@ -4372,6 +4555,7 @@ pub(crate) mod tests {
             }
             Some(Ok(Mended {
                 next: self.menders.remove(0),
+                failures: vec![],
                 unattributed: vec![],
                 suites: d.owned_suites(),
             }))
@@ -4386,6 +4570,15 @@ pub(crate) mod tests {
                 .filter(|(at, _)| *at <= now)
                 .map(|(_, f)| f.clone())
                 .collect()
+        }
+    }
+
+    fn said_flaky(suite: &str) -> crate::mender::Failure {
+        crate::mender::Failure {
+            suite: suite.into(),
+            outcome: crate::mender::Outcome::Flaky,
+            diagnosis: format!("{suite} races its own fixture"),
+            members: vec![],
         }
     }
 
@@ -5231,7 +5424,10 @@ pub(crate) mod tests {
     fn a_flip_is_proven_green_alone_and_deleted_from_the_round_never_landed() {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         ops.touch.insert("test-04.sh".into(), vec!["m2".into()]);
         let end = attribute_round(
             &mut f,
@@ -5273,7 +5469,10 @@ pub(crate) mod tests {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
         f.flips_again.insert("test-04.sh".into());
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -5291,6 +5490,100 @@ pub(crate) mod tests {
         );
         assert_eq!(ops.disabled, vec![vec!["suite:test-04.sh".to_string()]]);
         assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
+    }
+
+    fn flipping_suite() -> (Fake, Ops) {
+        let mut f = Fake::new(|_, _| false);
+        f.flaky.insert("test-04.sh".into());
+        let mut ops = Ops::default();
+        ops.touch.insert("test-04.sh".into(), vec!["m2".into()]);
+        (f, ops)
+    }
+
+    fn attribute_flip(f: &mut Fake, ops: &mut Ops, members: Vec<Member>) -> RoundEnd {
+        attribute_round(f, ops, &corpus(6), members, Budget { slots: 6, maxpar: 2 }).unwrap()
+    }
+
+    #[test_id(toz6bha)]
+    #[test]
+    fn a_suite_green_on_every_proof_run_is_not_disabled_when_no_mender_answers() {
+        let (mut f, mut ops) = flipping_suite();
+        let end = attribute_flip(&mut f, &mut ops, three());
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert!(matches!(end, RoundEnd::Blocked(ref why) if why.contains("test-04.sh")), "{end:?}");
+        assert_eq!(f.jobs.iter().filter(|(j, _, _)| j.id >= FLIP_JOB_BASE).count(), 4, "the proof still runs");
+    }
+
+    #[test_id(ty4c6fg)]
+    #[test]
+    fn a_lone_member_whose_suite_flipped_with_no_mender_answer_is_ejected_for_it() {
+        let (mut f, mut ops) = flipping_suite();
+        let end = attribute_flip(&mut f, &mut ops, vec![member("m2")]);
+        assert!(ops.disabled.is_empty());
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["test-04.sh".to_string()])]);
+        assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
+    }
+
+    #[test_id(t3qy1ic)]
+    #[test]
+    fn a_suite_the_mender_answers_flaky_is_disabled_with_its_diagnosis_and_the_round_lands() {
+        let (mut f, mut ops) = flipping_suite();
+        ops.mender_failures = vec![vec![said_flaky("test-04.sh")]];
+        let end = attribute_flip(&mut f, &mut ops, three());
+        assert_eq!(ops.disabled, vec![vec!["suite:test-04.sh".to_string()]]);
+        assert_eq!(ops.disabled_why, vec![("suite:test-04.sh".to_string(), "test-04.sh races its own fixture".to_string())]);
+        assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
+    }
+
+    #[test_id(tzyo47t)]
+    #[test]
+    fn a_suite_the_mender_returns_a_member_for_ejects_it_with_the_diagnosis_and_disables_nothing() {
+        let (mut f, mut ops) = flipping_suite();
+        ops.mender_failures = vec![vec![crate::mender::Failure {
+            suite: "test-04.sh".into(),
+            outcome: crate::mender::Outcome::Returned,
+            diagnosis: "m2 adds the race".into(),
+            members: vec!["m2".into()],
+        }]];
+        let end = attribute_flip(&mut f, &mut ops, three());
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert_eq!(land_ids(end), vec!["m1", "m3"]);
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["test-04.sh".to_string()])]);
+        assert!(ops.returned.iter().any(|(id, why)| id == "m2" && why.contains("m2 adds the race")), "{:?}", ops.returned);
+    }
+
+    #[test_id(tnm42g7)]
+    #[test]
+    fn a_suite_the_mender_is_unsure_of_blocks_the_round_and_disables_nothing() {
+        let (mut f, mut ops) = flipping_suite();
+        let mut said = said_flaky("test-04.sh");
+        said.outcome = crate::mender::Outcome::Unsure;
+        ops.mender_failures = vec![vec![said]];
+        let end = attribute_flip(&mut f, &mut ops, three());
+        assert!(ops.disabled.is_empty());
+        assert!(matches!(end, RoundEnd::Blocked(ref why) if why.contains("test-04.sh")), "{end:?}");
+    }
+
+    #[test_id(tct3abz)]
+    #[test]
+    fn every_proof_run_is_left_for_the_mender_with_its_removal_set_and_result() {
+        let (mut f, mut ops) = flipping_suite();
+        ops.mender_failures = vec![vec![said_flaky("test-04.sh")]];
+        attribute_flip(&mut f, &mut ops, three());
+        let [(suite, runs)] = &ops.proofs[..] else { panic!("{:?}", ops.proofs) };
+        assert_eq!(suite, "test-04.sh");
+        let mut got: Vec<(Vec<String>, String)> = runs.iter().map(|r| (r.removal.clone(), r.result.clone())).collect();
+        got.sort();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            vec![
+                (ids(&[]), "green".to_string()),
+                (ids(&[]), "green".to_string()),
+                (ids(&["m1", "m2", "m3"]), "green".to_string()),
+                (ids(&["m1", "m3"]), "green".to_string()),
+            ]
+        );
     }
 
     #[test_id(twlli2z)]
@@ -5785,6 +6078,7 @@ pub(crate) mod tests {
         f.needs_runner = true;
         f.prior_suites = vec!["test-01.sh".into()];
         let mut ops = touching_ops(&[("test-01.sh", &["m1"])]);
+        ops.mender_failures = vec![vec![said_flaky("test-01.sh")]];
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -6062,7 +6356,10 @@ pub(crate) mod tests {
     fn a_flaky_red_ejects_no_one() {
         let mut f = Fake::new(|_, _| false);
         f.flaky.insert("test-04.sh".into());
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-04.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -6732,7 +7029,10 @@ pub(crate) mod tests {
     fn nothing_is_ejected_when_every_red_is_a_flake_or_the_base_s() {
         let mut f = Fake::new(|s, _| s == "test-06.sh");
         f.flaky.insert("test-02.sh".into());
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-02.sh")]],
+            ..Ops::default()
+        };
         let end = attribute_round(
             &mut f,
             &mut ops,
@@ -9495,7 +9795,10 @@ pub(crate) mod tests {
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9520,7 +9823,10 @@ pub(crate) mod tests {
         f.prior = Some(flip_red(&[FLIP_UNIT]));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(f.main_kind.is_empty(), "no corpus run: {:?}", f.main_kind);
@@ -9549,7 +9855,10 @@ pub(crate) mod tests {
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[TIMEOUT_UNIT])));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9598,7 +9907,10 @@ pub(crate) mod tests {
         f.prior = Some(flip_red(&[FLIP_UNIT]));
         f.bisects = true;
         f.rerun_green = true;
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = one_member_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
@@ -9636,7 +9948,10 @@ pub(crate) mod tests {
     fn a_one_member_round_red_in_a_prior_suite_its_diff_does_not_touch_is_rerun_not_ejected() {
         let mut f = Fake::new(|_, _| false);
         f.prior_suites = vec!["test-03.sh".into()];
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("test-03.sh")]],
+            ..Ops::default()
+        };
         let end = one_member_round(&mut f, &mut ops);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(land_ids(end), vec!["m1"]);
@@ -9650,11 +9965,92 @@ pub(crate) mod tests {
         f.bisects = true;
         f.rerun_green = true;
         f.unknown_alone = Some("m2".into());
-        let mut ops = Ops::default();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert_eq!(f.probes.len(), 1, "one probe, no search: {:?}", f.probes);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
+    }
+
+    #[test_id(ttjo5jb)]
+    #[test]
+    fn a_filter_red_whose_full_membership_probe_is_green_is_not_disabled_when_no_mender_answers() {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
+        f.bisects = true;
+        f.rerun_green = true;
+        let mut ops = Ops::default();
+        let end = flip_round(&mut f, &mut ops);
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+        assert!(ops.incidents.iter().any(|(k, _)| k == "unattributed"), "{:?}", ops.incidents);
+    }
+
+    #[test_id(tfp4t6j)]
+    #[test]
+    fn a_filter_red_the_mender_answers_flaky_is_disabled_with_its_diagnosis_and_its_probe_is_left_as_a_proof_run() {
+        let mut f = Fake::new(|_, _| false);
+        f.prior = Some(flip_red(&[FLIP_UNIT]));
+        f.bisects = true;
+        f.rerun_green = true;
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
+        let end = flip_round(&mut f, &mut ops);
+        assert_eq!(ops.disabled_why, vec![("test:t0facta".to_string(), "unit-tests races its own fixture".to_string())]);
+        assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
+        let [(suite, runs)] = &ops.proofs[..] else { panic!("{:?}", ops.proofs) };
+        assert_eq!(suite, "unit-tests");
+        assert_eq!(runs.iter().map(ProofRun::label).collect::<Vec<_>>(), ["without []: green"]);
+    }
+
+    fn flip_round_said(said: crate::mender::Failure) -> (Ops, RoundEnd) {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(red_once_on_the_whole_tree(flip_red(&[FLIP_UNIT])));
+        f.bisects = true;
+        f.rerun_green = true;
+        let mut ops = Ops {
+            mender_failures: vec![vec![said]],
+            ..Ops::default()
+        };
+        let end = flip_round(&mut f, &mut ops);
+        (ops, end)
+    }
+
+    fn unit_tests_said(outcome: crate::mender::Outcome, members: &[&str]) -> crate::mender::Failure {
+        crate::mender::Failure {
+            suite: "unit-tests".into(),
+            outcome,
+            diagnosis: "m2 adds the race".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        }
+    }
+
+    #[test_id(to6tvgi)]
+    #[test]
+    fn a_filter_red_the_mender_returns_a_member_for_ejects_it_and_disables_nothing() {
+        let (ops, end) = flip_round_said(unit_tests_said(crate::mender::Outcome::Returned, &["m2"]));
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["unit-tests".to_string()])]);
+        assert!(land_ids(end).iter().eq(["m1", "m3"].iter()));
+    }
+
+    #[test_id(tp5uunc)]
+    #[test]
+    fn a_filter_red_the_mender_is_unsure_of_or_returns_for_a_stranger_is_unattributed_and_disables_nothing() {
+        for said in [
+            unit_tests_said(crate::mender::Outcome::Unsure, &[]),
+            unit_tests_said(crate::mender::Outcome::Returned, &["elsewhere"]),
+        ] {
+            let (ops, end) = flip_round_said(said);
+            assert!(ops.disabled.is_empty() && ops.ejected.is_empty());
+            assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+            assert!(ops.incidents.iter().any(|(k, _)| k == "unattributed"), "{:?}", ops.incidents);
+        }
     }
 
     #[test_id(tgbmdkz)]
@@ -9696,6 +10092,7 @@ pub(crate) mod tests {
             graph: Some(graph),
             ..Ops::default()
         };
+        ops.mender_failures = vec![vec![said_flaky("integration-tests")]];
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0lintx".to_string()]]);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
@@ -9731,6 +10128,7 @@ pub(crate) mod tests {
             graph: Some(graph),
             ..Ops::default()
         };
+        ops.mender_failures = vec![vec![said_flaky("integration-tests")]];
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0walx0".to_string()]]);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
@@ -9884,6 +10282,7 @@ pub(crate) mod tests {
             refuse_disable: Some("registry locked".into()),
             ..Ops::default()
         };
+        ops.mender_failures = vec![vec![said_flaky("unit-tests")]];
         match flip_round(&mut f, &mut ops) {
             RoundEnd::Blocked(why) => assert!(
                 why.contains("registry locked") && why.contains("test:t0facta"),
