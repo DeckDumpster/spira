@@ -461,7 +461,7 @@ pub fn contract_page(name: &str) -> String {
 /// (`task-contracts`) and `retired`. Copied here because tests run in the test sandbox, which
 /// hides the home the brain lives in. A contract added there is added here in the commit that
 /// adds its task. The three `source-*` pages are the sources in `tasks::g`, not rows.
-pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-goodput", "reconcile-heimdall", "reconcile-section", "reconciler", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-tower"];
+pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-heimdall", "reconcile-section", "reconciler", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-tower"];
 
 /// Each task name and each stream claimed by more than one row across `families`.
 pub fn clashes(families: &[&[Task]]) -> Vec<String> {
@@ -1082,10 +1082,9 @@ mod tests {
         pin("readiness-dependents", &["lifecycle/"], &["planning/", "readiness/"]);
         pin("supersede-duty", &["lifecycle/", "readiness/"], &["locks/lifecycle/", "planning/"]);
         pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/", "history/"]);
-        pin("incident.alarms", &["telemetry/sections/", "intents/", "telemetry/reconciler/"], &[]);
+        pin("incident.alarms", &["telemetry/sections/", "intents/"], &[]);
         pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("reconcile.content", &["lifecycle/", "planning/", "asks/"], &[]);
-        pin("reconcile.goodput", &["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"], &[]);
         pin("reconcile.section", &["lifecycle/"], &["telemetry/sections/"]);
         pin("hel.sweep", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);

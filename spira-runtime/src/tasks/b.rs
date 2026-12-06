@@ -229,7 +229,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_alarms::NAME,
-        reads: Reads::Only(&["telemetry/sections/", "intents/", "telemetry/reconciler/"]),
+        reads: Reads::Only(&["telemetry/sections/", "intents/"]),
         plane: runtime::Plane::Work,
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
         boot: IncidentAlarms::boot,

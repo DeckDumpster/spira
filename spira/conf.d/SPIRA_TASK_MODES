@@ -50,7 +50,6 @@ publish=act
 queue.step=act
 readiness-dependents=act
 reconcile.content=act
-reconcile.goodput=act
 reconcile.heimdall=act
 reconcile.section=act
 reconciler-flow=act

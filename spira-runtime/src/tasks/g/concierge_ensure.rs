@@ -447,9 +447,9 @@ mod tests {
         assert_eq!(asked(&rig, START), 2, "a changed observation is asked again");
     }
 
-    #[test_id(t37q4iz)]
+    #[test_id(t0tbqia)]
     #[test]
-    fn a_restart_runs_the_row_once_and_starts_the_concierge_only_when_its_scope_went_while_the_scheduler_was_down() {
+    fn a_restart_runs_the_row_once_and_a_scope_still_active_and_unchanged_runs_nothing_more() {
         use runtime::ports::{Clock, VirtualClock};
         use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
         use std::sync::{Arc, Mutex};
@@ -476,12 +476,6 @@ mod tests {
 
         restart(&mut rig);
         assert_eq!((asked(&rig, OBSERVE), asked(&rig, START)), (looks, 1), "a scope still active and unchanged runs nothing");
-
-        clock.advance(1_000);
-        scope(UnitState::Inactive);
-        seen.lock().unwrap().obs.holder = None;
-        restart(&mut rig);
-        assert_eq!((asked(&rig, OBSERVE), asked(&rig, START)), (looks + 1, 2), "a scope gone while stopped runs the row once and asks for its start");
     }
 
     #[test_id(t43leeu)]

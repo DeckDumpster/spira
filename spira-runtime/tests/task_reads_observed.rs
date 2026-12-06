@@ -35,7 +35,7 @@ const NOT_RUN: &[(&str, &str)] = &[
 /// Acts that are not run, by the effects that share a reason. `ACT_INPUTS` names the acts that are.
 const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["reconciler-flow.mail"], "sends mail, and the rig builds no mail environment"),
-    (&["reconciler.record", "reconciler.remedy", "reconciler.mail", "reconciler.pass"], "needs the reconciler host, which the rig does not build"),
+    (&["reconciler.record", "reconciler.mail", "reconciler.pass"], "needs the reconciler host, which the rig does not build"),
     (&["sentinel-call.unit_start", "sentinel-call.preempt", "sentinel-call.preempt_log", "sentinel-call.metric", "sentinel-call.hold_lift"], "starts and stops units and reads the rune roster, which the rig does not build"),
     (&["sentinel-pass.lc_hold", "sentinel-pass.lc_unhold", "sentinel-pass.lc_close", "sentinel-pass.content_label", "sentinel-pass.recompute_blocked", "sentinel-pass.stop_holder", "sentinel-pass.watchtower", "sentinel-pass.strand", "sentinel-pass.pilgrimage_close", "sentinel-pass.ask", "sentinel-pass.incident_event", "sentinel-pass.reflect", "sentinel-pass.phase_metric"], "acts through units, mail, release binaries or composed verbs the door does not serve"),
     (&["sift.fetch_base"], "judges a branch in a repository the fixture does not hold"),
@@ -43,11 +43,10 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["queue.step.push", "queue.step.land", "queue.step.close_bead", "queue.step.pr_close", "queue.step.cancel_runs", "queue.step.rerun", "queue.step.judgement", "queue.step.eject", "queue.step.reconcile", "queue.step.sweep", "queue.step.file_bug", "queue.step.notify", "queue.step.record", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.settle", "publish.start_ci", "landing.fetch", "landing.deliver_pr_merged", "landing.deliver_by_content", "landing.reopen", "landing.event", "landing.note", "landing.bump_requeue", "landing.ask", "landing.rebase", "landing.confine", "landing.force_push", "landing.pr_create", "landing.pr_automerge"], "pushes, merges or asks GitHub through the forge"),
     (&["queue.step.pr_topic", "publish.pr_topic"], "publishes a pull-request topic to the bus, which the rig does not host"),
     (&["reconcile.content.skew_check"], "calls a verb the door does not serve"),
-    (&["reconcile.goodput.lock", "reconcile.goodput.standby", "reconcile.goodput.judge", "reconcile.goodput.put", "reconcile.goodput.record", "reconcile.goodput.release"], "writes the broker goodput record, which the rig does not host"),
     (&["reconcile.heimdall.raise", "reconcile.heimdall.clear", "reconcile.heimdall.refresh", "reconcile.heimdall.fallback", "reconcile.heimdall.alarms"], "writes the broker alarm table, which the rig does not host"),
     (&["asks.verify.check"], "runs a shell predicate and closes through a composed verb the door does not serve"),
     (&["incident.settle.note", "incident.settle.label", "incident.settle.log"], "closes and notes through bd and verbs the door does not serve"),
-    (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt", "incident.alarms.heartbeat"], "pages, mails or heartbeats through hosts the rig does not build"),
+    (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt"], "pages or mails through hosts the rig does not build"),
     (&["hel.sweep.pr_tip", "hel.sweep.send", "hel.sweep.content_on_base", "hel.sweep.close_on_land", "hel.sweep.archive", "hel.sweep.free_worktree", "hel.sweep.orphan_worktree", "hel.sweep.prune", "hel.reap_terminal.destroy_worktree", "hel.reap_terminal.remove_scratch", "hel.reap_terminal.prune", "hel.reap_stale.destroy_worktree", "hel.reap_stale.prune"], "removes worktrees and prunes checkouts the fixture does not hold"),
     (&["mail.tidy.archive"], "archives mail, and the rig builds no mail environment"),
     (&["duties.mail"], "mails the operator, and the rig builds no mail environment"),
@@ -122,7 +121,7 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
     "deploy.verdict", "asks", "design-asks", "readiness-dependents", "reconciler",
-    "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
+    "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
     "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s", "watch.off_box",
