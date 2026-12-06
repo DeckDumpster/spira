@@ -2122,7 +2122,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 );
                 ops.record_flip_proof(&f.name, &probes.runs(members));
                 let settled = settled_failures(runner, ops, &Decision::default(), members)?;
-                if let Some(said) = settled.into_iter().find(|s| s.suite == f.name) {
+                if let Some(said) = settled.into_iter().find(|s| carries_red(&f.name, &s.suite)) {
                     match said.outcome {
                         crate::mender::Outcome::Flaky => {
                             return Ok(FilterEject::Flipped(ids, said.diagnosis));
@@ -3335,6 +3335,12 @@ pub fn is_test_phase(name: &str) -> bool {
     matches!(name, "unit-tests" | "integration-tests")
 }
 
+/// The mender is filed per corpus suite, so a red named by either test phase is carried by the
+/// `unit-tests` failure.
+fn carries_red(red: &str, failure_suite: &str) -> bool {
+    failure_suite == red || (is_test_phase(red) && failure_suite == "unit-tests")
+}
+
 pub fn is_filter_suite(name: &str) -> bool {
     matches!(name, "unit-tests" | "integration-tests" | "spira-lint") || name.starts_with("fence-")
 }
@@ -3365,7 +3371,7 @@ fn eject_returns<O: RoundOps>(
             continue;
         }
         let red = if is_filter_suite(&f.suite) {
-            red_filter.is_some_and(|r| r.name == f.suite)
+            red_filter.is_some_and(|r| carries_red(&r.name, &f.suite))
         } else {
             red_suites.contains(&f.suite)
         };
@@ -10575,6 +10581,114 @@ pub(crate) mod tests {
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(land_ids(end), vec!["m1", "m2"]);
+    }
+
+    fn integration_red(failed: &str) -> FilterRed {
+        FilterRed { name: "integration-tests".into(), ..flip_red(&[failed]) }
+    }
+
+    fn integration_prior_round(members: Vec<Member>, ops: &mut Ops, red: &str) -> RoundEnd {
+        let mut f = Fake::new(|_, _| false);
+        f.bisects = true;
+        f.green_at_named_scope = true;
+        f.filter = Some(Box::new(|tree| (tree.len() >= 2).then(|| integration_red(FLIP_UNIT))));
+        f.prior = Some(integration_red(red));
+        attribute_round(&mut f, ops, &corpus(3), members, Budget { slots: 6, maxpar: 2 }).unwrap()
+    }
+
+    #[test_id(tm8xqk2)]
+    #[test]
+    fn an_integration_tests_red_a_one_member_round_flips_is_disabled_on_the_unit_tests_mender_answer() {
+        let mut ops = Ops { mender_failures: vec![vec![said_flaky("unit-tests")]], ..Ops::default() };
+        let end = integration_prior_round(vec![member("m1")], &mut ops, FLIP_UNIT);
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+        assert_eq!(land_ids(end), vec!["m1"]);
+    }
+
+    #[test_id(tq3vz7d)]
+    #[test]
+    fn an_integration_tests_red_two_members_flip_is_disabled_and_both_land() {
+        let mut ops = Ops { mender_failures: vec![vec![said_flaky("unit-tests")]], ..Ops::default() };
+        let end = integration_prior_round(two(), &mut ops, FLIP_UNIT);
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+        assert_eq!(land_ids(end), vec!["m1", "m2"]);
+    }
+
+    #[test_id(tw5nb9r)]
+    #[test]
+    fn an_integration_tests_red_before_any_suite_ran_is_disabled_on_the_unit_tests_mender_answer() {
+        let mut f = Fake::new(|_, _| false);
+        f.bisects = true;
+        f.green_at_named_scope = true;
+        f.filter = Some(red_once_on_the_whole_tree(integration_red(FLIP_UNIT)));
+        let mut ops = Ops { mender_failures: vec![vec![said_flaky("unit-tests")]], ..Ops::default() };
+        let end = flip_round(&mut f, &mut ops);
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+        assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
+    }
+
+    #[test_id(tz2hc6j)]
+    #[test]
+    fn an_integration_tests_red_the_unit_tests_mender_returns_a_member_for_ejects_that_member() {
+        let mut ops = Ops {
+            mender_failures: vec![vec![unit_tests_said(crate::mender::Outcome::Returned, &["m2"])]],
+            ..Ops::default()
+        };
+        let end = integration_prior_round(two(), &mut ops, FLIP_UNIT);
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["integration-tests".to_string()])]);
+        assert_eq!(land_ids(end), vec!["m1"]);
+    }
+
+    #[test_id(tr6kw1v)]
+    #[test]
+    fn an_integration_tests_red_a_returned_unit_tests_failure_names_a_member_for_ejects_it_before_probing() {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(Box::new(|tree| (tree.len() >= 2).then(|| integration_red(FLIP_UNIT))));
+        f.prior = Some(integration_red(FLIP_UNIT));
+        let mut ops = Ops {
+            attributed_returns: vec![unit_tests_said(crate::mender::Outcome::Returned, &["m2"])],
+            ..Ops::default()
+        };
+        let end = attribute_round(&mut f, &mut ops, &corpus(3), two(), Budget { slots: 6, maxpar: 2 }).unwrap();
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["unit-tests".to_string()])]);
+        assert_eq!(land_ids(end), vec!["m1"]);
+    }
+
+    #[test_id(tb4yd8p)]
+    #[test]
+    fn an_integration_tests_red_the_unit_tests_mender_is_unsure_of_stays_blocked() {
+        let mut said = said_flaky("unit-tests");
+        said.outcome = crate::mender::Outcome::Unsure;
+        let mut ops = Ops { mender_failures: vec![vec![said]], ..Ops::default() };
+        let end = integration_prior_round(two(), &mut ops, FLIP_UNIT);
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert!(matches!(end, RoundEnd::Blocked(ref why) if why.contains("names no member that can be ejected")), "{end:?}");
+    }
+
+    #[test_id(tn7sg3m)]
+    #[test]
+    fn a_third_integration_tests_flip_ends_the_round_on_the_flip_limit_charging_no_member() {
+        let mut f = Fake::new(|_, _| false);
+        f.bisects = true;
+        f.green_at_named_scope = true;
+        f.filter = Some(Box::new(|tree| (tree.len() >= 2).then(|| integration_red(FLIP_UNIT))));
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")], vec![said_flaky("unit-tests")], vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
+        for red in [FLIP_UNIT, FLIP_UNIT_B] {
+            f.prior = Some(integration_red(red));
+            land_ids(attribute_round(&mut f, &mut ops, &corpus(3), two(), Budget { slots: 6, maxpar: 2 }).unwrap());
+        }
+        f.prior = Some(integration_red(FLIP_UNIT_C));
+        let end = attribute_round(&mut f, &mut ops, &corpus(3), two(), Budget { slots: 6, maxpar: 2 }).unwrap();
+        let RoundEnd::FlipLimit { tests } = end else { panic!("{end:?}") };
+        assert_eq!(tests, vec!["test:t0facta", "test:t0factb", "test:t0factc"]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
     }
 
     #[test_id(t33lrnn)]
