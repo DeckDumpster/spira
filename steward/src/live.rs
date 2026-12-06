@@ -7,6 +7,8 @@ use std::time::Duration;
 /// A store read answers within this (`law-a-store-call-answers-in-100ms`).
 const STORE_READ: Duration = Duration::from_millis(100);
 const RUNTIME_READ: Duration = Duration::from_secs(3);
+/// The whole of a paged record is read within this, each page within [`STORE_READ`].
+const RECORD_READ: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Family {
@@ -42,7 +44,11 @@ impl Running for Sockets {
             .ok_or_else(|| unset("the lifecycle store's socket"))?;
         let mut families = Vec::new();
         let mut after: Option<String> = None;
+        let began = std::time::Instant::now();
         loop {
+            if began.elapsed() > RECORD_READ {
+                return Err(format!("`spira-lc topics` was still paging after {RECORD_READ:?}"));
+            }
             let mut argv = vec!["topics"];
             if let Some(a) = after.as_deref() {
                 argv.extend(["--after", a]);

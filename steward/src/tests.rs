@@ -2,7 +2,7 @@ use std::path::Path;
 
 use testkit::TempDir;
 
-use crate::live::{Absent, Family, Running as Live};
+use crate::live::{Absent, Family, Running as Live, Sockets};
 use crate::{machinery, Kind, Running, KINDS};
 
 fn put(root: &Path, rel: &str, text: &str) {
@@ -229,7 +229,7 @@ fn an_unreachable_running_system_gives_a_code_only_answer_marked_as_such() {
 fn a_kind_that_finds_nothing_is_a_fault_not_an_empty_list() {
     let ws = TempDir::new("steward-empty");
     put(ws.path(), "spira-runtime/src/lib.rs", "");
-    for kind in [Kind::Tables, Kind::Topics, Kind::Tasks, Kind::Verbs] {
+    for kind in [Kind::Tables, Kind::Topics, Kind::Tasks, Kind::Verbs, Kind::Keys] {
         let fault = machinery(kind, ws.path(), &Nothing).unwrap_err();
         assert!(fault.contains("the scan is at fault"), "{fault}");
     }
@@ -283,4 +283,98 @@ fn a_task_named_by_a_constant_in_its_own_file_is_listed_under_that_name() {
     let row = "    Task {\n        name: NAME,\n        reads: Reads::None,\n        files: |_| vec![], units: |_| vec![],\n        forge: &[],\n        period: None,\n    },\n];\npub const NAME: &str = \"own-name\";";
     put(ws.path(), "spira-runtime/src/tasks/g/own.rs", &BASE_TASKS.replace("];", row));
     assert_eq!(names(Kind::Tasks, ws.path()), ["base-task", "own-name"]);
+}
+
+fn serve(socket: &Path, replies: Vec<String>) -> std::thread::JoinHandle<Vec<String>> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for body in replies {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            asked.push(line.trim().to_string());
+            let mut stream = &stream;
+            write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{body}", body.len()).unwrap();
+        }
+        asked
+    })
+}
+
+#[test_id(tyusiho)]
+#[test]
+fn the_topic_record_is_read_page_by_page_from_the_store_socket() {
+    let dir = TempDir::new("steward-lc");
+    let socket = dir.path().join("lc.sock");
+    let pages = vec![
+        r#"{"topics":[{"family":"a/+","resident":["x"]}],"next":"a/+"}"#.to_string(),
+        r#"{"topics":[{"family":"b","resident":[]}],"next":null}"#.to_string(),
+    ];
+    let server = serve(&socket, pages);
+    let record = Sockets { lc: Some(socket), ..Sockets::default() }.topic_record().unwrap();
+    assert_eq!(record, [Family { family: "a/+".into(), resident: vec!["x".into()] }, Family { family: "b".into(), resident: vec![] }]);
+    let asked = server.join().unwrap();
+    assert_eq!(asked[0], r#"["topics"]"#);
+    assert_eq!(asked[1], r#"["topics","--after","a/+"]"#);
+}
+
+#[test_id(tkix3en)]
+#[test]
+fn the_tasks_the_scheduler_hosts_are_read_from_its_status() {
+    let dir = TempDir::new("steward-rt");
+    let socket = dir.path().join("rt.sock");
+    let server = serve(&socket, vec![r#"{"tasks":[{"name":"t1"},{"name":"t2"}]}"#.to_string()]);
+    assert_eq!(Sockets { runtime: Some(socket), ..Sockets::default() }.tasks().unwrap(), ["t1", "t2"]);
+    assert_eq!(server.join().unwrap(), [r#"["scheduler","status"]"#]);
+}
+
+#[test_id(t46oi4s)]
+#[test]
+fn an_unset_or_dead_socket_is_unreachable_and_the_answer_stays_code_only() {
+    let ws = workspace();
+    let dir = TempDir::new("steward-dead");
+    let dead = Sockets { lc: Some(dir.path().join("none.sock")), runtime: Some(dir.path().join("none.sock")), sub_dir: Some(dir.path().join("nodir")) };
+    for sockets in [dead, Sockets::default()] {
+        for kind in [Kind::Topics, Kind::Tasks] {
+            let answer = machinery(kind, ws.path(), &sockets).unwrap();
+            assert!(matches!(answer.running, Running::Unreachable(_)), "{kind:?}");
+            assert!(!answer.entries.is_empty());
+        }
+    }
+}
+
+#[test_id(takl7g9)]
+#[test]
+fn a_subscribers_saved_set_names_a_reader_of_a_fixture_topic() {
+    let ws = workspace();
+    let subs = TempDir::new("steward-subs");
+    put(subs.path(), "concierge.subs", r#"{"next":3,"subs":[{"id":"s1","filter":"base/#"},{"id":"s2","at_ms":5}]}"#);
+    put(subs.path(), "concierge.sock", "not a set");
+    let sockets = Sockets { sub_dir: Some(subs.path().to_path_buf()), ..Sockets::default() };
+    assert_eq!(sockets.subscriptions().unwrap(), [("concierge".to_string(), "base/#".to_string())]);
+}
+
+#[test_id(thrsrgb)]
+#[test]
+fn a_cfg_test_import_does_not_hide_what_follows_and_a_test_module_stays_out() {
+    let ws = TempDir::new("steward-cfg");
+    put(ws.path(), "store/a.rs", "#[cfg(test)]\nuse x::y;\nconst A: &str = \"CREATE TABLE real_one (id INT)\";\n#[cfg(test)]\nmod tests {\n    const B: &str = \"CREATE TABLE test_only (id INT)\";\n}\n");
+    assert_eq!(names(Kind::Tables, ws.path()), ["real_one"]);
+}
+
+#[test_id(tymsyqz)]
+#[test]
+fn the_command_line_refuses_an_unknown_kind_with_the_five_and_exits_one_on_an_empty_scan() {
+    let ws = workspace();
+    let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let (code, why) = crate::cli::answer(&argv(&["indexes"])).unwrap_err();
+    assert_eq!(code, 2);
+    assert!(KINDS.iter().all(|k| why.contains(k)), "{why}");
+    let checkout = ws.path().to_str().unwrap();
+    assert!(crate::cli::answer(&argv(&["tables", "--checkout", checkout])).unwrap().contains("base_table"));
+    let empty = TempDir::new("steward-cli-empty");
+    put(empty.path(), "spira-runtime/src/lib.rs", "");
+    let (code, _) = crate::cli::answer(&argv(&["tables", "--checkout", empty.path().to_str().unwrap()])).unwrap_err();
+    assert_eq!(code, 1);
 }

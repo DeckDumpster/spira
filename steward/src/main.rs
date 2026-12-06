@@ -1,8 +1,6 @@
 //! `steward brief-check <checkout>` | `steward rule <repo> --ask <ask-id> --brief-file <path>`.
 
-use steward::{brief, rule};
-
-mod machinery;
+use steward::{brief, cli, rule};
 
 const USAGE: &str = "usage: steward brief-check <checkout> | steward rule <repo> --ask <ask-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
@@ -59,7 +57,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("brief-check") => brief_check(&args[1..]),
         Some("rule") => rule_verb(&args[1..]),
-        Some("machinery") => machinery::run(&args[1..]),
+        Some("machinery") => cli::run(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             rule::CANNOT_TELL

@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use steward::live::{Absent, Running, Sockets};
-use steward::{Kind, KINDS};
+use crate::live::{Absent, Running, Sockets};
+use crate::{Kind, KINDS};
 
 const USAGE: &str = "usage: steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>] [--lc-socket <path>] [--runtime-socket <path>] [--sub-dir <dir>]";
 
@@ -21,7 +21,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn answer(argv: &[String]) -> Result<String, (u8, String)> {
+pub fn answer(argv: &[String]) -> Result<String, (u8, String)> {
     let refused = |why: String| (2u8, why);
     let mut rest = argv.iter();
     let kind = rest.next().ok_or_else(|| {
@@ -65,6 +65,6 @@ fn answer(argv: &[String]) -> Result<String, (u8, String)> {
     } else {
         Box::new(Absent("not asked".into()))
     };
-    let answer = steward::machinery(kind, &checkout, live.as_ref()).map_err(|e| (1, e))?;
+    let answer = crate::machinery(kind, &checkout, live.as_ref()).map_err(|e| (1, e))?;
     Ok(answer.render(&checkout))
 }

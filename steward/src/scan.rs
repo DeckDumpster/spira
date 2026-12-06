@@ -61,8 +61,8 @@ fn source_text(path: &Path, exts: &[&str]) -> Option<String> {
     }
     let mut text = std::fs::read_to_string(path).ok()?;
     if ext == "rs" {
-        if let Some(at) = text.find("#[cfg(test)]") {
-            text.truncate(at);
+        if let Some(m) = re(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\b").find(&text) {
+            text.truncate(m.start());
         }
     }
     Some(text)
