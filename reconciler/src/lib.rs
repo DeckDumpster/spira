@@ -1783,12 +1783,34 @@ pub fn declared_units(cfg: &Config) -> Vec<String> {
     cfg.list_enable().lines().map(str::trim).filter(|u| !u.is_empty() && !cfg.skip_units.iter().any(|s| s == u)).map(String::from).collect()
 }
 
+fn wait_live<'a>(
+    cfg: &Config,
+    lc: &'a dyn Fn(&[&str]) -> Result<String, String>,
+    send: &'a dyn Fn(&Mail) -> Result<(), String>,
+    file: &'a dyn Fn(&hold_sweep::Filing) -> Result<String, String>,
+    arm: &'a dyn Fn(u64),
+) -> hold_sweep::Live<'a> {
+    hold_sweep::Live {
+        lc,
+        send,
+        file,
+        arm,
+        mail_root: cfg.mail_root.clone(),
+        run: cfg.spira_run.clone(),
+        actor: "reconciler".to_string(),
+        now: cfg.now_secs,
+        deadline_secs: cfg.hold_diagnosis_deadline_secs,
+        fallback: cfg.hold_diagnosis_fallback,
+        call_labels: String::new(),
+    }
+}
+
 /// The waits whose recorded time has passed and whose bead the no-progress breaker has not tripped.
 pub fn elapsed_waits(cfg: &Config) -> Result<Vec<rows::duties::ElapsedWait>, String> {
     let (claims, minutes) = cfg.breaker.clone()?;
     let breaker = holds::Breaker::new(claims, minutes)?;
-    let (lc, send) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m));
-    let mut live = hold_sweep::Live { lc: &lc, send: &send, mail_root: cfg.mail_root.clone(), actor: "reconciler".to_string(), now: cfg.now_secs };
+    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let mut live = wait_live(cfg, &lc, &send, &file, &arm);
     let mut out = Vec::new();
     for hold in live.holds_of(holds::Kind::Wait)? {
         let Some(holds::Action::LiftWait { until }) = holds::decide(cfg.now_secs, &hold, None, None) else { continue };
@@ -1801,8 +1823,8 @@ pub fn elapsed_waits(cfg: &Config) -> Result<Vec<rows::duties::ElapsedWait>, Str
 
 /// One elapsed wait lifted; a bead that has ended since is as lifted as it can be.
 pub fn lift_wait(cfg: &Config, wait: &rows::duties::ElapsedWait) {
-    let (lc, send) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m));
-    let mut live = hold_sweep::Live { lc: &lc, send: &send, mail_root: cfg.mail_root.clone(), actor: "reconciler".to_string(), now: cfg.now_secs };
+    let (lc, send, file, arm) = (|argv: &[&str]| cfg.lc(argv), |m: &Mail| cfg.send_mail(m), |f: &hold_sweep::Filing| cfg.file_bead(f), |at: u64| cfg.arm(at));
+    let mut live = wait_live(cfg, &lc, &send, &file, &arm);
     let hold = holds::Hold { bead: wait.bead.clone(), kind: holds::Kind::Wait, since: None, detail: None, actor: None };
     if let Err(e) = holds::Env::act(&mut live, &hold, &holds::Action::LiftWait { until: wait.until }) {
         log_print(cfg, &format!("reconciler: holds: lift of {} failed: {e}", wait.bead));
