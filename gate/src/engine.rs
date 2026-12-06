@@ -1606,6 +1606,7 @@ impl<'w, W: World> Trial<'w, W> {
                     } else {
                         format!("{base}'s fences were run, not its tests (unit mode tries the base's fences only):\n{}", parse::tail_bytes(&base_out, 4000))
                     };
+                    let (judge_secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
                     let rerun_on = |side: Side| -> String {
                         let rev_of = if side == Side::Branch { (&rev, &want) } else { (&base_rev, &base_rev) };
                         if rerun_cmd.is_empty() {
@@ -1614,12 +1615,21 @@ impl<'w, W: World> Trial<'w, W> {
                         if let Err(e) = w.checkout(&repo, &tree, rev_of.0, rev_of.1) {
                             return format!("the tree could not be put at {}: {e}", rev_of.0);
                         }
+                        moved.set(true);
+                        let t = w.now();
                         let (rc, o) = w.run_gate(&tree, &rerun_env, &rerun_timeout, &rerun_cmd);
+                        judge_secs.set(judge_secs.get() + w.now().saturating_sub(t));
                         format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
                     };
                     let asked = judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
                         w.gate_judge(&JudgeAsk { bead: &self.s.bead, tip: &self.s.branch_tip, repo: &repo, output: &out, others: &shared.others, base_result: &base_result, deadline_secs, rerun: &rerun_on })
                     });
+                    self.s.test_secs += judge_secs.get();
+                    if moved.get() {
+                        if let Err(e) = w.checkout(&repo, &tree, &rev, &want) {
+                            w.eprint(&format!("gate: the tree could not be put back at {rev} after the judge's reruns: {e}"));
+                        }
+                    }
                     match asked {
                         Ok(Judged { call: Call::Base, evidence }) => {
                             return self.pass_judged_base(&shared.flips, &out, &name, &cmd, &evidence);

@@ -3552,6 +3552,8 @@ fn a_nextest_unit_red_two_other_beads_showed_on_disjoint_diffs_is_judged_by_the_
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
     assert_eq!(f.judge_asks.borrow().len(), 1);
+    assert_eq!(*f.flips.borrow(), vec![("spira".to_string(), "t::flip".to_string())]);
+    assert!(verdict_message(&f).contains("ruled the red the base's, not this branch's: ran the base: red"), "{}", verdict_message(&f));
 }
 
 #[test_id(t979gn2)]
@@ -3561,7 +3563,10 @@ fn a_passing_fences_note_does_not_stop_the_shared_unit_red_detector() {
     let f = flip_fake_with(&out, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert_eq!(f.judge_asks.borrow().len(), 1, "the judge was not asked");
+    assert!(verdict_message(&f).contains("the gate judge gave no verdict"), "{}", verdict_message(&f));
+    assert!(f.flips.borrow().is_empty() && f.registry_rows.borrow().is_empty());
 }
+
 #[test_id(tlaw34x)]
 #[test]
 fn a_nextest_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs() {
@@ -3684,6 +3689,8 @@ fn the_judge_is_handed_the_other_beads_and_can_rerun_on_the_branch_tree_and_the_
     assert!(others[0].1.contains("t::flip") && others[0].2 == ["a.rs"], "{others:?}");
     assert_eq!(reruns.iter().map(|r| r.0).collect::<Vec<_>>(), [Side::Base, Side::Branch]);
     assert_eq!(rerun_cmds(&f).len(), 3, "the gate's own rerun and the judge's two: {:?}", f.cmds.borrow());
+    let at = f.checkouts.borrow();
+    assert_eq!(at.last().map(String::as_str), Some(MERGE_SHA), "the tree is put back on the branch after the judge's reruns: {at:?}");
     assert!(reruns.iter().all(|r| r.1.starts_with("exit ")), "{reruns:?}");
 }
 

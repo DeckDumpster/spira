@@ -14,15 +14,16 @@ const EVIDENCE_MAX: usize = 6000;
 /// Past the judge's deadline the bounded child is killed regardless; the loop kills it first.
 const KILL_GRACE_SECS: u64 = 30;
 
-pub fn argv(model: &str) -> Vec<String> {
+/// The tools the judge may run: reads, and the touch and cat of its own rerun request files.
+pub fn allowed_tools(dir: &Path) -> String {
+    let d = dir.display();
+    format!("Read,Grep,Glob,Bash(touch {d}/rerun-base),Bash(touch {d}/rerun-branch),Bash(cat {d}/rerun-base.out),Bash(cat {d}/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
+}
+
+pub fn argv(model: &str, dir: &Path) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut a = s(&["-p", "--output-format", "json", "--model", model, "--system-prompt", PROMPT]);
-    a.extend(s(&[
-        "--tools",
-        "Read,Grep,Glob,Bash",
-        "--allowedTools",
-        "Read,Grep,Glob,Bash(touch *),Bash(until *),Bash(cat *),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)",
-    ]));
+    a.extend(s(&["--tools", "Read,Grep,Glob,Bash", "--allowedTools", &allowed_tools(dir)]));
     a
 }
 
@@ -93,7 +94,7 @@ pub fn ask(agent: &str, model: &str, scratch: &Path, ask: &JudgeAsk) -> Result<J
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut child = bounded_for(agent, &(ask.deadline_secs + KILL_GRACE_SECS).to_string())
-        .args(argv(model))
+        .args(argv(model, &dir))
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -161,12 +162,64 @@ mod tests {
         assert!(parse_answer("VERDICT: flaky").is_err());
     }
 
-    #[test_id(t9h9en1)]
+    #[test_id(tnawepq)]
     #[test]
-    fn the_judge_has_no_tool_that_writes() {
-        let a = argv("m");
+    fn the_judge_may_write_only_its_own_two_request_files() {
+        let a = argv("m", Path::new("/scratch/d"));
         let at = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1].clone());
         assert_eq!(at("--system-prompt").as_deref(), Some(PROMPT));
+        assert_eq!(
+            at("--allowedTools").as_deref(),
+            Some("Read,Grep,Glob,Bash(touch /scratch/d/rerun-base),Bash(touch /scratch/d/rerun-branch),Bash(cat /scratch/d/rerun-base.out),Bash(cat /scratch/d/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
+        );
         assert!(!a.iter().any(|x| x.contains("Edit") || x.contains("Write") || x == "--dangerously-skip-permissions"));
+    }
+
+    fn ask_with<'a>(rerun: &'a dyn Fn(Side) -> String, deadline_secs: u64) -> JudgeAsk<'a> {
+        JudgeAsk { bead: "sp-a", tip: "abcdef0123456789", repo: Path::new("r"), output: "FAIL t::x", others: &[], base_result: "fences pass", deadline_secs, rerun }
+    }
+
+    #[test_id(tmysj2t)]
+    #[test]
+    fn a_session_that_asks_for_a_rerun_gets_the_answer_and_its_ruling_is_read() {
+        let dir = testkit::TempDir::new("gate-judge-roundtrip");
+        let agent = dir.path().join("agent");
+        testkit::write_exe(
+            &agent,
+            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\ntouch \"$d/rerun-base\"\nuntil [ -f \"$d/rerun-base.out\" ]; do sleep 0.05; done\nprintf '{\"result\":\"ran the base: %s\\\\nVERDICT: base\"}' \"$(cat \"$d/rerun-base.out\")\"\n",
+        );
+        let reran = std::cell::RefCell::new(Vec::new());
+        let rerun = |side: Side| {
+            reran.borrow_mut().push(side);
+            "exit-7".to_string()
+        };
+        let got = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 60)).unwrap();
+        assert_eq!(got.call, Call::Base);
+        assert!(got.evidence.contains("ran the base: exit-7"), "{}", got.evidence);
+        assert_eq!(*reran.borrow(), [Side::Base]);
+    }
+
+    #[test_id(tlndj2q)]
+    #[test]
+    fn a_session_still_running_at_its_deadline_is_killed_and_gives_no_verdict() {
+        let dir = testkit::TempDir::new("gate-judge-hang");
+        let agent = dir.path().join("agent");
+        let marker = dir.path().join("finished");
+        testkit::write_exe(&agent, &format!("#!/bin/sh\nsleep 120\ntouch {}\n", marker.display()));
+        let rerun = |_: Side| String::new();
+        let e = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 1)).unwrap_err();
+        assert!(e.contains("missed its 1s deadline"), "{e}");
+        assert!(!marker.exists());
+    }
+
+    #[test_id(tunsakn)]
+    #[test]
+    fn a_session_that_exits_non_zero_gives_no_verdict() {
+        let dir = testkit::TempDir::new("gate-judge-fail");
+        let agent = dir.path().join("agent");
+        testkit::write_exe(&agent, "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 3\n");
+        let rerun = |_: Side| String::new();
+        let e = ask(agent.to_str().unwrap(), "m", &dir.path().join("scratch"), &ask_with(&rerun, 60)).unwrap_err();
+        assert!(e.contains("failed") && e.contains("boom"), "{e}");
     }
 }
