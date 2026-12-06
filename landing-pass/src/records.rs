@@ -421,6 +421,23 @@ impl Files {
         n
     }
 
+    fn death_file(&self, branch: &str) -> PathBuf {
+        self.run.join("gate-dead-evidence").join(branch_key(branch))
+    }
+
+    /// Keep what one dead gate left, beside the count [`Files::note_dead`] holds: the first death
+    /// of a run of deaths starts the list again.
+    pub fn note_death(&self, branch: &str, count: u32, death: &spira_config::gate_death::Death) {
+        let file = self.death_file(branch);
+        let mut lines: Vec<String> = if count <= 1 { Vec::new() } else { fs::read_to_string(&file).unwrap_or_default().lines().map(str::to_string).collect() };
+        lines.push(serde_json::to_string(death).unwrap_or_default());
+        let _ = atomic_write(&file, &format!("{}\n", lines.join("\n")));
+    }
+
+    pub fn deaths(&self, branch: &str) -> Vec<spira_config::gate_death::Death> {
+        fs::read_to_string(self.death_file(branch)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+
     fn unjudged_incident_file(&self, repo: &str) -> PathBuf {
         self.run.join("gate-unjudged-incident").join(repo)
     }

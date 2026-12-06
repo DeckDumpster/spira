@@ -59,11 +59,12 @@ pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg, seen:
         log("watchtower: sccache-wedge-check — skipped: units cannot be listed");
         return;
     };
+    let named = flat.iter().map(|(u, s)| format!("{u} ({}m flat)", s / 60)).collect::<Vec<_>>().join(", ");
+    spira_config::gate_death::note_sccache(&spira_config::gate_death::ledger_sccache(run_dir), u64::try_from(now).unwrap_or(0), !flat.is_empty(), &named);
     if flat.is_empty() {
         incident::clear_ended(run_dir, |r| r == "incident:sccache-wedge");
         return;
     }
-    let named = flat.iter().map(|(u, s)| format!("{u} ({}m flat)", s / 60)).collect::<Vec<_>>().join(", ");
     let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
     log(&format!("watchtower: sccache-wedge-check — WEDGED ({named}); restarting {unit}"));
     let restarted = match cfg.units.restart(&UnitHandle::named(&unit)) {
@@ -140,6 +141,22 @@ mod tests {
         assert_eq!(rig.pass(1000, &mut seen), Vec::<String>::new());
         let said = rig.pass(1000 + STALE, &mut seen);
         assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (") && one.contains(&name) && one.contains("10m flat")), "{said:?}");
+    }
+
+    #[test_id(twxloc5)]
+    #[test]
+    fn each_answer_of_the_check_is_kept_for_the_gate_death_evidence() {
+        let rig = Rig::new();
+        let mut seen = Seen::new();
+        let name = gate_worker();
+        rig.unit(&name, 5_000_000, 3);
+        rig.pass(1000, &mut seen);
+        rig.pass(1000 + STALE, &mut seen);
+        let kept = std::fs::read_to_string(spira_config::gate_death::ledger_sccache(&rig.dir)).unwrap();
+        let rows: Vec<Vec<&str>> = kept.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 2, "{kept}");
+        assert_eq!((rows[0][1], rows[1][1]), ("healthy", "wedged"));
+        assert!(rows[1][2].contains(&name), "{kept}");
     }
 
     #[test_id(tev8m8z)]
