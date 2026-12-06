@@ -23,6 +23,7 @@ type Pass = (&'static str, Vec<String>, Vec<String>, Vec<String>);
 #[derive(Default)]
 struct Store {
     ready: Mutex<Vec<String>>,
+    unjudged: Mutex<Vec<String>>,
     watches: Mutex<Vec<String>>,
 }
 
@@ -35,7 +36,10 @@ impl Transport for Store {
                 Some(answer) => out(answer),
                 None => out(json!({ "progress_rev": 4 }).to_string()),
             },
-            "list" => out(json!(self.ready.lock().unwrap().iter().map(|id| json!({ "bead_id": id, "state": "READY" })).collect::<Vec<_>>()).to_string()),
+            "list" => out(json!(self.ready.lock().unwrap().iter().map(|id| {
+                let unjudged = self.unjudged.lock().unwrap().contains(id);
+                if unjudged { json!({ "bead_id": id, "state": "READY" }) } else { json!({ "bead_id": id, "state": "READY", "claim_view": { "verdict": "claimable" } }) }
+            }).collect::<Vec<_>>()).to_string()),
             other => Err(format!("unexpected call {other}")),
         }
     }
@@ -60,8 +64,14 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::holding(&[], &[])
+    }
+
+    fn holding(extra: &[&str], unjudged: &[&str]) -> Rig {
         let store = Arc::new(Store::default());
         store.ready.lock().unwrap().extend(["sp-a", "sp-b", "sp-c"].map(String::from));
+        store.ready.lock().unwrap().extend(extra.iter().map(|id| id.to_string()));
+        store.unjudged.lock().unwrap().extend(unjudged.iter().map(|id| id.to_string()));
         let clock = VirtualClock::new(0);
         let (base, seen) = (Instant::now(), clock.clone());
         let projection = Arc::new(Projection::new(LcClient::over(Arc::new(Share(store.clone())), true), Duration::from_millis(STALE), Arc::new(move || base + Duration::from_millis(seen.now_ms()))));
@@ -182,4 +192,38 @@ fn a_fleet_short_of_the_ceiling_with_claimable_work_asks_for_one_builder_call_an
     let second = engine.wake(&Wake::Backstop);
     assert!(second.satisfied.contains(&"fleet".to_string()), "{second:?}");
     assert_eq!(rig.steps.lock().unwrap().len(), 1);
+}
+
+#[test_id(td5xu4v)]
+#[test]
+fn claimable_work_the_claim_view_did_not_judge_startable_leaves_the_fleet_row_settled_not_refiring() {
+    let rig = Rig::holding(&["sp-x", "sp-y"], &["sp-a", "sp-b", "sp-c", "sp-x", "sp-y"]);
+    let mut engine = rig.engine();
+    rig.clock.advance_to(300 * SECOND);
+    let pass = engine.wake(&Wake::Backstop);
+    assert!(pass.stepped.is_empty() && pass.satisfied.contains(&"fleet".to_string()), "{pass:?}");
+    assert!(rig.steps.lock().unwrap().is_empty());
+}
+
+#[test_id(t9v8o27)]
+#[test]
+fn the_fleet_row_asks_only_for_the_headroom_under_the_ceiling_beyond_what_is_live() {
+    let rig = Rig::new();
+    rig.live.store(1, Ordering::SeqCst);
+    let mut engine = rig.engine();
+    rig.clock.advance_to(300 * SECOND);
+    let pass = engine.wake(&Wake::Backstop);
+    assert_eq!(pass.gaps, [("fleet".to_string(), 1.0)], "three judged, one live, ceiling two");
+    assert_eq!(*rig.steps.lock().unwrap(), [1]);
+}
+
+#[test_id(tebnech)]
+#[test]
+fn a_mix_of_judged_and_unjudged_claimable_work_asks_for_the_judged_count_only() {
+    let rig = Rig::holding(&["sp-x"], &["sp-c", "sp-x"]);
+    let mut engine = rig.engine();
+    rig.clock.advance_to(300 * SECOND);
+    let pass = engine.wake(&Wake::Backstop);
+    assert_eq!(pass.gaps, [("fleet".to_string(), 2.0)], "four claimable, two judged, none live, ceiling two");
+    assert_eq!(*rig.steps.lock().unwrap(), [2]);
 }
