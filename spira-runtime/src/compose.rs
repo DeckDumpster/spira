@@ -108,7 +108,7 @@ impl Hosted {
         let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
         let units = (self.units.completions(), runtime::unit_catch_up::CatchUp::new(self.units.units(), crate::tasks::declared_units(settings), Arc::new(marks)));
         let forge = crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone() };
-        crate::sources::real(cfg, units, self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), crate::tasks::declared_topics()), forge)
+        crate::sources::real(cfg, units, self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
     }
 
     /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.

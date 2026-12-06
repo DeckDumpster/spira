@@ -237,3 +237,29 @@ fn the_client_hears_a_real_broker_and_hears_it_again_after_the_broker_is_gone() 
         assert_eq!(payload_of(&mut rx).await, "after");
     });
 }
+
+#[test_id(t7h41w8)]
+#[test]
+fn a_broker_that_never_acknowledges_the_subscription_is_said_unreachable() {
+    use std::io::{Read, Write};
+    let dir = testkit::TempDir::new("topic-mute");
+    let socket = dir.path().join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mute = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        assert!(client.read(&mut buf).unwrap() > 0, "the CONNECT");
+        // CONNACK, success, no properties; then nothing but the client hanging up.
+        client.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+        while client.read(&mut buf).is_ok_and(|n| n > 0) {}
+    });
+    let mut broker = spira_runtime::sources::topic::Mqtt::new(&socket);
+    broker.deadline = Duration::from_millis(200);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let why = rt.block_on(async { tokio::time::timeout(FAILSAFE, broker.connect(&["s/+".to_string()])).await }).expect("the dial gives up").unwrap_err();
+    assert!(why.contains("did not acknowledge"), "{why}");
+    drop(broker);
+    drop(rt);
+    mute.join().unwrap();
+}
+

@@ -108,7 +108,8 @@ pub struct Task {
     pub units: fn(&Settings) -> Vec<String>,
     /// The forge kinds whose `forge.changed` wakes it.
     pub forge: &'static [runtime::ForgeKind],
-    /// The MQTT filters whose messages wake it, each run carrying them in `Ctx::delivered`.
+    /// The MQTT filters whose messages wake it, each run carrying them in `Ctx::delivered`: the newest
+    /// payload of each topic heard since its last run, so a topic it declares states what stands, never one-shot events.
     pub topics: &'static [&'static str],
     /// Its period, for a task whose duty is a period; `None` runs no tick because time passed.
     pub period: Option<Period>,

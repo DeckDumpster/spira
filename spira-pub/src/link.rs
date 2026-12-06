@@ -53,6 +53,16 @@ fn whole_seconds(deadline: Duration) -> u64 {
     deadline.as_millis().div_ceil(1000).max(1) as u64
 }
 
+/// The options every MQTT 5 client of the broker connects with, over its socket at `path`.
+pub fn options_v5(client_id: &str, path: &str, connect_deadline: Duration) -> v5::MqttOptions {
+    let mut options = v5::MqttOptions::new(client_id, path, 0);
+    options.set_transport(Transport::Unix);
+    options.set_keep_alive(V5_KEEP_ALIVE);
+    options.set_max_packet_size(Some(MAX_PACKET as u32));
+    options.set_connection_timeout(whole_seconds(connect_deadline));
+    options
+}
+
 /// Who is connecting.
 pub struct Dial<'a> {
     pub client_id: &'a str,
@@ -72,11 +82,7 @@ impl Dial<'_> {
 
     fn once_v5(&self, within: Duration, will_properties: &[(String, String)]) -> Result<(v5::Client, v5::Connection), Lost> {
         use v5::mqttbytes::v5::{LastWill, LastWillProperties, Packet};
-        let mut options = v5::MqttOptions::new(self.client_id, self.path()?, 0);
-        options.set_transport(Transport::Unix);
-        options.set_keep_alive(V5_KEEP_ALIVE);
-        options.set_max_packet_size(Some(MAX_PACKET as u32));
-        options.set_connection_timeout(whole_seconds(self.deadline));
+        let mut options = options_v5(self.client_id, self.path()?, self.deadline);
         let properties = LastWillProperties {
             delay_interval: None,
             payload_format_indicator: None,

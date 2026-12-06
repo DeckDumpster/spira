@@ -130,6 +130,17 @@ fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Set
     (failed, silent, checked)
 }
 
+/// What a source reads of its configuration, every optional source left dormant.
+fn source_key(doubles: &Doubles, key: &str) -> String {
+    match key {
+        "SPIRA_MAIL_READERS" => "concierge=".into(),
+        "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
+        "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
+        "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
+        _ => String::new(),
+    }
+}
+
 #[test_id(t8ucoqr)]
 #[test]
 fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composition_serve_builds() {
@@ -148,17 +159,38 @@ fn the_sources_serve_starts_are_the_ones_the_composition_builds_over_its_unit_ba
     let doubles = Doubles::start();
     let settings = doubles.settings();
     let hosted = compose(&settings, doubles.edges());
-    let cfg = |k: &str| -> Result<String, String> {
-        Ok(match k {
-            "SPIRA_MAIL_READERS" => "concierge=".into(),
-            "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
-            "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-            "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
-            _ => String::new(),
-        })
-    };
+    let cfg = |k: &str| -> Result<String, String> { Ok(source_key(&doubles, k)) };
     let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
     for name in ["mail.arrived", "unit.ran", "file.changed", "topic.changed", "forge.changed"] {
         assert!(sources.names().iter().any(|n| *n == name), "{name} is not among {:?}", sources.names());
     }
+}
+
+#[test_id(t6u11hy)]
+#[test]
+fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_builds() {
+    let doubles = Doubles::start();
+    let mut settings = doubles.settings();
+    settings.topics = vec!["probe/+".into()];
+    let hosted = compose(&settings, doubles.edges());
+    let socket = doubles.broker.socket().to_path_buf();
+    testkit::broker::retain(&socket, &[("probe/state".into(), "stood".into())]);
+    let cfg = |k: &str| -> Result<String, String> { Ok(if k == "SPIRA_BROKER_SOCKET" { socket.display().to_string() } else { source_key(&doubles, k) }) };
+    let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let heard = rt.block_on(async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let _running = sources.start(tx);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let said = rx.recv().await.expect("the sources run");
+                if said.kind.tag.as_str() == runtime::TOPIC_CHANGED {
+                    return runtime::TopicChanged::parse(&said.kind.body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the retained value reaches the engine")
+    });
+    assert_eq!((heard.topic.as_str(), heard.payload.as_str()), ("probe/state", "stood"));
 }

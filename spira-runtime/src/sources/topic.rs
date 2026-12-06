@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use rumqttc::v5::mqttbytes::v5::{Filter, Packet, SubscribeReasonCode};
 use rumqttc::v5::mqttbytes::QoS;
-use rumqttc::v5::{AsyncClient, Event, EventLoop, MqttOptions};
+use rumqttc::v5::{AsyncClient, Event, EventLoop};
 use runtime::host::Submit;
 use runtime::sources::{Running, Source};
 use runtime::{TopicChanged, TopicFeed, TOPIC_FEED, TOPIC_STREAM};
 use spira_pub::topics::filter_is_well_formed;
-use spira_pub::{SocketWatch, MAX_PAYLOAD};
+use spira_pub::link::options_v5;
+use spira_pub::SocketWatch;
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 use tokio::sync::mpsc;
@@ -27,8 +28,8 @@ pub const NAME: &str = "topic.changed";
 pub const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 pub const BACKOFF_CAP: Duration = Duration::from_secs(30);
 
-const CONNECT_SECS: u64 = 5;
-const MAX_PACKET: u32 = (MAX_PAYLOAD + (4 << 10)) as u32;
+/// The most a connect and its acknowledged subscription take together.
+pub const DIAL_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One message the broker handed over; `retain` marks one it held from before the subscribe.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +67,9 @@ pub struct Mqtt {
     live: Option<(AsyncClient, EventLoop)>,
     early: VecDeque<Message>,
     watch: Option<AsyncFd<Armed>>,
+    /// Why the socket is not watched, so that a lost broker is only retried on the backoff.
+    unwatched: Option<String>,
+    pub deadline: Duration,
 }
 
 fn message(p: rumqttc::v5::mqttbytes::v5::Publish) -> Message {
@@ -74,18 +78,20 @@ fn message(p: rumqttc::v5::mqttbytes::v5::Publish) -> Message {
 
 impl Mqtt {
     pub fn new(socket: impl Into<PathBuf>) -> Mqtt {
-        Mqtt { socket: socket.into(), client_id: format!("spira-runtime-sub-{}", std::process::id()), live: None, early: VecDeque::new(), watch: None }
+        Mqtt { socket: socket.into(), client_id: format!("spira-runtime-sub-{}", std::process::id()), live: None, early: VecDeque::new(), watch: None, unwatched: None, deadline: DIAL_DEADLINE }
     }
 
     /// Watches for the socket before a dial, so a broker that comes up during it is not missed.
     fn arm(&mut self) {
-        if self.watch.is_none() {
-            let mut watch = SocketWatch::new(&self.socket);
-            if watch.arm().is_ok() {
-                self.watch = AsyncFd::with_interest(Armed(watch), Interest::READABLE).ok();
-            }
-        } else if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.watch {
             w.get_mut().0.drain();
+            return;
+        }
+        let mut watch = SocketWatch::new(&self.socket);
+        let armed = watch.arm().and_then(|()| AsyncFd::with_interest(Armed(watch), Interest::READABLE).map_err(|e| e.to_string()));
+        match armed {
+            Ok(fd) => (self.watch, self.unwatched) = (Some(fd), None),
+            Err(why) => self.unwatched = Some(why),
         }
     }
 
@@ -94,13 +100,7 @@ impl Mqtt {
         self.live = None;
         self.early.clear();
         let path = self.socket.to_str().ok_or_else(|| format!("socket path {} is not UTF-8", self.socket.display()))?;
-        let mut options = MqttOptions::new(&self.client_id, path, 0);
-        options.set_transport(rumqttc::Transport::Unix);
-        // The v5 client cannot turn keep-alive off; a Unix socket says when its peer is gone.
-        options.set_keep_alive(Duration::from_secs(u64::from(u16::MAX)));
-        options.set_max_packet_size(Some(MAX_PACKET));
-        options.set_connection_timeout(CONNECT_SECS);
-        let (client, mut events) = AsyncClient::new(options, 8);
+        let (client, mut events) = AsyncClient::new(options_v5(&self.client_id, path, self.deadline), 8);
         match events.poll().await.map_err(|e| e.to_string())? {
             Event::Incoming(Packet::ConnAck(_)) => {}
             other => return Err(format!("expected CONNACK, got {other:?}")),
@@ -164,7 +164,15 @@ impl Mqtt {
 
 impl Broker for Mqtt {
     fn connect<'a>(&'a mut self, filters: &'a [String]) -> Pending<'a, Result<(), String>> {
-        Box::pin(self.dial(filters))
+        Box::pin(async move {
+            let deadline = self.deadline;
+            // clock-safe: bounds socket I/O on the source's own task
+            let dialed = tokio::time::timeout(deadline, self.dial(filters)).await.unwrap_or_else(|_| Err(format!("the broker did not acknowledge the subscription within {deadline:?}")));
+            dialed.map_err(|why| match &self.unwatched {
+                Some(unwatched) => format!("{why}; its socket is not watched: {unwatched}"),
+                None => why,
+            })
+        })
     }
 
     fn next(&mut self) -> Pending<'_, Result<Message, String>> {

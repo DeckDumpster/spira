@@ -18,7 +18,7 @@ declares everything the host needs to know about the task without running it:
 | `plane`, `signal` | Which effects keep running through a halt (see below). |
 | `boot` | The first event, handed to the engine each time the process starts: an id, the task's stream, and the tick kind. |
 | `cadence_ms` | The time from the boot tick to the next tick. For a calendar task it is the first elapse. |
-| `topics` | MQTT filters (`+`, `#`). A message on a topic one selects runs the task, which reads it from `Ctx::delivered`. |
+| `topics` | MQTT filters (`+`, `#`). A message on a topic one selects runs the task, which reads it from `Ctx::delivered`. A run carries the newest payload of each topic heard since the last run, not each message, so a declared topic states what stands (a retained value), never one-shot events. |
 | `effects`, `runners` | Every effect or probe name the handler may ask for, and the function that runs each one. |
 | `keys` | Every configuration key building the task reads. `Settings::from_lookup` reads exactly these, so an undeclared key cannot be read and an unresolvable one refuses the boot. |
 | `build` | Builds the `runtime::Registration` (the handler plus the row codec for its carried state). |
