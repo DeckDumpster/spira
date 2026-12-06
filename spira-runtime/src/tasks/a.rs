@@ -110,7 +110,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s)].concat(), units: |_| vec![],
+        files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s), vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)]].concat(), units: |_| vec![],
         forge: &[],
         period: None,
         effects: sentinel_pass::EFFECTS,

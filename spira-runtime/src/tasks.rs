@@ -1205,6 +1205,7 @@ mod tests {
             (c::sweep_reclaim::NAME, run.join(c::sweep_reclaim::RECONCILER_LOG)),
             (a::batcher_forge::NAME, s.world.repo_map.clone()),
             (a::sentinel_pass::NAME, s.world.repo_map.clone()),
+            (a::sentinel_pass::NAME, run.join("hold-diagnosis/sp-a-strand-1.answer.json")),
             (a::sentinel_call::NAME, releases.join("current")),
             (a::sentinel_pass::NAME, releases.join("current")),
         ];

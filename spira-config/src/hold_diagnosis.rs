@@ -167,6 +167,13 @@ pub fn remove(case: &Path) {
     let _ = std::fs::remove_file(answer_path(case));
 }
 
+/// The first second after `now` at which a diagnosis a stranded row waits on has lapsed, so the
+/// check that reads its verdict runs without an answer arriving.
+pub fn next_lapse(run: &Path, now: u64, trigger: &str) -> Option<u64> {
+    let entries = std::fs::read_dir(dir(run)).ok()?;
+    entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".case.json")).filter_map(|p| read_case(&p).ok()).filter(|c| c.trigger == trigger).map(|c| c.deadline + 1).filter(|at| *at > now).min()
+}
+
 /// `Ok(None)` while no answer exists; `Err` for one that exists and cannot be read.
 pub fn read_answer(case: &Path) -> Result<Option<Answer>, String> {
     let path = answer_path(case);
@@ -202,6 +209,18 @@ mod tests {
         write_answer(&path, 50, Kind::MissingInput, "which input?", "drop it", "d", "the notes").unwrap();
         let a = read_answer(&path).unwrap().unwrap();
         assert_eq!((a.kind, a.detail.as_str(), a.default.as_str()), (Kind::MissingInput, "which input?", "drop it"));
+    }
+
+    #[test_id(tkb8e3p)]
+    #[test]
+    fn the_next_lapse_is_the_earliest_unlapsed_deadline_of_the_named_trigger() {
+        let t = testkit::TempDir::new("hold-diagnosis-lapse");
+        assert_eq!(next_lapse(t.path(), 0, "strand"), None, "no case directory");
+        for (bead, trigger, deadline) in [("sp-a", "strand", 500), ("sp-b", "strand", 300), ("sp-c", "strand", 50), ("sp-d", "breaker", 200)] {
+            write_case(&case_path(t.path(), bead, trigger, "1"), &Case { bead: bead.into(), trigger: trigger.into(), ..case(deadline) }).unwrap();
+        }
+        assert_eq!(next_lapse(t.path(), 100, "strand"), Some(301), "the lapsed one and another trigger's are not counted");
+        assert_eq!(next_lapse(t.path(), 600, "strand"), None);
     }
 
     #[test_id(tuftxkh)]

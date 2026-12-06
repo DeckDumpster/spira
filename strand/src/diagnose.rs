@@ -360,6 +360,26 @@ mod tests {
         assert_eq!(rig.escalated(), 0);
     }
 
+    #[test_id(tp5ek8d)]
+    #[test]
+    fn a_session_that_cannot_be_started_and_a_verdict_that_cannot_be_read_each_send_the_alert_saying_so() {
+        let rig = Rig::new();
+        let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", Disposition::Escalate, "nothing moves it".into(), "look at it".into()) }];
+        let c = Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None };
+        let reporter = spira_pub::report::Reporter { bus: spira_pub::report::Bus::Off, name: "strand".into() };
+        check_into(&rig.cfg, &Err("no door".into()), &reporter, c, false);
+        assert!(rig.mail().contains("No diagnosis: the diagnosing session could not be started: no door"), "{}", rig.mail());
+        assert_eq!(rig.escalated(), 1);
+
+        let rig = Rig::new();
+        rig.pass();
+        let path = rig.case().unwrap();
+        std::fs::write(path.to_string_lossy().replace(".case.json", ".answer.json"), "{").unwrap();
+        rig.pass();
+        assert!(rig.mail().contains("No diagnosis: the verdict could not be read"), "{}", rig.mail());
+        assert!(rig.case().is_none());
+    }
+
     #[test_id(t6cm1ze)]
     #[test]
     fn only_an_id_with_the_bead_prefix_names_a_bead() {
