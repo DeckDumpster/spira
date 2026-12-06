@@ -61,6 +61,33 @@ fn close_ask_closes_the_ask_and_settles_its_decision_bead() {
     assert_eq!(*w.writes.borrow(), ["close sp-k"], "the decision bead closed with it");
 }
 
+#[test_id(tb67w52)]
+#[test]
+fn a_close_ask_with_an_account_says_it_on_the_decision_beads_close_and_not_on_the_record() {
+    let (w, c) = (World::new(), Content::default());
+    w.file("sp-k", "task", None, &[]);
+    w.ok(&["create-ask", "sp-k"]);
+    let argv = ["close-ask", "sp-k", "--exit", "answered", "--channel", "chat", "--quote", "yes", "--actor", "claude", "--account", "landed the brief"];
+    let (code, out, err) = over(&w, &c, &argv, None);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(*w.close_reasons.borrow(), ["ask answered: yes\nlanded the brief"]);
+    let shown: serde_json::Value = serde_json::from_str(&w.lc(&["show-ask", "sp-k"]).1).unwrap();
+    assert_eq!((shown["quote"].as_str(), shown["channel"].as_str(), shown["closed_by"].as_str()), (Some("yes"), Some("chat"), Some("claude")), "{shown}");
+}
+
+#[test_id(t6setjq)]
+#[test]
+fn closing_the_bead_of_an_answered_ask_keeps_the_closers_account() {
+    let (w, c) = (World::new(), Content::default());
+    w.file("sp-k", "task", None, &[]);
+    w.ok(&["create-ask", "sp-k"]);
+    // The record alone: the state a `close-ask` whose bead write failed leaves.
+    w.ok(&["close-ask", "sp-k", "--exit", "answered", "--channel", "chat", "--quote", "yes", "--actor", "claude"]);
+    let (code, out, err) = over(&w, &c, &["close", "sp-k", "--reason", "landed the brief", "--actor", "claude"], None);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(*w.close_reasons.borrow(), ["ask answered: yes\nlanded the brief"]);
+}
+
 fn settle_pass(settler: &crate::settle::Settler, w: &World) {
     settler.pass(&mut &*w, &mut &*w, &mut || Ok(1));
 }

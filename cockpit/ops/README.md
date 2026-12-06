@@ -19,10 +19,10 @@ Six programs are built from one library (`cockpit_ops`).
 | `rebuild` | (none), `probe`, `--force`, `-h` | Builds the whole cockpit from an empty or dead tmux server |
 | `lc-view` | `tui [secs]`, `once` | The ops pane: draws the scheduler's lifecycle document |
 | `reply` | `<bead-id> "<text>" [--default "<new default>"]` | Records an answer in a bead's comment thread and lifts its ask hold |
-| `resolve` | `<bead-id> "<reason>"` | Closes an ask bead with its evidence and withdraws the hold it placed |
+| `resolve` | `<bead-id> "<reason>"`, or `--ask <ask-id> --chat-answer "<words>" --account "<what you did>"` | Closes an ask bead with its evidence, or as the operator's answer from chat, and lifts the hold it placed |
 | `health` | `once [rows [cols]]` | Prints the ops pane's tree once, from the scheduler's lifecycle document and the pane's saved fold state. Nothing in the harness starts it |
 
-`reply` and `resolve` read their text from standard input when it is given as `-`.
+`reply` and `resolve` read their text from standard input when it is given as `-` (in the chat form, one of the words and the account).
 
 `layout up`, `down` and `status` act on one window. Without `--window` it is the window of the pane the
 command runs in (`TMUX_PANE`), else the window of the first pane whose current command is `claude`, else
@@ -236,6 +236,14 @@ reads the bead's `work-bead:<id>` labels, and checks whether the id has a lifecy
 that is not an ask is a work bead and is refused. Otherwise it closes the bead through
 `spira_store::lifecycle_row::close` as actor `claude`, then lifts the hold the ask placed: `close-ask --exit
 withdrawn` for an ask on the ask machine, or `withdraw-ask <work-bead> claude` for each labelled work bead.
+The record of an ask closed this way reads `WITHDRAWN`: the operator did not answer it.
+
+When he answered in chat, `resolve --ask <ask-id> --chat-answer "<his words>" --account "<what you did>"` records
+that instead. It issues `close-ask --exit answered --channel chat` with his words alone as the quote and `claude`
+as the closer, which lifts the hold and closes the bead with `ask answered: <words>` followed by the account. Only
+then does it close the bead's lifecycle: closing the bead of an open ask withdraws it, and a withdrawn ask takes
+no answer. It is for executing an answer he gave, never a session's own judgement (`law-only-the-operator-closes-his-ask`);
+`steward rule` accepts the record it leaves.
 
 ## How it fails
 
@@ -268,7 +276,13 @@ Messages are quoted from the code; `<...>` marks a value filled in at run time.
 | `lc-view`: the document is missing or does not parse | The frame is the one line `lc-view: cannot read <path>: <error> — is the scheduler running?` (or `lc-view: <path>: <parse error> — …`) | stays up in `tui` | The scheduler writing the document; the pane repaints when the file changes |
 | `lc-view`: a source failed inside the scheduler's read | The frame carries `showing the last good read from <age> ago` | stays up | The source answering on a later pass |
 | `reply`: bead id or text missing | `usage: reply <bead-id> "<text>" [--default "<new default>"]   (text - reads stdin)` | 2 | Both arguments |
-| `resolve`: bead id or reason missing | `usage: resolve <bead-id> "<reason with evidence>"   (or - to read stdin)` | 2 | Both arguments |
+| `resolve`: bead id or reason missing | `usage: resolve <bead-id> "<reason with evidence>"   (or - to read stdin)` and the chat form's line | 2 | Both arguments |
+| `resolve`, chat form: a flag missing or empty, a bare word, or both texts `-` | `resolve: <flag> is required and takes a value`, `resolve: unexpected argument <word>; ...` or `resolve: only one of --chat-answer and --account can be read from standard input; ...` | 2 | The named flags |
+| `resolve`, chat form: a text read from standard input is empty | `resolve: --chat-answer and --account may not be empty; nothing was changed. Exit: ...` | 1 | His words and what you did |
+| `resolve`, chat form: the id is not on the ask machine | `resolve: <id> is not an ask on the ask machine, which alone records a chat answer; nothing was changed. Exit: ...` | 1 | A new ask, or bare `resolve`, which records no answer |
+| `resolve`, chat form: the ask is already closed (or the store refused the answer) | `resolve: ask <id> would not take the answer (<output>); nothing was changed. Exit: ...` | 1 | Running it again while `spira-lc show-ask <id>` reads `OPEN`; otherwise a new ask, and record his answer on that one |
+| `resolve`, chat form: the answer could not be recorded | `resolve: could not record the answer on <id> (spira-lc close-ask exit <code>): <output>. Exit: ...` | 1 | Running it again while `spira-lc show-ask <id>` reads `OPEN` |
+| `resolve`, chat form: recorded, but the bead was not closed | `resolve: failed to close <id> in <db>`, the store's output, then `The answer is recorded on <id>. Exit: ...` | 1 | `resolve <id> "<what you did>"` |
 | `reply`, `resolve`: `-` given and standard input unreadable | `reply: failed to read text from stdin: <error>` / `resolve: failed to read reason from stdin: <error>` | 1 | Readable input |
 | `reply`, `resolve`: the database directory has no `.beads` | `cockpit: <path> has no .beads — refusing to guess a database` | 1 | `COCKPIT_DB` or `SPIRA_DB` naming a beads database |
 | `reply --default` when the bead has no open ask | `reply: --default revises an open ask, and <id> has none` | 1 | Dropping `--default`; nothing was written |

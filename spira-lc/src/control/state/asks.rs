@@ -120,7 +120,8 @@ fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
 }
 
 /// `close-ask <id> --exit answered|default|withdrawn --quote Q --actor A [--channel C]
-/// [--message-id M]`. A closed ask is refused.
+/// [--message-id M]`. A closed ask is refused. The composed verb also takes `--account T`, said
+/// on the decision bead's close and kept off this record.
 fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let Some(id) = args.first() else {
         return (CANNOT_TELL, "close-ask: missing <ask-id>".into());
