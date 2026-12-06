@@ -3711,16 +3711,23 @@ fn the_calls_panel_counts_cached_calls_and_the_no_cause_alarm_excuses_only_forge
     let panel = board["panels"].as_array().unwrap().iter().find(|p| p["title"] == "GitHub API calls per hour by forge task").expect("the calls panel");
     let exprs: Vec<&str> = panel["targets"].as_array().unwrap().iter().filter_map(|t| t["expr"].as_str()).collect();
     assert!(exprs.iter().any(|e| e.contains("spira_gh_api_calls")));
+    let tasks = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish", "deploy.verdict"];
+    let keeps_cached = |f: &str| !f.starts_with("outcome!") && (f.starts_with("outcome=\"") || f.contains("cached"));
+    assert!(!keeps_cached("outcome!~\"cached\"") && !keeps_cached("outcome=~\"fresh|failed\"") && keeps_cached("outcome=~\"fresh|failed|cached\""), "the matcher tells filters apart");
     for e in &exprs {
+        assert!(tasks.iter().all(|t| e.contains(t)), "every forge task is charted: {e}");
         for f in outcome_filters(e) {
-            assert!(f.contains("cached") && !f.contains("!="), "the panel drops cached calls: {f}");
+            assert!(keeps_cached(&f), "the panel drops cached calls: {f}");
         }
     }
     let rule = text.split("      - uid: ").find(|r| r.starts_with("spira-forge-calls-without-a-cause")).expect("the rule");
     let expr = rule.lines().find(|l| l.contains("expr:")).unwrap();
-    let (_, subtracted) = expr.split_once(" unless ").expect("the rule subtracts runs");
-    assert!(subtracted.contains("spira_runtime_task_runs_total") && subtracted.contains("cause=~\"forge|timer\""), "{subtracted}");
-    assert!(!subtracted.contains("cause!~"), "{subtracted}");
+    let excuses_only_forge_and_timer = |expr: &str| -> bool {
+        let Some((_, subtracted)) = expr.split_once(" unless ") else { return false };
+        subtracted.contains("spira_runtime_task_runs_total") && subtracted.contains("cause=~\"forge|timer\"") && !subtracted.contains("cause!~") && tasks.iter().all(|t| subtracted.contains(t))
+    };
+    assert!(!excuses_only_forge_and_timer(&expr.replace("cause=~\"forge|timer\"", "cause!~\"period|timer\"")), "the matcher finds the old exclusion");
+    assert!(excuses_only_forge_and_timer(expr), "{expr}");
 }
 
 #[test_id(ttrryri)]
