@@ -32,6 +32,8 @@ pub struct Rune {
     /// RUNE_BUILDS=1: the persona compiles, so each session leases an owned build directory
     /// (sp-ke0uk8). Every other rune leases none.
     pub builds: bool,
+    /// RUNE_ENV: the extra variables this rune's model environment carries.
+    pub env: Vec<String>,
     pub requires_build_spec: bool,
     pub habits: bool,
     pub static_prompt: bool,
@@ -64,6 +66,7 @@ impl Rune {
             groom_escalation_check: get(v, "RUNE_GROOM_ESCALATION_CHECK") == Some("1"),
             graph_only: get(v, "RUNE_GRAPH_ONLY") == Some("1"),
             builds: get(v, "RUNE_BUILDS") == Some("1"),
+            env: get(v, "RUNE_ENV").map(|e| e.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default(),
             requires_build_spec: get(v, "RUNE_REQUIRES_BUILD_SPEC") == Some("1"),
             habits: get(v, "RUNE_HABITS") == Some("1"),
             static_prompt: get(v, "RUNE_STATIC_PROMPT") == Some("1"),

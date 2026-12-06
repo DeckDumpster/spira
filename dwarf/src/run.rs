@@ -1626,6 +1626,11 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            let mut declared_base = child.clone();
+            for k in &self.rune.env {
+                declared_base.insert(k.clone(), self.conf.v.get(k).cloned().unwrap_or_default());
+            }
+            model_env.extend(restrict::declared_env(&self.rune.name, &self.rune.env, &declared_base).map_err(Abort::Harness)?);
             model_env.extend(self.s.claude_config_dir.as_deref().map(restrict::sign_in_pair));
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
