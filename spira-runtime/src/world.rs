@@ -2058,7 +2058,7 @@ fn hold_released_at(history: &str) -> Result<Option<u64>, String> {
 
 /// A row sent back to its builder (REWORK) or whose delivery has exited awaits rework, not landing.
 fn awaits_rework(r: &Value) -> bool {
-    r["state"] == "REWORK" || r["delivery"] == "EXITED"
+    r["state"] == "REWORK" || r["delivery"] == "EXITED" || r["reason"] == lifecycle::bead::DELIVERED_CERTIFIES_NOTHING
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
