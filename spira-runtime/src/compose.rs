@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use reconciler_engine::table::Incidents;
 use runtime::engine::StatusBoard;
+use runtime::host::{ServeOpts, TurnHook};
 use runtime::ports::Clock;
 use runtime::sources::Sources;
 use runtime::units::Backend;
-use runtime::{EffectSpec, Engine};
+use runtime::{EffectSpec, Engine, Journal, Marker};
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
 use spira_pub::{PubError, Publisher};
@@ -51,6 +52,8 @@ impl Default for Dial {
 /// directory and the VM pool. The lifecycle store socket and the metrics endpoint are `Settings`'.
 pub struct Edges {
     pub dial: Dial,
+    /// The broker heimdall checks each pass.
+    pub bus: heimdall::broker::Bus,
     pub mail: mail::env::Env,
     pub units: Backend,
     pub logs: LogSink,
@@ -82,6 +85,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     let effects = Arc::new(Effects {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
+        broker: edges.bus,
         pr_topics: crate::pr_topics::PrPublishers::dialing(edges.dial),
         world: settings.world.clone(),
         forge: settings.forge.clone(),
@@ -113,9 +117,15 @@ impl Hosted {
         self.effects.run(effect, &EffectSpec::keyed(effect, effect, input, 10_000))
     }
 
-    /// The engine's sink, for a turn of `engine` the composition hosts.
-    pub fn with_sink(&self, engine: Engine) -> Engine {
-        engine.with_sink(self.sink.clone())
+    /// The engine over `journal`, writing to this composition's sink and status board, and the
+    /// store views its sources read.
+    pub fn boot(&self, settings: &Settings, journal: Arc<dyn Journal>, marker: Arc<dyn Marker>, startup: &Arc<crate::Startup>) -> Result<(Engine, Option<crate::StoreViews>), String> {
+        crate::start_engine(settings, journal, self.clock.clone(), marker, self.sink.clone(), self.board.clone(), startup)
+    }
+
+    /// The dispatch loop's options: its own records go to the same sink as the engine's.
+    pub fn serve_opts(&self, kick: Arc<dyn Fn() + Send + Sync>, max_sleep_ms: Option<u64>, before_turn: TurnHook) -> ServeOpts {
+        ServeOpts { kick: Some(kick), max_sleep_ms, sink: Some(self.sink.clone()), pool: None, before_turn: Some(before_turn), turn_budget: None }
     }
 }
 
@@ -128,12 +138,16 @@ pub enum Delivery {
     Topic { family: &'static str, sample: &'static str },
     /// A message delivered to a mailbox under the mail root.
     Mail { mailbox: &'static str },
+    /// A call the unit backend takes, as `<verb> <unit>`.
+    Unit(&'static str),
 }
 
 /// What a drive may do to the world it runs in.
 pub struct Drive<'a> {
     pub settings: &'a Settings,
     pub advance_ms: &'a dyn Fn(u64),
+    /// Boots the engine from the composition and runs it for a while on its clock.
+    pub turns: &'a dyn Fn(&Hosted) -> Result<(), String>,
 }
 
 /// One effect a component declares, and how to make the component deliver it.
@@ -163,7 +177,7 @@ pub fn components() -> Vec<Component> {
         component("heimdall alarm publisher", crate::tasks::b::reconcile_heimdall::declared()),
         component("operator mail", crate::watchers::deploy_verdict::declared()),
         component("concierge mail", crate::watchers::reconciler_flow::declared()),
-        component("unit manager", vec![]),
+        component("unit manager", unit_declared()),
         component("forge", vec![]),
         component("sources", vec![]),
         component("status board", vec![]),
@@ -175,4 +189,13 @@ pub fn components() -> Vec<Component> {
 pub fn publish_topic(hosted: &Hosted, effect: &str, topic: &str) -> Result<(), String> {
     let topics: crate::resident_topics::Topics = [(topic.to_string(), serde_json::json!({ "state": "probe" }))].into();
     hosted.run(effect, &serde_json::to_string(&topics).map_err(|e| e.to_string())?).map(|_| ())
+}
+
+/// A `unit.*` effect reaches the unit backend the composition was given.
+fn unit_declared() -> Vec<Declared> {
+    let drive = |hosted: &Hosted, _: &Drive| {
+        let handle = runtime::units::UnitHandle::named("probe.service");
+        hosted.run(runtime::units::UNIT_RESTART, &serde_json::to_string(&handle).map_err(|e| e.to_string())?).map(|_| ())
+    };
+    vec![Declared { delivers: Delivery::Unit("restart probe.service"), drive }]
 }
