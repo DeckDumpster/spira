@@ -149,7 +149,7 @@ row's are refused as `LateBoundary`.
 
 | Machine | From | Event | To | Who sends it |
 |---|---|---|---|---|
-| Ask | `OPEN` | `Answer` | `ANSWERED` | `mail` and the cockpit, verb `close-ask --exit answered`; `work close-ask` |
+| Ask | `OPEN` | `Answer` | `ANSWERED` | `mail` and the cockpit, verb `close-ask --exit answered` |
 | Ask | `OPEN` | `TakeDefault` | `DEFAULT_TAKEN` | The same callers, `--exit default` |
 | Ask | `OPEN` | `Withdraw` | `WITHDRAWN` | The same callers, `--exit withdrawn` |
 | Mending | `WAITING` | `Pickup` | `MENDING` | `mender`, verb `mending pickup` |
