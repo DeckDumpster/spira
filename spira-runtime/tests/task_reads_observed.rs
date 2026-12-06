@@ -123,7 +123,7 @@ const SILENT: &[&str] = &[
     "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
-    "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s",
+    "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s", "watch.off_box",
 ];
 
 /// The rows as they were declared before the audit named their reads, and what each was missing.
