@@ -421,6 +421,21 @@ impl Run<'_> {
             let o = this.d.git.git(work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL)), &["rev-parse", "--short", "HEAD"]);
             if o.success() { o.text() } else { "?".into() }
         };
+        // The cut point of the branch from main; equal to the tip when the item committed nothing.
+        let cut_point = |this: &Self| {
+            let dir = work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL));
+            let repo_disp = this.s.repo.display().to_string();
+            let mut main = spira_config::repos::qualify_base_ref(&this.s.base, &repo_disp);
+            if main.is_empty() {
+                main = this.s.base.clone();
+            }
+            let mb = this.d.git.git(dir, &["merge-base", "HEAD", &main]);
+            if !mb.success() {
+                return String::new();
+            }
+            let o = this.d.git.git(dir, &["rev-parse", "--short", mb.text().trim()]);
+            if o.success() { o.text() } else { String::new() }
+        };
         // Full hash, matching session_start_tip's own format (sp-1zxru-2) — short_tip's
         // truncated form is for notes/thrash-tip identity, not this equality check.
         let full_tip = |this: &Self| {
@@ -443,9 +458,10 @@ impl Run<'_> {
         } else if disposition == Some("thrash") {
             i.thrash = true;
             thrash_note = disposition_note.clone();
-            thrash_tip = short_tip(self);
+            let tip = short_tip(self);
+            thrash_tip = own_tip(&tip, cut_point(self).trim());
             let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
-            streak = self.sv("thrash_streak_bump", &s(&[&id, &thrash_tip, n])).text().trim().parse().unwrap_or(0);
+            streak = self.sv("thrash_streak_bump", &s(&[&id, &tip, n, cut_point(self).trim()])).text().trim().parse().unwrap_or(0);
             i.thrash_charged = streak >= self.conf.i("SPIRA_THRASH_STREAK_CAP");
         } else if disposition == Some("lapsed") {
             i.lapsed = true;
@@ -528,8 +544,8 @@ impl Run<'_> {
                 self.release();
                 self.bump_requeue(&cause);
                 let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
-                self.note(&format!("STICKING POINT: {n}\n\nRequeued (thrash): the deliverable did not move for {thrash_minutes}m while turns advanced, and this is the {streak}th consecutive thrash with branch {} still at {thrash_tip} — nothing has been committed since the last one. An attempt IS charged this time: the sticking point above is the next dwarf's first move, not something to rediscover by reading back through this bead's notes.", self.s.branch));
-                self.log(&format!("{f}: {id} thrash-requeued — attempt charged (streak {streak}, tip {thrash_tip} unchanged; last: {n})"));
+                self.note(&format!("STICKING POINT: {n}\n\nRequeued (thrash): the deliverable did not move for {thrash_minutes}m while turns advanced, and this is the {streak}th consecutive thrash with branch {} {} — nothing has been committed since the last one. An attempt IS charged this time: the sticking point above is the next dwarf's first move, not something to rediscover by reading back through this bead's notes.", self.s.branch, stuck_at(&thrash_tip)));
+                self.log(&format!("{f}: {id} thrash-requeued — attempt charged (streak {streak}, {} unchanged; last: {n})", stuck_at(&thrash_tip)));
                 return self.finish(rc, &status);
             }
             NoteKey::Thrash => {
@@ -537,7 +553,7 @@ impl Run<'_> {
                 self.bump_requeue(&cause);
                 let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
                 self.note(&format!("Requeued (thrash): the deliverable did not move for {thrash_minutes}m while turns advanced. Last action: {n}. No attempt charged — the next dwarf should start from this sticking point."));
-                self.log(&format!("{f}: {id} thrash-requeued — no attempt charged (streak {streak}, tip {thrash_tip}; last: {n})"));
+                self.log(&format!("{f}: {id} thrash-requeued — no attempt charged (streak {streak}, {}; last: {n})", stuck_at(&thrash_tip)));
                 return self.finish(rc, &status);
             }
             NoteKey::Lapsed => {
@@ -689,28 +705,31 @@ impl Run<'_> {
             // did moved the branch. This is the harness's loop (law-attempts-count-
             // the-harness), not a judged attempt — release() alone would put it right
             // back in front of the next call (dwarf-ledger.log: resumed every ~75s).
-            // Reuses the thrash streak (same tip-keyed counter thrash_streak_bump
-            // already maintains) to tell "stuck again at the same commit" from "moved
+            // Reuses the thrash streak (same own-work-keyed counter thrash_streak_bump
+            // already maintains) to tell "stuck again on the same own work" from "moved
             // on", and bump_requeue's exempt cause so the events fold never charges it
             // or lets CHECK 4 count it toward the attempts ask.
             NoteKey::NoProgress => {
                 let o = i.outcome.clone().unwrap_or_default();
-                let tip = short_tip(self);
+                let real_tip = short_tip(self);
+                let base = cut_point(self);
+                let tip = own_tip(&real_tip, base.trim());
                 let reason = {
                     let r = unlanded_reason.trim().lines().next().unwrap_or("").trim();
                     let r: String = r.chars().take(300).collect();
                     if r.is_empty() { "no reason given".to_string() } else { r }
                 };
                 self.report_refused_submit(&id, &reason);
-                let streak: i64 = self.sv("thrash_streak_bump", &s(&[&id, &tip, &reason])).text().trim().parse().unwrap_or(0);
+                let streak: i64 = self.sv("thrash_streak_bump", &s(&[&id, &real_tip, &reason, base.trim()])).text().trim().parse().unwrap_or(0);
                 let cap = self.conf.i("SPIRA_THRASH_STREAK_CAP");
                 self.bump_requeue(&cause);
                 self.release();
                 if streak >= cap {
                     let subj = format!("dwarf cannot progress: {reason}");
                     let body = format!(
-                        "## Note\n{id} has made no progress across {streak} consecutive no-progress exits, branch {} stuck at {tip}. Each exit was held for a backoff instead of resumed, and no attempt was charged for any of them. The dwarf's own last word: {reason}\n\nChange the approach, split the bead, or drop it. This bead is blocked on this question until it is closed.\n",
-                        self.s.branch
+                        "## Note\n{id} has made no progress across {streak} consecutive no-progress exits, branch {} {}. Each exit was held for a backoff instead of resumed, and no attempt was charged for any of them. The dwarf's own last word: {reason}\n\nChange the approach, split the bead, or drop it. This bead is blocked on this question until it is closed.\n",
+                        self.s.branch,
+                        stuck_at(&tip)
                     );
                     // A question with a blocking edge: the bead is unclaimable until the
                     // Concierge answers (law-a-retry-must-change-an-input).
@@ -720,13 +739,13 @@ impl Run<'_> {
                         Some(body.into_bytes()),
                         None,
                     );
-                    let why = format!("no-progress streak {streak} at {tip}: the Concierge lifts this once the bead's inputs have changed ({reason})");
+                    let why = format!("no-progress streak {streak}, {}: the Concierge lifts this once the bead's inputs have changed ({reason})", stuck_at(&tip));
                     let held = self.hold_unless_terminal(&id, "manual", &why, "dwarf", &["--purpose", "sequence"]);
                     if let Some(held) = held.filter(|h| h.code != 0) {
                         self.log(&format!("{f}: {id} manual hold refused (rc={}): {}", held.code, held.stdout.trim()));
                     }
-                    self.note(&format!("{}{o}): {reason}\n\nAfter {streak} consecutive no-progress exits at {tip}, routed to the Concierge as a blocking question: the bead is not claimable again until it is answered. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE));
-                    self.log(&format!("{f}: {id} no-progress streak {streak}/{cap} at {tip} — routed to the Concierge, no attempt charged"));
+                    self.note(&format!("{}{o}): {reason}\n\nAfter {streak} consecutive no-progress exits ({}), routed to the Concierge as a blocking question: the bead is not claimable again until it is answered. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE, stuck_at(&tip)));
+                    self.log(&format!("{f}: {id} no-progress streak {streak}/{cap}, {} — routed to the Concierge, no attempt charged", stuck_at(&tip)));
                 } else {
                     let backoff_min = decide::no_progress_backoff_minutes(streak);
                     let until_epoch = self.now() + backoff_min * 60;
@@ -737,8 +756,8 @@ impl Run<'_> {
                     if let Some(held) = held.filter(|h| h.code != 0) {
                         self.log(&format!("{f}: {id} snooze hold refused (rc={}): {}", held.code, held.stdout.trim()));
                     }
-                    self.note(&format!("{}{o}): {reason}\n\nHeld for {backoff_min}m (no-progress streak {streak}, branch stuck at {tip}) — not re-claimed until {until}. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE));
-                    self.log(&format!("{f}: {id} no-progress streak {streak} at {tip} — held {backoff_min}m until {until}, no attempt charged"));
+                    self.note(&format!("{}{o}): {reason}\n\nHeld for {backoff_min}m (no-progress streak {streak}, {}) — not re-claimed until {until}. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE, stuck_at(&tip)));
+                    self.log(&format!("{f}: {id} no-progress streak {streak}, {} — held {backoff_min}m until {until}, no attempt charged", stuck_at(&tip)));
                 }
             }
             NoteKey::NotJudged => {
@@ -779,6 +798,17 @@ impl Run<'_> {
         self.ledger_done(rc, status);
         rc
     }
+}
+
+/// How a streak identity reads in a note or log line.
+fn stuck_at(identity: &str) -> String {
+    if identity.is_empty() { "no commits of its own".into() } else { format!("stuck at {identity}") }
+}
+
+/// The branch's own tip, or empty when it has no commit beyond the base it was cut from.
+fn own_tip(tip: &str, base: &str) -> String {
+    let known = |t: &str| !t.is_empty() && t != "?";
+    if known(tip) && known(base) && tip == base { String::new() } else { tip.to_string() }
 }
 
 #[cfg(test)]

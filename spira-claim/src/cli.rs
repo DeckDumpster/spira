@@ -66,7 +66,7 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim rejections <bead>                                       (JSON: how many times the bead was rejected, and the recorded detail)
        spira-claim lapse-record <bead> <quiet-s> <last-action> <tip>       (lib.sh write_lapse_record)
        spira-claim bead-metadata <bead> <key>                              (lib.sh bead_metadata)
-       spira-claim thrash-streak-bump <bead> [tip] [note]                  (lib.sh thrash_streak_bump)
+       spira-claim thrash-streak-bump <bead> [tip] [note] [base]                (lib.sh thrash_streak_bump)
        spira-claim counter-label <bead> <prefix> <n>                      (lib.sh counter_label)
        spira-claim ask-clear <bead>                                        (lib.sh poison_asked_clear, retired; unpoison's own step 2)
        spira-claim reopen <bead> [<cause>] [<note>] [<suites>]             (lib.sh bead_reopen; wave 4.19; cause default unrecorded)
@@ -1553,11 +1553,12 @@ fn cmd_thrash_streak_bump(a: &Args) -> Outcome {
     if let Err(e) = a.check_known(&[]) {
         return Outcome::usage(e);
     }
-    let (id, tip, note) = match a.pos.as_slice() {
-        [id] => (id.clone(), "?".to_string(), String::new()),
-        [id, tip] => (id.clone(), tip.clone(), String::new()),
-        [id, tip, note] => (id.clone(), tip.clone(), note.clone()),
-        _ => return Outcome::usage("thrash-streak-bump: expected <bead> [tip] [note]"),
+    let (id, tip, note, base) = match a.pos.as_slice() {
+        [id] => (id.clone(), "?".to_string(), String::new(), String::new()),
+        [id, tip] => (id.clone(), tip.clone(), String::new(), String::new()),
+        [id, tip, note] => (id.clone(), tip.clone(), note.clone(), String::new()),
+        [id, tip, note, base] => (id.clone(), tip.clone(), note.clone(), base.clone()),
+        _ => return Outcome::usage("thrash-streak-bump: expected <bead> [tip] [note] [base]"),
     };
     if id.is_empty() {
         return Outcome::ok("0".to_string());
@@ -1566,7 +1567,7 @@ fn cmd_thrash_streak_bump(a: &Args) -> Outcome {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),
     };
-    Outcome::ok(format!("{}", counters::thrash_streak_bump(&st, &id, &tip, &note)))
+    Outcome::ok(format!("{}", counters::thrash_streak_bump(&st, &id, &tip, &base, &note)))
 }
 
 fn cmd_counter_label(a: &Args) -> Outcome {
