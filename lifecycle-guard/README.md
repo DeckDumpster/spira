@@ -70,8 +70,9 @@ Shell files are parsed with `tree-sitter-bash` (`shell.rs`). The analyser collec
 ### Rust analysis
 
 Rust files are not parsed. Each file is first masked (`mask_rust` in `bd_status.rs` blanks comments and the
-contents of string literals where the rule needs code only) and then scanned line by line with regular
-expressions. Each rule is its own module:
+contents of string literals where the rule needs code only), cut into logical lines (`logical.rs`: one per
+statement, field or match arm, whatever the physical line breaks, so `cargo fmt` changes no verdict) and then
+scanned with regular expressions. Each rule is its own module:
 
 | Module | Class | What it matches |
 |---|---|---|
@@ -85,7 +86,7 @@ Each rule has a short list of files that are out of scope because they are the i
 rule protects: the `lifecycle` and `lifecycle-guard` crates, the `spira-lc` modules that speak to the planning
 store, the non-work bead rules in `spira-config`, test files, and everything after a `#[cfg(test)] mod` line.
 Calls that go through the sanctioned doors (`spira-lc close`, `spira-claim`, `content close`) are recognised
-and not reported. Lines that name forge issue or pull-request states are skipped, since `open` and `closed`
+and not reported, as are a match arm's slice pattern and a `const` table of verb names. Lines that name forge issue or pull-request states are skipped, since `open` and `closed`
 mean something else there.
 
 ### The rowless controls

@@ -14,8 +14,9 @@
 //! filing one goes through `bead.sh`/`mail`, which name it in a `create`, never a `label add`.
 //! Test code is out of scope, as in `bd_status.rs`.
 
-use crate::bd_status::is_test_file;
+use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
+use crate::logical;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -46,23 +47,38 @@ fn finding(rel: &str, line: usize, shape: &str, detail: &str) -> Finding {
     }
 }
 
+const WRITTEN: &str = "a hold written as a bd label; hold it on the row (spira-lc hold <id> poison|ask) and write no label";
+
+/// Rust is judged by logical line, so a label vector wraps without hiding.
+fn scan_rust_text(rel: &str, text: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for line in logical::lines(&restore_short_literals(text, &mask_rust(text))) {
+        if line.text.starts_with("#[cfg(test)]") {
+            break;
+        }
+        for m in res().rust_add.find_iter(&line.text) {
+            out.push(finding(rel, line.source_line(m.start()), "write", WRITTEN));
+        }
+    }
+    out
+}
+
 pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
+    if rel.ends_with(".rs") {
+        return scan_rust_text(rel, text);
+    }
     let r = res();
     let mut out = Vec::new();
     let is_rune = rel.ends_with(".rune");
-    let is_rust = rel.ends_with(".rs");
     for (idx, line) in text.lines().enumerate() {
-        if is_rust && line.trim_start().starts_with("#[cfg(test)]") {
-            break;
-        }
         let code = line.trim_start();
-        if code.starts_with('#') && !is_rust || code.starts_with("//") {
+        if code.starts_with('#') || code.starts_with("//") {
             continue;
         }
         if is_rune && r.predicate.is_match(line) {
             out.push(finding(rel, idx + 1, "predicate", "a rune excludes by a hold label; poison and ask are lifecycle holds the claim already refuses — drop the label from RUNE_EXCLUDE_LABELS"));
-        } else if (is_rust && r.rust_add.is_match(line)) || (!is_rust && !is_rune && r.sh_add.is_match(line)) {
-            out.push(finding(rel, idx + 1, "write", "a hold written as a bd label; hold it on the row (spira-lc hold <id> poison|ask) and write no label"));
+        } else if !is_rune && r.sh_add.is_match(line) {
+            out.push(finding(rel, idx + 1, "write", WRITTEN));
         }
     }
     out

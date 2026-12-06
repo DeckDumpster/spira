@@ -6,6 +6,7 @@ mod bd_reopen;
 mod bd_status;
 mod bd_status_write;
 mod hold_label;
+mod logical;
 mod brief;
 mod finding;
 mod rules;
@@ -13,6 +14,8 @@ mod shell;
 
 #[cfg(test)]
 mod cli_tests;
+#[cfg(test)]
+mod rustfmt_tests;
 
 #[cfg(test)]
 use finding::Class;

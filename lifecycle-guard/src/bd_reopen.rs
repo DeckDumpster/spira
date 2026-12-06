@@ -4,7 +4,7 @@
 //! a reopen that only touches bd leaves the row where it was and the bead invisible to every
 //! builder's ready set.
 //!
-//! The shell half is `direct-write` (shell.rs). Same shape as `bd_close.rs`: line-oriented over
+//! The shell half is `direct-write` (shell.rs). Same shape as `bd_close.rs`: by logical line over
 //! the masked source with short literals restored, a gh line excluded, test code and the
 //! machine's own door out of scope. A vector handed to the machine itself — `LcClient::call_stdin`,
 //! or the `spira-lc`/`spira-claim` program by name — is not bd's (`bd_close::machine_door`).
@@ -12,6 +12,7 @@
 use crate::bd_close::{gh_close, in_scope, without_doors};
 use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
+use crate::logical;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -42,32 +43,33 @@ pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
 }
 
 pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
-    let code = mask_rust(text);
-    let lines: Vec<String> = text.lines().zip(code.lines()).map(|(o, c)| restore_short_literals(o, c)).collect();
     let mut out = Vec::new();
-    for (idx, n) in lines.iter().enumerate() {
-        if n.trim_start().starts_with("#[cfg(test)]")
-            && lines.get(idx + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.contains(" mod "))
-        {
+    for line in logical::lines(&restore_short_literals(text, &mask_rust(text))) {
+        let n = line.text.as_str();
+        if logical::opens_test_module(n) {
             break;
         }
         // A const/static table is data, not a call: a list of fact kinds naming "reopen" hands
         // nothing to bd (law-a-matcher-reads-code-not-prose).
-        let decl = n.trim_start();
+        let mut decl = n;
+        while let Some((_, rest)) = decl.strip_prefix("#[").and_then(|a| a.split_once("] ")) {
+            decl = rest;
+        }
         if ["const ", "pub const ", "static ", "pub static "].iter().any(|p| decl.starts_with(p)) {
             continue;
         }
-        let callee = if reopen_arg().is_match(&without_doors(n)) && !gh_close().is_match(n) {
-            "reopen"
-        } else if clearing_assign().is_match(n) {
-            "assign"
+        let judged = without_doors(n);
+        let (callee, at) = if let Some(m) = reopen_arg().find(&judged).filter(|_| !gh_close().is_match(n)) {
+            ("reopen", m.start() + m.as_str().rfind("\"reopen\"").unwrap_or(0))
+        } else if let Some(m) = clearing_assign().find(n) {
+            ("assign", m.start())
         } else {
             continue;
         };
         out.push(Finding {
             class: Class::BdReopenRust,
             file: rel.to_string(),
-            line: idx + 1,
+            line: line.source_line(at),
             function: None,
             callee: Some(callee.into()),
             detail: "a bd reopen from Rust bypasses the lifecycle machine; reopen through `spira-lc reopen <id> [cause] [actor]`".into(),
