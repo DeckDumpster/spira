@@ -44,6 +44,7 @@ struct Quiet {
     mid_scan: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Every forge read the scan made, by branch.
     forge_reads: RefCell<Vec<String>>,
+    logged: RefCell<Vec<String>>,
 }
 
 impl World for Quiet {
@@ -85,7 +86,9 @@ impl World for Quiet {
         hel::ports::PrView::Failed(hel::ports::PrFailure { code: Some(1), stderr: "HTTP 502".into() })
     }
     fn emit(&self, _: &str) {}
-    fn log(&self, _: &str) {}
+    fn log(&self, msg: &str) {
+        self.logged.borrow_mut().push(msg.to_string());
+    }
     fn reaplog(&self) -> String {
         String::new()
     }
@@ -429,6 +432,7 @@ fn a_failed_forge_read_is_kept_with_gh_exit_and_stderr_and_not_asked_again_for_t
     let first = scan();
     let failure = first.branches[0].pr_failure.clone().expect("the failed read is on the branch's record");
     assert_eq!((failure.code, failure.stderr.as_str()), (Some(1), "HTTP 502"));
+    assert!(w.logged.borrow().iter().any(|l| l.contains("spira/sp-h1") && l.contains("exit 1") && l.contains("HTTP 502")), "{:?}", w.logged);
     assert!(first.complete, "one branch's failed read does not stop the snapshot being held");
     git(&root, &["branch", "unrelated"]);
     let again = scan();

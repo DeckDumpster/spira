@@ -183,6 +183,15 @@ async fn a_signed_delivery_is_answered_once_journaled_wakes_the_declaring_row_on
     assert!(r.woke.try_recv().is_err(), "the row woke once");
 }
 
+#[test_id(tf7ngty)]
+#[tokio::test]
+async fn a_pull_request_delivery_makes_every_kept_forge_read_of_hel_stale() {
+    let r = rig().await;
+    let before = hel::sweep::forge_epoch();
+    assert_eq!(status(r.addr, &signed("d-e", "pull_request", &pr_body(REPO))).await, "HTTP/1.1 200 OK");
+    assert!(hel::sweep::forge_epoch() > before);
+}
+
 #[test_id(tl7yvta)]
 #[tokio::test]
 async fn a_repeated_delivery_is_still_answered_and_not_submitted_after_the_scheduler_restarts() {

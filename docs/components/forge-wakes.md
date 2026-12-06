@@ -114,7 +114,7 @@ submitted and no local rule has settled the branch ("the network call, reached o
 
 | # | Read | Where | Event announcing a change | If none, what the decision depends on |
 |---|---|---|---|---|
-| H1 | `gh pr view <branch> --json state,headRefOid -q 'select(.state=="MERGED") \| .headRefOid'` | in process (`hel` library), `gh` child via `SPIRA_GH`; also the `hel.sweep.pr_tip` effect | `pull_request`: closed with `merged` true (`pull_request.head.sha` is the head); `synchronize`, for a head that moves before the merge | whether a squash-merged branch is reaped as `ReapSquashMerged` or kept as unlanded. The answer is kept per branch and tip, "no PR" and "no merged PR" included, and asked again only after a `pull_request` delivery or a moved tip; a read that did not answer is kept with gh's exit code and stderr, judged as "no merged PR", and not asked again on the same two inputs |
+| H1 | `gh pr view <branch> --json state,headRefOid -q 'select(.state=="MERGED") \| .headRefOid'` | in process (`hel` library), `gh` child via `SPIRA_GH`; also the `hel.sweep.pr_tip` effect | `pull_request`: closed with `merged` true (`pull_request.head.sha` is the head); `synchronize`, for a head that moves before the merge | whether a squash-merged branch is reaped as `ReapSquashMerged` or kept as unlanded. The answer is kept per branch and tip, "no PR" and "no merged PR" included, and asked again only after a `pull_request` delivery or a moved tip; a read that did not answer is kept with gh's exit code and stderr, judged as "no merged PR", and not asked again on the same two inputs. The kept answers live in the process: a restart asks each unsettled branch once. A delivery names a number, not a branch, so one makes every kept answer stale |
 
 ### publish
 
