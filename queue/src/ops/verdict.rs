@@ -2689,6 +2689,90 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
     Some(OK)
 }
 
+/// The judgement's lifecycle row is terminal. An unreadable row is not: the batch stays held.
+fn judgement_ended(w: &World, id: &str) -> bool {
+    w.lc.bead_row(id)
+        .and_then(|r| lifecycle::bead::BeadState::from_str(&r.state))
+        .is_some_and(|s| s.is_terminal())
+}
+
+/// A member's branch head when it is not the tip the batch recorded.
+fn moved_head(w: &World, path: &Path, m: &Member) -> Option<String> {
+    let head = w.git.rev_parse(path, &format!("refs/heads/spira/{}", m.id))?;
+    let same = !m.tip.is_empty() && (head.starts_with(&m.tip) || m.tip.starts_with(&head));
+    (!same).then_some(head)
+}
+
+/// The red batch's judgement has ended: close the PR and free the lane. A member whose branch
+/// the judgement moved is requeued at the head; an unmoved member of a one-member batch goes to
+/// REWORK with the judgement and the red's lines; any other is requeued at its tip, still barred.
+fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -> i32 {
+    let (name, pr) = (b.name, &b.pr);
+    let lines = capped_failures(out);
+    let actor = super::actor(w);
+    let mut failed = false;
+    w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
+    w.forge.pr_close(&c.s.forge, b.path, pr);
+    lc_requeue(w, c, b, &format!("judgement {judgement} ended"));
+    w.out(format!(
+        "verdict {name}: PR {pr} red — {bo}judgement {judgement} ended; batch closed"
+    ));
+    let status = |id: &str| match w.lc.bead_state(id) {
+        Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
+        None => rebase_stale::seam::BeadStatus::Unreachable,
+    };
+    for m in &b.members {
+        if let Some(head) = moved_head(w, b.path, m) {
+            if let Err((rc, e)) = w.lc.submit_only(&m.id, &head, &actor) {
+                w.err(format!(
+                    "verdict {name}: spira-lc refused {} at {head} (rc={rc}): {e}",
+                    m.id
+                ));
+                failed = true;
+                continue;
+            }
+            if let Err(e) = w.git.move_branch(b.path, &c.s.run, &m.id, &head, &head, &status) {
+                w.err(format!(
+                    "verdict {name}: {}'s worktree is not at {head}: {e}",
+                    m.id
+                ));
+            }
+            w.out(format!(
+                "verdict {name}: {} requeued SUBMITTED at {head}; judgement {judgement} moved its branch",
+                m.id
+            ));
+        } else if b.members.len() == 1 {
+            if super::batch::lc_return(w, &m.id, true).is_err() {
+                failed = true;
+                continue;
+            }
+            w.lib.comment(
+                &m.id,
+                &format!(
+                    "Returned from batch PR {pr}: judgement {judgement} ended without moving the branch from {}.\n\n{}",
+                    m.tip,
+                    lines.join("\n")
+                ),
+            );
+            w.out(format!(
+                "verdict {name}: {} REWORK; judgement {judgement} left its branch at {}",
+                m.id, m.tip
+            ));
+        } else {
+            w.out(format!(
+                "verdict {name}: {} requeued at {}; judgement {judgement} left its branch unmoved",
+                m.id, m.tip
+            ));
+        }
+    }
+    drop_record(w, c, b);
+    if failed {
+        FAIL
+    } else {
+        OK
+    }
+}
+
 /// A red naming a test in a member's own file ejects that member. Any other test red goes to
 /// the batcher persona (D1): the suites, a run link and the failing lines, nothing else
 /// touched — the PR and its members stay exactly as they are.
@@ -2702,6 +2786,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         ""
     };
     if let Some(j) = b.kv.get("judgement").filter(|j| !j.is_empty()) {
+        if judgement_ended(w, j) {
+            return judged(w, c, b, j, out, bo);
+        }
         w.out(format!(
             "verdict {name}: PR {pr} red — {bo}judgement already called ({j})"
         ));
