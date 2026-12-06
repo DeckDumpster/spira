@@ -396,6 +396,18 @@ pub trait RoundOps {
     fn mender_returns(&self) -> Vec<crate::mender::Failure> {
         vec![]
     }
+    /// Waits for the mender of `red` and says what it returned; `serve` answers the reruns it
+    /// asks for while the wait goes on.
+    fn await_mender(&mut self, _red: &str, _members: &[Member], _serve: &mut dyn FnMut()) -> MenderSays {
+        MenderSays::Silent { why: "no mender was asked".into() }
+    }
+}
+
+/// What the mender of a red said. Anything but a return naming a member of the round is silence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenderSays {
+    Returned { members: Vec<Id>, diagnosis: String },
+    Silent { why: String },
 }
 
 /// The round-level pseudo-suite name a workspace build failure (exit 4) reports under —
@@ -2185,6 +2197,135 @@ fn bisect_members(
     }])
 }
 
+/// Members taken out of a round: who stayed, re-cut (empty when the round is emptied), and who
+/// left, for the reason an emptied round carries.
+struct Cut {
+    survivors: Vec<Member>,
+    left: String,
+}
+
+/// A red nobody was ejected for: the mender returned no member and no run without a member
+/// proved it green.
+fn red_held(red: &str, members: &[Member], why: &str) -> String {
+    let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
+    format!(
+        "{red} red: {why}; nobody ejected; members: {}; suspect: the harness, the round or main",
+        ids.join(",")
+    )
+}
+
+fn ask_mender<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    red: &str,
+    members: &[Member],
+) -> MenderSays {
+    let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
+    let mut serve = || {
+        if let Some(dir) = &probe_dir {
+            serve_probe_requests(runner, dir, members, graph.as_ref());
+        }
+    };
+    println!("batcher: {red} red: waiting for its mender before any member is ejected");
+    match ops.await_mender(red, members, &mut serve) {
+        MenderSays::Returned { members: named, diagnosis } => {
+            let named: Vec<Id> = named
+                .into_iter()
+                .filter(|id| members.iter().any(|m| &m.id == id))
+                .collect();
+            if named.is_empty() {
+                MenderSays::Silent { why: format!("its mender returned no member of this round: {diagnosis}") }
+            } else {
+                MenderSays::Returned { members: named, diagnosis }
+            }
+        }
+        silent => silent,
+    }
+}
+
+/// The members a mender returned leave with its diagnosis as their reason, their dependents
+/// with them, and the rest are re-cut.
+fn eject_mender_return<O: RoundOps>(
+    ops: &mut O,
+    members: &[Member],
+    red: &str,
+    named: &[Id],
+    diagnosis: &str,
+) -> Result<Cut, String> {
+    let mut out: BTreeMap<Id, Vec<String>> = named
+        .iter()
+        .map(|id| (id.clone(), vec![red.to_string()]))
+        .collect();
+    with_dependents(members, &mut out);
+    let evidence = format!("{diagnosis} — returned by the mender of {red}");
+    println!("batcher: the mender returned {} for {red}: {evidence}", named.join(","));
+    for m in members.iter().filter(|m| out.contains_key(&m.id)) {
+        if named.contains(&m.id) {
+            ops.eject_returned(m, &out[&m.id], &evidence)
+        } else {
+            ops.eject(m, &out[&m.id], false)
+        }
+        .map_err(refused)?;
+    }
+    let left = who_left(members, &out);
+    let rest: Vec<Member> = members.iter().filter(|m| !out.contains_key(&m.id)).cloned().collect();
+    let survivors = if rest.is_empty() { rest } else { ops.rebuild(&rest)? };
+    Ok(Cut { survivors, left })
+}
+
+/// Applies the actions a green run without a member proved, and re-cuts the rest.
+fn apply_proved<O: RoundOps>(
+    ops: &mut O,
+    members: &[Member],
+    actions: &[Action],
+    filter: &str,
+) -> Result<Cut, String> {
+    let left = who_left(members, &leaving(members, actions, filter));
+    let survivors = apply_build_actions(ops, members, actions, filter, &[])?.unwrap_or_default();
+    Ok(Cut { survivors, left })
+}
+
+/// A workspace-build or image-build red in a round of several members: the mender's return
+/// names who leaves; without one, only a green subset build proves a member. A round of one
+/// is judged by what its compiler errors and recipe say.
+fn settle_build_red<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    members: &[Member],
+    output: &str,
+) -> Result<Result<Cut, String>, String> {
+    let image = buildattr::is_image_build_red(output);
+    if members.len() == 1 {
+        let actions = if image {
+            recipe_culprit(ops, members, output)
+        } else {
+            build_culprits(runner, ops, members, output)
+        };
+        return Ok(if actions.is_empty() {
+            Err(red_held(WORKSPACE_BUILD, members, "no member can be named"))
+        } else {
+            Ok(apply_proved(ops, members, &actions, WORKSPACE_BUILD)?)
+        });
+    }
+    let why = match ask_mender(runner, ops, WORKSPACE_BUILD, members) {
+        MenderSays::Returned { members: named, diagnosis } => {
+            return Ok(Ok(eject_mender_return(ops, members, WORKSPACE_BUILD, &named, &diagnosis)?));
+        }
+        MenderSays::Silent { why } => why,
+    };
+    let proved = if image {
+        vec![]
+    } else {
+        bisect_members("the workspace fails to build", &mut |m| runner.builds(m), members, 0).unwrap_or_default()
+    };
+    Ok(if proved.is_empty() {
+        let tail = buildattr::error_tail(output);
+        Err(red_held(WORKSPACE_BUILD, members, &format!("the mender gave no verdict ({why}) and no run without a member is green: {tail}")))
+    } else {
+        Ok(apply_proved(ops, members, &proved, WORKSPACE_BUILD)?)
+    })
+}
+
 /// A round image build red ejects the one member that changes the image recipe; no action when
 /// no single member does.
 fn recipe_culprit<O: RoundOps>(ops: &O, members: &[Member], output: &str) -> Vec<Action> {
@@ -2200,20 +2341,6 @@ fn recipe_culprit<O: RoundOps>(ops: &O, members: &[Member], output: &str) -> Vec
         id: owner.id.clone(),
         line,
     }]
-}
-
-/// A workspace-build red whose compiler errors map to members: owners leave with the error as
-/// their evidence, a member lacking what another adds is held behind it, the rest re-cut. An
-/// error that maps to no file is bisected by building member subsets. `None` when no member can
-/// be named, which leaves the red to be filed.
-fn eject_build_culprits<R: RoundRunner, O: RoundOps>(
-    runner: &mut R,
-    ops: &mut O,
-    members: &[Member],
-    output: &str,
-) -> Result<Option<Vec<Member>>, String> {
-    let actions = build_culprits(runner, ops, members, output);
-    apply_build_actions(ops, members, &actions, WORKSPACE_BUILD, &[])
 }
 
 /// What the compiler's errors name, else what building member subsets finds.
@@ -2430,41 +2557,81 @@ fn red_alone(
     }
 }
 
-/// A main run that died on a signal belongs to one member: the only one that changes the code that
-/// runs the suites, else the one whose tree alone kills the runner, found by running member subsets.
-/// It leaves with the failure as its evidence; `None` when no single member can be named, an empty
-/// survivor list when it was the last.
+/// What became of a run the runner failed.
+enum Abort {
+    Cut(Cut),
+    Held(String),
+    /// Neither a signal death nor a config fault: the harness's own error.
+    Unowned,
+}
+
+/// A main run that died on a signal, or on a config key the merged tree does not declare, in a
+/// round of several members: the mender's return names who leaves; without one, only a green
+/// run on member subsets proves the signal's member, and a config fault holds the round.
 fn eject_runner_abort<R: RoundRunner, O: RoundOps>(
     runner: &mut R,
     ops: &mut O,
     members: &[Member],
     err: &str,
-) -> Result<Option<Vec<Member>>, String> {
+) -> Result<Abort, String> {
+    let config = buildattr::is_config_fault(err);
+    let signal = buildattr::is_signal_death(err);
+    if !config && !signal {
+        return Ok(Abort::Unowned);
+    }
+    let ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
+    if members.len() == 1 {
+        return sole_member_abort(runner, ops, members, err);
+    }
+    if config && ops.config_key_changes(&ids).is_empty() {
+        return Ok(Abort::Unowned);
+    }
+    let red = if config { CONFIG_FAULT } else { RUNNER_ABORT };
+    let why = match ask_mender(runner, ops, red, members) {
+        MenderSays::Returned { members: named, diagnosis } => {
+            return Ok(Abort::Cut(eject_mender_return(ops, members, red, &named, &diagnosis)?));
+        }
+        MenderSays::Silent { why } => why,
+    };
+    let tail = buildattr::error_tail(err);
+    if signal {
+        let red_line = format!("testenv was killed by a signal ({tail})");
+        let proved = bisect_members(&red_line, &mut |m| runner.runner_survives(m), members, 0)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| matches!(a, Action::Eject { .. }));
+        if let Some(action) = proved {
+            return Ok(Abort::Cut(apply_proved(ops, members, &[action], RUNNER_ABORT)?));
+        }
+    }
+    Ok(Abort::Held(red_held(red, members, &format!("the mender gave no verdict ({why}) and no run without a member is green: {tail}"))))
+}
+
+/// A round of one member is judged by what the failure says: the config keys its diff changes,
+/// the runner code it touches, or the member itself.
+fn sole_member_abort<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    members: &[Member],
+    err: &str,
+) -> Result<Abort, String> {
     if let Some(next) = eject_config_fault(ops, members, err)? {
-        return Ok(Some(next));
+        let gone: BTreeMap<Id, Vec<String>> = members.iter().filter(|m| !next.iter().any(|n| n.id == m.id)).map(|m| (m.id.clone(), vec![])).collect();
+        return Ok(Abort::Cut(Cut { left: who_left(members, &gone), survivors: next }));
     }
     if !buildattr::is_signal_death(err) {
-        return Ok(None);
+        return Ok(Abort::Unowned);
     }
-    let diffs = ops.diffs(&members.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
     let tail = buildattr::error_tail(err);
-    let action = match buildattr::runner_touchers(&diffs)[..] {
-        [owner] => Some(Action::Eject { id: owner.id.clone(), line: format!("testenv was killed by a signal in a round where this member changes round-vm/ or testenv/: {tail}") }),
-        _ => {
-            let red = format!("testenv was killed by a signal ({tail})");
-            let mut found = sole_member_culprit(&red, members);
-            if found.is_empty() {
-                found = bisect_members(&red, &mut |m| runner.runner_survives(m), members, 0).unwrap_or_default();
-            }
-            found.into_iter().find(|a| matches!(a, Action::Eject { .. }))
-        }
+    let red = format!("testenv was killed by a signal ({tail})");
+    let mut found = sole_member_culprit(&red, members);
+    if found.is_empty() {
+        found = bisect_members(&red, &mut |m| runner.runner_survives(m), members, 0).unwrap_or_default();
+    }
+    let Some(action) = found.into_iter().find(|a| matches!(a, Action::Eject { .. })) else {
+        return Ok(Abort::Unowned);
     };
-    let Some(action) = action else {
-        return Ok(None);
-    };
-    Ok(Some(
-        apply_build_actions(ops, members, &[action], RUNNER_ABORT, &[])?.unwrap_or_default(),
-    ))
+    Ok(Abort::Cut(apply_proved(ops, members, &[action], RUNNER_ABORT)?))
 }
 
 /// An image or config-resolution fault names the members whose diff adds or retires a config
@@ -2494,8 +2661,8 @@ fn eject_config_fault<O: RoundOps>(
     ))
 }
 
-/// A red the reruns could not attribute belongs to the member when exactly one member's diff
-/// touches the suite; one that touches none or several stays unattributed.
+/// In a round of one member, a red the reruns could not attribute belongs to it when its diff
+/// touches the suite; in a round of several, touching names no one.
 fn own_by_touch<O: RoundOps>(ops: &O, d: &mut Decision, members: &[Member]) {
     let ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
     for suite in std::mem::take(&mut d.unattributed) {
@@ -2891,6 +3058,28 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 .unwrap_or_else(|| buildattr::error_tail(&out));
             return eject_sole_member(ops, &members, &first, WORKSPACE_BUILD);
         }
+        if members.len() > 1 {
+            return Ok(match settle_build_red(runner, ops, &members, &out)? {
+                Ok(cut) if cut.survivors.is_empty() => {
+                    RoundEnd::Emptied(format!("{WORKSPACE_BUILD} red {}", cut.left))
+                }
+                Ok(cut) => {
+                    println!(
+                        "batcher: the corpus pass was red in workspace-build — {}, re-certifying {} member(s)",
+                        cut.left,
+                        cut.survivors.len()
+                    );
+                    RoundEnd::Land {
+                        members: cut.survivors,
+                        attribution_secs: None,
+                    }
+                }
+                Err(why) => {
+                    ops.incident(WORKSPACE_BUILD, &[WORKSPACE_BUILD.to_string()]);
+                    RoundEnd::Blocked(why)
+                }
+            });
+        }
         let actions = if image {
             recipe_culprit(ops, &members, &out)
         } else {
@@ -3077,18 +3266,22 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 continue;
             }
             Err(e) => match eject_runner_abort(runner, ops, &members, &e)? {
-                Some(next) if next.is_empty() => {
+                Abort::Cut(cut) if cut.survivors.is_empty() => {
                     return Ok(RoundEnd::Emptied(
                         "the runner failed and every member left".into(),
                     ))
                 }
-                Some(next) => {
-                    println!("batcher: the runner failed — the member whose diff owns the failure left, re-cutting {} member(s)", next.len());
+                Abort::Cut(cut) => {
+                    println!("batcher: the runner failed — the member the failure belongs to left, re-cutting {} member(s)", cut.survivors.len());
                     let _ = runner.stop_main();
-                    members = next;
+                    members = cut.survivors;
                     continue;
                 }
-                None => return Err(e),
+                Abort::Held(why) => {
+                    ops.incident("unattributed", std::slice::from_ref(&why));
+                    return Ok(RoundEnd::Blocked(why));
+                }
+                Abort::Unowned => return Err(e),
             },
         };
         if s.end == MainEnd::Abandoned {
@@ -3138,51 +3331,30 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         }
         if s.end == MainEnd::WorkspaceBuild {
             let output = runner.build_output();
-            if buildattr::is_image_build_red(&output) {
+            if buildattr::is_image_build_red(&output) && !image_retried {
                 let diffs = ops.diffs(&members.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
-                match buildattr::recipe_touchers(&diffs)[..] {
-                    [owner] => {
-                        let line = format!(
-                            "the round image build failed and this member changes its recipe: {}",
-                            buildattr::error_tail(&output)
-                        );
-                        if let Some(next) = apply_build_actions(
-                            ops,
-                            &members,
-                            &[Action::Eject {
-                                id: owner.id.clone(),
-                                line,
-                            }],
-                            WORKSPACE_BUILD,
-                            &[],
-                        )? {
-                            println!("batcher: the round image build failed — {} left, re-cutting {} member(s)", owner.id, next.len());
-                            runner.stop_main()?;
-                            members = next;
-                            continue;
-                        }
-                    }
-                    [] if !image_retried => {
-                        image_retried = true;
-                        println!("batcher: the round image build failed and no member changes its recipe — a harness fault, retrying once");
-                        runner.stop_main()?;
-                        continue;
-                    }
-                    _ => {}
+                if buildattr::recipe_touchers(&diffs).is_empty() {
+                    image_retried = true;
+                    println!("batcher: the round image build failed and no member changes its recipe — a harness fault, retrying once");
+                    runner.stop_main()?;
+                    continue;
                 }
-                ops.incident("workspace-build", &[WORKSPACE_BUILD.to_string()]);
-                return Ok(RoundEnd::Blocked("the round's image build failed".into()));
             }
-            if let Some(next) = eject_build_culprits(runner, ops, &members, &output)? {
-                println!("batcher: the round's workspace failed to build — culprits left, re-cutting {} member(s)", next.len());
-                runner.stop_main()?;
-                members = next;
-                continue;
+            match settle_build_red(runner, ops, &members, &output)? {
+                Ok(cut) if cut.survivors.is_empty() => {
+                    return Ok(RoundEnd::Emptied(format!("{WORKSPACE_BUILD} red {}", cut.left)));
+                }
+                Ok(cut) => {
+                    println!("batcher: the round's workspace failed to build — {}, re-cutting {} member(s)", cut.left, cut.survivors.len());
+                    runner.stop_main()?;
+                    members = cut.survivors;
+                    continue;
+                }
+                Err(why) => {
+                    ops.incident("workspace-build", &[WORKSPACE_BUILD.to_string()]);
+                    return Ok(RoundEnd::Blocked(why));
+                }
             }
-            ops.incident("workspace-build", &[WORKSPACE_BUILD.to_string()]);
-            return Ok(RoundEnd::Blocked(
-                "the round's workspace failed to build".into(),
-            ));
         }
         if let Some(f) = &s.filter {
             let (reds, rest) = split_lifted_filter(&*ops, f, &members);
@@ -3366,7 +3538,6 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 integration.join(",")
             )));
         }
-        own_by_touch(&*ops, &mut d, &members);
         let faulted: Vec<&String> = d
             .unattributed
             .iter()
@@ -3383,6 +3554,9 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             );
             println!("batcher: {why}");
             return Ok(RoundEnd::Faulted(why));
+        }
+        if members.len() == 1 {
+            own_by_touch(&*ops, &mut d, &members);
         }
         if !d.unattributed.is_empty() {
             if !retried && d.owners.is_empty() {
