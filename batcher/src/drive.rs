@@ -3345,6 +3345,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     }
                 }
                 Err(why) => {
+                    let faults = runner.probe_faults();
+                    if !faults.is_empty() {
+                        return Ok(harness_fault(&faults));
+                    }
                     ops.incident(WORKSPACE_BUILD, &[WORKSPACE_BUILD.to_string()]);
                     RoundEnd::Blocked(why)
                 }
@@ -3625,6 +3629,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     continue;
                 }
                 Err(why) => {
+                    let faults = runner.probe_faults();
+                    if !faults.is_empty() {
+                        return Ok(harness_fault(&faults));
+                    }
                     ops.incident("workspace-build", &[WORKSPACE_BUILD.to_string()]);
                     return Ok(RoundEnd::Blocked(why));
                 }
@@ -4418,8 +4426,13 @@ pub(crate) mod tests {
         fn builds(&mut self, members: &[Member]) -> Option<bool> {
             let tree: BTreeSet<String> = members.iter().map(|m| m.id.clone()).collect();
             self.probes.push(tree.iter().cloned().collect());
-            self.bisects
-                .then(|| self.compiler.as_ref().and_then(|c| c(&tree)).is_none())
+            let told = self
+                .bisects
+                .then(|| self.compiler.as_ref().and_then(|c| c(&tree)).is_none());
+            if told.is_none() {
+                self.faults.push("b1 workspace: rc 2".to_string());
+            }
+            told
         }
         fn config_applies(&mut self, members: &[Member]) -> Option<bool> {
             self.builds(members)
@@ -9347,37 +9360,6 @@ pub(crate) mod tests {
         assert_eq!(ops.asked_menders, vec![WORKSPACE_BUILD.to_string()]);
     }
 
-    #[test_id(t7zoo2g)]
-    #[test]
-    fn a_workspace_build_red_that_maps_to_no_member_still_files_the_incident() {
-        let mut f = Fake::new(|_, _| false);
-        f.compiler = Some(broken_by(&["m1"]));
-        let mut ops = Ops {
-            diffs: vec![md("m1", "doc/x.md", "+p\n")],
-            ..Ops::default()
-        };
-        let end = attribute_round(
-            &mut f,
-            &mut ops,
-            &corpus(3),
-            three(),
-            Budget {
-                slots: 6,
-                maxpar: 2,
-            },
-        )
-        .unwrap();
-        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
-        assert_eq!(
-            ops.incidents,
-            vec![(
-                "workspace-build".to_string(),
-                vec![WORKSPACE_BUILD.to_string()]
-            )]
-        );
-        assert!(ops.ejected.is_empty());
-    }
-
     fn unmapped_build_red(broken: &'static [&'static str], n: usize) -> (Fake, Ops) {
         let mut f = Fake::new(|_, _| false);
         f.compiler = Some(broken_by(broken));
@@ -9481,6 +9463,30 @@ pub(crate) mod tests {
                 vec![WORKSPACE_BUILD.to_string()]
             )]
         );
+        assert!(ops.ejected.is_empty() && ops.sequenced.is_empty());
+    }
+
+    #[test_id(t34zbsd)]
+    #[test]
+    fn a_workspace_build_red_whose_probes_could_not_run_faults_the_round_and_files_no_incident() {
+        let (mut f, mut ops) = unmapped_build_red(&["m1"], 3);
+        f.bisects = false;
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(3),
+            three(),
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(&end, RoundEnd::Faulted(why) if why.contains("b1 workspace: rc 2") && why.contains("no member charged")),
+            "{end:?}"
+        );
+        assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
         assert!(ops.ejected.is_empty() && ops.sequenced.is_empty());
     }
 
