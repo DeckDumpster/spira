@@ -16,7 +16,7 @@ use crate::watchers::asks;
 use cockpit_ops::resolve::work_beads;
 use crate::watchers::cr_cadence;
 use crate::forge::{acceptance_run_from, acceptance_failure_lines_from, deploy_run_from, failure_lines_from, Get};
-use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
+use crate::watchers::deploy_verdict::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
 use crate::watchers::view;
@@ -261,17 +261,17 @@ fn published_to(reg: &spira_config::repos::Registry, git: &Path, r: &MapRow) -> 
         return None;
     }
     let Some((remote, branch)) = spira_config::repos::publish_forge(reg, &r.name, &env) else {
-        eprintln!("pr-notify: {}: no publish target resolves, so no forge tip is read", r.name);
+        eprintln!("deploy.verdict: {}: no publish target resolves, so no forge tip is read", r.name);
         return None;
     };
     let tip = crate::unpublished::rev(git, Path::new(&r.path), &format!("refs/remotes/{remote}/{branch}"))
-        .inspect_err(|e| eprintln!("pr-notify: {}: no forge tip is read: {e}", r.name))
+        .inspect_err(|e| eprintln!("deploy.verdict: {}: no forge tip is read: {e}", r.name))
         .ok();
     Some(Published { remote, tip })
 }
 
 /// The forge's word on each target's deploy runs and, for the home repo, its acceptance run.
-pub fn pr_snapshot_from(targets: &[PrTarget], forge: &Forge, carry: &pr_notify::Carry, blob: &Blob) -> Result<String, String> {
+pub fn pr_snapshot_from(targets: &[PrTarget], forge: &Forge, carry: &deploy_verdict::Carry, blob: &Blob) -> Result<String, String> {
     let mut repos = vec![];
     for t in targets {
         let prev = carry.repos.get(&t.name).cloned().unwrap_or_default();
@@ -295,7 +295,7 @@ pub fn pr_snapshot_from(targets: &[PrTarget], forge: &Forge, carry: &pr_notify::
         repos.push((t.name.clone(), obs));
     }
     forge.report_spend();
-    serde_json::to_string(&pr_notify::Snapshot { repos }).map_err(|e| e.to_string())
+    serde_json::to_string(&deploy_verdict::Snapshot { repos }).map_err(|e| e.to_string())
 }
 
 /// The listed deploy run of a commit, with its failure lines when it did not succeed.
@@ -335,7 +335,7 @@ fn fitted(lines: Vec<String>) -> Vec<String> {
 
 /// `targets`, and a target the forge is not asked about for each mapped repo that holds a failed
 /// deploy and did not resolve this pass: only leaving the map ends its condition unseen.
-fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &pr_notify::Carry) -> Vec<PrTarget> {
+fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &deploy_verdict::Carry) -> Vec<PrTarget> {
     let held = |name: &String| carry.repos.get(name).is_some_and(|rc| rc.deploy_red.is_some()) && !targets.iter().any(|t| t.name == *name);
     let unresolved: Vec<PrTarget> = mapped.iter().filter(|name| held(name)).map(|name| PrTarget { name: name.clone(), ..PrTarget::default() }).collect();
     targets.extend(unresolved);
@@ -633,10 +633,10 @@ impl World {
 
     /// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
     pub fn pr_snapshot(&self, forge: &Forge, input: &str) -> Result<String, String> {
-        let carry: pr_notify::Carry = serde_json::from_str(input).unwrap_or_default();
+        let carry: deploy_verdict::Carry = serde_json::from_str(input).unwrap_or_default();
         let rows = fs::read_to_string(&self.repo_map).map(|t| map_rows(&t)).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
         let git = self.git_bin.as_deref().unwrap_or(Path::new("git"));
-        let reg = crate::tasks::a::queue_step::edge::registry().inspect_err(|e| eprintln!("pr-notify: no forge tip is read: {e}")).ok();
+        let reg = crate::tasks::a::queue_step::edge::registry().inspect_err(|e| eprintln!("deploy.verdict: no forge tip is read: {e}")).ok();
         let reg = reg.map(|r| match &self.git_bin {
             Some(bin) => r.with_git(bin.clone()),
             None => r,
@@ -2115,7 +2115,7 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
 mod pr_snapshot_tests {
     use super::*;
     use crate::forge::tests::{answer, forge_at, stub};
-    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Said, Snapshot};
+    use crate::watchers::deploy_verdict::{decide, Carry, Deploy, DeployRun, DeployVerdict, RepoCarry, Said, Snapshot};
 
     fn target(name: &str, land: &str) -> PrTarget {
         PrTarget { name: name.into(), slug: Some("o/r".into()), land: land.into(), ..PrTarget::default() }
@@ -2145,7 +2145,7 @@ mod pr_snapshot_tests {
     }
 
     fn judge(carry: &Carry, out: &str, now: u64) -> (Carry, Said) {
-        decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, carry, &snapshot(out), now)
+        decide(&DeployVerdict { deploy_giveup_secs: 100 }, carry, &snapshot(out), now)
     }
 
     #[test_id(tvwxvwy)]
@@ -2179,6 +2179,17 @@ mod pr_snapshot_tests {
         fs::write(&config, format!("{}[remote \"prod\"]\n\turl = {GITEA}\n", fs::read_to_string(&config).unwrap())).unwrap();
         let targets = pr_targets(vec![row], "spira", &|_| published("prod", Some(NEW)));
         assert!(targets.is_empty(), "{:?}", targets.iter().map(|t| &t.slug).collect::<Vec<_>>());
+    }
+
+    #[test_id(t0dkwyz)]
+    #[test]
+    fn a_look_with_nothing_queued_and_no_tip_move_asks_the_forge_nothing() {
+        let (api, seen) = stub(vec![]);
+        let carry = at_tip("r", NEW);
+        let targets = [PrTarget { tip: Some(NEW.into()), ..target("r", "queue.local") }];
+        let out = snapshot_of(&targets, &forge_at(api), &carry).unwrap();
+        assert!(seen.join().unwrap().is_empty(), "no forge call for a woken look that has nothing to ask about");
+        assert_eq!(judge(&carry, &out, 1000), (carry, Said::default()));
     }
 
     #[test_id(trdbu10)]
@@ -2354,7 +2365,7 @@ mod pr_snapshot_tests {
     }
 
     /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
-    fn judged(conclusion: &str, jobs: &str, annotations: Result<String, &str>) -> (pr_notify::Run, Vec<String>) {
+    fn judged(conclusion: &str, jobs: &str, annotations: Result<String, &str>) -> (deploy_verdict::Run, Vec<String>) {
         let asked = std::cell::RefCell::new(vec![]);
         let get = |_: &str, path: &str| {
             asked.borrow_mut().push(path.to_string());
@@ -2398,7 +2409,7 @@ mod pr_snapshot_tests {
     #[test_id(t26pia5)]
     #[test]
     fn a_mapped_repo_that_did_not_resolve_keeps_its_failed_deploy_until_it_leaves_the_map() {
-        let red = pr_notify::Red { sha: OLD.into(), url: "http://u".into(), lines: vec![], at: 1 };
+        let red = deploy_verdict::Red { sha: OLD.into(), url: "http://u".into(), lines: vec![], at: 1 };
         let carry = Carry { repos: BTreeMap::from([("r".to_string(), RepoCarry { deploy_red: Some(red), ..Default::default() })]), ..Default::default() };
         let (held, _) = judge(&carry, &serde_json::to_string(&Snapshot { repos: vec![("r".into(), Default::default())] }).unwrap(), 10);
         let pass = |mapped: &[String]| {

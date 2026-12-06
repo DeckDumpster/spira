@@ -346,8 +346,7 @@ fn view_files(s: &Settings) -> Vec<std::path::PathBuf> {
 pub static CORE: &[Task] = &[
     // Period: an off-box liveness ping, which only the clock can say is due.
     Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Heartbeat, "an off-box liveness ping that only the clock says is due", |s| s.heartbeat_secs * 1000)), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
-    // Period: a forge poll, which no event on this host announces.
-    Task { name: pr_notify::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: land_ref_files, units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Poll, "a forge poll no event on this host announces", |s| s.pr_notify.interval_ms)), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.world.pr_snapshot(&e.forge, &s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
+    Task { name: deploy_verdict::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[deploy_verdict::OPERATOR_NOTE], boot: deploy_verdict::DeployVerdict::boot, cadence_ms: |_| deploy_verdict::CADENCE_MS, files: |_| vec![], units: |_| vec![], forge: &[runtime::ForgeKind::Push, runtime::ForgeKind::Check], period: None, effects: &[deploy_verdict::OBSERVE, deploy_verdict::OPERATOR_NOTE, WATCH_PUBLISH], runners: &[(deploy_verdict::OBSERVE, |e, _, s| e.world.pr_snapshot(&e.forge, &s.input)), (deploy_verdict::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.deploy_verdict.clone().registration() },
     Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |s| dirs_to_depth(&s.world.run_dir.join("cr"), 1), units: |_| vec![], forge: &[], period: None, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
@@ -506,7 +505,7 @@ pub const SIGNAL_SAFE: &[(&str, &str)] = &[
     (b::incident_alarms::RETRY, "re-sends one undelivered page through the same delivery"),
     (e::inbox_notify::ASK, "mails the operator a question (watchd send)"),
     (e::inbox_notify::CONCIERGE_NOTE, "mails the Concierge a note (watchd send)"),
-    (pr_notify::OPERATOR_NOTE, "mails the operator a note (mail send)"),
+    (deploy_verdict::OPERATOR_NOTE, "mails the operator a note (mail send)"),
     (g::concierge_ensure::ALERT, "mails the operator an alert (alert::send)"),
     (e::watch_backup_age::MAIL, "mails an alert (alert::send)"),
     (e::watch_pass_rate::MAIL, "mails an alert (alert::send)"),
@@ -1480,7 +1479,7 @@ mod tests {
             e if e == wake_audit::READS => "[]".into(),
             e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),
             e if e == publish_backlog::OBSERVE => r#"{"repos":[]}"#.into(),
-            e if e == pr_notify::OBSERVE => r#"{"repos":[]}"#.into(),
+            e if e == deploy_verdict::OBSERVE => r#"{"repos":[]}"#.into(),
             e if e == overrides::APPLY => String::new(),
             e if e == readiness_dependents::LOOK => r#"{"through":1,"keys":[]}"#.into(),
             e if e == view::OBSERVE => r#"{"seed":false,"live":[],"error":null,"dismissed":{"ids":[],"absent":{}}}"#.into(),
@@ -1602,7 +1601,7 @@ mod tests {
     fn no_core_row_without_a_period_waits_on_the_store_sweep_alone() {
         let (s, _tree) = settings_over_a_tree();
         let event_fed = [margin_comments::NAME, forge_hook::NAME];
-        let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
+        let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.forge.is_empty() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
         assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
     }
 

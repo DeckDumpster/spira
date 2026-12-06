@@ -36,7 +36,7 @@
 //! | `watch.backup_age.observe` | host | 5 s | (probe) | — |
 //! | `watch.backup_age.mail` | store (mail through the bead store) | 10 s | `backup_age/<state event id>` | empty text |
 //!
-//! Mail today (`lc-backup.sh:330-336`): mailbox `operator`, From `LC Backup <lc-backup@spira>`, Subject `lc-backup: <line>`, kind `alert`, body `## Alert\n<line>`. The runtime's `operator.note` runner (`spira-runtime/src/lib.rs:86`) fixes kind `note`, From `PR Notify` and `digest: true`, so it cannot carry an alert; this is its own runner on `mail::cmds::send`, or `operator.note` generalised to take kind and From (an S2 shared change; decision).
+//! Mail today (`lc-backup.sh:330-336`): mailbox `operator`, From `LC Backup <lc-backup@spira>`, Subject `lc-backup: <line>`, kind `alert`, body `## Alert\n<line>`. The runtime's `operator.note` runner (`spira-runtime/src/lib.rs:86`) fixes kind `note`, From `Deploy Verdict` and `digest: true`, so it cannot carry an alert; this is its own runner on `mail::cmds::send`, or `operator.note` generalised to take kind and From (an S2 shared change; decision).
 //!
 //! This row has no inbox line today and gains none: it alerts the operator, not the Concierge. The stdout copy (`:329`) lands in `run/watchd/lc-backup.log`. Readers of that log: none by name in the release or `run/concierge-notes` (hits for `lc-backup.log` are the backup run's own `$SPIRA_RUN/lc-backup.log`, a different file, `:138`); watchd's generic walkers only; no cursor exists. Dropped.
 //!

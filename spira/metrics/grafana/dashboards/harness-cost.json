@@ -291,7 +291,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (caller) (sum_over_time(spira_gh_api_calls{caller=~\"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish\",outcome=~\"fresh|failed\"}[1h]))",
+          "expr": "sum by (caller) (sum_over_time(spira_gh_api_calls{caller=~\"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish|deploy.verdict\",outcome=~\"fresh|failed\"}[1h]))",
           "legendFormat": "{{caller}}",
           "refId": "A"
         }

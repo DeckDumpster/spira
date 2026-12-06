@@ -1,8 +1,9 @@
 //! The deploy verdict, DEPLOYED, DEPLOY FAILED or NOT LIVE, for each forge tip move, and the
 //! newest daily acceptance run's. A DEPLOYED is told nowhere; only DEPLOY FAILED and NOT LIVE
-//! are notes to the operator. Each tick asks the world for one snapshot; the decision over
-//! snapshot and carried state is `decide`, which does no IO.
-//! Topic: a condition, retained on `watch/pr-notify/<repo>` from a failed deploy until a later
+//! are notes to the operator. It ticks when a push or check delivery wakes it and at the time
+//! it armed for a queued commit's give-up; each tick asks the world for one snapshot, and the
+//! decision over snapshot and carried state is `decide`, which does no IO.
+//! Topic: a condition, retained on `watch/deploy-verdict/<repo>` from a failed deploy until a later
 //! one succeeds; and, for the home repo, the newest completed daily acceptance run on main when it
 //! did not succeed, held as `ACCEPTANCE RED` with its failure lines until a later run succeeds. The
 //! same failure lines on a later red run are the same condition; different ones replace it.
@@ -17,23 +18,26 @@ use serde::{Deserialize, Serialize};
 use super::{answers_observe, carried};
 use crate::watch_topics::{self, Watched};
 
-pub const STREAM: &str = "watch.pr-notify";
-pub const TICK: EventKindTag = "pr-notify.tick";
-pub const STATE: EventKindTag = "pr-notify.state";
-pub const OBSERVE: &str = "pr-notify.observe";
+pub const STREAM: &str = "watch.deploy-verdict";
+pub const TICK: EventKindTag = "deploy.verdict.tick";
+pub const STATE: EventKindTag = "deploy.verdict.state";
+pub const OBSERVE: &str = "deploy.verdict.observe";
 pub const OPERATOR_NOTE: &str = "operator.note";
-pub const NAME: &str = "pr-notify";
+pub const NAME: &str = "deploy.verdict";
+/// The row its conditions are retained under: `watch/deploy-verdict/<repo>`.
+pub const WATCH_ROW: &str = "deploy-verdict";
 
 const ROW_PARTS: &[Part] = &[Part::Map { name: "repos", drop: &[] }, Part::Field("watch")];
 
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const DEADLINE_MS: u64 = 10_000;
+/// The shortest time between two of its looks: deliveries of one push and its checks arrive together.
+pub const CADENCE_MS: u64 = 5_000;
 /// How many judged commits a repo remembers, so a merge seen after its tip's verdict gets no second.
 const JUDGED_KEPT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrNotify {
-    pub interval_ms: u64,
+pub struct DeployVerdict {
     pub deploy_giveup_secs: u64,
 }
 
@@ -84,7 +88,7 @@ impl RepoCarry {
     }
 }
 
-/// Carried between ticks, as the body of the latest `pr-notify.state` event; it is also the
+/// Carried between ticks, as the body of the latest `deploy.verdict.state` event; it is also the
 /// question each observe asks: which tracked PRs and queued merges does the forge now settle.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carry {
@@ -153,7 +157,7 @@ pub struct Note {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Said {
     pub notes: Vec<Note>,
-    /// The publish that takes `watch/pr-notify/<repo>` to what now holds.
+    /// The publish that takes `watch/deploy-verdict/<repo>` to what now holds.
     pub watch: Option<EffectSpec>,
 }
 
@@ -254,7 +258,7 @@ fn not_live(repo: &str, d: &Deploy, observed: &str, obs: &RepoObs, say: &mut Sai
 }
 
 /// The messages a snapshot calls for, and the state to carry into the next tick.
-pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, Said) {
+pub fn decide(cfg: &DeployVerdict, carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, Said) {
     let mut c = carry.clone();
     let mut say = Said::default();
     for (repo, obs) in &snap.repos {
@@ -271,21 +275,27 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
     let mut held: Vec<_> = red.map(|(repo, red)| c.watch.kept(&format!("deploy-failed/{}", red.sha), repo, || red_line(repo, red))).collect();
     let acceptance = c.repos.iter().filter_map(|(repo, rc)| rc.acceptance_red.as_ref().map(|red| (repo, red)));
     held.extend(acceptance.map(|(repo, red)| c.watch.kept(&format!("acceptance-red/{}", watch_topics::digest_id("acc", &red.lines.join("\n"))), repo, || acceptance_line(repo, red))));
-    say.watch = c.watch.pass(NAME, held, now * 1000);
+    say.watch = c.watch.pass(WATCH_ROW, held, now * 1000);
     (c, say)
 }
 
-impl PrNotify {
+impl DeployVerdict {
     pub fn registration(self) -> Registration {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
+    /// The earliest give-up of a queued commit still ahead, armed so the task looks then with no delivery.
+    fn giveup_due(&self, carry: &Carry, now_ms: u64) -> Option<Command> {
+        let due = carry.repos.values().flat_map(|rc| rc.deploys.iter()).map(|d| (d.at + self.deploy_giveup_secs + 1) * 1000).filter(|at| *at > now_ms).min();
+        due.map(|at| Command::Due { at })
+    }
+
     pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("pr-notify/boot", STREAM, EventKind::new(TICK, ""))
+        ("deploy.verdict/boot", STREAM, EventKind::new(TICK, ""))
     }
 }
 
-impl Handler for PrNotify {
+impl Handler for DeployVerdict {
     fn interests(&self) -> &[EventKindTag] {
         &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
@@ -297,11 +307,9 @@ impl Handler for PrNotify {
         if ev.kind.tag == TICK {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
             let input = serde_json::to_string(&carry).unwrap_or_default();
-            let mut cmds = vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
-            ];
-            cmds.extend(watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect));
+            let mut cmds = vec![Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS))];
+            cmds.extend(self.giveup_due(&carry, ev.at));
+            cmds.extend(watch_topics::say_again(WATCH_ROW, &carry.watch.published, ev.at).map(Command::Effect));
             return cmds;
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
@@ -314,8 +322,8 @@ impl Handler for PrNotify {
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (next, say) = decide(self, &carry, &snap, now);
-        ctx.event().set("pr_notify.said", say.notes.len() as u64);
-        let mut cmds = vec![];
+        ctx.event().set("deploy_verdict.said", say.notes.len() as u64);
+        let mut cmds: Vec<Command> = self.giveup_due(&next, ev.at).into_iter().collect();
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
@@ -333,8 +341,8 @@ mod tests {
     use super::*;
     use crate::watchers::WATCH_PUBLISH;
 
-    fn cfg() -> PrNotify {
-        PrNotify { interval_ms: 90_000, deploy_giveup_secs: 100 }
+    fn cfg() -> DeployVerdict {
+        DeployVerdict { deploy_giveup_secs: 100 }
     }
 
     fn one(obs: RepoObs) -> Snapshot {
@@ -411,7 +419,7 @@ mod tests {
     #[test]
     fn a_failed_deploy_holds_one_condition_with_its_failure_lines() {
         let change = published(&red_carry().1);
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/pr-notify", vec!["r"], 0));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/deploy-verdict", vec!["r"], 0));
         assert_eq!(change.set["r"].text, "DEPLOY FAILED [r] 012345678: apply-mcp.sh failed (exit 1) http://u");
     }
 
@@ -463,7 +471,7 @@ mod tests {
     fn a_red_acceptance_run_holds_one_condition_with_its_failure_lines() {
         let (_, say) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a", "FAIL: b"])), 1000);
         let change = published(&say);
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/pr-notify", vec!["r"], 0));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/deploy-verdict", vec!["r"], 0));
         assert_eq!(change.set["r"].text, "ACCEPTANCE RED [r] fedcba987: FAIL: a; FAIL: b http://acc");
         assert!(say.notes.is_empty());
     }
@@ -557,7 +565,8 @@ mod tests {
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         for next in [at_tip(OLD, RepoObs::default()), at_tip(SHA, RepoObs::default()), at_tip(SHA, answered(SHA, failed_run(&["boom"]))), at_tip(NEW, RepoObs::default()), at_tip(NEW, answered(NEW, completed("success", 1)))] {
             *world.lock().unwrap() = next;
-            rig.advance(cfg().interval_ms).unwrap();
+            rig.advance(90_000).unwrap();
+            rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         }
         let clears = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH && !crate::watch_topics::carries(&q.input)).filter(|q| !serde_json::from_str::<crate::watch_topics::Change>(&q.input).unwrap().clear.is_empty()).count();
         assert_eq!(clears(&rig), 1);
@@ -575,7 +584,8 @@ mod tests {
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         for next in [at_tip(OLD, RepoObs::default()), at_tip(SHA, RepoObs::default()), at_tip(SHA, answered(SHA, failed_run(&["boom"]))), one(RepoObs::default()), one(RepoObs::default())] {
             *world.lock().unwrap() = next;
-            rig.advance(cfg().interval_ms).unwrap();
+            rig.advance(90_000).unwrap();
+            rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         }
         let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).collect();
         let (again, changes): (Vec<_>, Vec<_>) = asked.iter().partition(|q| crate::watch_topics::carries(&q.input));

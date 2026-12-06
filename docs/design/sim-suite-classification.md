@@ -367,7 +367,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | pilgrimage | no | - | 22 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | plan-matrix-merge | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | plan-matrix | no | - | 27 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
-| pr-notify | no | - | 3 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | pr-stall | no | - | 9 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | pre-activate | no | - | 4 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | pre-commit-release-path | no | - | ? | single-tool or static contract: no hand-off between loop actors |
