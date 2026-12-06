@@ -6,6 +6,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod apply;
 pub mod brief;
 pub mod contract;
 pub mod help;
@@ -55,10 +56,12 @@ pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String
         .collect())
 }
 
-/// The `[[check]]` rows the repository declares, then one per fence of its `gate.steps`. A tree
+/// The `[[check]]` rows the repository declares, those that apply changes first, then one per fence
+/// of its `gate.steps`, so every row that only judges sees the tip the others leave. A tree
 /// with no `gate.steps` owes no fence rows; one that does not parse is refused.
 pub fn declared_rows(root: &std::path::Path) -> Result<Vec<habits::config::Check>, String> {
     let mut rows = habits::config::load_checks(root)?;
+    rows.sort_by_key(|r| !apply::applies(&r.run));
     match std::fs::read_to_string(root.join(gate::def::PATH)) {
         Ok(text) => rows.extend(fence_rows(&text).map_err(|e| format!("{}: {e}", gate::def::PATH))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -124,6 +127,11 @@ pub enum Outcome {
 }
 
 const TIMEOUT_CUT: i32 = 124;
+
+/// Whether a row's run was ended before it finished: `timeout`'s 124, or no exit status at all.
+pub fn cut_at_budget(code: Option<i32>) -> bool {
+    code.is_none_or(|c| c == TIMEOUT_CUT)
+}
 
 pub fn row_outcome(code: i32, deferred_to: Option<&str>) -> Outcome {
     match code {
@@ -1062,7 +1070,7 @@ mod tests {
     #[test]
     fn the_clippy_check_names_only_a_touched_leaf_and_its_dependents() {
         let scope = affected_scope(&raw(&["a/src/lib.rs"]), META).unwrap();
-        assert_eq!(check_argv(&repo_clippy_row(), &scope, "spira/sp-x", rec_path()).unwrap(), v(&["cargo", "clippy", "--config", "profile.dev.incremental=false", "-p", "a", "-p", "b", "--features", "integration", "--all-targets", "--", "-D", "warnings"]));
+        assert_eq!(check_argv(&repo_clippy_row(), &scope, "spira/sp-x", rec_path()).unwrap(), v(&["cargo", "clippy", "--config", "profile.dev.incremental=false", "--config", "build.warnings=\"deny\"", "-p", "a", "-p", "b", "--features", "integration", "--all-targets", "--fix", "--allow-dirty", "--allow-staged"]));
     }
 
     #[test_id(tpjst1m)]
@@ -1071,7 +1079,7 @@ mod tests {
         for input in ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"] {
             let scope = affected_scope(&raw(&["c/src/lib.rs", input]), META).unwrap();
             assert!(matches!(scope, Affected::Workspace(_)), "{input}");
-            assert_eq!(check_argv(&repo_clippy_row(), &scope, "spira/sp-x", rec_path()).unwrap(), v(&["cargo", "clippy", "--config", "profile.dev.incremental=false", "--workspace", "--features", "integration", "--all-targets", "--", "-D", "warnings"]));
+            assert_eq!(check_argv(&repo_clippy_row(), &scope, "spira/sp-x", rec_path()).unwrap(), v(&["cargo", "clippy", "--config", "profile.dev.incremental=false", "--config", "build.warnings=\"deny\"", "--workspace", "--features", "integration", "--all-targets", "--fix", "--allow-dirty", "--allow-staged"]));
         }
     }
 
@@ -1082,6 +1090,17 @@ mod tests {
         assert_eq!(scope, Affected::Crates(vec![]));
         assert_eq!(check_argv(&repo_clippy_row(), &scope, "spira/sp-x", rec_path()), None);
         assert_eq!(check_argv("spira-lint --diff x", &scope, "spira/sp-x", rec_path()).unwrap(), v(&["spira-lint", "--diff", "x"]));
+    }
+
+    #[test_id(t7epgno)]
+    #[test]
+    fn rows_that_apply_changes_run_before_the_rows_that_only_judge() {
+        let t = testkit::TempDir::new("work-row-order");
+        std::fs::create_dir_all(t.join(".spira")).unwrap();
+        let text: String = [("lint", "lint --diff x"), ("fmt", "fmt --fix"), ("names", "grep --fixed-strings x"), ("tidy", "tidy --fix .")].iter().map(|(name, run)| format!("[[check]]\nname = \"{name}\"\nrun = \"{run}\"\n")).collect();
+        std::fs::write(t.join(".spira/checks.toml"), text).unwrap();
+        let order: Vec<String> = declared_rows(t.path()).unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(order, ["fmt", "tidy", "lint", "names"]);
     }
 
     /// The names of `root`'s rows that build or run test programs.
@@ -1112,7 +1131,7 @@ mod tests {
         let t = testkit::TempDir::new("work-no-test-build-row");
         std::fs::create_dir_all(t.join(".spira")).unwrap();
         let declare = |rows: &[(&str, &str)]| {
-            let text: String = rows.iter().map(|(name, run)| format!("[[check]]\nname = \"{name}\"\nrun = \"{run}\"\nbudget_ms = 1000\n")).collect();
+            let text: String = rows.iter().map(|(name, run)| format!("[[check]]\nname = \"{name}\"\nrun = '{run}'\nbudget_ms = 1000\n")).collect();
             std::fs::write(t.join(".spira/checks.toml"), text).unwrap();
             test_building_rows(t.path())
         };

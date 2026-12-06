@@ -131,8 +131,8 @@ Two files that describe this repository to the harness's own checking tools.
 
 | File | Content | Read by |
 |---|---|---|
-| `checks.toml` | `[[check]]` rows a dwarf runs before submitting: `clippy` over the affected crates and `spira/lint-staged.sh --tree`. Each has a command and a time budget. The fences of `gate.steps` are added to these rows by `work`, not listed here. | `work` |
-| `habits.toml` | `[[habit]]` rows run per edited file by glob (`rustfmt --check`, a complexity measure, `shellcheck`, traceability) and a `[[stop]]` row run when a session stops (`clippy` on the crate). | `habits` |
+| `checks.toml` | `[[check]]` rows a dwarf runs before submitting: `clippy --fix` over the affected crates and `spira/lint-staged.sh --tree`. A row with `--fix` runs first and `work` commits what it changed. Each has a command and a time budget. The fences of `gate.steps` are added to these rows by `work`, not listed here. | `work` |
+| `habits.toml` | `[[habit]]` rows run per edited file by glob (`rustfmt --check`, a complexity measure, `shellcheck`, traceability). | `habits` |
 
 ### `.config/`
 
