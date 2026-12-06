@@ -11190,6 +11190,7 @@ pub(crate) mod tests {
             })
         }));
         f.bisects = true;
-        unsure_round(f, Ops::default(), three(), "fence-x");
+        let end = unsure_round(f, Ops::default(), three(), "fence-x");
+        assert!(matches!(end, RoundEnd::Unconverged { .. } | RoundEnd::Blocked(_)), "{end:?}");
     }
 }
