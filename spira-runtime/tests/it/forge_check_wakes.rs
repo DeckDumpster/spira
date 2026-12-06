@@ -171,6 +171,7 @@ fn a_check_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_th
 #[test]
 fn a_pull_request_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_the_gap() {
     let (looks, causes) = delivery_during_a_file_armed_gap(ForgeKind::PullRequest);
+    assert_eq!(looks[1], FIRST_RUN, "the file change ran it at the end of the gap: {looks:?}");
     assert!(looks[2] < FIRST_RUN + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
     assert_eq!(causes[2], "forge", "{causes:?}");
 }
