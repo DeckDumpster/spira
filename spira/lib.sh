@@ -891,7 +891,7 @@ bead_metadata() {
 # calls across seven hours this way and none of them charged, because "no new commit" was
 # never checked.
 #
-# thrash_streak_bump <id> <tip> <note> -> the streak AFTER this bump (an integer, printed).
+# thrash_streak_bump <id> <tip> <note> [<base>] -> the streak AFTER this bump (an integer, printed).
 # Same tip as last time bumps the streak; any other tip (including the first thrash ever, or
 # one that moved) resets it to 1. The caller decides what a streak at or over the configured
 # cap means — see dwarf.sh's .thrash handler.
@@ -900,7 +900,7 @@ bead_metadata() {
 thrash_streak_bump() {
     local id="${1:-}"
     [ -n "$id" ] || { printf '0'; return 0; }
-    command spira-claim thrash-streak-bump "$id" "${2:-?}" "${3:-}" 2>/dev/null
+    command spira-claim thrash-streak-bump "$id" "${2:-?}" "${3:-}" "${4:-}" 2>/dev/null
 }
 
 # DIAGNOSTIC ACCESSOR — the requeue counter is read from the events table via bd sql

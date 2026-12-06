@@ -135,6 +135,16 @@ pub fn next_streak(prev_tip: &str, prev_streak: u32, tip: &str) -> u32 {
     }
 }
 
+/// What a no-progress or thrash end is counted against: the item's own tip, or one fixed
+/// identity when the branch has no commit beyond `base` (its tip is then only the main tip it
+/// was cut from, which moves between claims without changing the item's input).
+pub fn work_identity(tip: &str, base: &str) -> String {
+    let known = |t: &str| !t.is_empty() && t != "?";
+    if known(tip) && known(base) && tip == base { NO_OWN_COMMITS.to_string() } else { tip.to_string() }
+}
+
+pub const NO_OWN_COMMITS: &str = "no-own-commits";
+
 /// bash's `tr '\n\r' '  ' | cut -c1-300` — folded into one pass.
 pub fn truncate_note(note: &str) -> String {
     note.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(300).collect()
@@ -145,7 +155,9 @@ pub fn truncate_note(note: &str) -> String {
 /// read that comes back empty. `thrash_tip`/`thrash_streak`/`thrash_last` are still
 /// written for the brief; when the fact log cannot be written or read the metadata
 /// arithmetic decides, as before.
-pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, note: &str) -> u32 {
+pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, base: &str, note: &str) -> u32 {
+    let identity = work_identity(tip, base);
+    let tip = identity.as_str();
     let prev_tip = bead_metadata(store, id, "thrash_tip");
     let prev_streak: u32 = bead_metadata(store, id, "thrash_streak").trim().parse().unwrap_or(0);
     let mut streak = next_streak(&prev_tip, prev_streak, tip);

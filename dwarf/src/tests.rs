@@ -161,6 +161,10 @@ pub(crate) mod verdict_run {
         holder: Mutex<String>,
         /// The session ends unsubmitted at a branch tip stuck for this many exits.
         stuck_streak: Option<&'static str>,
+        /// The `thrash_streak_bump` seam counts like the real counter: by the item's own work.
+        count_by_own_work: bool,
+        disposition: Option<&'static str>,
+        streak_identities: Mutex<Vec<String>>,
         /// The row's state once it leaves WORKING, and when its ask hold was last raised.
         left: Mutex<Option<&'static str>>,
         /// What the `lc_claim_bead` seam call exits with.
@@ -187,7 +191,7 @@ pub(crate) mod verdict_run {
                 ("spira-claim", Some("rejections")) => Out::ok(self.rejections),
                 ("spira-claim", Some("select")) => Out::ok("-\t-\t-\t-\t-\tsp-x\n"),
                 ("spira-lc", Some("list")) => Out::ok("[]"),
-                ("spira-lc", Some("show")) => Out::ok(serde_json::json!({"bead": {"bead_id": "sp-x", "state": self.left.lock().unwrap().unwrap_or("WORKING"), "holder": *self.holder.lock().unwrap(), "holds": self.holds, "ask_since": self.ask_since.lock().unwrap().to_string()}}).to_string()),
+                ("spira-lc", Some("show")) => Out::ok(serde_json::json!({"bead": {"bead_id": "sp-x", "state": self.left.lock().unwrap().unwrap_or("WORKING"), "holder": *self.holder.lock().unwrap(), "holds": self.holds, "ask_since": self.ask_since.lock().unwrap().to_string(), "disposition": self.disposition.unwrap_or(""), "disposition_note": "stalled"}}).to_string()),
                 _ => Out::ok(""),
             }
         }
@@ -198,6 +202,17 @@ pub(crate) mod verdict_run {
             if f == "lc_claim_bead" {
                 *self.holder.lock().unwrap() = a[1].clone();
                 return Out { code: self.claim_rc, ..Default::default() };
+            }
+            if self.count_by_own_work {
+                if f == "lc_bead_verified" {
+                    return Out { code: 1, ..Default::default() };
+                }
+                if f == "thrash_streak_bump" {
+                    let identity = if a[1] == a[3] { String::new() } else { a[1].clone() };
+                    let mut seen = self.streak_identities.lock().unwrap();
+                    seen.push(identity.clone());
+                    return Out::ok(seen.iter().filter(|i| **i == identity).count().to_string());
+                }
             }
             match (self.stuck_streak, f) {
                 (Some(_), "lc_bead_verified") => return Out { code: 1, ..Default::default() },
@@ -228,12 +243,17 @@ pub(crate) mod verdict_run {
     }
 
     fn claim_prepared(store: &Claimable, bd: &dyn Bd, run: &Path, mode: Mode, before: impl FnOnce(&mut Run), then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
+        claim_prepared_over(store, bd, Dirty(vec![]), run, mode, before, then)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claim_prepared_over(store: &Claimable, bd: &dyn Bd, git: impl Git, run: &Path, mode: Mode, before: impl FnOnce(&mut Run), then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_RUN".into(), run.display().to_string());
         vars.insert("SPIRA_REPO".into(), "shared".into());
         let ledger = run.join("dwarf-ledger.log");
         let sink = Mute::default();
-        with_run_sink(vars, bd, Dirty(vec![]), store, &|| 0, store, &sink, "", |r| {
+        with_run_launching(vars, bd, git, store, &|| 0, store, &sink, &NoLaunch, "", |r| {
             r.mode = mode;
             before(r);
             r.claim_bin = "spira-claim".into();
@@ -497,6 +517,67 @@ pub(crate) mod verdict_run {
             r.teardown(0);
         });
         assert!(manual_hold_argv(&store).windows(2).any(|w| w == ["--purpose", "sequence"]));
+    }
+
+    /// A worktree whose HEAD is `head`, cut from the main tip `cut`.
+    struct Cut {
+        head: &'static str,
+        cut: &'static str,
+    }
+    impl Git for Cut {
+        fn git(&self, _: &Path, args: &[&str]) -> Out {
+            match args {
+                ["rev-parse", "--short", "HEAD"] => Out::ok(self.head),
+                ["rev-parse", "--short", rev] => Out::ok(*rev),
+                ["merge-base", ..] => Out::ok(self.cut),
+                _ => Out { code: 1, ..Default::default() },
+            }
+        }
+    }
+
+    /// One session of sp-x ending unsubmitted at `head`, cut from main at `cut`, with `disposition`.
+    fn end_of_session_without_progress(store: &Claimable, head: &'static str, cut: &'static str) -> Vec<String> {
+        let dir = testkit::TempDir::new("dwarf-own-work-streak");
+        let trace = dir.path().join("log");
+        std::fs::write(&trace, "=== spira attempt 1 dwarf=eitri\n{\"type\":\"tool_use\"}\n{\"type\":\"result\",\"api_error_status\":null}\n").unwrap();
+        let mode = Mode::Directed(crate::direct::Direct { bead: "sp-x".into(), by: "concierge".into(), reason: "loop fix".into(), replaced: None });
+        claim_prepared_over(store, &CountingBd(Default::default()), Cut { head, cut }, dir.path(), mode, |_| {}, |r| {
+            r.s.logf = Some(trace.clone());
+            r.s.session_started = true;
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.teardown(0);
+        })
+        .0
+    }
+
+    #[test_id(to2oyyn)]
+    #[test]
+    fn two_no_progress_ends_with_no_commits_of_its_own_reach_the_cap_though_main_moved() {
+        let store = Claimable { proposal: UNSTACKED, count_by_own_work: true, ..Default::default() };
+        end_of_session_without_progress(&store, "aaa111", "aaa111");
+        assert!(store.called(&["spira-lc", "hold"]).iter().all(|c| c[3] == "wait"), "{:?}", store.calls.lock().unwrap());
+        end_of_session_without_progress(&store, "bbb222", "bbb222");
+        assert!(manual_hold_argv(&store).windows(2).any(|w| w == ["--purpose", "sequence"]));
+        assert!(store.called(&["mail", "send"]).len() + store.called(&["env"]).len() > 0, "the Concierge question was sent");
+    }
+
+    #[test_id(t7mpc8o)]
+    #[test]
+    fn two_thrash_ends_with_no_commits_of_their_own_charge_an_attempt_though_main_moved() {
+        let store = Claimable { proposal: UNSTACKED, count_by_own_work: true, disposition: Some("thrash"), ..Default::default() };
+        let first = end_of_session_without_progress(&store, "aaa111", "aaa111");
+        assert!(first.iter().any(|l| l.contains("thrash-requeued — no attempt charged (streak 1")), "{first:?}");
+        let second = end_of_session_without_progress(&store, "bbb222", "bbb222");
+        assert!(second.iter().any(|l| l.contains("thrash-requeued — attempt charged (streak 2, no commits of its own unchanged")), "{second:?}");
+    }
+
+    #[test_id(tzhjh9w)]
+    #[test]
+    fn a_no_progress_end_after_the_branch_gained_a_commit_of_its_own_still_resets_the_streak() {
+        let store = Claimable { proposal: UNSTACKED, count_by_own_work: true, ..Default::default() };
+        end_of_session_without_progress(&store, "own111", "base00");
+        end_of_session_without_progress(&store, "own222", "base00");
+        assert!(store.called(&["spira-lc", "hold"]).iter().all(|c| c[3] == "wait"), "{:?}", store.calls.lock().unwrap());
     }
 
     /// The log of a directed session on an ask-held row that ends SUBMITTED, its ask hold
