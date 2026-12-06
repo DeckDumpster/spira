@@ -26,6 +26,8 @@ pub enum MainEnd {
     Ran,
     /// The round was abandoned while it ran; no verdict is owed.
     Abandoned,
+    /// A member known red left the round beside the pass: the pass was stopped, not judged.
+    Ejected(Vec<String>),
     /// The tree did not build (testenv rc 4): nothing to attribute suite by suite.
     WorkspaceBuild,
     /// The merged tree's own config delta does not parse or apply (the check `config-delta`):
@@ -81,6 +83,10 @@ pub trait RoundRunner {
     /// The round was abandoned: nothing drives it any more, and nothing more may be launched.
     fn abandoned(&mut self) -> bool {
         false
+    }
+    /// The members that left the round beside this pass since the last call: each is named once.
+    fn pass_ejected(&mut self) -> Vec<String> {
+        vec![]
     }
     /// The low-pass filter (lint, a fence) that ended the corpus pass before any suite ran, if one did.
     fn filter_red(&mut self) -> Option<FilterRed> {
@@ -513,6 +519,10 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
                 lifted_reds: vec![],
             });
         }
+        let gone = runner.pass_ejected();
+        if !gone.is_empty() {
+            return Ok(ejected_stop(runner, gone));
+        }
         let returned: Vec<_> = ops
             .mender_returns()
             .into_iter()
@@ -534,7 +544,12 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
         let poll = if kind == MainKind::Seeded {
             MainPoll::default()
         } else {
-            runner.poll_main()?
+            let polled = runner.poll_main();
+            let gone = runner.pass_ejected();
+            if !gone.is_empty() {
+                return Ok(ejected_stop(runner, gone));
+            }
+            polled?
         };
         let now = runner.now();
         for (suite, green) in poll.results {
@@ -646,6 +661,22 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
             });
         }
         runner.wait();
+    }
+}
+
+fn ejected_stop<R: RoundRunner>(runner: &mut R, gone: Vec<String>) -> Settled {
+    if let Err(e) = runner.stop_main() {
+        eprintln!("batcher: stopping the pass after an eject beside it: {e}");
+    }
+    let now = runner.now();
+    Settled {
+        decision: Decision::default(),
+        end: MainEnd::Ejected(gone),
+        main_end_at: now,
+        settled_at: now,
+        filter: None,
+        returned: vec![],
+        lifted_reds: vec![],
     }
 }
 
@@ -3063,6 +3094,22 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         if s.end == MainEnd::Abandoned {
             return Ok(RoundEnd::Abandoned);
         }
+        if let MainEnd::Ejected(gone) = &s.end {
+            let survivors: Vec<Member> = members.iter().filter(|m| !gone.contains(&m.id)).cloned().collect();
+            println!(
+                "batcher: iteration {iteration}: {} left beside the running pass — the pass stopped, re-cutting {} member(s)",
+                gone.join(","),
+                survivors.len()
+            );
+            if survivors.is_empty() {
+                return Ok(RoundEnd::Emptied("every member left beside the running pass".into()));
+            }
+            members = ops.rebuild(&survivors)?;
+            if members.is_empty() {
+                return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after an eject beside the pass".into()));
+            }
+            continue;
+        }
         if let MainEnd::Stalled { waiting, idle_secs } = &s.end {
             ops.incident(ATTRIBUTION_STALLED, waiting);
             return Ok(RoundEnd::Stalled(format!(
@@ -3655,6 +3702,7 @@ pub(crate) mod tests {
         /// The round is abandoned from this many main runs started, or from this time.
         pub abandoned_after_starts: Option<usize>,
         pub abandoned_at: Option<u64>,
+        pub ejected_beside_pass: Vec<(u64, Vec<String>)>,
         /// Mirrors the clock for an `Ops` that answers by time.
         pub clock: Option<std::rc::Rc<std::cell::Cell<u64>>>,
         /// From this time on no main result, job result or end is ever answered.
@@ -3730,6 +3778,7 @@ pub(crate) mod tests {
                 added_by: BTreeMap::new(),
                 abandoned_after_starts: None,
                 abandoned_at: None,
+                ejected_beside_pass: vec![],
                 clock: None,
                 stalls_at: None,
                 stall: None,
@@ -4032,6 +4081,12 @@ pub(crate) mod tests {
             self.abandoned_after_starts
                 .is_some_and(|n| self.main_kind.len() >= n)
                 || self.abandoned_at.is_some_and(|t| self.t >= t)
+        }
+        fn pass_ejected(&mut self) -> Vec<String> {
+            let t = self.t;
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ejected_beside_pass).into_iter().partition(|(at, _)| *at <= t);
+            self.ejected_beside_pass = later;
+            due.into_iter().flat_map(|(_, ids)| ids).collect()
         }
         fn wait(&mut self) {
             self.use_log
@@ -6389,6 +6444,48 @@ pub(crate) mod tests {
             }
             other => panic!("the round should land m1, got {other:?}"),
         }
+    }
+
+    #[test_id(tm8ull9)]
+    #[test]
+    fn a_member_ejected_beside_the_running_pass_stops_it_and_the_next_pass_runs_without_it_unjudged() {
+        let mut f = Fake::new(|_, _| false);
+        f.dur.insert("test-a.sh".into(), 600);
+        f.ejected_beside_pass = vec![(30, vec!["m2".into()])];
+        let mut ops = Ops::default();
+        let end = attribute_round(&mut f, &mut ops, &["test-a.sh".to_string()], vec![member("m1"), member("m2"), member("m3")], budget6());
+        assert!(ops.ejected.is_empty(), "the verb recorded the eject: {:?}", ops.ejected);
+        assert!(ops.returned.is_empty());
+        assert_eq!(ops.rebuilt[0], vec!["m1".to_string(), "m3".to_string()]);
+        assert_eq!(f.main_kind.len(), 2, "{:?}", f.main_kind);
+        assert_eq!(f.main_kind[1], (MainKind::Corpus, vec!["test-a.sh".to_string()]));
+        match end.unwrap() {
+            RoundEnd::Land { members, .. } => assert_eq!(members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m3"]),
+            other => panic!("the round should land m1 and m3, got {other:?}"),
+        }
+    }
+
+    #[test_id(t40w42e)]
+    #[test]
+    fn a_member_ejected_beside_the_pass_with_another_stacked_on_it_takes_both_out_of_the_next_pass() {
+        let mut f = Fake::new(|_, _| false);
+        f.dur.insert("test-a.sh".into(), 600);
+        f.ejected_beside_pass = vec![(30, vec!["m2".into(), "m3".into()])];
+        let mut ops = Ops::default();
+        let end = attribute_round(&mut f, &mut ops, &["test-a.sh".to_string()], vec![member("m1"), member("m2"), member("m3")], budget6());
+        assert_eq!(ops.rebuilt[0], vec!["m1".to_string()]);
+        assert!(matches!(end, Ok(RoundEnd::Land { members, .. }) if members.len() == 1 && members[0].id == "m1"));
+    }
+
+    #[test_id(twv7n33)]
+    #[test]
+    fn every_member_ejected_beside_the_running_pass_empties_the_round() {
+        let mut f = Fake::new(|_, _| false);
+        f.dur.insert("test-a.sh".into(), 600);
+        f.ejected_beside_pass = vec![(30, vec!["m1".into(), "m2".into()])];
+        let mut ops = Ops::default();
+        let end = attribute_round(&mut f, &mut ops, &["test-a.sh".to_string()], vec![member("m1"), member("m2")], budget6());
+        assert!(matches!(end, Ok(RoundEnd::Emptied(_))), "{end:?}");
     }
 
     #[test_id(tsbysg9)]

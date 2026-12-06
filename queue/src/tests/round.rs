@@ -4701,7 +4701,7 @@ fn assert_eject_refused_while_the_pass_builds(extra: &[&str]) {
     assert_eq!(t.run(&argv), crate::ops::round::PASS_RUNNING, "{}", t.err());
     let e = t.err();
     assert!(e.contains("pass 3") && e.contains("phase build"), "{e}");
-    assert!(e.contains("spira-lc hold") && e.contains("round abandon"), "{e}");
+    assert!(e.contains("--red") && e.contains("round abandon"), "{e}");
     let after = kv_of(&t, "round");
     assert_eq!((after["head"].to_string(), after["members"].to_string()), (before["head"].to_string(), before["members"].to_string()));
     assert!(!t.lc.has("eject-member"));
@@ -4757,15 +4757,83 @@ fn an_attributing_red_round_admits_an_eject_of_a_member() {
     assert!(t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
 }
 
+const PASS_LEASE: &str = "9-0";
+
+fn lease_held_by_the_batcher(t: &T, batch: &str) {
+    t.lc.leases.borrow_mut().insert(
+        format!("spira/{batch}"),
+        Ok(Some(RoundLease { holder: Some("batcher".into()), token: PASS_LEASE.into(), ttl_left_secs: 60 })),
+    );
+}
+
+fn a_leg_runs(t: &T, batch: &str) {
+    t.scripts.round_legs.borrow_mut().push(("spira".into(), batch.into(), "spira-run-batcher.local-leg-main.service".into()));
+}
+
+fn red_eject_beside_pass(t: &T, batch: &str, id: &str) -> i32 {
+    t.run(&["round", "eject", batch, id, "--by", "concierge", "--reason", "red at its tip in the last round", "--red", "--suites", "integration-tests"])
+}
+
+#[test_id(txps1yw)]
+#[test]
+fn a_red_eject_while_a_pass_runs_records_the_red_and_stops_the_legs_with_no_lease_token() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    a_leg_runs(&t, &batch);
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    let row = t.lc.bead_row("sp-b").unwrap();
+    assert_eq!(row.ejected_red_tip.as_deref(), Some("tb"));
+    assert!(!t.scripts.round_legs_live("spira", &batch), "the pass's legs were stopped");
+    assert_eq!(t.scripts.stop_round_legs_calls.get(), 1);
+    assert_eq!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch), ["sp-b"]);
+    assert!(!spira_config::round_ended::is_ended(&t.s().run, &batch), "the round goes on");
+    let members: Vec<String> = t.lc.calls.borrow().iter().filter(|c| c.starts_with("eject-member")).cloned().collect();
+    assert_eq!(members.len(), 1, "{members:?}");
+}
+
+#[test_id(tp36974)]
+#[test]
+fn a_red_eject_beside_a_pass_leaves_the_other_members_in_the_round() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    t.git.anc.borrow_mut().remove(&("tb".to_string(), "merged-tc".to_string()));
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert!(t.out().contains("members=sp-a:ta"), "{}", t.out());
+    assert!(!t.lc.has(&format!("abandon-batch {batch}")), "{:?}", t.lc.calls.borrow());
+}
+
+#[test_id(turut3g)]
+#[test]
+fn a_red_eject_beside_a_pass_takes_the_member_stacked_on_it_and_names_both_to_the_batcher() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    share(&t, "tb", "tc", "own-commit-of-b");
+    t.git.ancestor("tb", "tc");
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert_eq!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch), ["sp-b", "sp-c"]);
+    assert!(t.out().contains("members=sp-a:ta"), "{}", t.out());
+}
+
+#[test_id(ty9985b)]
+#[test]
+fn a_red_eject_by_the_batcher_while_a_pass_runs_is_still_refused() {
+    let (t, batch) = pass_world();
+    let argv = ["round", "eject", batch.as_str(), "sp-b", "--by", "batcher", "--reason", "red", "--red", "--suites", "test-b.sh"];
+    assert_eq!(t.run(&argv), crate::ops::round::PASS_RUNNING, "{}", t.err());
+    assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
+}
+
 #[test_id(tzojc90)]
 #[test]
-fn a_running_pass_refuses_eject_naming_the_env_exit_and_that_exit_abandons() {
+fn a_running_pass_refuses_a_plain_eject_naming_the_red_door_and_the_abandon() {
     let (t, batch) = pass_world();
-    let argv = ["round", "eject", batch.as_str(), "sp-b", "--reason", "red", "--red", "--suites", "test-b.sh"];
+    let argv = ["round", "eject", batch.as_str(), "sp-b", "--reason", "red"];
     assert_eq!(t.run(&argv), crate::ops::round::PASS_RUNNING, "{}", t.err());
     let e = t.err();
     assert!(e.contains("QUEUE_ABANDON_CONSIDERED"), "{e}");
+    assert!(e.contains("--red"), "{e}");
     assert!(!e.contains("`queue round abandon <batch> <repo>`"), "no bare abandon is offered: {e}");
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
     t.env.vars.borrow_mut().insert("QUEUE_ABANDON_CONSIDERED".into(), "attribution is not converging".into());
     assert_eq!(t.run(&["round", "abandon", &batch, "--reason", "stall"]), 0, "{}", t.err());
     assert!(t.lc.has(&format!("abandon-batch {batch}")), "{:?}", t.lc.calls.borrow());
