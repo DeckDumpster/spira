@@ -3377,7 +3377,7 @@ mod tests {
         holds::save_state(&cfg.spira_run.join("reconciler-holds.json"), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
         assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
         let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
-        let mut c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
+        let c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
         spira_config::hold_diagnosis::write_case(&case, &c).unwrap();
         assert!(sweep_holds(&cfg).ran, "its deadline fell after the last pass");
     }
