@@ -7626,6 +7626,8 @@ pub(crate) mod tests {
         assert_eq!(suite, "unit-tests");
         assert_eq!((rec.call.as_str(), rec.by.as_str(), rec.answer.as_str()), ("rerun", lifecycle::mending::BATCHER, "green"));
         assert_eq!(rec.tests, [CONFIG_FAILING.to_string()]);
+        let red = ops.left_probes.iter().find(|(_, r)| r.without == ["m3"]).expect("the without-m3 probe is recorded").1.clone();
+        assert_eq!((red.answer.as_str(), red.by.as_str()), ("red", lifecycle::mending::BATCHER));
         let (_, held) = round_holding_probes(vec![held_rerun(&["m2", "m3"], "green", "")]);
         assert_eq!(ran(&held, &["m1"]), 0);
     }
