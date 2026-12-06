@@ -13,7 +13,7 @@ fn registration() -> runtime::Registration {
 }
 
 fn uncovered_draft() -> Snapshot {
-    Snapshot { failure: None, asks: String::new(), pages: vec![Page { rel: REL.into(), status: "draft".into(), writer: "sp-w".into(), urls: vec![] }] }
+    Snapshot { failure: None, restart_ends_at: None, asks: String::new(), pages: vec![Page { rel: REL.into(), status: "draft".into(), writer: "sp-w".into(), urls: vec![] }] }
 }
 
 fn failing() -> Snapshot {
