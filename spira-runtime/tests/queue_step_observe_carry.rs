@@ -64,7 +64,7 @@ fn observe(owner: &str, input: &str) -> (Snapshot, Vec<String>) {
 
     let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), queue_dir: dir.join("queue"), repo_map: map_path.clone(), home_repo: "r".into(), lc_socket: sock.clone(), ..Default::default() }, ..Default::default() };
     let spec = runtime::EffectSpec::probe(queue_step::OBSERVE, input, 1000);
-    let runner = queue_step::edge::observe;
+    let runner = spira_runtime::tasks::all().find(|t| t.name == queue_step::NAME).unwrap().runners.iter().find(|r| r.0 == queue_step::OBSERVE).unwrap().1;
     let out = spira_config::process::with_fresh(|| runner(&e, queue_step::OBSERVE, &spec)).unwrap().expect("the observe answers");
     let asked = std::fs::read_to_string(&calls).unwrap_or_default().lines().map(String::from).collect();
     (serde_json::from_str(&out).unwrap(), asked)
