@@ -304,6 +304,7 @@ fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
 enum Kind {
     Lifecycle,
     Closeout,
+    ReconcilerRow,
     GitFact,
     WorkRequest,
     Primitive,
@@ -314,6 +315,8 @@ fn kind_of(verb: &str) -> Option<Kind> {
         Some(Kind::Lifecycle)
     } else if verb == super::gh_closeout::VERB {
         Some(Kind::Closeout)
+    } else if verb == super::reconciler_rows::VERB {
+        Some(Kind::ReconcilerRow)
     } else if verb == super::git_facts::VERB {
         Some(Kind::GitFact)
     } else if verb == super::work_requests::VERB {
@@ -386,6 +389,7 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
             }
         }
         Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id()),
+        Kind::ReconcilerRow => super::reconciler_rows::run(store, args, &call_request_id()),
         Kind::GitFact => super::git_facts::run(store, args, &call_request_id(), &crate::slow::current_caller()),
         Kind::WorkRequest => super::work_requests::run(store, args, &call_request_id(), crate::db::now_epoch()),
         Kind::Primitive if args.iter().any(|a| a == "--rows") => {

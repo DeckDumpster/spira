@@ -10,21 +10,35 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use state_store::{Config, Contract, MemBackend, Ports};
+use state_store::{Backend, Config, Contract, MemBackend, Ports};
 
 use crate::callers::Answer;
 use crate::control::store::Store;
 use crate::serve::{Door, Ledger, TaskReadsSink, Work};
 
-pub struct MemoryDoor {
-    store: Arc<Store<MemBackend>>,
+pub struct MemoryDoor<B: Backend = MemBackend> {
+    store: Arc<Store<B>>,
 }
 
 impl MemoryDoor {
     /// An empty store served on `socket` by a thread that lives as long as the process.
     pub fn serve(socket: &Path) -> Result<MemoryDoor, String> {
+        MemoryDoor::serve_backend(socket, MemBackend::new())
+    }
+}
+
+impl MemoryDoor<state_store_sqlite::SqliteBackend> {
+    /// The store in the file at `path`, served on `socket`: what a restart of the caller finds again.
+    pub fn serve_file(socket: &Path, path: &Path) -> Result<Self, String> {
+        let backend = state_store_sqlite::SqliteBackend::open(path, state_store_sqlite::Options { jump_on_open: false, ..Default::default() }).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::serve_backend(socket, backend)
+    }
+}
+
+impl<B: Backend + Send + Sync + 'static> MemoryDoor<B> {
+    fn serve_backend(socket: &Path, backend: B) -> Result<Self, String> {
         let clock = runtime::ports::VirtualClock::new(1_000);
-        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).map_err(|e| e.to_string())?;
+        let contract = Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).map_err(|e| e.to_string())?;
         let store = Arc::new(Store::new(contract, 1_000));
         let reads = Arc::new(crate::task_reads::TaskReads::default());
         let sink: TaskReadsSink = {
@@ -59,16 +73,16 @@ impl MemoryDoor {
     }
 }
 
-struct OnStore<'a>(&'a Store<MemBackend>);
+struct OnStore<'a, B: Backend>(&'a Store<B>);
 
-impl crate::callers::Machine for OnStore<'_> {
+impl<B: Backend> crate::callers::Machine for OnStore<'_, B> {
     fn call(&mut self, args: &[String]) -> (i32, String) {
         let no_run_dir = || Err("the memory door has no run directory".to_string());
         crate::control::served::dispatch_on(self.0, args, &no_run_dir).unwrap_or((crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", args[0])))
     }
 }
 
-fn work(store: &Store<MemBackend>, reads: &crate::task_reads::TaskReads, req: crate::serve::Request) -> Answer {
+fn work<B: Backend>(store: &Store<B>, reads: &crate::task_reads::TaskReads, req: crate::serve::Request) -> Answer {
     let crate::serve::Request { argv, stdin, task, .. } = req;
     if argv.is_empty() {
         return Answer::out(crate::CANNOT_TELL, "cannot tell: no verb".into());

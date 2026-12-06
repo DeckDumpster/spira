@@ -121,11 +121,16 @@ impl Engine {
 
     /// The first moment time alone makes something due: the backstop, a judgement, or the end of a backoff.
     pub fn next_due_ms(&self) -> u64 {
+        self.next_row_due_ms().map_or(self.next_backstop_ms, |due| due.min(self.next_backstop_ms))
+    }
+
+    /// The first judgement or end of a backoff among the rows' records; the backstop is not one.
+    pub fn next_row_due_ms(&self) -> Option<u64> {
         let rows = self.rows.iter().filter_map(|e| e.record.as_ref()).filter(|r| r.handed_off_ms.is_none()).flat_map(|r| match &r.awaiting {
             Some(a) => Some(a.by_ms),
             None => (r.next_step_ms > 0).then_some(r.next_step_ms),
         });
-        rows.chain([self.next_backstop_ms]).min().unwrap_or(self.next_backstop_ms)
+        rows.min()
     }
 
     /// Runs the backstop if its time has come.

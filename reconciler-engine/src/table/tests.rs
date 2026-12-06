@@ -604,3 +604,15 @@ mod metrics {
         }
     }
 }
+
+#[test_id(typfy22)]
+#[test]
+fn a_judgement_awaited_is_the_rows_due_time_and_the_backstop_is_not() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["a"]);
+    w.set("a", 8.0);
+    assert_eq!(e.next_row_due_ms(), None);
+    e.wake(&Wake::Store("a/x".into()));
+    assert_eq!(e.next_row_due_ms(), Some(HORIZON));
+    assert_eq!(e.next_due_ms(), HORIZON);
+}
