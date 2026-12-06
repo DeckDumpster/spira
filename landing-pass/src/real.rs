@@ -410,7 +410,7 @@ impl<'a> Lib for RealLib<'a> {
         }
     }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::close(id, evidence, "landing", None)
+        spira_store::lifecycle_row::close_cleared(id, evidence, "landing").map_err(|e| e.to_string())
     }
     fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String> {
         let (title, body) = death_call(case, case_path);
@@ -424,6 +424,7 @@ impl<'a> Lib for RealLib<'a> {
             e.kind = "bug".into();
             e.priority = "1".into();
             e.labels = labels.clone();
+            e.clear = incident::clear::no_clear();
         })? {
             Some(id) => Ok(id),
             None => Err("the intake filed nothing".into()),
@@ -1785,6 +1786,7 @@ pub(crate) fn incident_tune(f: &IncidentFiling, env: &mut incident::intake::Env)
     env.actor = Some("landing".into());
     env.kind = "bug".into();
     env.priority = "1".into();
+    env.clear = Some(f.clear.clone());
 }
 
 #[cfg(test)]
@@ -1837,6 +1839,7 @@ mod incident_tests {
 
     fn filing() -> IncidentFiling {
         IncidentFiling {
+            clear: spira_store::incident::Clear::By(incident::clear::GATE_UNJUDGED.into()),
             cause: "gate-unjudged".into(),
             repo: "spira".into(),
             reference: "gate-unjudged:spira:deadline".into(),

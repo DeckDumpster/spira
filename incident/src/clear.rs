@@ -7,6 +7,20 @@ use spira_store::lc_call::LcError;
 
 pub const ACTOR: &str = "detector";
 
+/// The detectors that close their own incidents, as a row's `clear:` label names them.
+pub const LANDING_STALL: &str = "landing-stall";
+pub const GATE_UNJUDGED: &str = "gate-unjudged";
+pub const SOP_LINT: &str = "sop-lint";
+pub use crate::intake::UNIT_DETECTOR;
+
+pub fn by(detector: &str) -> Option<spira_store::incident::Clear> {
+    Some(spira_store::incident::Clear::By(detector.into()))
+}
+
+pub fn no_clear() -> Option<spira_store::incident::Clear> {
+    Some(spira_store::incident::Clear::NoClear)
+}
+
 /// What the store holds for `reference`, as far as closing goes.
 pub trait Open {
     /// The unfinished incident beads whose `external_ref` is exactly `reference`.

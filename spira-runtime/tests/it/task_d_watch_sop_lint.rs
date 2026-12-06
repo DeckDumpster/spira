@@ -19,11 +19,11 @@ fn config() -> Config {
 fn shelf(extra: &[(&str, &str)]) -> Snapshot {
     let mut s: BTreeMap<String, String> = ["sop-a", "sop-b", "sop-c"].iter().map(|k| (k.to_string(), GOOD.to_string())).collect();
     s.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    Snapshot { halted: false, shelf: Some(s), word_cap: 250 }
+    Snapshot { halted: false, shelf: Some(s), word_cap: 250, open: vec![] }
 }
 
 fn blind() -> Snapshot {
-    Snapshot { halted: false, shelf: None, word_cap: 250 }
+    Snapshot { halted: false, shelf: None, word_cap: 250, open: vec![] }
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
@@ -123,4 +123,37 @@ fn a_stateless_task_journals_no_carry_row() {
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_finding, || WatchSopLint::new(config()).registration(), STREAM, WatchSopLint::boot().2);
+}
+
+fn closes(snap: &Snapshot) -> Vec<Closing> {
+    let cfg = Config { db: "db".into() };
+    decide(snap, &cfg).into_iter().filter(|e| e.name == CLOSE_INCIDENT).map(|e| serde_json::from_str(&e.input).unwrap()).collect()
+}
+
+fn open_both() -> Vec<String> {
+    [BLIND_TITLE, FINDING_TITLE].map(incident::intake::title_reference).to_vec()
+}
+
+#[test_id(tegy4gj)]
+#[test]
+fn a_clean_shelf_closes_the_open_incidents_with_the_reading() {
+    let clean = Snapshot { open: open_both(), ..shelf(&[]) };
+    let got = closes(&clean);
+    assert_eq!(got.iter().map(|c| c.reference.clone()).collect::<Vec<_>>(), open_both());
+    assert!(got.iter().all(|c| c.evidence.starts_with("moot: sop lint read the production shelf")), "{got:?}");
+}
+
+#[test_id(tsrk0fs)]
+#[test]
+fn a_clean_shelf_with_nothing_open_closes_nothing_and_a_blind_read_closes_nothing() {
+    assert!(closes(&shelf(&[])).is_empty());
+    assert!(closes(&Snapshot { open: open_both(), ..blind() }).is_empty(), "a shelf that could not be read ends no condition");
+}
+
+#[test_id(tjcc3b0)]
+#[test]
+fn a_finding_ends_the_blind_incident_and_keeps_the_finding() {
+    let finding = Snapshot { open: open_both(), ..shelf(&[("sop-bad", "SYMPTOM: only this\n")]) };
+    let got = closes(&finding);
+    assert_eq!(got.iter().map(|c| c.reference.clone()).collect::<Vec<_>>(), [incident::intake::title_reference(BLIND_TITLE)]);
 }

@@ -958,6 +958,7 @@ impl World for Real {
             e.cause = "test-base-red".into();
             e.repo = Some(repo.into());
             e.actor = Some("gate".into());
+            e.clear = incident::clear::no_clear();
         })
     }
     fn file_flip_fix(&self, repo: &str, _test: &str, title: &str, body: &str) -> Result<String, String> {

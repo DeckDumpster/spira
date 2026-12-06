@@ -664,6 +664,7 @@ impl Config {
                 e.kind = "bug".into();
                 e.priority = "1".into();
                 e.labels = labels.to_string();
+                e.clear = incident::clear::no_clear();
             })
             .and_then(|id| id.ok_or_else(|| "the intake filed nothing".to_string())),
         };

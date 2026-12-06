@@ -581,6 +581,7 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
     env.fenrir_exempt = true;
     env.repo = Some(env.home_repo.clone());
     env.reference = Some(reference);
+    env.clear = incident::clear::by(incident::clear::LANDING_STALL);
 }
 
 #[cfg(test)]

@@ -281,6 +281,7 @@ pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
         express: false,
         provenance: "foo.service on host: ?",
         retired_keys: &[],
+        clear_label: None,
     }
 }
 

@@ -30,6 +30,8 @@ pub struct FileConfig<'a> {
     pub express: bool,
     pub provenance: &'a str,
     pub retired_keys: &'a [String],
+    /// The `clear:` label the filing carries, whatever lane it lands in.
+    pub clear_label: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -346,6 +348,10 @@ fn file_new(
                 (format!("{},repo:{repo}", decide::in_incident_lane(labels, plan_label)), body, Lane::Incident)
             }
         }
+    };
+    let create_labels = match cfg.clear_label {
+        Some(l) => format!("{create_labels},{l}"),
+        None => create_labels,
     };
     let id = match bd.create(cfg.db, title, cfg.kind, cfg.priority, &create_labels, reference, &body, cfg.actor) {
         Ok(id) => id,
