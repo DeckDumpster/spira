@@ -35,6 +35,8 @@ pub struct Settings {
     pub reconciler_table: reconciler_engine::table::EngineConfig,
     /// The rows the engine runs; none is registered by the service itself.
     pub reconciler_rows: crate::row_host::RowSource,
+    /// The topic filters the rows declare, which the `topic.changed` source subscribes to.
+    pub topics: Vec<String>,
     pub metrics_endpoint: Option<String>,
     pub run_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -311,6 +313,7 @@ impl Settings {
             reconciler_backstop_secs: secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")?,
             reconciler_table: reconciler_engine::table::EngineConfig::from_lookup(&get)?,
             reconciler_rows: crate::row_host::RowSource::default(),
+            topics: crate::tasks::declared_topics(),
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             run_dir,
             runtime_dir: PathBuf::new(),

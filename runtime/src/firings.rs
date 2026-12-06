@@ -18,6 +18,7 @@ pub enum CauseKind {
     Sweep,
     Look,
     Backstop,
+    Topic,
 }
 
 impl CauseKind {
@@ -34,6 +35,7 @@ impl CauseKind {
             CauseKind::Sweep => "sweep",
             CauseKind::Look => "look",
             CauseKind::Backstop => "backstop",
+            CauseKind::Topic => "topic",
         }
     }
 }

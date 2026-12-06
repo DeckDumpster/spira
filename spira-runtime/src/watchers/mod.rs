@@ -11,6 +11,7 @@ pub mod brain_dirty;
 pub mod claim_count;
 pub mod dependency;
 pub mod forge_hook;
+pub mod topic_feed;
 pub mod bead_sweep;
 pub mod margin_comments;
 pub mod overrides;

@@ -439,6 +439,19 @@ mod tests {
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
     }
 
+    #[test_id(tkzdxyb)]
+    #[test]
+    fn the_runtime_row_charts_wakes_by_cause_from_the_pushed_series() {
+        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let panels = board["panels"].as_array().unwrap();
+        let row = panels.iter().position(|p| p["type"] == "row" && p["title"].as_str().is_some_and(|t| t.contains("Scheduler idle cost"))).expect("the runtime row");
+        let panel = panels[row..].iter().find(|p| p["title"] == "Wakes by cause").expect("the Wakes by cause panel, in the runtime row");
+        let expr = panel["targets"][0]["expr"].as_str().unwrap();
+        assert!(expr.starts_with("sum by (cause) (") && expr.contains(&format!("sum_over_time({TASK_RUNS_TOTAL}[$__interval])")), "{expr}");
+        assert!(expr.contains(r#""cause", "deadline", "cause", "timer""#), "{expr}");
+        assert!(expr.contains(r#""cause", "other", "cause", "boot|period|event|sweep|look|backstop""#), "{expr}");
+    }
+
     #[test_id(te20smz)]
     #[test]
     fn a_metrics_store_that_never_answers_costs_no_log_record() {

@@ -20,6 +20,7 @@ use crate::ports::Clock;
 use crate::scheduler::Scheduler;
 use crate::wide::{Fields, NullSink, TurnRss, Value, Wide, WideSink};
 use crate::{Result, RuntimeError};
+use spira_pub::topics::filter_selects;
 
 /// While any stream is quarantined the rows are read again after this long, so a cleared row resumes it.
 const POISON_RECHECK_MS: u64 = 300_000;
@@ -314,6 +315,9 @@ struct Ticking {
     sweep_heard: BTreeSet<String>,
     /// Declared files heard since the task's previous tick: the delivery its next run carries.
     pending_files: BTreeSet<String>,
+    /// The newest payload of each declared topic heard since the task's previous tick, and a wake held while an effect of the task was in flight.
+    pending_topics: BTreeMap<String, String>,
+    topic_deferred: Option<RunCause>,
     /// When each kind of forge delivery first woke the row since its last tick, and the ones its running tick carries.
     forge_heard: BTreeMap<ForgeKind, u64>,
     forge_run: BTreeMap<ForgeKind, u64>,
@@ -641,7 +645,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, forge_deferred: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, forge_deferred: None, pending_topics: BTreeMap::new(), topic_deferred: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
@@ -1589,7 +1593,9 @@ impl Engine {
                 self.rev_pending.insert(name.to_string());
             }
             let keys = std::mem::take(&mut t.pending_keys);
-            return std::mem::take(&mut t.pending_files).into_iter().chain(keys).collect();
+            t.topic_deferred = None;
+            let topics = std::mem::take(&mut t.pending_topics).into_iter().map(|(topic, payload)| TopicChanged { topic, payload }.delivery());
+            return std::mem::take(&mut t.pending_files).into_iter().chain(keys).chain(topics).collect();
         }
         Vec::new()
     }
@@ -1741,6 +1747,26 @@ impl Engine {
         }
     }
 
+    /// A `topic.changed` arms the tick of each task that declared a filter selecting its topic, once any effect of the task in flight has ended.
+    fn wake_on_topic(&mut self, ev: &Event) {
+        if self.sweep.is_none() {
+            return;
+        }
+        let Some(change) = TopicChanged::parse(&ev.kind.body) else { return };
+        let now = self.clock.now_ms();
+        let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
+        for (name, t) in self.ticking.iter_mut().filter(|(_, t)| t.wake.topics.iter().any(|f| filter_selects(f, &change.topic))) {
+            t.pending_topics.insert(change.topic.clone(), change.payload.clone());
+            let Some(delay) = t.wake.delivery.delay_ms() else { continue };
+            let cause = RunCause::new(CauseKind::Topic, &change.topic);
+            if flying.contains(name) {
+                t.topic_deferred.get_or_insert(cause);
+            } else {
+                t.arm(now, delay, cause);
+            }
+        }
+    }
+
     /// Queues the tick of `name` as a run begun by `wake`, at `at`.
     fn wake_tick(&mut self, name: &str, wake: Wake, at: u64, cause: RunCause) {
         let Some(t) = self.ticking.get_mut(name) else { return };
@@ -1785,6 +1811,9 @@ impl Engine {
             for (_, t) in self.ticking.iter_mut().filter(|(n, _)| !flying.contains(n.as_str())) {
                 if let Some((at, cause)) = t.forge_deferred.take() {
                     t.arm_forge(now, at.saturating_sub(now), cause);
+                }
+                if let Some(cause) = t.topic_deferred.take() {
+                    t.arm(now, t.wake.delivery.delay_ms().unwrap_or(0), cause);
                 }
             }
             for name in &names {
@@ -1889,6 +1918,9 @@ impl Engine {
         if ev.kind.tag == FORGE_CHANGED {
             self.wake_on_forge(ev);
         }
+        if ev.kind.tag == TOPIC_CHANGED {
+            self.wake_on_topic(ev);
+        }
         let offered = if self.poison_seen.contains(&ev.stream) {
             self.park(ev);
             Ok(())
@@ -1985,7 +2017,13 @@ impl Engine {
             (t.fired_at, t.due_at) = (Some(now), Some(ev.at));
             if began_run {
                 *t.runs_by_wake.entry(wake.as_str().into()).or_default() += 1;
-                let cause = self.causes.get(&ev.id).cloned().unwrap_or_else(|| RunCause::new(CauseKind::Event, ev.stream.0.as_str()));
+                let mut cause = self.causes.get(&ev.id).cloned().unwrap_or_else(|| RunCause::new(CauseKind::Event, ev.stream.0.as_str()));
+                // A first tick that carries a retained value is the run that value caused.
+                if cause.kind == CauseKind::Boot {
+                    if let Some(heard) = delivered.iter().find_map(|d| TopicChanged::from_delivery(d)) {
+                        cause = RunCause::new(CauseKind::Topic, heard.topic);
+                    }
+                }
                 self.note_run(name, &cause, now);
             }
             self.busy.enter();
@@ -3396,6 +3434,37 @@ mod tests {
         clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!(acts_of(&sink).len(), 2, "a later run for no delivery adds none");
+    }
+
+    #[test_id(t441bgj)]
+    #[test]
+    fn a_topic_message_during_a_tasks_effect_runs_it_once_the_effect_ends_with_the_newest_value() {
+        struct Observes(Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+        impl Handler for Observes {
+            fn interests(&self) -> &[EventKindTag] {
+                &["observer"]
+            }
+            fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+                let mut seen = self.0.lock().unwrap();
+                seen.push(ctx.delivered().iter().filter_map(|d| TopicChanged::from_delivery(d)).map(|c| c.payload).collect());
+                vec![Command::Effect(EffectSpec::keyed("observe", format!("observe:{}", seen.len()), "", 600_000))]
+            }
+        }
+        let (clock, changes) = quiet();
+        let seen: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+        let wake = crate::event::Wake { topics: vec!["a/+".into()], ..Default::default() };
+        let mut e = started(vec![Registration::new("observer", Observes(seen.clone())).with_mode(Mode::Act).with_wake(wake)], &clock, &changes);
+        for (id, payload) in [("1", "old"), ("2", "new")] {
+            e.submit(id, TOPIC_STREAM, TopicChanged { topic: "a/b".into(), payload: payload.into() }.kind()).unwrap();
+            e.run_until_idle().unwrap();
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "the boot tick's effect is still in flight");
+        let key = e.pending_effects().remove(0).key;
+        e.complete(&key, Outcome::Succeeded(String::new())).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(seen.lock().unwrap()[1..], [vec!["new".to_string()]]);
     }
 
     #[test_id(tlbszmc)]
