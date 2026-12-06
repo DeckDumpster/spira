@@ -490,13 +490,17 @@ pub(crate) fn record_state(m: &mut dyn Machine, id: &str) -> Result<Option<Strin
 }
 
 /// Close the decision bead of ask `id` when its ask is closed; `false` when there is no ask.
-pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str) -> Result<bool, String> {
+pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str, account: Option<&str>) -> Result<bool, String> {
     let Some(ask) = shown_ask(m, id)? else { return Ok(false) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Ok(true);
     }
-    bd.close(id, &ask_reason(&state, &s(&ask, "quote")))?;
+    let mut reason = ask_reason(&state, &s(&ask, "quote"));
+    if let Some(account) = account.filter(|a| !a.trim().is_empty()) {
+        reason = format!("{reason}\n{account}");
+    }
+    bd.close(id, &reason)?;
     Ok(true)
 }
 

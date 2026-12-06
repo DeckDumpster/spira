@@ -22,10 +22,13 @@ nothing is recorded); 2: could not tell; 3: refused (not an item branch, no brie
 brief does not name, listing the named ones).
 
 `steward rule <repo> --ask <ask-id> --brief-file <path>` commits a new brief on the operator's recorded
-answer. It exits 3 and changes nothing when the ask is not answered, was closed by anyone but the
-operator (`SPIRA_OPERATOR_ACTOR`, read from the ask record), the brief fails the check against the landing
-ref's tree, or the commit would change any path but the brief. Otherwise it builds one commit off the landing
-ref whose message quotes the ask id and the answer, on `spira/steward-<ask-id>`, and hands the branch to
+answer, read from the fields of the ask record: state `ANSWERED` with a quote, closed either by the operator
+(`SPIRA_OPERATOR_ACTOR`) or on channel `chat`, which is how a session records the words he gave in chat
+(`resolve --ask <ask-id> --chat-answer ...`). It exits 3 and changes nothing when the ask is not answered
+(open, withdrawn or defaulted), was closed by anyone else on any other channel, the brief fails the check
+against the landing ref's tree, or the commit would change any path but the brief. Otherwise it builds one
+commit off the landing ref whose message quotes the ask id and the answer (for a chat answer, also saying so
+and naming the session that recorded it), on `spira/steward-<ask-id>`, and hands the branch to
 `queue submit`, so the repository's own landing path lands it. Exit 2 means it could not tell.
 
 `work submit` refuses any branch that changes `.spira/product.md`; this verb is its exit.
