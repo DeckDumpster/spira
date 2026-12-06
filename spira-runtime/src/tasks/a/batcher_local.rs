@@ -1276,6 +1276,7 @@ pub const LEG_MISSING_OBSERVES: u32 = 2;
 pub const NO_DRIVER: &str = "no-driver";
 /// Cause word on the `.result` line of a round whose attribution reached its probe ceiling without naming a member.
 pub const ATTRIBUTION_NOT_CONVERGING: &str = "attribution-not-converging";
+pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
 /// How many times a round whose VM was lost under its certify is certified again before the
 /// loss is the host's to look at (pace Infra): a lost VM says nothing about the members.
 pub const LOST_VM_RECERTIFIES: u32 = 2;
@@ -2612,6 +2613,15 @@ impl Machine<'_> {
                     self.go(Trigger::RerunUnconverged);
                     if self.rc.batch.is_some() {
                         let leg = Leg { why: why.clone(), bead: ATTRIBUTION_NOT_CONVERGING.into(), key: format!("{}:{}", self.repo, self.rc.batch.clone().unwrap_or_default()), ..self.leg() };
+                        self.acts.push(leg.act(ABANDON));
+                    }
+                    self.finish(pace::Outcome::Quiet, "");
+                }
+                Some(Attribution::FlipLimit(tests)) => {
+                    self.go(Trigger::RerunUnconverged);
+                    if self.rc.batch.is_some() {
+                        let why = format!("the round flipped {} tests in successive passes and a third pass was red again: {}; no member is charged", tests.len(), tests.join(","));
+                        let leg = Leg { why, bead: ROUND_FLIP_LIMIT.into(), key: format!("{}:{}", self.repo, self.rc.batch.clone().unwrap_or_default()), ..self.leg() };
                         self.acts.push(leg.act(ABANDON));
                     }
                     self.finish(pace::Outcome::Quiet, "");
@@ -4331,6 +4341,11 @@ pub mod edge {
         if leg.bead == super::ATTRIBUTION_NOT_CONVERGING {
             eprintln!("batcher.local {}: abandoning round {}: attribution did not converge: {}", leg.repo, leg.batch, leg.why);
             io::round_abandon_considered(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why, super::ATTRIBUTION_NOT_CONVERGING, &leg.why);
+            return Ok("{}".into());
+        }
+        if leg.bead == super::ROUND_FLIP_LIMIT {
+            eprintln!("batcher.local {}: abandoning round {}: {}", leg.repo, leg.batch, leg.why);
+            io::round_abandon_considered(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why, super::ROUND_FLIP_LIMIT, &leg.why);
             return Ok("{}".into());
         }
         let why = io::keep_red_evidence(&env.run, &leg.batch, &leg.why, &leg.reds, spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS"));

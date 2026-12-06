@@ -235,11 +235,12 @@ impl<B: Backend> Store<B> {
         if let Err(early) = self.round_step(&mut c, &key, &rec, ev, at, req)? {
             return Ok(early);
         }
-        let red = last_pass_red_cause(&rec);
+        let uncharged = matches!(ev.kind, BatchEventKind::Abandon { uncharged: true, .. });
+        let red = last_pass_red_cause(&rec).filter(|_| !uncharged);
         for m in &rec.members {
             let kind = self.release_kind(&m.bead_id, m.tip.clone())?;
             self.exit(&mut c, &m.bead_id, kind, red.as_deref(), &ev.actor, at)?;
-            if let BatchEventKind::Abandon { reason } = &ev.kind {
+            if let BatchEventKind::Abandon { reason, .. } = &ev.kind {
                 c.note_released(&m.bead_id, reason);
             }
         }
@@ -479,6 +480,7 @@ impl<B: Backend> Store<B> {
                     reason: format!(
                         "requeue-orphans: opened and never began ({NEVER_BEGAN_CHECKED} in {stale_secs}s)"
                     ),
+                    uncharged: false,
                 },
                 actor: actor.into(),
             };

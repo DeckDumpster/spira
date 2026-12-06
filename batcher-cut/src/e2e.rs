@@ -173,6 +173,9 @@ impl RoundOps for ProofOps {
     fn disable_flips(&mut self, suites: &[(String, String)]) -> Result<(), String> {
         panic!("no flip expected: {suites:?}");
     }
+    fn flip_judgements(&self) -> Vec<Vec<String>> {
+        vec![]
+    }
     fn record(&mut self, iteration: u32, d: &Decision) {
         self.decisions.push((iteration, d.clone()));
     }
@@ -388,6 +391,7 @@ impl CloneMembers for RoundEnd {
             RoundEnd::Abandoned => "abandoned".to_string(),
             RoundEnd::BaseRed { base, why } => format!("base red at {base}: {why}"),
             RoundEnd::Unconverged { red, probes, .. } => format!("unconverged: {red} after {probes} probes"),
+            RoundEnd::FlipLimit { tests } => format!("flip limit: {}", tests.join(",")),
         }
     }
 }

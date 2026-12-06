@@ -43,7 +43,7 @@ fn stacked_on(w: &Withdrawn) -> BTreeMap<&str, &str> {
     w.iter().map(|(d, p)| (d.as_str(), p.as_str())).collect()
 }
 
-/// `abandon-batch <batch-id> --expect S --version N --actor A --reason R`.
+/// `abandon-batch <batch-id> --expect S --version N --actor A --reason R [--uncharged]`: with `--uncharged` no member carries a red out of the round.
 fn abandon<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     const USAGE: &str = "abandon-batch: --expect, --version, --actor and --reason are all required";
     let Some(id) = args.first() else {
@@ -60,7 +60,7 @@ fn abandon<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     let ev = BatchEvent {
         expect,
         version,
-        kind: BatchEventKind::Abandon { reason },
+        kind: BatchEventKind::Abandon { reason, uncharged: args.iter().any(|a| a == "--uncharged") },
         actor: actor.clone(),
     };
     let req = Request::new(call.request, &actor, "lc.abandon-batch");

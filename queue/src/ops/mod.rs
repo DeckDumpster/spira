@@ -190,13 +190,30 @@ pub fn lc_abandon(
     actor: &str,
     reason: &str,
 ) -> Result<(), (i32, String)> {
+    lc_abandon_charging(w, batch_id, actor, reason, true)
+}
+
+/// [`lc_abandon`]; with `charged` false the round's last red is carried out by no member.
+pub fn lc_abandon_charging(
+    w: &World,
+    batch_id: &str,
+    actor: &str,
+    reason: &str,
+    charged: bool,
+) -> Result<(), (i32, String)> {
     if w.lc.available() && batch_abandoned(w, batch_id) {
         return Ok(());
     }
     match lc_cas_settled(
         w,
         batch_id,
-        |s, v| w.lc.abandon_batch(batch_id, s, v, actor, reason),
+        |s, v| {
+            if charged {
+                w.lc.abandon_batch(batch_id, s, v, actor, reason)
+            } else {
+                w.lc.abandon_batch_uncharged(batch_id, s, v, actor, reason)
+            }
+        },
         |w| batch_abandoned(w, batch_id),
     ) {
         Err(_) if batch_abandoned(w, batch_id) => Ok(()),

@@ -665,6 +665,17 @@ pub trait Lc {
         actor: &str,
         reason: &str,
     ) -> Result<(), (i32, String)>;
+    /// [`Self::abandon_batch`] for a round that ended with no member red: its members carry no red out of it.
+    fn abandon_batch_uncharged(
+        &self,
+        batch_id: &str,
+        state: &str,
+        version: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<(), (i32, String)> {
+        self.abandon_batch(batch_id, state, version, actor, reason)
+    }
     fn eject_member(
         &self,
         batch_id: &str,

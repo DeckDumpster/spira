@@ -4839,6 +4839,21 @@ fn a_running_pass_refuses_a_plain_eject_naming_the_red_door_and_the_abandon() {
     assert!(t.lc.has(&format!("abandon-batch {batch}")), "{:?}", t.lc.calls.borrow());
 }
 
+#[test_id(tqe0kup)]
+#[test]
+fn a_round_abandoned_for_a_cause_that_names_no_member_red_is_abandoned_uncharged() {
+    for cause in crate::ops::round::UNCHARGED_ABANDON_CAUSES {
+        let (t, batch) = pass_world();
+        t.env.vars.borrow_mut().insert("QUEUE_ABANDON_CONSIDERED".into(), "no member named".into());
+        assert_eq!(t.run(&["round", "abandon", &batch, "--reason", "stall", "--cause", cause]), 0, "{cause}: {}", t.err());
+        assert!(t.lc.has(&format!("abandon-batch-uncharged {batch}")), "{cause}: {:?}", t.lc.calls.borrow());
+    }
+    let (t, batch) = pass_world();
+    t.env.vars.borrow_mut().insert("QUEUE_ABANDON_CONSIDERED".into(), "the red implicates all".into());
+    assert_eq!(t.run(&["round", "abandon", &batch, "--reason", "stall", "--cause", "red"]), 0, "{}", t.err());
+    assert!(!t.lc.has("abandon-batch-uncharged"), "{:?}", t.lc.calls.borrow());
+}
+
 #[test_id(tsaobmx)]
 #[test]
 fn abandoning_a_red_round_whose_pass_runs_does_not_offer_eject() {

@@ -102,11 +102,50 @@ fn outcome(end: Result<drive::RoundEnd, String>, mended: bool, head: impl FnOnce
         Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => Attribution::Faulted(why),
         Ok(drive::RoundEnd::RunnerDifference { tests, red_on, green_on }) => Attribution::RunnerDifference { tests, red_on, green_on },
         Ok(drive::RoundEnd::Abandoned) => Attribution::Abandoned,
-        Ok(drive::RoundEnd::Unconverged { red, probes, suspects }) => Attribution::Unconverged(format!(
-            "{red} red reproduces but {probes} probes named no member; suspects: {}",
+        Ok(drive::RoundEnd::Unconverged { red, probes, suspects, answers }) => Attribution::Unconverged(format!(
+            "{red} red {} but {probes} probes named no member ({} red on the failing tests, {} green, {} with no verdict); suspects: {}",
+            if answers.reproduced { "reproduces" } else { "did not reproduce on the full membership" },
+            answers.red,
+            answers.green,
+            answers.none,
             if suspects.is_empty() { "none".to_string() } else { suspects.join(",") }
         )),
+        Ok(drive::RoundEnd::FlipLimit { tests }) => Attribution::FlipLimit(tests),
         Err(e) if crate::attribute::is_round_vm_fault(&e) => Attribution::Fault(format!("the attribution did not finish: {e}")),
         Err(e) => Attribution::Blocked(format!("the attribution did not finish: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use batcher::drive::{ProbeAnswers, RoundEnd};
+
+    fn why(end: RoundEnd) -> String {
+        match outcome(Ok(end), false, String::new) {
+            Attribution::Unconverged(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn unconverged(answers: ProbeAnswers) -> RoundEnd {
+        RoundEnd::Unconverged { red: "unit-tests".into(), probes: 4, suspects: vec!["m1".into(), "m2".into()], answers }
+    }
+
+    #[test_id(tep6mj8)]
+    #[test]
+    fn an_unconverged_line_counts_the_probes_by_answer_and_says_reproduces_only_when_the_full_membership_was_red() {
+        let seen = why(unconverged(ProbeAnswers { red: 1, green: 2, none: 1, reproduced: true }));
+        assert_eq!(seen, "unit-tests red reproduces but 4 probes named no member (1 red on the failing tests, 2 green, 1 with no verdict); suspects: m1,m2");
+        let never = why(unconverged(ProbeAnswers { red: 1, green: 0, none: 3, reproduced: false }));
+        assert!(never.contains("did not reproduce on the full membership") && !never.contains("red reproduces"), "{never}");
+    }
+
+    #[test_id(thd81p3)]
+    #[test]
+    fn a_flip_limit_end_names_the_tests_and_no_member() {
+        let end = outcome(Ok(RoundEnd::FlipLimit { tests: vec!["test:t0facta".into(), "test:t0factb".into()] }), false, String::new);
+        assert_eq!(end, Attribution::FlipLimit(vec!["test:t0facta".into(), "test:t0factb".into()]));
+        assert_eq!(Attribution::parse(&end.line()), Some(end));
     }
 }

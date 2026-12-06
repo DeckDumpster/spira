@@ -2121,6 +2121,28 @@ fn lc_timeout() -> Result<std::time::Duration, String> {
 }
 
 impl RealLc {
+    fn abandon_with(
+        &self,
+        batch_id: &str,
+        state: &str,
+        version: &str,
+        actor: &str,
+        reason: &str,
+        uncharged: bool,
+    ) -> Result<(), (i32, String)> {
+        let mut argv = vec![
+            "abandon-batch", batch_id, "--expect", state, "--version", version, "--actor", actor, "--reason", reason,
+        ];
+        if uncharged {
+            argv.push("--uncharged");
+        }
+        let (rc, out) = self.run(&argv);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err((rc, out.trim().to_string()))
+        }
+    }
     pub fn configured(bin: Option<PathBuf>) -> Self {
         RealLc { bin, client: None }
     }
@@ -2462,23 +2484,17 @@ impl Lc for RealLc {
         actor: &str,
         reason: &str,
     ) -> Result<(), (i32, String)> {
-        let (rc, out) = self.run(&[
-            "abandon-batch",
-            batch_id,
-            "--expect",
-            state,
-            "--version",
-            version,
-            "--actor",
-            actor,
-            "--reason",
-            reason,
-        ]);
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err((rc, out.trim().to_string()))
-        }
+        self.abandon_with(batch_id, state, version, actor, reason, false)
+    }
+    fn abandon_batch_uncharged(
+        &self,
+        batch_id: &str,
+        state: &str,
+        version: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<(), (i32, String)> {
+        self.abandon_with(batch_id, state, version, actor, reason, true)
     }
     fn eject_member(
         &self,

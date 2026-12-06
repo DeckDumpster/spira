@@ -15,7 +15,7 @@ use super::round_files;
 use super::round_rerun;
 use super::stage;
 use super::{
-    actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_cas,
+    actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_abandon_charging, lc_cas,
     lc_eject_member, lock_held_by_caller, read_text, repo_path, require_lc, resolve, round_closed, round_event,
     statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
 };
@@ -5780,6 +5780,10 @@ fn abandon_with(
     close_abandoned(w, by, label, &c, &path, &kv, &reason, cause)
 }
 
+/// The abandon causes of a round that ended with no member red: its members are admitted again at
+/// the same tip, not barred by the round's last red.
+pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = ["attribution-not-converging", "round-flip-limit"];
+
 const ABANDON_CONSIDERED_ENV: &str = "QUEUE_ABANDON_CONSIDERED";
 
 /// A red round of more than one member is ejected, not abandoned: an abandon throws away the
@@ -5899,7 +5903,7 @@ fn close_abandoned(
         }
     };
     let why = bounded_text(reason);
-    match lc_abandon(w, batch, LC_ACTOR, &why) {
+    match lc_abandon_charging(w, batch, LC_ACTOR, &why, !UNCHARGED_ABANDON_CAUSES.contains(&cause)) {
         Ok(()) => {
             w.out(format!("queue {label}: {batch} abandoned on spira-lc"));
             name_surviving_driver(w, label, c, batch);

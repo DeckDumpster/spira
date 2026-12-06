@@ -1660,6 +1660,17 @@ impl Lc for FLc {
             }
         }
     }
+    fn abandon_batch_uncharged(
+        &self,
+        id: &str,
+        s: &str,
+        v: &str,
+        a: &str,
+        r: &str,
+    ) -> Result<(), (i32, String)> {
+        self.calls.borrow_mut().push(format!("abandon-batch-uncharged {id}"));
+        self.abandon_batch(id, s, v, a, r)
+    }
     fn abandon_batch(
         &self,
         id: &str,

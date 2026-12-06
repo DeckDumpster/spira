@@ -4935,6 +4935,24 @@ pub fn registry_disable(bin: &str, env: &Env, test: &str, bead: &str, reason: &s
     gate::flip::registry_disable_via(&|c| crate::gitport::output(c), bin, &env.home, test, bead, reason, "batcher")
 }
 
+fn flips_path(run: &Path, batch: &str) -> PathBuf {
+    run.join("rounds").join(format!("{batch}.flips"))
+}
+
+/// The registry ids each flip judgement of `batch` disabled, one judgement per line.
+pub fn flip_judgements(run: &Path, batch: &str) -> Vec<Vec<String>> {
+    let text = fs::read_to_string(flips_path(run, batch)).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty()).map(|l| l.split(',').map(String::from).collect()).collect()
+}
+
+/// Adds one judgement's disabled ids to the round's, which its later passes read.
+pub fn keep_flip_judgement(run: &Path, batch: &str, ids: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    let path = flips_path(run, batch);
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(file, "{}", ids.join(",")).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `registry_disable` as the closure `disable_flips_with` takes.
 pub fn through_registry<'a>(bin: &'a str, env: &'a Env) -> impl FnMut(&str, &str, &str) -> Result<DisabledRow, String> + 'a {
     move |test, bead, reason| registry_disable(bin, env, test, bead, reason)
@@ -6959,6 +6977,18 @@ mod abandon_hold_tests {
         assert!(some.contains("after ejecting 2 member(s)"), "{some}");
     }
 
+    #[test_id(t99jrdf)]
+    #[test]
+    fn a_rounds_flip_judgements_are_kept_one_per_judgement_for_its_later_passes() {
+        let d = testkit::TempDir::new("flip-judgements");
+        std::fs::create_dir_all(d.path().join("rounds")).unwrap();
+        assert!(flip_judgements(d.path(), "r1").is_empty());
+        keep_flip_judgement(d.path(), "r1", &["test:t0facta".into(), "test:t0factb".into()]).unwrap();
+        keep_flip_judgement(d.path(), "r1", &["test:t0factc".into()]).unwrap();
+        assert_eq!(flip_judgements(d.path(), "r1"), vec![vec!["test:t0facta".to_string(), "test:t0factb".into()], vec!["test:t0factc".to_string()]]);
+        assert!(flip_judgements(d.path(), "r2").is_empty());
+    }
+
     #[test_id(tse5clv)]
     #[test]
     fn a_refused_abandon_holds_the_next_cut_until_the_round_is_abandoned() {
@@ -6983,11 +7013,11 @@ mod abandon_hold_tests {
         let d = testkit::TempDir::new("abandon-considered");
         let port = Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let e = lifecycle_tests_env(d.path());
-        assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "attribution-not-converging", "8 probes named no member"));
+        assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "attribution-not-converging", "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
         let abandon = port.calls().remove(0);
         let argv = abandon.line();
         assert!(argv.contains("abandon r1 alpha") && argv.contains("--cause attribution-not-converging"), "{argv}");
-        assert_eq!(abandon.var("QUEUE_ABANDON_CONSIDERED"), Some("8 probes named no member"));
+        assert_eq!(abandon.var("QUEUE_ABANDON_CONSIDERED"), Some("8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
     }
 
     struct Lc(std::sync::Mutex<Vec<(Vec<String>, Option<String>)>>);

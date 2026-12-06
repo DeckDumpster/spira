@@ -31,6 +31,9 @@ pub enum Attribution {
     /// The probe ceiling was reached without naming a member: the red is kept for the next
     /// round to convict, and the round is abandoned.
     Unconverged(String),
+    /// A third pass of the round was red on tests that would again go to the flip judgement: the
+    /// registry ids the round flipped. No member is charged or suspected.
+    FlipLimit(Vec<String>),
     /// A tier red on one runner is green on the host it last ran green on: no member is
     /// charged, and the round certifies again pinned to the host.
     RunnerDifference {
@@ -59,6 +62,7 @@ impl Attribution {
             Attribution::Fault(why) => json!({ "end": "fault", "why": why }),
             Attribution::Faulted(why) => json!({ "end": "faulted", "why": why }),
             Attribution::Unconverged(why) => json!({ "end": "unconverged", "why": why }),
+            Attribution::FlipLimit(tests) => json!({ "end": "flip-limit", "tests": tests }),
             Attribution::RunnerDifference { tests, red_on, green_on } => {
                 json!({ "end": "runner-difference", "tests": tests, "red_on": red_on, "green_on": green_on })
             }
@@ -98,6 +102,7 @@ impl Attribution {
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),
             "unconverged" => Some(Attribution::Unconverged(body.get("why")?.as_str()?.to_string())),
+            "flip-limit" => Some(Attribution::FlipLimit(body.get("tests")?.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect())),
             "runner-difference" => Some(Attribution::RunnerDifference {
                 tests: body.get("tests")?.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect(),
                 red_on: body.get("red_on")?.as_str()?.to_string(),
@@ -220,7 +225,7 @@ mod tests {
     #[test_id(t7ggq6a)]
     #[test]
     fn an_unconverged_outcome_round_trips_and_its_line_says_unconverged() {
-        let u = Attribution::Unconverged("unit-tests red reproduces but 8 probes named no member".into());
+        let u = Attribution::Unconverged("unit-tests red reproduces but 8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)".into());
         assert!(u.line().contains(r#""end":"unconverged""#), "{}", u.line());
         assert_eq!(Attribution::parse(&u.line()), Some(u));
     }
