@@ -861,16 +861,16 @@ fn resubmit(m: &mut dyn Machine, id: &str, tip: &str, actor: &str) -> Answer {
 
 }
 
-/// Move a REWORK bead held by hand, or a READY bead nobody has claimed, to SUBMITTED at a new tip
+/// Move a REWORK bead held by hand, a READY bead nobody has claimed, or a SUBMITTED one to a new tip, leaving it SUBMITTED,
 /// with no gate verdict: the round it is admitted to certifies it. The machine refuses a REWORK
 /// row with no manual hold.
 fn retip(m: &mut dyn Machine, id: &str, tip: &str, actor: &str, glass: BreakGlass) -> Answer {
     let Some((state, version, _)) = state_version(m, id) else {
         return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
     };
-    if !matches!(state.as_str(), "REWORK" | "READY") {
+    if !matches!(state.as_str(), "REWORK" | "READY" | "SUBMITTED") {
         let mut a = Answer::cert(REFUSED, "skip", format!("retip: state={state} not eligible for tip={tip}"));
-        a.stderr = format!("spira-lc retip: {id} is {state}, not REWORK or READY — nothing changed\n");
+        a.stderr = format!("spira-lc retip: {id} is {state}, not REWORK, READY or SUBMITTED — nothing changed\n");
         return a;
     }
     if let Some(missing) = glass.gap(actor, tip) {

@@ -6556,6 +6556,35 @@ fn a_bead_held_by_no_one_is_not_retipped() {
     assert!(!t.lc.has("retip"), "{:?}", t.lc.calls.borrow());
 }
 
+#[test_id(tf43j6m)]
+#[test]
+fn a_submitted_bead_whose_branch_was_moved_by_hand_is_resubmitted_in_place() {
+    let t = rework_world(&[]);
+    set_row(&t, "sp-a", |r| r.state = "SUBMITTED".into());
+    t.git.set("refs/heads/spira/sp-a", "9999999999999999999999999999999999999999");
+    let tip_arg = format!("--tip={T_FIX}");
+    let rc = t.run(&["resubmit", "sp-a", &tip_arg, "--by=concierge", "--reason=hand-rebased", "--evidence=npm test 1/0", &ev_tip()]);
+    assert_eq!(rc, 0, "{}", t.err());
+    assert!(t.lc.has(&format!("retip sp-a {T_FIX} concierge [hand-rebased] [npm test 1/0] {T_FIX}")), "{:?}", t.lc.calls.borrow());
+    assert_eq!(t.git.get("refs/heads/spira/sp-a").as_deref(), Some(T_FIX));
+    let row = t.lc.bead_row("sp-a").unwrap();
+    assert_eq!((row.state.as_str(), row.tip.as_deref()), ("SUBMITTED", Some(T_FIX)));
+    assert!(t.out().contains("SUBMITTED -> SUBMITTED") && t.out().contains("the batcher cuts it"), "{}", t.out());
+}
+
+#[test_id(t7ni3lg)]
+#[test]
+fn a_submitted_member_of_an_open_round_is_not_resubmitted_and_the_refusal_names_the_round() {
+    let t = rework_world(&[]);
+    set_row(&t, "sp-a", |r| r.state = "SUBMITTED".into());
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a", "--name", "r-held"]), 0, "{}", t.err());
+    let tip_arg = format!("--tip={T_FIX}");
+    let rc = t.run(&["resubmit", "sp-a", &tip_arg, "--by=concierge", "--reason=hand-rebased", "--evidence=npm test 1/0", &ev_tip()]);
+    assert_eq!(rc, 1);
+    assert!(t.err().contains("r-held") && t.err().contains("nothing changed") && t.err().contains("queue round eject"), "{}", t.err());
+    assert!(!t.lc.has("retip"), "{:?}", t.lc.calls.borrow());
+}
+
 #[test_id(tmbmp3i)]
 #[test]
 fn resubmit_refuses_a_stranger_a_short_tip_an_unknown_commit_and_a_non_rework_row() {

@@ -999,13 +999,14 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::BaseWithdrawn { .. } => primary_transition(row, &ev.kind),
 
         BeadEventKind::Resubmit { tip, break_glass } => {
-            if matches!(row.state, BeadState::Ready | BeadState::Rework) {
+            if matches!(row.state, BeadState::Ready | BeadState::Rework | BeadState::Submitted) {
                 if let Some(missing) = break_glass.gap(&ev.actor, tip) {
                     return Outcome::refuse(row.clone(), Refusal::BreakGlassIncomplete { missing });
                 }
             }
             let mut out = primary_transition(row, &ev.kind);
-            if out.applied {
+            let same_tip_again = row.state == BeadState::Submitted && row.tip.as_deref() == Some(tip.as_str());
+            if out.applied && !same_tip_again {
                 out.row.reason = Some(break_glass.stamp(&ev.actor, tip));
                 if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
                     out.row.ejected_red_tip = None;
@@ -1204,6 +1205,18 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
+            // The concierge moved a submitted branch by hand: the tip is replaced as `Submit`
+            // replaces it, and the outer arm stamps the break-glass provenance.
+            Resubmit { tip, .. } => {
+                let mut new = row.clone();
+                if row.tip.as_deref() != Some(tip.as_str()) {
+                    new.tip = Some(tip.clone());
+                    new.gate_key = None;
+                    retire_certifies_nothing(&mut new);
+                }
+                new.version += 1;
+                Outcome::applied(new)
+            }
             // A verdict settles the wait the gate placed after two verdictless runs (`gateq.rs` `settle`).
             GatePass { tip, gate_key } => {
                 if row.tip.as_deref() != Some(tip.as_str()) {
@@ -1278,7 +1291,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -2102,7 +2115,7 @@ mod tests {
         let out = apply(&unheld, &ev(BeadState::Rework, 0, kind()));
         assert!(!out.applied && out.refusal == Some(Refusal::NotManuallyHeld), "{:?}", out.refusal);
 
-        for state in ALL_STATES.into_iter().filter(|s| !matches!(s, BeadState::Rework | BeadState::Ready)) {
+        for state in ALL_STATES.into_iter().filter(|s| !matches!(s, BeadState::Rework | BeadState::Ready | BeadState::Submitted)) {
             let mut r = row(state);
             r.holds.insert(HoldKind::Manual);
             assert!(!apply(&r, &ev(state, 0, kind())).applied, "{state:?}");
@@ -2120,6 +2133,33 @@ mod tests {
 
         let bad = apply(&held, &ev(BeadState::Rework, 0, BeadEventKind::Resubmit { tip: "abc".into(), break_glass: bg("abc") }));
         assert!(matches!(bad.refusal, Some(Refusal::MalformedTip { .. })));
+    }
+
+    #[test_id(tdbhr3d)]
+    #[test]
+    fn a_submitted_row_is_retipped_by_a_resubmit_that_carries_its_provenance() {
+        let old = "1111111111111111111111111111111111111111";
+        let tip = "2222222222222222222222222222222222222222";
+        let mut sub = row(BeadState::Submitted);
+        sub.tip = Some(old.into());
+        sub.gate_key = Some("k".into());
+        let kind = |g: BreakGlass| BeadEventKind::Resubmit { tip: tip.into(), break_glass: g };
+
+        let out = apply(&sub, &ev(BeadState::Submitted, 0, kind(bg(tip))));
+        assert!(out.applied, "{:?}", out.refusal);
+        assert_eq!((out.row.state, out.row.tip.as_deref(), out.row.gate_key.clone()), (BeadState::Submitted, Some(tip), None));
+        let stamp = out.row.reason.clone().unwrap_or_default();
+        assert!(stamp.contains("break_glass=true") && stamp.contains("npm test 101/0") && stamp.contains(tip), "{stamp}");
+
+        let stale = apply(&out.row, &ev(BeadState::Submitted, out.row.version, BeadEventKind::GatePass { tip: old.into(), gate_key: "k".into() }));
+        assert!(!stale.applied && matches!(stale.refusal, Some(Refusal::TipMismatch { .. })), "{:?}", stale.refusal);
+
+        let bare = apply(&sub, &ev(BeadState::Submitted, 0, kind(BreakGlass::default())));
+        assert!(matches!(&bare.refusal, Some(Refusal::BreakGlassIncomplete { missing }) if missing.contains("reason")), "{:?}", bare.refusal);
+
+        let again = apply(&out.row, &ev(BeadState::Submitted, out.row.version, kind(bg(tip))));
+        assert!(again.applied, "{:?}", again.refusal);
+        assert_eq!((again.row.tip.clone(), again.row.reason.clone()), (out.row.tip.clone(), out.row.reason.clone()));
     }
 
     #[test_id(to9qbmx)]

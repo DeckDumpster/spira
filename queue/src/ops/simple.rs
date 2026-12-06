@@ -772,7 +772,7 @@ pub(super) fn is_full_sha(s: &str) -> bool {
 }
 
 /// The concierge's door for a hand-built fix: record the new tip and move a manually held REWORK
-/// row, or an unclaimed READY one, to SUBMITTED, so the round's full suite certifies it where the host gate cannot.
+/// row, an unclaimed READY one, or a SUBMITTED one moved by hand, to SUBMITTED at the tip, so the round's full suite certifies it where the host gate cannot.
 #[allow(clippy::too_many_arguments)]
 pub fn resubmit(
     w: &World,
@@ -882,6 +882,12 @@ pub fn resubmit(
             return FAIL;
         }
         "REWORK" | "READY" => {}
+        "SUBMITTED" => {
+            if let Err(why) = refuse_open_round_member(w, &c, "resubmit", id) {
+                w.err(why);
+                return FAIL;
+            }
+        }
         "WORKING" => {
             let holder = row
                 .holder
@@ -892,7 +898,7 @@ pub fn resubmit(
             return FAIL;
         }
         state => {
-            w.err(format!("queue resubmit: {id} is {state}, not REWORK or READY — refused, nothing changed"));
+            w.err(format!("queue resubmit: {id} is {state}, not REWORK, READY or SUBMITTED — refused, nothing changed"));
             return FAIL;
         }
     }
@@ -948,6 +954,24 @@ pub fn resubmit(
     OK
 }
 
+/// Refuses, naming the round and the exit, a bead that is a member of an open round, a staged
+/// round or the open batch.
+fn refuse_open_round_member(w: &World, c: &Ctx, verb: &str, id: &str) -> Result<(), String> {
+    let rounds = super::round::live_records(w, c).map_err(|e| {
+        format!("queue {verb}: cannot tell which rounds are open for {}: {e} — refused", c.r.name)
+    })?;
+    let files = ["open", super::stage::STAGED]
+        .into_iter()
+        .filter_map(|f| Some((f, records::read_kv(&c.queue_file(f)).ok()??)));
+    for (record, kv) in files.chain(rounds.into_iter().map(|kv| ("round", kv))) {
+        if kv.members().iter().any(|m| m.id == id) {
+            let batch = kv.get_first("batch_id").unwrap_or("");
+            return Err(format!("queue {verb}: {id} is a member of the open {record} {batch} for {} — refused, nothing changed; eject it with `queue eject` or `queue round eject`", c.r.name));
+        }
+    }
+    Ok(())
+}
+
 const SANCTIONED_REWORKERS: [&str; 2] = ["concierge", "operator"];
 
 /// The door back to REWORK for a SUBMITTED or CERTIFIED bead that sits in no round or batch:
@@ -997,25 +1021,9 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
         Err(rc) => return rc,
     };
-    let rounds = match super::round::live_records(w, &c) {
-        Ok(r) => r,
-        Err(e) => {
-            w.err(format!(
-                "queue rework: cannot tell which rounds are open for {}: {e} — refused",
-                c.r.name
-            ));
-            return FAIL;
-        }
-    };
-    let files = ["open", super::stage::STAGED]
-        .into_iter()
-        .filter_map(|f| Some((f, records::read_kv(&c.queue_file(f)).ok()??)));
-    for (record, kv) in files.chain(rounds.into_iter().map(|kv| ("round", kv))) {
-        if kv.members().iter().any(|m| m.id == id) {
-            let batch = kv.get_first("batch_id").unwrap_or("");
-            w.err(format!("queue rework: {id} is a member of the open {record} {batch} for {} — refused; eject it with `queue eject` or `queue round eject`", c.r.name));
-            return FAIL;
-        }
+    if let Err(why) = refuse_open_round_member(w, &c, "rework", id) {
+        w.err(why);
+        return FAIL;
     }
     let Some(row) = w.lc.bead_row(id) else {
         w.err(format!("queue rework: {id}: no lifecycle row — refused"));

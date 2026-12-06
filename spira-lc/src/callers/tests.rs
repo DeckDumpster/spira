@@ -892,6 +892,19 @@ fn retip_moves_ready_and_held_rework_beads_to_submitted_and_refuses_a_working_on
     assert_eq!((a.code, f.state("sp-w")), (REFUSED, "WORKING"));
 }
 
+#[test_id(tq2ld81)]
+#[test]
+fn retip_moves_a_submitted_bead_to_the_new_tip_and_leaves_it_submitted() {
+    let mut f = Fake::default();
+    let old = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+    let tip = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let r = f.bead("sp-s", BeadState::Submitted);
+    r.tip = Some(old.into());
+    let a = go(&mut f, "retip", &["sp-s", tip, "concierge", "hand-rebased", "npm test 101/0", tip]);
+    assert_eq!((a.code, f.state("sp-s"), f.beads["sp-s"].tip.as_deref()), (APPLIED, "SUBMITTED", Some(tip)), "{}", a.stderr);
+    assert!(f.beads["sp-s"].reason.as_deref().unwrap_or("").contains("break_glass=true"));
+}
+
 #[test_id(t41gc25)]
 #[test]
 fn unholding_a_red_rework_bead_by_hand_needs_provenance() {
