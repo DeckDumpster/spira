@@ -16,6 +16,17 @@ pub fn kind_of(key: &str) -> &str {
     key.split(':').next().unwrap_or(key)
 }
 
+/// Section kinds whose steps a reconciler row takes: the goodput loop plans them and writes none.
+pub const ROW_KINDS: [&str; 2] = [spira_desired_state::sections::dwarf_fleet::NAME, spira_desired_state::sections::host::NAME];
+
+/// The kill switch's kinds with every kind a row owns added, so the goodput loop plans a step on
+/// those and writes none.
+pub fn shadowing_rows(mut configured: Vec<String>) -> Vec<String> {
+    let missing: Vec<String> = ROW_KINDS.iter().filter(|k| !configured.iter().any(|c| c == *k)).map(|k| k.to_string()).collect();
+    configured.extend(missing);
+    configured
+}
+
 /// True when the kill switch names this kind. `*` names every kind. A shadowed kind is
 /// observed and recorded but its remedy does not run.
 pub fn is_shadowed(shadow_kinds: &[String], kind: &str) -> bool {
