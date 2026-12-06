@@ -67,6 +67,7 @@
             rust-code-analysis  # 0.0.25 — rust-code-analysis-cli, the habit hooks' per-function complexity
             shellcheck          # the habit hooks' shell lint
             mold                # the linker for workspace builds (sp-mgmjhy)
+            elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
             llvmPackages.clang-unwrapped  # proc-starts/bpf/regen.sh: `clang -target bpf`; the wrapped clang's hardening flags break that target
           ] ++ [ terraform ];
         };

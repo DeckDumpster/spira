@@ -150,6 +150,7 @@ unit)
     scope_of unit
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
     mkdir -p "$HOME/attr-target"
+    CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#, spira_config::unit_tier_wrapper_build!("unittest"), r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/unit-tests.out"
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/unit-tests.out" >&2
     rc=${PIPESTATUS[0]}
@@ -173,6 +174,7 @@ integration)
         fi
     fi
     mkdir -p "$HOME/attr-target"
+    CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#, spira_config::unit_tier_wrapper_build!("unittest"), r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
     rc=${PIPESTATUS[0]}
@@ -725,10 +727,11 @@ mod tests {
         assert_eq!((rc, made), (0, true));
         let calls = fs::read_to_string(d.path().join("home/cargo.calls")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
-        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[0].starts_with("build --profile unittest --config profile.unittest.incremental=false") && calls[0].contains("-p spira-lc"), "{calls:?}");
-        assert!(calls[1].starts_with("nextest run --config-file ") && calls[1].contains("-p spira-runtime"), "{calls:?}");
-        assert_eq!(ran.trim_end(), calls[1]);
+        assert_eq!(calls[1], spira_config::unit_tier::wrapper_build_words(Some("unittest")), "{calls:?}");
+        assert!(calls[2].starts_with("nextest run --config-file ") && calls[2].contains("-p spira-runtime"), "{calls:?}");
+        assert_eq!(ran.trim_end(), calls[2]);
         let asked = fs::read_to_string(d.path().join("home/testenv.calls")).unwrap();
         assert_eq!(asked.trim(), "test-bins spira-runtime");
         assert!(!calls[0].contains("spira-x"), "{calls:?}");
@@ -766,13 +769,13 @@ mod tests {
             let d = TempDir::new();
             let (rc, made, _) = attr_job_in(&d, "integration", suites, 0, "integration-tests.result");
             assert_eq!((rc, made), (0, true), "{suites}");
-            assert_eq!(fs::read_to_string(d.path().join("home/cargo.calls")).unwrap().lines().count(), 1, "{suites}");
+            assert_eq!(fs::read_to_string(d.path().join("home/cargo.calls")).unwrap().lines().count(), 2, "{suites}: the wrapper's build, then nextest");
         }
         let d = TempDir::new();
         fs::create_dir_all(d.path().join("home")).unwrap();
         fs::write(d.path().join("home/test-bins"), "spira-runtime spira-lc\nother spira-x\n").unwrap();
         attr_job_in(&d, "integration", "integration", 0, "integration-tests.result");
-        assert_eq!(fs::read_to_string(d.path().join("home/cargo.calls")).unwrap().lines().count(), 1, "workspace scope builds nothing extra");
+        assert_eq!(fs::read_to_string(d.path().join("home/cargo.calls")).unwrap().lines().count(), 2, "workspace scope builds only the wrapper beside the run");
     }
 
     #[test_id(t9m95tn)]

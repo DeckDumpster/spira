@@ -21,7 +21,7 @@ package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `p
 `ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
 server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
 `cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`, `node`,
-`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `clang` and `terraform`. The
+`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
 must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
 from anywhere else.

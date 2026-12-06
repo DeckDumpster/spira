@@ -8,6 +8,10 @@ default-run = "round-vm"
 rust-version = "1.99"
 description = "round-vm — a pool of one ephemeral round VM from the hypervisor: run / release / status (sp-o3o6z; replaces spira/round-vm.sh and round-vm-provider-pve.sh)."
 
+# The real-nextest tests run the wrapper nextest puts around each test.
+[package.metadata.spira]
+test-bins = ["spira-config"]
+
 [[bin]]
 name = "round-vm"
 path = "src/main.rs"
