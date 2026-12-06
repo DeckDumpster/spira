@@ -3625,6 +3625,17 @@ pub fn round_eject_returned(
     round_eject_with(env, repo, batch, id, &reason, &suites.join(","))
 }
 
+/// Opens the mender of `suite` on the round's running pass (`queue round failed`), as the pass's
+/// own steps do for a red lint or fence.
+pub fn round_failed(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<(), String> {
+    let run = round_verb(env, &["failed", batch, &repo.name, "--suite", suite], "")?;
+    if run.code == Some(0) {
+        Ok(())
+    } else {
+        Err(verb_failed(&format!("queue round failed {suite}"), &run))
+    }
+}
+
 pub fn returned_lead(suites: &[String], pass: u32, batch: &str, why: &str) -> String {
     format!("Returned by the mender of {} in pass {pass} of {batch}: {why}", suites.join(", "))
 }
