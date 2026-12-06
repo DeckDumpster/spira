@@ -2931,6 +2931,40 @@ mod tests {
         (VirtualClock::new(0), changes)
     }
 
+    #[test_id(tk26o8g)]
+    #[test]
+    fn a_backstop_runs_a_row_once_per_period_with_no_pass_and_leaves_every_other_row_as_it_was() {
+        let hour = |with_backstop: bool| {
+            let (clock, changes) = quiet();
+            let backstop = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
+            let mut regs = vec![woken("plain", &["p/"], true, 0, &[], false), woken("none", &["n/"], false, 0, &[], false)];
+            if with_backstop {
+                regs.push(Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(backstop));
+            }
+            let mut e = started(regs, &clock, &changes);
+            for _ in 0..60 {
+                clock.advance(60_000);
+                e.run_until_idle().unwrap();
+            }
+            (runs(&e, "plain"), runs(&e, "none"), if with_backstop { runs(&e, "back") } else { 0 })
+        };
+        let (plain, none, back) = hour(true);
+        let (plain_alone, none_alone, _) = hour(false);
+        assert_eq!((plain, none), (plain_alone, none_alone), "a backstop on one row changed another row's wakes");
+        assert_eq!(none, 1, "a row with no period runs no tick because time passed");
+        assert_eq!(back, 1 + 6, "the boot pass and one a backstop apart over the hour");
+    }
+
+    #[test_id(tfusid4)]
+    #[test]
+    fn a_backstop_with_no_sweep_arms_no_timer() {
+        let wake = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
+        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(wake)], 1).unwrap();
+        e.start("back", EventKind::new("back", ""));
+        e.run_until_idle().unwrap();
+        assert_ne!(e.next_timer_at(), Some(600_000), "no sweep fires a backstop, so none is armed");
+    }
+
     #[test_id(tsk31ni)]
     #[test]
     fn a_write_wakes_exactly_the_tasks_that_declare_it() {

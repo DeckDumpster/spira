@@ -25,6 +25,11 @@ fn rig(effect_passes: u32, gap: Option<Remedy>) -> TaskRig {
 
 /// The observation carries `due_secs` as `armed` seconds after the pass; `mail` answers the mail effect.
 fn rig_arming(effect_passes: u32, gap: Option<Remedy>, armed: Option<u64>, mail: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
+    rig_arming_on(effect_passes, gap, armed, false, mail)
+}
+
+/// With `first_only` the observation arms its deadline on the first pass alone.
+fn rig_arming_on(effect_passes: u32, gap: Option<Remedy>, armed: Option<u64>, first_only: bool, mail: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
     let s = spira_runtime::settings::fixture();
     let reg = Reconciler { interval_ms: INTERVAL_MS, rules: Rules { now_secs: 0, grace_secs: GRACE_SECS, effect_passes, shadow_kinds: vec![] }, values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration();
     let rig = TaskRig::new(1, reg.with_wake(spira_runtime::wake(row(), &s))).unwrap().with_sweep();
@@ -34,7 +39,7 @@ fn rig_arming(effect_passes: u32, gap: Option<Remedy>, armed: Option<u64>, mail:
         *seen.lock().unwrap() += 1;
         let groups = gap.iter().map(|remedy| Group { name: "disk".into(), checks: vec![Check { key: "disk:/".into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy: remedy.clone() }] }).collect();
         let now_secs = asked.at / 1000;
-        Ok(serde_json::to_string(&Observation { now_secs, groups, due_secs: armed.filter(|_| *seen.lock().unwrap() == 1).map(|a| now_secs + a), ..Observation::default() }).unwrap())
+        Ok(serde_json::to_string(&Observation { now_secs, groups, due_secs: armed.filter(|_| !first_only || *seen.lock().unwrap() == 1).map(|a| now_secs + a), ..Observation::default() }).unwrap())
     })
     .double(RECORD, |i| Ok(i.into()))
     .double(REMEDY, |i| Ok(i.into()))
@@ -131,7 +136,7 @@ fn a_forge_job_delivery_restarts_the_backstop_period() {
 fn an_armed_deadline_restarts_the_backstop_period() {
     let backstop = backstop_ms();
     let armed = backstop / 1000 * 3 / 4;
-    let mut rig = rig_arming(3, None, Some(armed), |i| Ok(i.into()));
+    let mut rig = rig_arming_on(3, None, Some(armed), true, |i| Ok(i.into()));
     rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     rig.advance(armed * 1000 - 1_000).unwrap();
     assert_eq!(looks(&rig), vec![0]);
