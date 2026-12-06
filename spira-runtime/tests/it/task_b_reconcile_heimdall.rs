@@ -450,7 +450,7 @@ impl spira_store::lc_call::Transport for Asked {
     }
 }
 
-fn page_env(dir: &std::path::Path) -> mail::env::Env {
+pub(crate) fn page_env(dir: &std::path::Path) -> mail::env::Env {
     mail::env::Env {
         mail_root: dir.join("mail"),
         kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),

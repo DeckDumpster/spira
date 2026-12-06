@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reconciler_engine::table::MemIncidents;
-use runtime::ports::{SeededRng, VirtualClock};
+use runtime::host::{EffectRunner, VirtualDriver};
+use runtime::ports::{Clock, SeededRng, VirtualClock};
 use runtime::units::{Backend, ScriptedUnits};
+use runtime::{EffectSpec, MemJournal, NullMarker};
 use spira_lc::door::MemoryDoor;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::fixture::Capture;
@@ -20,48 +22,22 @@ use testkit::broker::Broker;
 const NOW: u64 = 1_794_294_300_000;
 const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
 
-fn mail_env(dir: &Path) -> mail::env::Env {
-    mail::env::Env {
-        mail_root: dir.join("mail"),
-        kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
-        index_file: dir.join("index"),
-        mute: false,
-        loom_budget_ms: 1000,
-        repeat_window_s: 0,
-        tidy_fresh_s: 0,
-        id_prefix: "sp".into(),
-        ask_label: String::new(),
-        db: String::new(),
-        bd_conn_retries: 1,
-        operator_actor: "operator".into(),
-        run_dir: dir.to_path_buf(),
-        home: dir.to_path_buf(),
-        mail_from: None,
-        lint_considered: None,
-        repeat_considered: None,
-        operator_considered: None,
-        statute_guards: String::new(),
-        statute_considered: None,
-        allow_blocking: false,
-        bead_id: None,
-        lock_timeout_ms: 1000,
-        condition: None,
-    }
-}
-
 struct Doubles {
     dir: testkit::TempDir,
     _door: MemoryDoor<SqliteBackend>,
     metrics: Capture,
     broker: Broker,
     clock: VirtualClock,
+    units: Arc<ScriptedUnits>,
 }
 
 impl Doubles {
     fn start() -> Doubles {
         let dir = testkit::TempDir::new("composition");
         let door = MemoryDoor::serve_file(&dir.path().join("lc.sock"), &dir.path().join("control.db")).expect("the control store opens");
-        Doubles { dir, _door: door, metrics: Capture::start(), broker: Broker::up(), clock: VirtualClock::new(NOW) }
+        let clock = VirtualClock::new(NOW);
+        let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
+        Doubles { dir, _door: door, metrics: Capture::start(), broker: Broker::up(), clock, units }
     }
 
     fn settings(&self) -> spira_runtime::Settings {
@@ -76,8 +52,9 @@ impl Doubles {
         let dial = Dial::new(move |name| Publisher::with(name, Options::new(&socket, Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)))));
         Edges {
             dial,
-            mail: mail_env(self.dir.path()),
-            units: Backend::Scripted(Arc::new(ScriptedUnits::new(Arc::new(self.clock.clone())))),
+            bus: heimdall::broker::Bus::At(self.broker.socket().to_path_buf()),
+            mail: mail::env::Env { repeat_window_s: 0, ..crate::task_b_reconcile_heimdall::page_env(self.dir.path()) },
+            units: Backend::Scripted(self.units.clone()),
             logs: LogSink::new(self.dir.path().join("otel"), "composition"),
             log_queue: 16,
             debug: false,
@@ -93,6 +70,7 @@ impl Doubles {
             let there = match delivery {
                 Delivery::Metric(name) => self.metrics.samples(0).iter().any(|s| s.name == *name),
                 Delivery::Topic { sample, .. } => !self.broker.retained(sample).is_empty(),
+                Delivery::Unit(call) => self.units.calls().iter().any(|c| c == call),
                 Delivery::Mail { mailbox } => has_file(&self.dir.path().join("mail").join(mailbox)),
             };
             if there || Instant::now() >= until { // clock-safe: caps the wait for the declared effect to reach its edge double
@@ -100,6 +78,15 @@ impl Doubles {
             }
             std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the edge double for the named effect, capped above
         }
+    }
+}
+
+/// Answers every effect with nothing: the turns are run for what the engine itself delivers.
+struct Quiet;
+
+impl EffectRunner for Quiet {
+    fn run(&self, _: &str, _: &EffectSpec) -> Result<String, String> {
+        Ok(String::new())
     }
 }
 
@@ -111,6 +98,7 @@ fn name_of(delivery: &Delivery) -> String {
     match delivery {
         Delivery::Metric(name) => format!("pushes {name} to the metrics endpoint"),
         Delivery::Topic { family, .. } => format!("publishes {family} to the broker"),
+        Delivery::Unit(call) => format!("asks the unit backend to {call}"),
         Delivery::Mail { mailbox } => format!("delivers mail to the {mailbox} mailbox"),
     }
 }
@@ -120,7 +108,13 @@ fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Set
     let (mut failed, mut silent, mut checked) = (vec![], vec![], 0);
     let clock = doubles.clock.clone();
     let advance = move |ms: u64| clock.advance(ms);
-    let drive = Drive { settings, advance_ms: &advance };
+    let turns = |hosted: &Hosted| {
+        let startup = Arc::new(spira_runtime::Startup::new(Duration::from_secs(10)));
+        let (engine, _) = hosted.boot(settings, MemJournal::new(), Arc::new(NullMarker), &startup)?;
+        let mut driver = VirtualDriver::new(engine, doubles.clock.clone(), Arc::new(Quiet));
+        driver.run_until(doubles.clock.now_ms() + 60_000).map_err(|e| e.to_string())
+    };
+    let drive = Drive { settings, advance_ms: &advance, turns: &turns };
     for component in components() {
         if component.declared.is_empty() {
             silent.push(component.name);
@@ -146,4 +140,25 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     println!("components declaring no effect: {}", silent.join(", "));
     assert!(checked > 0, "the composition declared nothing to assert");
     assert!(failed.is_empty(), "declared effects that did not arrive:\n{}", failed.join("\n"));
+}
+
+#[test_id(t6otywl)]
+#[test]
+fn the_sources_serve_starts_are_the_ones_the_composition_builds_over_its_unit_backend() {
+    let doubles = Doubles::start();
+    let settings = doubles.settings();
+    let hosted = compose(&settings, doubles.edges());
+    let cfg = |k: &str| -> Result<String, String> {
+        Ok(match k {
+            "SPIRA_MAIL_READERS" => "concierge=".into(),
+            "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
+            "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
+            "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
+            _ => String::new(),
+        })
+    };
+    let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
+    for name in ["mail.arrived", "unit.ran", "file.changed", "forge.changed"] {
+        assert!(sources.names().iter().any(|n| *n == name), "{name} is not among {:?}", sources.names());
+    }
 }

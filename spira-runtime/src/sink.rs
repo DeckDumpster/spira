@@ -199,11 +199,7 @@ impl WideSink for OtlpSink {
 /// A turn's run of a task is counted at the metrics endpoint.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let fields: Fields = [("unit", TASK_RUN_UNIT), ("task", "probe"), ("cause", "probe")].into_iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect();
-        hosted.sink.emit(&fields);
-        Ok(())
-    };
+    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| (drive.turns)(hosted);
     vec![Declared { delivers: Delivery::Metric(TASK_RUNS_TOTAL), drive }]
 }
 

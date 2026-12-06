@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use runtime::host::{serve_with, ServeOpts};
+use runtime::host::serve_with;
 use runtime::ports::WallClock;
 use runtime::socket::SocketJournal;
 use runtime::FileMarker;
@@ -93,15 +93,15 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let logs = spira_otel::logs::LogSink::new(settings.otel_dir(), "spira-runtime").capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
     let clock = Arc::new(WallClock);
     let units = runtime::units::from_value(clock.clone(), Some(&settings.units)).map_err(|e| format!("unit manager: {e}"))?;
-    let edges = Edges { dial: Dial::configured(), mail: base_mail, units, logs, log_queue: LOG_QUEUE, debug, incidents: Box::new(incident::intake::ReconcilerIntake), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), clock: clock.clone() };
+    let edges = Edges { dial: Dial::configured(), bus: Default::default(), mail: base_mail, units, logs, log_queue: LOG_QUEUE, debug, incidents: Box::new(incident::intake::ReconcilerIntake), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), clock: clock.clone() };
     let hosted = compose(&settings, edges);
     let journal = Arc::new(SocketJournal::new(settings.lc_socket.clone(), spira_otel::vlogs::Shipper::start(&settings.victorialogs_url)));
-    let board = hosted.board.clone();
     let deadline = max_sleep.map_or(NO_WATCHDOG_BOOT, |m| m * 2);
     let startup = Arc::new(spira_runtime::Startup::new(deadline));
+    let hosted = Arc::new(hosted);
     let boot = {
-        let (settings, clock, sink, board, startup) = (settings.clone(), clock.clone(), hosted.sink.clone(), board.clone(), startup.clone());
-        move || spira_runtime::start_engine(&settings, journal, clock, marker, sink, board, &startup)
+        let (settings, hosted, startup) = (settings.clone(), hosted.clone(), startup.clone());
+        move || hosted.boot(&settings, journal, marker, &startup)
     };
     let mut starting = runtime::offload::offload("startup", None, boot).map_err(|e| e.to_string())?;
     let started = tokio::time::timeout(deadline, &mut starting).await.map_err(|_| Stamped(startup.unfinished()))?.map_err(|e| e.to_string())?;
@@ -111,9 +111,9 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let (tx, rx) = mpsc::channel(SUBMIT_QUEUE);
     let _sources = hosted.sources(&settings, &|k: &str| spira_config::process::cfg(k), store, repos)?.start(tx.clone());
     let repin = Arc::new(spira_runtime::repin::Repin::new(settings.clone(), Arc::new(|keys: &[String]| spira_config::process::fresh(keys)), Arc::new(|k: &str| spira_config::process::cfg(k))));
-    let control = spira_runtime::status::Control::new(board.clone(), spira_runtime::control_submit(tx), clock.clone()).with_repin(repin.clone()).with_forge_catchup(hosted.catchup.status.clone());
+    let control = spira_runtime::status::Control::new(hosted.board.clone(), spira_runtime::control_submit(tx), clock.clone()).with_repin(repin.clone()).with_forge_catchup(hosted.catchup.status.clone());
     spira_runtime::spawn_control(&settings.control_socket, control)?;
     notifier.ready();
-    let opts = ServeOpts { kick: Some(kick), max_sleep_ms: max_sleep.map(|d| d.as_millis() as u64), sink: Some(hosted.sink.clone()), pool: None, before_turn: Some(Arc::new(move |engine| repin.apply(engine))), turn_budget: None };
+    let opts = hosted.serve_opts(kick, max_sleep.map(|d| d.as_millis() as u64), Arc::new(move |engine| repin.apply(engine)));
     serve_with(engine, clock, hosted.effects.clone(), settings.pool_caps, rx, opts).await.map_err(|e| Stamped::from(e.to_string()))
 }
