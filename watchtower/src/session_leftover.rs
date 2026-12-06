@@ -68,16 +68,15 @@ fn made_by_harness(o: &Object) -> bool {
     own.iter().any(|p| o.name.starts_with(p))
 }
 
-/// The items `text` names by an identifying field: a `worktree/<bead>` path or a `.gate.<repo>.<repo>-<bead>` tree, each a delimited path segment. An id elsewhere attributes nothing.
+/// The items `text` names by an identifying field: an absolute `<run>/worktree/<bead>` path or `.gate.<repo>.<repo>-<bead>` tree, each a whole path segment. An id elsewhere attributes nothing.
 fn items_of_session(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for (at, _) in text.match_indices("worktree/") {
-        let segment = text[at + "worktree/".len()..].split(|c: char| c == '/' || c.is_whitespace() || c == ':' || c == '"').next().unwrap_or_default();
-        let id = if segment.starts_with(".gate.") { beads_named(segment).pop() } else { Some(segment.to_string()) };
-        if let Some(id) = id.filter(|i| testenv::reap::is_bead_id(i)) {
-            if !found.contains(&id) {
-                found.push(id);
-            }
+    for (at, _) in text.match_indices("/worktree/") {
+        let rest = &text[at + "/worktree/".len()..];
+        let segment = rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).next().unwrap_or_default();
+        let id = if segment.starts_with(".gate.") { beads_named(segment).pop() } else { testenv::reap::worktree_id(segment).map(str::to_string) };
+        if let Some(id) = id.filter(|i| !found.contains(i)) {
+            found.push(id);
         }
     }
     found
@@ -652,7 +651,8 @@ mod tests {
         assert_eq!((c[0].name.as_str(), c[0].text.contains("r/worktree/sp-aaaaaa/o")), ("viz", true));
         let v = volumes_of(r#"[{"Name":"data-sp-aaaaaa","Labels":{}}]"#).unwrap();
         assert_eq!(beads_named(&v[0].text).len(), 1);
-        let u = units_of("Id=a.service\nExecStart=bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=h/b.service\n");
+        let u = units_of("Id=a.service\nActiveState=active\nExecStart=bin/x sp-aaaaaa\n\nId=b.service\nFragmentPath=h/b.service\n");
+        assert_eq!((u[0].state, u[1].state), (Some(runtime::units::UnitState::Active), None));
         assert_eq!(u.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a.service", "b.service"]);
         assert!(containers_of("not json").is_err());
         let file = unit_file_text("# the fix of sp-aaaaaa\n[Service]\nWorkingDirectory=r/worktree/sp-bbbbbb\nExecStart=bin/x\nDescription=sp-cccccc\n");
@@ -684,22 +684,24 @@ mod tests {
 
     #[test_id(tddlayj)]
     #[test]
-    fn an_active_dwarf_unit_naming_items_only_in_its_arguments_is_no_leftover() {
-        let dir = testkit::TempDir::new("wt-leftover-dwarf");
+    fn an_active_dwarf_unit_is_no_leftover_whatever_it_names_and_an_inactive_one_still_is() {
+        use runtime::units::UnitState;
         let name = "spira-dwarf-builder-directed-1796580397.service";
-        let text = "ExecStart=dwarf builder --directed sp-aaaaaa --by concierge --reason \"the rows landed by sp-bbbbbb push no metrics\"";
-        let unit = Object { state: Some(runtime::units::UnitState::Active), ..obj(Kind::Unit, name, text) };
-        let host = Listings { containers: Ok(vec![]), volumes: vec![], units: vec![unit] };
-        recorder::start();
-        check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
-        assert_eq!(recorder::raised_text(), "");
+        let text = format!("WorkingDirectory={RUN}/worktree/sp-aaaaaa\nExecStart=dwarf builder --directed sp-aaaaaa --by concierge --reason \"the rows landed by sp-bbbbbb push no metrics\"");
+        for (state, raised) in [(UnitState::Active, 0), (UnitState::Activating, 0), (UnitState::Deactivating, 0), (UnitState::Failed, 1), (UnitState::Inactive, 1)] {
+            let dir = testkit::TempDir::new("wt-leftover-dwarf");
+            let host = Listings { containers: Ok(vec![]), volumes: vec![], units: vec![Object { state: Some(state), ..obj(Kind::Unit, name, &text) }] };
+            recorder::start();
+            check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
+            assert_eq!(recorder::raised_text().matches("SESSION LEFTOVER").count(), raised, "{state:?}");
+        }
     }
 
     #[test_id(tdnncor)]
     #[test]
     fn a_container_naming_an_item_only_in_a_free_text_argument_is_no_leftover() {
         let dir = testkit::TempDir::new("wt-leftover-free-container");
-        let host = Listings { containers: Ok(vec![obj(Kind::Container, "c", "podman\nrun\n--label=note=fixes sp-bbbbbb\nimg")]), volumes: vec![], units: vec![] };
+        let host = Listings { containers: Ok(vec![obj(Kind::Container, "c", "podman\nrun\n--label=note=fixes sp-bbbbbb see worktree/sp-bbbbbb\nimg")]), volumes: vec![], units: vec![] };
         recorder::start();
         check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &host, &sessions_of_both());
         assert_eq!(recorder::raised_text(), "");
