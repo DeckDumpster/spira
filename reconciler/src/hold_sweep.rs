@@ -990,6 +990,7 @@ mod tests {
             rig.pass(T0 + 20_000, true);
             rig.pass(T0 + 20_600, true);
             assert_eq!(rig.filed.borrow().len(), 1, "a live session is not started again");
+            assert_eq!(*rig.armed.borrow(), vec![T0 + 20_000 + 901; 2], "each look at a live session arms its deadline again");
             rig.answer(T0 + 20_700, diagnosis::Kind::Split);
             rig.pass(T0 + 20_800, true);
             rig.pass(T0 + 21_400, true);

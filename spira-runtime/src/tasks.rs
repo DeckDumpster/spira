@@ -1180,7 +1180,7 @@ mod tests {
         std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
         let toml = spira_config::process::fixture_toml(tree.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "planted")]);
         let _env = testkit::env(&[("SPIRA_REPO_MAP", map.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_REPO", Some("")), ("SPIRA_HOME_REPO", Some("planted")), ("SPIRA_RELEASE", releases.join("r1").to_str())]);
-        for dir in ["holds/standing/h1", "capacity-pause.d", "worktree/wt1", "gate-admission", "foreign-cache/r/runs", "cr/1"] {
+        for dir in ["holds/standing/h1", "capacity-pause.d", "worktree/wt1", "gate-admission", "foreign-cache/r/runs", "cr/1", "hold-diagnosis"] {
             std::fs::create_dir_all(run.join(dir)).unwrap();
         }
         std::fs::create_dir_all(s.world.wiki.join("wiki/projects/p")).unwrap();
@@ -1192,6 +1192,7 @@ mod tests {
         let mut table: Vec<(&str, std::path::PathBuf)> = vec![
             (a::sentinel_call::NAME, run.join("holds/standing/h1/record")),
             (a::sentinel_call::NAME, run.join("capacity-pause.d/pause")),
+            (reconciler::NAME, run.join("hold-diagnosis/sp-a-poison-1.answer.json")),
             (a::sentinel_call::NAME, run.join("worktree/wt1/marker")),
             (a::sift::NAME, s.world.wiki.join("wiki/projects/p/identity.md")),
             (a::gate_worker::NAME, run.join("gate-admission/lease")),
