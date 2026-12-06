@@ -11,7 +11,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -21,6 +21,7 @@ spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 runtime = { path = "../runtime" }
 regex = "1"
+testenv = { path = "../testenv" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
@@ -29,4 +30,9 @@ testkit = { path = "../testkit" }
 [[test]]
 name = "rule_git"
 path = "tests/rule_git.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "look"
+path = "tests/look.rs"
 required-features = ["integration"]

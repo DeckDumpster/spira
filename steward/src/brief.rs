@@ -67,7 +67,7 @@ fn backticked(text: &str) -> Vec<&str> {
 }
 
 fn is_path(span: &str) -> bool {
-    if span.is_empty() || span.contains(char::is_whitespace) || span.contains('*') || span.contains("://") || span.starts_with('-') {
+    if span.is_empty() || span.contains(char::is_whitespace) || span.contains('*') || span.contains("://") || span.starts_with('-') || span.starts_with('/') {
         return false;
     }
     if span.contains('/') {
@@ -86,6 +86,27 @@ fn is_path(span: &str) -> bool {
 
 fn paths(text: &str) -> Vec<&str> {
     backticked(text).into_iter().filter(|s| is_path(s)).collect()
+}
+
+fn pages(text: &str) -> Vec<&str> {
+    backticked(text).into_iter().filter(|s| s.starts_with('/') && !s.contains(char::is_whitespace)).collect()
+}
+
+/// A screen the Surfaces section names: the entry's label (its text before the first `:`) and
+/// the URL path, a backticked span starting with `/`, the product serves it at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub name: String,
+    pub page: Option<String>,
+}
+
+pub fn screens(text: &str) -> Vec<Screen> {
+    parse(text)
+        .iter()
+        .filter(|s| s.title == "Surfaces")
+        .flat_map(|s| &s.entries)
+        .map(|e| Screen { name: e.text.split(':').next().unwrap_or("").trim().to_string(), page: pages(&e.text).first().map(|p| p.to_string()) })
+        .collect()
 }
 
 fn is_item_id(token: &str) -> bool {
@@ -272,6 +293,14 @@ mod tests {
     fn a_ruling_without_a_date_or_the_operators_words_fails_each() {
         let got = faults(&GOOD.replace("2026-12-05: \"take your defaults. approved.\"", "he agreed"));
         assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[test_id(tbrfsu1)]
+    #[test]
+    fn a_url_path_in_a_surface_is_a_page_and_no_file_pointer() {
+        let text = GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "at `/cards/1`, served by `web/cards.rs`");
+        assert_eq!(faults(&text), Vec::<String>::new());
+        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]); // not a path: a page URL
     }
 
     #[test_id(tprcjwd)]

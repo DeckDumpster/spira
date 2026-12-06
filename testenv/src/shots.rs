@@ -93,7 +93,7 @@ pub fn capture(
     (0, format!("shots: {} images in {}", pages.len() * widths.len(), dir.display()))
 }
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
+pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).counted().output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
@@ -215,23 +215,38 @@ fn batch(repo: &Path, run: &Path, base: &str, head: &str, rt: Option<&dyn Contai
     let pages = pages_for(&changed);
     let mut lines = Vec::new();
     for (label, sha) in [(BEFORE, base), (AFTER, head)] {
-        let tree = run.join("shots-tree").join(format!("{label}-{}", std::process::id()));
-        let added = std::fs::create_dir_all(tree.parent().unwrap_or(run)).is_ok()
-            && worktree_add(repo, &tree, sha);
-        if !added {
-            return (RC_FAULT, format!("shots: cannot check out {sha} for the {label} capture"));
-        }
-        let log = run.join("shots").join(label).join(format!("{sha}.log"));
-        let _ = std::fs::create_dir_all(log.parent().unwrap_or(run));
-        let (rc, msg) = capture(run, label, sha, &pages, &shots.widths, &|out| run_container(rt, &decl, shots, &tree, out, harness, &pages, &shots.widths, &log));
-        worktree_remove(repo, &tree);
-        let _ = std::fs::remove_dir_all(&tree);
+        let (rc, msg) = capture_commit(repo, run, label, sha, &decl, shots, &pages, &shots.widths, rt, harness);
         if rc != 0 {
             return (rc, format!("{label}: {msg}"));
         }
         lines.push(msg);
     }
     (0, lines.join("\n"))
+}
+
+/// `.spira/testenv.toml` as committed at `sha`: `Ok(None)` when the commit has none.
+pub fn decl_at(repo: &Path, sha: &str) -> Result<Option<Decl>, String> {
+    match git(repo, &["show", &format!("{sha}:{}", foreign::DECL)]) {
+        Some(text) => Decl::parse(&text).map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
+/// Captures `pages` of the commit `sha`, checked out in a scratch worktree, into `run`'s store
+/// under `bead` and `sha`.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_commit(repo: &Path, run: &Path, bead: &str, sha: &str, decl: &Decl, shots: &Shots, pages: &[String], widths: &[u32], rt: &dyn ContainerRuntime, harness: &Path) -> (i32, String) {
+    let tree = run.join("shots-tree").join(format!("{bead}-{}", std::process::id()));
+    let added = std::fs::create_dir_all(tree.parent().unwrap_or(run)).is_ok() && worktree_add(repo, &tree, sha);
+    if !added {
+        return (RC_FAULT, format!("shots: cannot check out {sha} for the {bead} capture"));
+    }
+    let log = run.join("shots").join(bead).join(format!("{sha}.log"));
+    let _ = std::fs::create_dir_all(log.parent().unwrap_or(run));
+    let out = capture(run, bead, sha, pages, widths, &|out| run_container(rt, decl, shots, &tree, out, harness, pages, widths, &log));
+    worktree_remove(repo, &tree);
+    let _ = std::fs::remove_dir_all(&tree);
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
