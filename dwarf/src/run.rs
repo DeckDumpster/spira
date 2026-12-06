@@ -1626,6 +1626,8 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            let resolved: std::collections::BTreeMap<String, String> = self.rune.env.iter().map(|k| (k.clone(), self.conf.v.get(k).cloned().unwrap_or_default())).collect();
+            model_env.extend(restrict::declared_env(&self.rune.name, &self.rune.env, &resolved).map_err(Abort::Harness)?);
             model_env.extend(self.s.claude_config_dir.as_deref().map(restrict::sign_in_pair));
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {

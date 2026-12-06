@@ -139,6 +139,7 @@ pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: 
     session.insert("GIT_AUTHOR_EMAIL".to_string(), format!("{actor}@spira.local"));
     session.insert("GIT_COMMITTER_EMAIL".to_string(), format!("{actor}@spira.local"));
     let mut model_env = crate::restrict::unbound_env(&session, &model_bin);
+    model_env.extend(crate::restrict::declared_env(f, &rune.env, &session)?);
     model_env.extend(sign_in.as_deref().map(crate::restrict::sign_in_pair));
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
     argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
@@ -410,5 +411,20 @@ mod tests {
         let got = prune(d.path(), "ops", "rCUR", 1, 2, NOW);
         assert_eq!((got.removed, got.left), (2, 3));
         assert!(!names(d.path()).contains(&"sweep-ops-123.log".to_string()));
+    }
+
+    #[test_id(tn6s2ub)]
+    #[test]
+    fn a_sweep_of_a_rune_declaring_the_run_root_carries_it_and_refuses_without_it() {
+        let (_root, home, run, rel) = setup("sweep-declared", false);
+        let mut vars = BTreeMap::new();
+        vars.insert("RUNE_ENV".to_string(), "SPIRA_RUN".to_string());
+        let rune = Rune::from_vars("ops", &vars);
+        let mut with = base(&home, &rel);
+        with.insert("SPIRA_RUN".to_string(), "run/spira".to_string());
+        let b = brief(&home, &run, &rune, "task", "r1", &cfg(&home), 0, &with, &exe(&rel), &|| Ok("[]".into())).unwrap();
+        assert!(b.argv.iter().any(|a| a == "SPIRA_RUN=run/spira"), "{:?}", b.argv);
+        let e = brief(&home, &run, &rune, "task", "r1", &cfg(&home), 0, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into())).unwrap_err();
+        assert!(e.contains("SPIRA_RUN") && e.contains("ops"), "{e}");
     }
 }

@@ -141,6 +141,28 @@ pub fn restricted_env(bead_id: &str, base: &BTreeMap<String, String>, work_dir: 
     env
 }
 
+/// The variables a rune may declare in `RUNE_ENV`. `SPIRA_PROD` and `SPIRA_DB` are absent
+/// on purpose: they locate the release `bin/` and the database.
+const DECLARABLE: &[&str] = &["SPIRA_RUN"];
+
+/// The variables `rune` declares, each taken from `base`. Refuses, naming the variable and the
+/// rune, when one is not declarable, unset or empty.
+pub fn declared_env(rune: &str, declared: &[String], base: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for k in declared {
+        if !DECLARABLE.contains(&k.as_str()) {
+            return Err(format!("{rune}: {rune}.rune declares RUNE_ENV={k}, which may not reach a model — remove it from RUNE_ENV (declarable: {})", DECLARABLE.join(", ")));
+        }
+        match base.get(k).filter(|v| !v.is_empty()) {
+            Some(v) => {
+                out.insert(k.clone(), v.clone());
+            }
+            None => return Err(format!("{rune}: {k} is unset or empty and {rune}.rune declares it in RUNE_ENV — refusing to start the model; start the dwarf from an install whose conf.sh resolves {k}, or export {k}=<the run directory>")),
+        }
+    }
+    Ok(out)
+}
+
 /// The one variable that puts a rune's sessions on its own Claude sign-in.
 pub const SIGN_IN_VAR: &str = "CLAUDE_CONFIG_DIR";
 
@@ -465,13 +487,51 @@ mod tests {
 
     #[test_id(tpth8vg)]
     #[test]
-    fn prod_and_run_roots_never_reach_the_model() {
+    fn prod_and_run_roots_never_reach_a_model_that_declares_nothing() {
         let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
         let e = restricted_env("sp-x", &b, "rel/model-bin");
         for k in ["SPIRA_PROD", "SPIRA_RUN"] {
             assert!(!e.contains_key(k), "{k} locates the release bin/ and must not reach the model");
         }
         assert!(!CONDITIONAL.contains(&"SPIRA_PROD") && !CONDITIONAL.contains(&"SPIRA_RUN"));
+    }
+
+    #[test_id(tglecr0)]
+    #[test]
+    fn an_ops_session_gets_the_run_root_it_declares() {
+        let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
+        let mut e = restricted_env("sp-x", &b, "rel/model-bin");
+        e.extend(declared_env("ops", &["SPIRA_RUN".to_string()], &b).unwrap());
+        assert_eq!(e.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
+        assert!(!e.contains_key("SPIRA_PROD"));
+    }
+
+    #[test_id(tkl4nx2)]
+    #[test]
+    fn a_builder_session_gets_neither_root_from_the_same_base() {
+        let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
+        let mut e = restricted_env("sp-x", &b, "rel/model-bin");
+        e.extend(declared_env("builder", &[], &b).unwrap());
+        assert!(!e.contains_key("SPIRA_RUN") && !e.contains_key("SPIRA_PROD"), "{e:?}");
+    }
+
+    #[test_id(tm7qzp3)]
+    #[test]
+    fn a_declared_variable_that_is_missing_or_empty_refuses_naming_it_and_the_rune() {
+        let d = ["SPIRA_RUN".to_string()];
+        for b in [base(&[]), base(&[("SPIRA_RUN", "")])] {
+            let err = declared_env("ops", &d, &b).unwrap_err();
+            assert!(err.contains("SPIRA_RUN") && err.contains("ops") && err.contains("export SPIRA_RUN="), "{err}");
+        }
+    }
+
+    #[test_id(tw2vb6e)]
+    #[test]
+    fn a_rune_cannot_declare_the_release_or_database_locators() {
+        let b = base(&[("SPIRA_PROD", "p"), ("SPIRA_DB", "d")]);
+        for k in ["SPIRA_PROD", "SPIRA_DB", "GH_TOKEN"] {
+            assert!(declared_env("ops", &[k.to_string()], &b).is_err(), "{k}");
+        }
     }
 
     #[test_id(to0x9s0)]

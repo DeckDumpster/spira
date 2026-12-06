@@ -1023,18 +1023,30 @@ pub(crate) mod verdict_run {
     }
 
     fn session_env_of(builds: bool) -> BTreeMap<String, String> {
+        session_launch(builds, &[], Some("run/spira")).unwrap()
+    }
+
+    fn session_launch(builds: bool, declared: &[&str], run_root: Option<&str>) -> Result<BTreeMap<String, String>, String> {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let work = testkit::TempDir::new("dwarf-cargo-env");
         let w = work.path().to_path_buf();
         let cap = Capture(Default::default());
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
+        match run_root {
+            Some(r) => vars.insert("SPIRA_RUN".into(), r.into()),
+            None => vars.remove("SPIRA_RUN"),
+        };
         vars.insert("CARGO_INCREMENTAL".into(), "0".into());
         vars.insert("CARGO_BUILD_INCREMENTAL".into(), "false".into());
         let cwd = std::env::current_dir().unwrap();
         let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &Mute::default(), &cap, "", |r| {
             r.s.logf = Some(w.join("log"));
             r.rune.builds = builds;
+            if !declared.is_empty() {
+                r.rune.name = "ops".into();
+            }
+            r.rune.env = declared.iter().map(|k| k.to_string()).collect();
             if builds {
                 r.s.build_dir = Some(spira_config::build_dir::lease_for(&[w.join("builds")], "sp-x", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap());
             }
@@ -1045,10 +1057,26 @@ pub(crate) mod verdict_run {
             r.session(&w).map_err(|a| format!("{a:?}"))
         });
         std::env::set_current_dir(cwd).unwrap();
-        res.unwrap();
+        res?;
         let envs = cap.0.lock().unwrap();
         assert_eq!(envs.len(), 1);
-        envs[0].clone()
+        Ok(envs[0].clone())
+    }
+
+    #[test_id(tq5h8cz)]
+    #[test]
+    fn an_ops_launch_without_the_run_root_is_refused_before_the_model_starts_and_charges_no_attempt() {
+        let err = session_launch(false, &["SPIRA_RUN"], None).unwrap_err();
+        assert!(err.contains("Harness") && err.contains("SPIRA_RUN") && err.contains("ops"), "{err}");
+    }
+
+    #[test_id(tr9d3ka)]
+    #[test]
+    fn an_ops_launch_carries_the_run_root_it_declares_and_a_builder_launch_does_not() {
+        let ops = session_launch(false, &["SPIRA_RUN"], Some("run/spira")).unwrap();
+        assert_eq!(ops.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
+        let builder = session_launch(false, &[], Some("run/spira")).unwrap();
+        assert!(!builder.contains_key("SPIRA_RUN") && !builder.contains_key("SPIRA_PROD"), "{builder:?}");
     }
 
     #[test_id(tjjyb9n)]
