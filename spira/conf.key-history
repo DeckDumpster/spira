@@ -874,3 +874,5 @@ tailscale_socket
 batcher_round_slack_secs
 pub_connect_deadline_ms
 ctx_idle
+gate_judge_deadline_secs
+gate_judge_model
