@@ -31,6 +31,7 @@ pub struct World {
     pub plan: RefCell<BTreeMap<String, Item>>,
     /// Every bd status write, as `close <id>` or `reopen <id>`.
     pub writes: RefCell<Vec<String>>,
+    pub close_reasons: RefCell<Vec<String>>,
     /// The argv of every call the machine answered, in order.
     pub argv: RefCell<Vec<Vec<String>>>,
 }
@@ -43,7 +44,7 @@ impl World {
             Config { min_lock_ttl_ms: 1_000 },
         )
         .unwrap();
-        World { store: Store::new(c, 1_000), n: Cell::new(0), plan: RefCell::new(BTreeMap::new()), writes: RefCell::new(Vec::new()), argv: RefCell::new(Vec::new()) }
+        World { store: Store::new(c, 1_000), n: Cell::new(0), plan: RefCell::new(BTreeMap::new()), writes: RefCell::new(Vec::new()), close_reasons: RefCell::default(), argv: RefCell::new(Vec::new()) }
     }
 
     /// A bead in the planning plane, open.
@@ -137,7 +138,8 @@ impl Bd for &World {
     fn issue_type(&mut self, id: &str) -> Result<String, String> {
         self.plan.borrow().get(id).map(|i| i.kind.clone()).ok_or_else(|| format!("{id}: no such bead"))
     }
-    fn close(&mut self, id: &str, _reason: &str) -> Result<(), String> {
+    fn close(&mut self, id: &str, reason: &str) -> Result<(), String> {
+        self.close_reasons.borrow_mut().push(reason.to_string());
         self.writes.borrow_mut().push(format!("close {id}"));
         self.plan.borrow_mut().get_mut(id).ok_or("no such bead")?.status = "closed".into();
         Ok(())

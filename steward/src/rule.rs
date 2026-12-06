@@ -1,4 +1,5 @@
 //! `steward rule`: a new brief lands only as a commit that quotes the operator's recorded answer.
+//! He records it himself, or a session records the words he gave in chat (channel `chat`).
 
 use crate::brief;
 use crate::BRIEF_PATH;
@@ -12,13 +13,14 @@ pub struct AskRecord {
     pub state: String,
     pub closed_by: String,
     pub quote: String,
+    pub channel: String,
 }
 
 /// `spira-lc show-ask`'s JSON: the record is the authority, never a label.
 pub fn parse_ask(json: &str) -> Result<AskRecord, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("show-ask: {e}"))?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    Ok(AskRecord { state: text("state"), closed_by: text("closed_by"), quote: text("quote") })
+    Ok(AskRecord { state: text("state"), closed_by: text("closed_by"), quote: text("quote"), channel: text("channel") })
 }
 
 pub struct Prepared {
@@ -52,7 +54,7 @@ impl fmt::Display for Refused {
             Refused::NoSuchAsk(a) => write!(f, "refused: {a} is not an ask in the store. Exit: name the ask the operator answered (`--ask <ask-id>`)"),
             Refused::Unanswered { ask, state } => write!(
                 f,
-                "refused: ask {ask} is not answered (state {state}), and the brief changes only on the operator's recorded answer. Exit: put the change to the operator in an ask, and run `steward rule <repo> --ask {ask} --brief-file <path>` once he has answered it"
+                "refused: ask {ask} is not answered (state {state}), and the brief changes only on the operator's recorded answer. Exit: get his answer on an open ask (a new one if this one is closed): he answers it in the pane or by mail, or, when he answered in chat, record his words with `resolve --ask <ask-id> --chat-answer \"<his words>\" --account \"<what you did>\"`; then run `steward rule <repo> --ask {ask} --brief-file <path>`, naming that ask"
             ),
             Refused::NotTheOperator { ask, by, operator } => write!(
                 f,
@@ -91,8 +93,9 @@ impl fmt::Display for Failure {
     }
 }
 
-pub fn message(ask: &str, operator: &str, quote: &str) -> String {
-    format!("steward: rule the product brief on ask {ask}\n\nAsk: {ask}\nAnswer ({operator}): \"{quote}\"\n")
+pub fn message(ask: &str, operator: &str, record: &AskRecord) -> String {
+    let how = if record.closed_by == operator { String::new() } else { format!(", in chat, recorded by {}", record.closed_by) };
+    format!("steward: rule the product brief on ask {ask}\n\nAsk: {ask}\nAnswer ({operator}{how}): \"{}\"\n", record.quote.trim())
 }
 
 /// The branch the ruling's commit is on, handed to the queue.
@@ -103,14 +106,14 @@ pub fn run(p: &dyn Ports, ask: &str, brief_text: &str) -> Result<String, Failure
     if record.state != "ANSWERED" || record.quote.trim().is_empty() {
         return Err(Failure::Refused(Refused::Unanswered { ask: ask.into(), state: record.state }));
     }
-    if record.closed_by != operator {
+    if record.closed_by != operator && record.channel != "chat" {
         return Err(Failure::Refused(Refused::NotTheOperator { ask: ask.into(), by: record.closed_by, operator }));
     }
     let faults = brief::check(brief_text, &|path| path == BRIEF_PATH || p.exists_at_landing_ref(path));
     if !faults.is_empty() {
         return Err(Failure::Refused(Refused::BriefFails(faults.iter().map(|f| f.to_string()).collect())));
     }
-    let prepared = p.prepare(ask, brief_text, &message(ask, &operator, record.quote.trim())).map_err(Failure::CannotTell)?;
+    let prepared = p.prepare(ask, brief_text, &message(ask, &operator, &record)).map_err(Failure::CannotTell)?;
     if prepared.changed != [BRIEF_PATH] {
         p.discard(&prepared.branch);
         return Err(Failure::Refused(Refused::OtherPaths(prepared.changed.into_iter().filter(|c| c != BRIEF_PATH).collect())));
@@ -134,10 +137,14 @@ mod tests {
 
     impl Fake {
         fn answered() -> Fake {
-            Fake { ask: Some(AskRecord { state: "ANSWERED".into(), closed_by: "operator".into(), quote: "take your defaults".into() }), changed: vec![BRIEF_PATH.into()], log: RefCell::default() }
+            Fake { ask: Some(AskRecord { state: "ANSWERED".into(), closed_by: "operator".into(), quote: "take your defaults".into(), channel: "pane".into() }), changed: vec![BRIEF_PATH.into()], log: RefCell::default() }
         }
         fn with(mut self, state: &str, by: &str) -> Fake {
-            self.ask = Some(AskRecord { state: state.into(), closed_by: by.into(), quote: "words".into() });
+            self.ask = Some(AskRecord { state: state.into(), closed_by: by.into(), quote: "words".into(), channel: "pane".into() });
+            self
+        }
+        fn closed_on(mut self, channel: &str) -> Fake {
+            self.ask.as_mut().unwrap().channel = channel.into();
             self
         }
     }
@@ -180,8 +187,36 @@ mod tests {
             let r = refused(&f, BRIEF);
             assert_eq!(r, Refused::Unanswered { ask: "sp-a".into(), state: state.into() });
             assert!(r.to_string().contains("steward rule <repo> --ask sp-a --brief-file"), "{r}");
+            assert!(r.to_string().contains("pane or by mail") && r.to_string().contains("resolve --ask <ask-id> --chat-answer"), "{r}");
             assert!(f.log.borrow().is_empty());
         }
+    }
+
+    #[test_id(tud1o8j)]
+    #[test]
+    fn an_answer_given_in_chat_and_recorded_by_a_session_commits_naming_both_then_lands() {
+        let mut f = Fake::answered().with("ANSWERED", "claude").closed_on("chat");
+        f.ask.as_mut().unwrap().quote = "yes, this new brief is good. approved.".into();
+        assert_eq!(run(&f, "sp-a", BRIEF).map_err(|e| e.to_string()), Ok("spira/steward-sp-a".to_string()));
+        let log = f.log.borrow();
+        assert_eq!(log.len(), 2, "{log:?}");
+        for part in ["Ask: sp-a", "\"yes, this new brief is good. approved.\"", "in chat", "claude"] {
+            assert!(log[0].contains(part), "{part}: {log:?}");
+        }
+        assert_eq!(log[1], "land spira/steward-sp-a");
+    }
+
+    #[test_id(tbti67n)]
+    #[test]
+    fn a_session_s_close_is_a_ruling_only_as_an_answer_from_chat() {
+        for channel in ["pane", "mail", ""] {
+            let f = Fake::answered().with("ANSWERED", "claude").closed_on(channel);
+            assert!(matches!(refused(&f, BRIEF), Refused::NotTheOperator { .. }), "{channel:?}");
+            assert!(f.log.borrow().is_empty());
+        }
+        let f = Fake::answered().with("WITHDRAWN", "claude").closed_on("chat");
+        assert!(matches!(refused(&f, BRIEF), Refused::Unanswered { .. }));
+        assert!(f.log.borrow().is_empty());
     }
 
     #[test_id(tu24ywi)]
@@ -231,8 +266,8 @@ mod tests {
     #[test_id(tsjb4bc)]
     #[test]
     fn show_ask_json_is_read_as_the_record() {
-        let r = parse_ask(r#"{"ask_id":"sp-a","state":"ANSWERED","closed_by":"operator","quote":"yes"}"#).unwrap();
-        assert_eq!(r, AskRecord { state: "ANSWERED".into(), closed_by: "operator".into(), quote: "yes".into() });
+        let r = parse_ask(r#"{"ask_id":"sp-a","state":"ANSWERED","closed_by":"operator","quote":"yes","channel":"chat"}"#).unwrap();
+        assert_eq!(r, AskRecord { state: "ANSWERED".into(), closed_by: "operator".into(), quote: "yes".into(), channel: "chat".into() });
         assert!(parse_ask("nope").is_err());
     }
 }

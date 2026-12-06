@@ -219,7 +219,7 @@ impl Settler {
             let _deadline = fresh_deadline();
             let settled = match crate::reconcile_content::record_state(m, &id) {
                 Ok(Some(state)) if crate::reconcile_content::terminal(&state) => crate::reconcile_content::settle_owed(bd, &id, &reason),
-                Ok(None) => match crate::reconcile_content::owed_ask_close(m, &id) {
+                Ok(None) => match crate::reconcile_content::owed_ask_close(m, &id, None) {
                     Ok(Some(_)) => crate::reconcile_content::settle_owed(bd, &id, &reason),
                     Ok(None) => Ok(()),
                     Err(e) => Err(e),

@@ -188,6 +188,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         crate::claim_sync::VERB => crate::claim_sync::run(rest, m, bd),
         "reconcile-closed" => callers::reconcile_closed(rest, m, bd),
         // The ask's state is written first; its decision bead then follows through reconcile-content.
+        // `--account` is said on the decision bead's close, never on the ask record.
         "close-ask" => {
             let (code, out) = m.call(argv);
             let mut ans = if spira_store::lc_call::is_refusal(code) {
@@ -197,7 +198,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
             };
             if code == 0 {
                 if let Some(id) = rest.first() {
-                    if let Err(e) = crate::reconcile_content::settle_ask(m, bd, id) {
+                    if let Err(e) = crate::reconcile_content::settle_ask(m, bd, id, crate::flag(rest, "--account").as_deref()) {
                         ans.stderr.push_str(&format!("spira-lc close-ask: {id} is closed; its decision bead waits for reconcile-content: {}\n", e.trim()));
                     }
                 }

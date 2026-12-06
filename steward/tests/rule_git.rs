@@ -29,7 +29,7 @@ fn world(state: &str, by: &str) -> World {
     git(dir.path(), &["add", "-A"]);
     git(dir.path(), &["commit", "-q", "-m", "base"]);
     let git = GitRepo { dir: dir.path().to_path_buf(), land_ref: "main".into() };
-    World { git, ask: AskRecord { state: state.into(), closed_by: by.into(), quote: "take your defaults. approved.".into() }, landed: RefCell::default(), _dir: dir }
+    World { git, ask: AskRecord { state: state.into(), closed_by: by.into(), quote: "take your defaults. approved.".into(), channel: "pane".into() }, landed: RefCell::default(), _dir: dir }
 }
 
 impl Ports for World {
