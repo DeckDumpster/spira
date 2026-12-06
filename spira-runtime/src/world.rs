@@ -3315,6 +3315,25 @@ mod ask_mail_tests {
         assert!(snap.failure.is_some_and(|f| f.starts_with("the ask store could not be read: ")));
     }
 
+    #[test_id(tgtr8md)]
+    #[test]
+    fn an_ask_read_refused_after_the_activation_window_closed_names_no_restart() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("design-asks-after-restart");
+        fs::create_dir_all(t.path().join("wiki/projects")).unwrap();
+        let w = World { wiki: t.path().into(), run_dir: t.path().into(), ..World::default() };
+        let mut old = release::machine::Release::new(&"a".repeat(40));
+        old.record(release::machine::ReleaseState::Cut, "cut", 1).unwrap();
+        old.record(release::machine::ReleaseState::Accepted, "accepted", 2).unwrap();
+        old.record(release::machine::ReleaseState::Published, "published", 3).unwrap();
+        old.record(release::machine::ReleaseState::Activated, "current switched", 4).unwrap();
+        release::machine::save(&t.path().join("release"), &old).unwrap();
+        let refuse = |_: &Reader<'_>| Err::<String, String>("Connection refused".into());
+        let snap: design_asks::Snapshot = serde_json::from_str(&w.design_asks_snapshot_from(&refuse, &|_: &Path| None).unwrap()).unwrap();
+        assert_eq!(snap.restart_ends_at, None);
+        assert!(snap.failure.is_some());
+    }
+
     #[test_id(tsqpbvk)]
     #[test]
     fn a_second_design_asks_pass_with_nothing_moved_reads_no_file() {
