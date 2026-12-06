@@ -4,7 +4,7 @@ use crate::compose::Changed;
 use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
 use crate::fencecache;
 use crate::key;
-use crate::ports::{Conflict, Ctx, Merge, World};
+use crate::ports::{Call, Conflict, Ctx, JudgeAsk, Judged, Merge, Side, World};
 use rebase_stale::merge_into::{FileProof, Outcome, Resolved};
 use rebase_stale::resolve::ConflictFile;
 use spira_config::GateMode;
@@ -22,6 +22,8 @@ type UnitRuns = HashMap<(String, &'static str), (i32, String)>;
 /// (bead, tip, changed files, output) of each `lc_failure`.
 type KeptLogs = (Vec<String>, Vec<(String, Vec<u8>)>);
 type Recorded = (String, String, Vec<String>, String);
+/// (bead, others' (bead, digest, paths), deadline, (side, answer) of each rerun called) of one judge ask.
+type JudgeSeen = (String, Vec<(String, String, Vec<String>)>, u64, Vec<(Side, String)>);
 
 struct Fake {
     ctx: RefCell<Result<Ctx, String>>,
@@ -71,6 +73,12 @@ struct Fake {
     flips: RefCell<Vec<(String, String)>>,
     flips_body: RefCell<Vec<String>>,
     flip_answer: RefCell<Result<(), String>>,
+    /// What the gate judge answers; the default is no verdict.
+    judge: RefCell<Result<Judged, String>>,
+    /// Each ask the judge got: (bead, others' (bead, digest, paths), deadline, reruns it called with their answers).
+    judge_asks: RefCell<Vec<JudgeSeen>>,
+    /// The rerun calls the judge makes when asked.
+    judge_calls: RefCell<Vec<Side>>,
     /// (repo, test, title, body) of each fix bead filed for a flip the gate proved.
     fix_beads: RefCell<Vec<(String, String, String, String)>>,
     /// (test, bead, reason) of each registry row written for such a flip.
@@ -235,6 +243,7 @@ fn ctx() -> Ctx {
         ("SPIRA_GATE_BUDGET", "300"),
         ("SPIRA_GATE_DEADLINE", "300"),
         ("SPIRA_GATE_BUILD_STALL", "300"),
+        ("SPIRA_GATE_JUDGE_DEADLINE_SECS", "45"),
         ("SPIRA_GATE_UNIT_MAX_CRATES", "7"),
         ("SPIRA_GATE_BUILDER_DIR_WAIT_SECS", "120"),
         ("SPIRA_GATE_TARGET_CAP_MIB", "12288"),
@@ -328,6 +337,9 @@ impl Fake {
             row_refused: RefCell::new(None),
             flips_body: RefCell::new(Vec::new()),
             flip_answer: RefCell::new(Ok(())),
+            judge: RefCell::new(Err("the judge is not scripted".into())),
+            judge_asks: RefCell::new(Vec::new()),
+            judge_calls: RefCell::new(Vec::new()),
             prior_since: RefCell::new(Vec::new()),
             gate_starts: RefCell::new(Vec::new()),
             build_dir_fact: RefCell::new(None),
@@ -755,7 +767,13 @@ impl World for Fake {
         self.prior_since.borrow_mut().push(since);
         self.prior_failures.borrow().clone()
     }
-    fn file_flip(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
+    fn gate_judge(&self, ask: &JudgeAsk) -> Result<Judged, String> {
+        let reruns = self.judge_calls.borrow().iter().map(|side| (*side, (ask.rerun)(*side))).collect();
+        let others = ask.others.iter().map(|o| (o.bead.clone(), o.digest.clone(), o.paths.clone())).collect();
+        self.judge_asks.borrow_mut().push((ask.bead.into(), others, ask.deadline_secs, reruns));
+        self.judge.borrow().clone()
+    }
+    fn file_base_red(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
         self.flips.borrow_mut().push((repo.into(), test.into()));
         self.flips_body.borrow_mut().push(title.into());
         self.flips_body.borrow_mut().push(body.into());
@@ -3513,34 +3531,37 @@ fn a_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs_whate
     assert_eq!(f.failures.borrow().len(), 1);
 }
 
-#[test_id(t67wd5w)]
+#[test_id(tabdsg7)]
 #[test]
-fn a_unit_red_that_two_other_beads_showed_on_disjoint_diffs_certifies_not_judged() {
+fn a_shared_unit_red_the_judge_gives_no_verdict_on_is_the_branchs_and_files_nothing() {
     let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    assert_eq!(f.run(), PASS);
-    assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
-    assert!(f.failures.borrow().is_empty());
-    assert!(f.stderr().contains("not judged — t::flip"), "{}", f.stderr());
+    assert_eq!(f.run(), FAIL);
+    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert_eq!((certified(&f, "pass"), certified(&f, "red")), (0, 1));
+    assert!(f.flips.borrow().is_empty() && f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    let said = verdict_message(&f);
+    assert!(said.contains("the gate judge gave no verdict (the judge is not scripted)"), "{said}");
+    assert!(said.contains("t::flip"), "{said}");
 }
 
-#[test_id(tza9mex)]
+#[test_id(to92i52)]
 #[test]
-fn a_nextest_unit_red_that_two_other_beads_showed_on_disjoint_diffs_certifies_not_judged() {
+fn a_nextest_unit_red_two_other_beads_showed_on_disjoint_diffs_is_judged_by_the_judge() {
     let f = flip_fake_with(FLIP_OUT_NEXTEST, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
-    assert_eq!(f.run(), PASS);
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "ran the base: red".into() });
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
-    assert!(f.stderr().contains("not judged — t::flip"), "{}", f.stderr());
+    assert_eq!(f.judge_asks.borrow().len(), 1);
 }
 
-#[test_id(t0wh90d)]
+#[test_id(t979gn2)]
 #[test]
 fn a_passing_fences_note_does_not_stop_the_shared_unit_red_detector() {
     let out = format!("{PASSING_FENCE_NOTES}{FLIP_OUT_NEXTEST}");
     let f = flip_fake_with(&out, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.stderr().contains("not judged — t::flip"), "{}", f.stderr());
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(f.judge_asks.borrow().len(), 1, "the judge was not asked");
 }
-
 #[test_id(tlaw34x)]
 #[test]
 fn a_nextest_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs() {
@@ -3557,25 +3578,31 @@ fn one_unshared_nextest_red_beside_a_shared_libtest_red_stays_the_branchs() {
     assert_eq!((certified(&f, "pass"), certified(&f, "red")), (0, 1));
 }
 
-#[test_id(t81bhuq)]
+#[test_id(tyrtqcd)]
 #[test]
-fn a_flip_the_gate_declines_to_judge_files_one_deletion_incident() {
+fn a_shared_unit_red_judged_base_passes_and_files_one_base_red_incident_per_test_and_no_row() {
     let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
-    assert_eq!(f.run(), PASS);
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "ran t::flip on base: exit 100, assertion at x.rs:1".into() });
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!((certified(&f, "pass"), certified(&f, "red")), (1, 0));
     assert_eq!(*f.flips.borrow(), vec![("spira".to_string(), "t::flip".to_string())]);
     let (title, body) = (f.flips_body.borrow()[0].clone(), f.flips_body.borrow()[1].clone());
-    assert_eq!(title, "test t::flip flips: red on 3 beads with disjoint diffs");
-    assert!(body.contains("law-a-test-that-flips-is-deleted") && body.contains("sp-x") && body.contains("sp-y"), "{body}");
+    assert_eq!(title, "test t::flip is red on the base: it failed on 3 beads with disjoint diffs");
+    assert!(body.contains("sp-x") && body.contains("sp-y") && body.contains("ran t::flip on base: exit 100"), "{body}");
+    assert!(!body.contains("Delete it"), "{body}");
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(verdict_message(&f).contains("ruled the red the base's, not this branch's: ran t::flip on base"), "{}", verdict_message(&f));
 }
 
-#[test_id(ta5p3na)]
+#[test_id(t78ivqk)]
 #[test]
-fn the_cross_bead_detector_files_at_most_the_cap_of_deletions_names_the_rest_and_still_passes() {
+fn a_judged_base_red_files_at_most_the_cap_names_the_rest_and_still_passes() {
     let gate = |reds: usize| {
         let first = many_reds("FAIL", reds);
         let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
         let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
         f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+        *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "base is red".into() });
         assert_eq!(f.run(), PASS, "{}", f.stderr());
         let filed: Vec<String> = f.flips.borrow().iter().map(|r| r.1.clone()).collect();
         assert_eq!(filed, ["t::t000001", "t::t000002", "t::t000003"]);
@@ -3589,15 +3616,103 @@ fn the_cross_bead_detector_files_at_most_the_cap_of_deletions_names_the_rest_and
     assert!(over.err.borrow().iter().any(|l| l.starts_with(held)), "{}", over.stderr());
     let verdict = verdict_message(&over);
     assert!(verdict.contains(&format!("\n{held}")), "{verdict}");
-    assert!(verdict.contains("not judged — t::t000004"), "{verdict}");
+}
+
+#[test_id(tbiukrl)]
+#[test]
+fn a_shared_unit_red_judged_flaky_passes_and_disables_each_test_up_to_the_cap() {
+    let first = many_reds("FAIL", 4);
+    let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
+    let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "passed on 2 of 3 reruns of the branch tree".into() });
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(f.fix_beads.borrow().len(), 3);
+    assert_eq!(f.registry_rows.borrow().len(), 3);
+    assert!(f.flips.borrow().is_empty(), "a flaky ruling files no base-red incident");
+    let verdict = verdict_message(&f);
+    assert!(verdict.contains("passed on 2 of 3 reruns") && verdict.contains("held back by the flip cap (3): t::t000004"), "{verdict}");
+    assert!(f.fix_beads.borrow()[0].3.contains("passed on 2 of 3 reruns"));
+}
+
+#[test_id(thkksju)]
+#[test]
+fn a_flaky_ruling_whose_row_cannot_be_written_is_no_verdict_flip_unrecorded() {
+    let first = many_reds("FAIL", 1);
+    let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
+    let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "flaky".into() });
+    *f.row_refused.borrow_mut() = Some("registry busy".into());
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=flip-unrecorded"), "{}", f.verdict_line());
+}
+
+#[test_id(tmbffq4)]
+#[test]
+fn a_flaky_ruling_on_a_test_with_no_id_leaves_the_red_the_branchs() {
+    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Flaky, evidence: "flaky".into() });
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(verdict_message(&f).contains("carries no test id"), "{}", verdict_message(&f));
+}
+
+#[test_id(trbbyk4)]
+#[test]
+fn a_shared_unit_red_judged_branch_fails_with_the_judges_evidence_and_files_nothing() {
+    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Branch, evidence: "the base passes t::flip; the branch fails it at x.rs:1".into() });
+    assert_eq!(f.run(), FAIL);
+    assert!(f.verdict_line().contains("reason=branch-red"));
+    assert!(verdict_message(&f).contains("ruled the red this branch's: the base passes t::flip; the branch fails it at x.rs:1"), "{}", verdict_message(&f));
+    assert!(f.flips.borrow().is_empty() && f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+}
+
+#[test_id(tg7o25y)]
+#[test]
+fn the_judge_is_handed_the_other_beads_and_can_rerun_on_the_branch_tree_and_the_base_tree() {
+    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    *f.judge_calls.borrow_mut() = vec![Side::Base, Side::Branch];
+    f.run();
+    let asks = f.judge_asks.borrow();
+    assert_eq!(asks.len(), 1);
+    let (bead, others, deadline, reruns) = &asks[0];
+    assert_eq!((bead.as_str(), *deadline), ("sp-a", 45));
+    let beads: Vec<&str> = others.iter().map(|o| o.0.as_str()).collect();
+    assert_eq!(beads, ["sp-x", "sp-y"]);
+    assert!(others[0].1.contains("t::flip") && others[0].2 == ["a.rs"], "{others:?}");
+    assert_eq!(reruns.iter().map(|r| r.0).collect::<Vec<_>>(), [Side::Base, Side::Branch]);
+    assert_eq!(rerun_cmds(&f).len(), 3, "the gate's own rerun and the judge's two: {:?}", f.cmds.borrow());
+    assert!(reruns.iter().all(|r| r.1.starts_with("exit ")), "{reruns:?}");
+}
+
+#[test_id(tju73gl)]
+#[test]
+fn a_judge_whose_deadline_is_not_a_positive_number_is_never_asked() {
+    let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    f.put_var("SPIRA_GATE_JUDGE_DEADLINE_SECS", "");
+    assert_eq!(f.run(), FAIL);
+    assert!(f.judge_asks.borrow().is_empty());
+    assert!(verdict_message(&f).contains("SPIRA_GATE_JUDGE_DEADLINE_SECS is not a positive number"), "{}", verdict_message(&f));
+}
+
+#[test_id(th3ajj4)]
+#[test]
+fn a_unit_red_no_other_bead_or_one_other_bead_showed_never_asks_the_judge() {
+    for prior in [Ok(vec![]), Ok(vec![other_red("sp-x", "t1", "a.rs")])] {
+        let f = flip_fake(prior);
+        assert_eq!(f.run(), FAIL);
+        assert!(f.judge_asks.borrow().is_empty());
+    }
 }
 
 #[test_id(tf1r2e3)]
 #[test]
-fn a_flipping_test_with_an_id_is_keyed_and_named_by_the_id() {
-    assert_eq!(crate::ports::flip_reference("spira", "t::flip::t0aaaaa"), "test-flip:spira:test:t0aaaaa");
-    assert_eq!(crate::ports::flip_reference("spira", "t::renamed::t0aaaaa"), "test-flip:spira:test:t0aaaaa");
-    assert_eq!(crate::ports::flip_reference("spira", "t::flip"), "test-flip:spira:t::flip");
+fn a_base_red_test_with_an_id_is_keyed_and_named_by_the_id() {
+    assert_eq!(crate::ports::base_red_reference("spira", "t::flip::t0aaaaa"), "test-base-red:spira:test:t0aaaaa");
+    assert_eq!(crate::ports::base_red_reference("spira", "t::renamed::t0aaaaa"), "test-base-red:spira:test:t0aaaaa");
+    assert_eq!(crate::ports::base_red_reference("spira", "t::flip"), "test-base-red:spira:t::flip");
 }
 
 #[test_id(t1rpfkl)]
@@ -3608,14 +3723,15 @@ fn a_branch_red_files_no_flip() {
     assert!(f.flips.borrow().is_empty());
 }
 
-#[test_id(tjpjv1a)]
+#[test_id(tblpg8m)]
 #[test]
-fn a_flip_filing_that_fails_still_certifies() {
+fn a_base_red_filing_that_fails_still_certifies() {
     let f = flip_fake(Ok(vec![other_red("sp-x", "t1", "a.rs"), other_red("sp-y", "t2", "b.rs")]));
+    *f.judge.borrow_mut() = Ok(Judged { call: Call::Base, evidence: "base is red".into() });
     *f.flip_answer.borrow_mut() = Err("no db".into());
     assert_eq!(f.run(), PASS);
     assert_eq!(f.flips.borrow().len(), 1);
-    assert!(f.stderr().contains("could not file the deletion"), "{}", f.stderr());
+    assert!(f.stderr().contains("could not file the base red"), "{}", f.stderr());
 }
 
 #[test_id(tuslcxk)]
