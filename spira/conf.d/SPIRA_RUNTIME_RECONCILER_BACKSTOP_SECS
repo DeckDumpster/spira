@@ -1,6 +1,7 @@
 TYPE=u64
 GROUP=runtime
-DOC=Seconds between the reconciler engine's backstop passes, which run every row once whether or not anything it reads moved. The one period the reconciler keeps.
+DOC=Seconds between the reconciler's backstop passes, which look at everything whether or not anything moved. The one period the reconciler keeps.
+SCHEMA=Seconds between the reconciler's backstop passes (unit: seconds; integer; default 300). Must be a positive integer.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS:=300}"
 SPIRA_CONF_DEFAULT_EOF

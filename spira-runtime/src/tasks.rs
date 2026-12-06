@@ -68,6 +68,8 @@ pub enum Duty {
     Sampler,
     Probe,
     Poll,
+    /// A pass when no pass of any cause has run for one period; the row keeps every event wake.
+    Backstop,
 }
 
 /// A row's period and the duty that earns it.
@@ -396,9 +398,9 @@ pub static CORE: &[Task] = &[
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: reconciler_files, units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: None, effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: reconciler_files, units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
-    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Backstop, "finds a velocity, dwell or backlog gap that only time creates and a store write never reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -847,6 +849,27 @@ mod tests {
         assert_eq!(period_violations(all()), Vec::<String>::new());
     }
 
+    fn backstop_violations<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
+        const HOLDERS: [&str; 2] = [reconciler::NAME, reconciler_flow::NAME];
+        rows.filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop) != HOLDERS.contains(&t.name)).map(|t| format!("{}: {}", t.name, if HOLDERS.contains(&t.name) { "no backstop duty" } else { "a backstop duty it may not hold" })).collect()
+    }
+
+    #[test_id(tufb38m)]
+    #[test]
+    fn only_the_reconciler_rows_hold_the_backstop_duty_and_a_planted_third_is_refused() {
+        let s = crate::settings::fixture();
+        assert_eq!(backstop_violations(all()), Vec::<String>::new());
+        for name in [reconciler::NAME, reconciler_flow::NAME] {
+            let row = all().find(|t| t.name == name).unwrap();
+            assert_eq!(row.period.map(|p| (p.duty, (p.every)(&s))), Some((Duty::Backstop, s.reconciler_backstop_secs * 1000)), "{name}");
+        }
+        let base = all().find(|t| t.name == heartbeat::NAME).expect("heartbeat is a row");
+        let planted = Task { period: Some(Period::new(Duty::Backstop, "a second row wanting the duty", |_| 1)), ..*base };
+        assert_eq!(backstop_violations([&planted].into_iter()), [format!("{}: a backstop duty it may not hold", base.name)], "the check must see a third holder");
+        let stripped = Task { period: None, ..*all().find(|t| t.name == reconciler::NAME).unwrap() };
+        assert_eq!(backstop_violations([&stripped].into_iter()), [format!("{}: no backstop duty", reconciler::NAME)]);
+    }
+
     /// How long after boot a row may take its first look from a `Due` it armed at boot.
     const BOOT_WINDOW_MS: u64 = 300_000;
 
@@ -893,6 +916,15 @@ mod tests {
         let mut jittered = Vec::new();
         for t in all() {
             let (_, stream, kind) = (t.boot)();
+            if let Some(p) = t.period.filter(|p| p.duty == Duty::Backstop) {
+                let mut rig = TaskRig::new(1, crate::waking(t, &s, (t.build)(&s))).unwrap().with_sweep();
+                rig.tick(stream, kind).unwrap();
+                assert_eq!((crate::wake(t, &s).backstop_ms, crate::wake(t, &s).period_ms), (Some((p.every)(&s)), None), "{}: a backstop is no timer of the row's own", t.name);
+                for q in rig.requested() {
+                    assert!(t.effects.contains(&q.name.as_str()), "{} asked for {} which its row does not declare", t.name, q.name);
+                }
+                continue;
+            }
             let Some(period) = t.period.map(|p| (p.every)(&s)) else {
                 let problems = period_less_boot_problems(t, &s);
                 assert!(problems.is_empty(), "{problems:?}");

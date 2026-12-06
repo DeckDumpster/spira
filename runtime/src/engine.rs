@@ -537,7 +537,13 @@ impl Ticking {
     }
 
     fn pending_at(&self) -> Option<u64> {
-        self.signal_at.into_iter().chain(self.due_at).min()
+        self.signal_at.into_iter().chain(self.due_at).chain(self.backstop_at()).min()
+    }
+
+    /// When the backstop pass falls due: one backstop period after the last tick of any cause.
+    fn backstop_at(&self) -> Option<u64> {
+        self.stream.as_ref()?;
+        self.wake.backstop_ms.map(|b| self.last_tick_at.saturating_add(b))
     }
 }
 
@@ -1258,7 +1264,7 @@ impl Engine {
 
     pub fn next_timer_at(&self) -> Option<u64> {
         let deadline = self.running_deadlines().map(|(d, _)| d).min();
-        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(self.ticking.values().filter(|t| t.stream.is_some()).flat_map(|t| t.signal_at.into_iter().chain(t.due_at)));
+        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(self.ticking.values().filter(|t| t.stream.is_some()).flat_map(|t| t.signal_at.into_iter().chain(t.due_at).chain(t.backstop_at())));
         let timer = self.timers.values().map(|r| r.at).chain(wakes).min();
         match (self.scheduler.next_at().into_iter().chain(timer).min(), deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1760,6 +1766,17 @@ impl Engine {
                     let armed = self.ticking.get_mut(name).and_then(|t| t.signal_cause.take());
                     let cause = if signal.is_some() { armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, "")) } else { RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str()) };
                     self.wake_tick(name, wake, at, cause);
+                    woken.insert(name.clone());
+                    fired += 1;
+                }
+            }
+            for name in &names {
+                let t = &self.ticking[name];
+                if !woken.contains(name) && t.backstop_at().is_some_and(|a| a <= now) {
+                    self.wake_tick(name, Wake::Timer, now, RunCause::new(CauseKind::Backstop, ""));
+                    if let Some(t) = self.ticking.get_mut(name) {
+                        t.last_tick_at = now;
+                    }
                     woken.insert(name.clone());
                     fired += 1;
                 }
@@ -2912,6 +2929,40 @@ mod tests {
         let changes = Arc::new(crate::changes::ScriptedChanges::default());
         changes.set(1);
         (VirtualClock::new(0), changes)
+    }
+
+    #[test_id(tk26o8g)]
+    #[test]
+    fn a_backstop_runs_a_row_once_per_period_with_no_pass_and_leaves_every_other_row_as_it_was() {
+        let hour = |with_backstop: bool| {
+            let (clock, changes) = quiet();
+            let backstop = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
+            let mut regs = vec![woken("plain", &["p/"], true, 0, &[], false), woken("none", &["n/"], false, 0, &[], false)];
+            if with_backstop {
+                regs.push(Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(backstop));
+            }
+            let mut e = started(regs, &clock, &changes);
+            for _ in 0..60 {
+                clock.advance(60_000);
+                e.run_until_idle().unwrap();
+            }
+            (runs(&e, "plain"), runs(&e, "none"), if with_backstop { runs(&e, "back") } else { 0 })
+        };
+        let (plain, none, back) = hour(true);
+        let (plain_alone, none_alone, _) = hour(false);
+        assert_eq!((plain, none), (plain_alone, none_alone), "a backstop on one row changed another row's wakes");
+        assert_eq!(none, 1, "a row with no period runs no tick because time passed");
+        assert_eq!(back, 1 + 6, "the boot pass and one a backstop apart over the hour");
+    }
+
+    #[test_id(tfusid4)]
+    #[test]
+    fn a_backstop_with_no_sweep_arms_no_timer() {
+        let wake = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
+        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(wake)], 1).unwrap();
+        e.start("back", EventKind::new("back", ""));
+        e.run_until_idle().unwrap();
+        assert_ne!(e.next_timer_at(), Some(600_000), "no sweep fires a backstop, so none is armed");
     }
 
     #[test_id(tsk31ni)]
