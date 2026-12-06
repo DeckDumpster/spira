@@ -222,12 +222,17 @@ impl DenyList {
 /// `stall-capture` binary is built in. Each deadline is (seconds per period, periods before termination): `unit`
 /// for the lib and bin tests, `tests` for the `tests/` targets.
 pub fn nextest_config(unit: (u64, u64), tests: (u64, u64), deny: &DenyList, profile_dir: &str) -> String {
+    nextest_config_wrapping(unit, tests, deny, Some(profile_dir))
+}
+
+/// [`nextest_config`], with `profile_dir` of `None` for a workspace that builds no wrapper: its tests run bare.
+pub fn nextest_config_wrapping(unit: (u64, u64), tests: (u64, u64), deny: &DenyList, profile_dir: Option<&str>) -> String {
     let (secs, periods) = unit;
-    let tail = unit_tier_config_integration_printf!()
-        .replace("\\n", "\n")
-        .replacen("%s", profile_dir, 1)
-        .replacen("%s", &tests.0.to_string(), 1)
-        .replacen("%s", &tests.1.to_string(), 1);
+    let tail = match profile_dir {
+        Some(dir) => unit_tier_config_integration_printf!().replace("\\n", "\n").replacen("%s", dir, 1),
+        None => "[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"%ss\", terminate-after = %s }\n".to_string(),
+    };
+    let tail = tail.replacen("%s", &tests.0.to_string(), 1).replacen("%s", &tests.1.to_string(), 1);
     format!(
         "experimental = [\"wrapper-scripts\"]\n[profile.default]\nslow-timeout = {{ period = \"{secs}s\", terminate-after = {periods} }}\nstatus-level = \"skip\"\n{}{tail}",
         deny.config_filter_line(),
@@ -536,6 +541,14 @@ mod tests {
         assert_eq!(stall_capture(log, "t::a").as_deref(), Some("stall-capture: wchan: thread 7 a: pipe_read\nstall-capture: io: rchar: 5"));
         assert_eq!(stall_capture(log, "t::b"), None, "a pass has none");
         assert_eq!(stall_capture("     TIMEOUT [   2.0s] (1/1) tiny t::a\n    plain output\n", "t::a"), None, "no capture, no block");
+    }
+
+    #[test_id(tew858t)]
+    #[test]
+    fn a_workspace_with_no_wrapper_gets_a_config_that_names_none() {
+        let c = nextest_config_wrapping((7, 3), (11, 4), &DenyList::default(), None);
+        assert!(!c.contains("run-wrapper") && !c.contains("stall-capture"), "{c}");
+        assert!(c.ends_with("slow-timeout = { period = \"11s\", terminate-after = 4 }\n"), "{c}");
     }
 
     const TWO: &str = "# test-registry deny-list at=1 rows=2\ndisabled\ttest:t0aaaaa\tsp-1\t-\nquarantined\ttest:t0bbbbb\tsp-2\t5\n";
