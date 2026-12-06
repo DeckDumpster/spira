@@ -874,19 +874,13 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                 }
             }
         };
-        let before = if work::apply::applies(&row.run) {
-            match work::apply::dirty(root) {
-                Ok(d) => Some(d),
-                Err(e) => {
-                    println!("-- {}: FAIL ({e})", row.name);
-                    failed.push(row.name.clone());
-                    log.row(row, None, started.elapsed().as_secs(), &record_file);
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
+        let applying = work::apply::applies(&row.run);
+        if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
+            println!("-- {}: FAIL ({e})", row.name);
+            failed.push(row.name.clone());
+            log.row(row, None, started.elapsed().as_secs(), &record_file);
+            continue;
+        }
         let ran_from = std::time::Instant::now();
         let path_env = work::trusted::join_path(&dirs);
         let shell_vars: Vec<(String, String)> = shell.map(|s| s.row_vars().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
@@ -906,8 +900,8 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                 eprint!("{err}");
                 log.row(row, o.status.code(), ran_from.elapsed().as_secs(), &record_file);
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
-                if let Some(before) = before.filter(|_| !work::cut_at_budget(o.status.code())) {
-                    match work::apply::commit(root, &before, &log.bead, &row.name) {
+                if applying && !work::cut_at_budget(o.status.code()) {
+                    match work::apply::commit(root, &log.bead, &row.name) {
                         Ok(paths) if paths.is_empty() => {}
                         Ok(paths) => {
                             println!("committed: the fixes to {}", paths.join(", "));
