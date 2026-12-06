@@ -354,15 +354,6 @@ pub fn record_backlog_in_process(root: &Path, now: u64, count: u64, keep_secs: u
     append_backlog_sample_in_process(root, now, count).map(|()| true)
 }
 
-/// The stamps from `since` on at which the backlog count changed: the first sample, and each one
-/// that differs from the sample before it. A sample that repeats the count before it changes no
-/// reading when it leaves a window.
-pub fn backlog_change_stamps(root: &Path, since: u64) -> Result<Vec<u64>, String> {
-    let series = backlog_series(root)?;
-    let changed = |i: usize| i == 0 || series[i - 1].1 != series[i].1;
-    Ok((0..series.len()).filter(|i| changed(*i) && series[*i].0 >= since).map(|i| series[i].0).collect())
-}
-
 /// [`append_backlog_sample`] through the library `tsd-write` itself calls, stamped `now`.
 pub fn append_backlog_sample_in_process(root: &Path, now: u64, count: u64) -> Result<(), String> {
     let field = tsd::parse_field(&format!("count={count}"))?;
@@ -442,11 +433,6 @@ pub fn sentinel_pass_wall_seconds(endpoint: Option<&str>, now: u64, window_secs:
         return Err(format!("sentinel-phase: no row since {}", tsd::iso_utc(now.saturating_sub(window_secs))));
     }
     sentinel_wall(&rows).ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())
-}
-
-/// When each `sentinel-phase` row inside the window was stamped.
-pub fn sentinel_stamps(endpoint: Option<&str>, now: u64, window_secs: u64) -> Vec<u64> {
-    held_rows().from(endpoint, "sentinel-phase", now.saturating_sub(window_secs)).map(|rows| rows.iter().filter_map(tsd::query::ts_of).collect()).unwrap_or_default()
 }
 
 pub fn sentinel_wall(rows: &[Value]) -> Option<u64> {
@@ -675,15 +661,6 @@ mod backlog_sample_tests {
         assert_eq!(backlog_baseline_in_process(t.path(), DAY * 4, 24.0).unwrap(), 20.0, "10 for eighteen hours of the window and 50 for six");
         assert_eq!(backlog_baseline_in_process(family(&[]).path(), DAY, 24.0).unwrap(), 0.0, "no sample is no baseline");
         assert_eq!(backlog_baseline_in_process(family(&[(DAY, 7)]).path(), DAY, 24.0).unwrap(), 7.0, "a sample taken this instant");
-    }
-
-    #[test_id(tsw7ee6)]
-    #[test]
-    fn only_a_sample_that_changed_the_count_is_a_moment_to_look_again() {
-        let t = family(&[(100, 5), (105, 5), (110, 5), (115, 9), (120, 9), (125, 5)]);
-        assert_eq!(backlog_change_stamps(t.path(), 0).unwrap(), [100, 115, 125]);
-        assert_eq!(backlog_change_stamps(t.path(), 112).unwrap(), [115, 125]);
-        assert!(backlog_change_stamps(family(&[]).path(), 0).unwrap().is_empty());
     }
 }
 

@@ -112,20 +112,12 @@ pub struct FlowSnapshot {
     pub stage: Result<Stage, String>,
     pub slots: Result<(Slots, Slots), String>,
     pub sentinel: Result<u64, String>,
-    /// The first instant after `now` at which a sample leaves a window the series are cut by.
-    #[serde(default)]
-    pub slides_at: Option<u64>,
-}
-
-/// The first instant after `now` at which a sample stamped in `stamps` leaves a window of any of `cuts_secs`.
-pub fn next_slide(now: u64, cuts_secs: &[u64], stamps: impl IntoIterator<Item = u64>) -> Option<u64> {
-    stamps.into_iter().flat_map(|at| cuts_secs.iter().map(move |cut| at.saturating_add(*cut))).filter(|leaves| *leaves > now).min()
 }
 
 impl FlowSnapshot {
     pub fn halted(now: u64) -> FlowSnapshot {
         let halted = || "world is halted".to_string();
-        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), velocity: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()), slides_at: None }
+        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), velocity: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()) }
     }
 }
 
@@ -389,8 +381,7 @@ impl Handler for ReconcilerFlow {
         }
         let statuses = Statuses { ts: super::iso8601(now), rows: pass.statuses };
         cmds.push(Command::Probe(EffectSpec::probe(STATUS, serde_json::to_string(&statuses).unwrap_or_default(), ACT_DEADLINE_MS)));
-        let due_secs = [pass.grace_ends, snap.slides_at].into_iter().flatten().min();
-        cmds.extend(due_secs.map(|secs| Command::Due { at: secs.saturating_mul(1000) }));
+        cmds.extend(pass.grace_ends.map(|secs| Command::Due { at: secs.saturating_mul(1000) }));
         cmds
     }
 }
@@ -416,16 +407,7 @@ mod tests {
             stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false }, Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false })),
             sentinel: Ok(10),
-            slides_at: None,
         }
-    }
-
-    #[test_id(tf167nq)]
-    #[test]
-    fn the_next_slide_is_the_first_sample_to_leave_any_window_after_now() {
-        assert_eq!(next_slide(100, &[50, 200], [40, 90, 120]), Some(140));
-        assert_eq!(next_slide(500, &[50, 200], [40, 90, 120]), None, "nothing left to leave");
-        assert_eq!(next_slide(100, &[50], []), None);
     }
 
     #[test_id(tjwdvoi)]
