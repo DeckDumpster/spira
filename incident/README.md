@@ -24,7 +24,7 @@ Program `incident`:
 | `list` | Print open incidents and unfiled intake rows. |
 | `settle` | Close incidents whose fixes have landed and whose detector is quiet. |
 | `collapse <dup> --of <keep>` | Mark one incident a duplicate of another. |
-| `supersede-red <repo> <landing-sha>` | Close that repository's open round-red incidents that have not recurred since the landing. |
+| `supersede-red <repo> <landing-sha> <round>` | Close that repository's open round-red incidents not re-filed since the landing, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
 | `alarms-pass [--no-fallback]` | One pass of the alarms owner. |
 | `floor-cleared` | Exit 0 once the goodput rate is back at its floor. |
 | `page --no-fallback --probe <mailbox> [--interval S]` | Send a probe through the primary delivery path alone, once or every S seconds. |
@@ -146,7 +146,7 @@ fix that was ejected or reopened is not landed, and the incident waits. While a 
 blocking edge also keeps the incident from being claimed.
 
 `supersede-red` handles round-red incidents another way: after a green landing on a repository, each of
-its open round-red incidents whose last recurrence is not later than the landing is closed.
+its open round-red incidents whose last filing (creation or recurrence stamp; a claim or note is not one) is not later than the landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered.
 
 ### The alarms pass
 

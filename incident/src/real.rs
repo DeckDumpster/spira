@@ -24,7 +24,7 @@ impl RealBd {
         self.run_lc(&argv)
     }
 
-    fn with_client<T>(&self, f: impl FnOnce(&spira_store::lc_call::LcClient) -> Result<T, String>) -> Result<T, String> {
+    pub fn with_client<T>(&self, f: impl FnOnce(&spira_store::lc_call::LcClient) -> Result<T, String>) -> Result<T, String> {
         match &self.lc {
             Some(c) => f(c),
             None => f(&spira_store::lc_call::LcClient::configured()?),

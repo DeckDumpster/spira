@@ -47,3 +47,4 @@ path = "src/bin/incident-stub-bd.rs"
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+lifecycle = { path = "../lifecycle" }

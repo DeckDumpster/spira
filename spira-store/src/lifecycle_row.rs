@@ -1,7 +1,8 @@
 //! Every path that creates a bead creates its lifecycle row too: a bead with no
 //! lifecycle row can never be claimed.
 
-use lifecycle::bead::BeadEventKind;
+use lifecycle::bead::{BeadEventKind, HoldKind};
+use lifecycle::reason::HoldCause;
 
 use crate::lc_call::{LcClient, LcError, Reply, CANNOT_TELL, LC_TIMEOUT, REFUSED};
 
@@ -129,6 +130,12 @@ pub fn set_express_on(c: &LcClient, id: &str) -> Result<(), String> {
 pub fn bead_event_on(c: &LcClient, id: &str, kind: &BeadEventKind, actor: &str) -> Result<(), String> {
     let (state, version) = markable_row(c, id)?;
     send_bead_event(c, id, &state, &version, kind, actor)
+}
+
+/// Not offered for claim until `until` (epoch seconds): the timed snooze a `wait` hold carries.
+pub fn snooze_on(c: &LcClient, id: &str, until: i64, why: &str, actor: &str) -> Result<(), String> {
+    let kind = BeadEventKind::Hold { kind: HoldKind::Wait, cause: HoldCause::NoProgressBackoff, detail: Some(format!("{}{until} {why}", crate::lc_state::SNOOZE_PREFIX)) };
+    bead_event_on(c, id, &kind, actor)
 }
 
 /// The live row's state and version; a row that cannot be read is an error.
