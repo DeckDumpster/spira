@@ -705,8 +705,8 @@ impl Run<'_> {
             // did moved the branch. This is the harness's loop (law-attempts-count-
             // the-harness), not a judged attempt — release() alone would put it right
             // back in front of the next call (dwarf-ledger.log: resumed every ~75s).
-            // Reuses the thrash streak (same tip-keyed counter thrash_streak_bump
-            // already maintains) to tell "stuck again at the same commit" from "moved
+            // Reuses the thrash streak (same own-work-keyed counter thrash_streak_bump
+            // already maintains) to tell "stuck again on the same own work" from "moved
             // on", and bump_requeue's exempt cause so the events fold never charges it
             // or lets CHECK 4 count it toward the attempts ask.
             NoteKey::NoProgress => {

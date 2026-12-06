@@ -892,7 +892,7 @@ bead_metadata() {
 # never checked.
 #
 # thrash_streak_bump <id> <tip> <note> [<base>] -> the streak AFTER this bump (an integer, printed).
-# Same tip as last time bumps the streak; any other tip (including the first thrash ever, or
+# The same own work as last time bumps the streak (a branch with no commit beyond <base> is one fixed identity); any other tip (including the first thrash ever, or
 # one that moved) resets it to 1. The caller decides what a streak at or over the configured
 # cap means — see dwarf.sh's .thrash handler.
 # PORTED TO spira-claim (wave 4.18, sp-sn1re): same metadata keys, same note truncation

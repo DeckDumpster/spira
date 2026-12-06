@@ -437,7 +437,7 @@ pub fn last_assistant_text(segment: Option<&str>) -> Option<String> {
 }
 
 /// The no-progress backoff window (sp-1zxru): starts at 30 minutes and doubles with every
-/// consecutive no-progress exit the streak counts at the same branch tip ([`thrash_streak_bump`
+/// consecutive no-progress exit the streak counts for the same own work ([`thrash_streak_bump`
 /// in counters.rs] drives the streak; this is pure arithmetic over its result, capped at
 /// 2^6 so a runaway streak before the poison cap still returns a plain number). The caller
 /// stops calling this at all once the streak reaches `SPIRA_THRASH_STREAK_CAP` — see
