@@ -22,7 +22,7 @@ use state_store_sqlite::SqliteBackend;
 
 const NOW: u64 = 1_794_294_300_000;
 const HORIZON_MS: u64 = 120_000;
-const WATCHED_FILE: &str = "/watched/one.json";
+const WATCHED_FILE: &str = "watched/one.json";
 const UNIT: &str = "probe.service";
 
 struct TestRow {

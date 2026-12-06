@@ -22,7 +22,6 @@
 
 use std::collections::BTreeSet;
 
-use reconciler_engine::table::Reads;
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
 use runtime::units::{UnitRan, UNIT_RAN};
@@ -35,47 +34,6 @@ pub const PASS: &str = "reconciler.pass";
 
 /// A pass starts programs through its rows' steps; it is given as long as the structural pass's own effects.
 const PASS_DEADLINE_MS: u64 = 120_000;
-
-fn reads_of(s: &Settings) -> Vec<Reads> {
-    s.reconciler_rows.reads()
-}
-
-pub fn files(s: &Settings) -> Vec<std::path::PathBuf> {
-    reads_of(s).into_iter().flat_map(|r| r.files).map(std::path::PathBuf::from).collect()
-}
-
-pub fn forge_kinds(s: &Settings) -> BTreeSet<runtime::ForgeKind> {
-    let declared: BTreeSet<String> = reads_of(s).into_iter().flat_map(|r| r.forge).collect();
-    runtime::ForgeKind::ALL.into_iter().filter(|k| declared.contains(k.as_str())).collect()
-}
-
-/// A prefix as the `'static` string a wake holds, kept once however often the registration is built.
-fn interned(prefix: String) -> &'static str {
-    static KEPT: std::sync::Mutex<BTreeSet<&'static str>> = std::sync::Mutex::new(BTreeSet::new());
-    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
-    match kept.get(prefix.as_str()) {
-        Some(held) => held,
-        None => {
-            let held: &'static str = Box::leak(prefix.into_boxed_str());
-            kept.insert(held);
-            held
-        }
-    }
-}
-
-/// `base` with what the registered rows declare added: their store prefixes and forge kinds, and the moved keys delivered with each run.
-pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
-    let mut prefixes: BTreeSet<&'static str> = base.reads.iter().copied().collect();
-    prefixes.extend(reads_of(s).into_iter().flat_map(|r| r.prefixes).map(interned));
-    base.reads = prefixes.into_iter().collect();
-    for kind in forge_kinds(s) {
-        if !base.forge.contains(&kind) {
-            base.forge.push(kind);
-        }
-    }
-    base.keys = true;
-    base
-}
 
 /// The `reconciler` registration with the rows of `s` hosted.
 pub fn hosting(s: &Settings) -> Registration {
@@ -93,7 +51,7 @@ pub struct Rows {
 
 impl Rows {
     pub fn of(s: &Settings) -> Rows {
-        let reads = reads_of(s);
+        let reads = s.reconciler_rows.reads();
         Rows {
             act: s.task_modes.get(super::reconciler::NAME) == Some(&runtime::Mode::Act) && !reads.is_empty(),
             prefixes: reads.iter().flat_map(|r| r.prefixes.iter().cloned()).collect(),

@@ -1,6 +1,7 @@
 //! The reconciler's row engine as the runtime hosts it: the rows it is given, the record it
 //! keeps on the control store through `spira-lc`, and the one pass an effect runs on a pool thread.
 
+use std::collections::BTreeSet;
 use std::panic::RefUnwindSafe;
 use std::sync::{Arc, Mutex};
 
@@ -8,6 +9,8 @@ use reconciler_engine::table::{Engine, EngineConfig, Incidents, Reads, Record, R
 use runtime::ports::Clock;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
+
+use crate::settings::Settings;
 
 const ROW_VERB: &str = "reconciler-row";
 
@@ -183,4 +186,42 @@ impl RowHost {
         out.due = run.engine.next_row_due_ms();
         Ok(out)
     }
+}
+
+/// What the registered rows add to the `reconciler` task's wake.
+pub fn files(s: &Settings) -> Vec<std::path::PathBuf> {
+    s.reconciler_rows.reads().into_iter().flat_map(|r| r.files).map(std::path::PathBuf::from).collect()
+}
+
+pub fn forge_kinds(s: &Settings) -> BTreeSet<runtime::ForgeKind> {
+    let declared: BTreeSet<String> = s.reconciler_rows.reads().into_iter().flat_map(|r| r.forge).collect();
+    runtime::ForgeKind::ALL.into_iter().filter(|k| declared.contains(k.as_str())).collect()
+}
+
+/// A prefix as the `'static` string a wake holds, kept once however often the registration is built.
+fn interned(prefix: String) -> &'static str {
+    static KEPT: std::sync::Mutex<BTreeSet<&'static str>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    match kept.get(prefix.as_str()) {
+        Some(held) => held,
+        None => {
+            let held: &'static str = Box::leak(prefix.into_boxed_str());
+            kept.insert(held);
+            held
+        }
+    }
+}
+
+/// `base` with what the registered rows declare added: their store prefixes and forge kinds, and the moved keys delivered with each run.
+pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
+    let mut prefixes: BTreeSet<&'static str> = base.reads.iter().copied().collect();
+    prefixes.extend(s.reconciler_rows.reads().into_iter().flat_map(|r| r.prefixes).map(interned));
+    base.reads = prefixes.into_iter().collect();
+    for kind in forge_kinds(s) {
+        if !base.forge.contains(&kind) {
+            base.forge.push(kind);
+        }
+    }
+    base.keys = true;
+    base
 }
