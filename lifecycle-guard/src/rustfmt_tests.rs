@@ -192,6 +192,8 @@ fn a_suppression_or_exemption_reaches_no_further_than_its_own_code() {
     assert_eq!(chained.map(|s| found(bd_status::scan_text, s)), [1, 1]);
     let other = "fn a(a: &Bead, pr: &str) -> bool { a.status == \"closed\" || pr == \"merged\" }\n";
     assert_eq!(found(bd_status::scan_text, other), 1);
+    let one_run = "fn a(status: &str) -> bool { status == \"in_progress\" || status == \"queued\" }\n";
+    assert_eq!(found(bd_status::scan_text, one_run), 0);
     let gh = "fn a() { gh.call(&[\"issue\", \"close\", n]); }\n";
     assert_eq!(found(bd_close::scan_text, gh), 0);
     let beside_gh = "fn a() { both(&[\"pr\", \"view\"], &[\"close\", id]); }\n";

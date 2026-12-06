@@ -135,6 +135,12 @@ fn compares_status(r: &Res, n: &str) -> bool {
 pub const ROWLESS_CONTROLS: &[(&str, &str)] =
     &[("watchtower/src/probes.rs", "rowless_beads")];
 
+/// What an operand compares: the last word left of its `==` or `!=`.
+fn subject(operand: &str) -> &str {
+    let left = operand.split_once("==").or_else(|| operand.split_once("!=")).map_or(operand, |(l, _)| l);
+    left.split_whitespace().last().unwrap_or("").trim_start_matches('(')
+}
+
 /// Test code decides nothing in production: a file under a `tests/` directory, or named
 /// `tests.rs` / `*_tests.rs`.
 pub(crate) fn is_test_file(rel: &str) -> bool {
@@ -345,9 +351,13 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         };
         let flag_next = r.status_flag_bare.is_match(n)
             && lines.get(idx + 1).is_some_and(|l| r.status_value_line.is_match(&l.text));
-        // An operand that names a GitHub run/PR state ("queued", "merged", …) compares that
-        // state, not a bead's; it speaks for no other operand of the statement.
-        let compares = r.operands.split(n).any(|o| r.status_tok.is_match(o) && !r.other_states.is_match(o) && compares_status(r, o));
+        // An operand that names a GitHub run/PR state ("queued", "merged", …) shows its subject
+        // is that run or PR; it speaks for no comparison of anything else in the statement.
+        let operands: Vec<&str> = r.operands.split(n).collect();
+        let elsewhere: Vec<&str> = operands.iter().filter(|o| r.other_states.is_match(o)).map(|o| subject(o)).collect();
+        let compares = operands.iter().any(|o| {
+            !r.other_states.is_match(o) && !elsewhere.contains(&subject(o)) && r.status_tok.is_match(o) && compares_status(r, o)
+        });
         if compares {
             push("compare", r.lit.find(n), "a bd status compared to decide; read the bead's state from spira-lc (show/list/state) instead".into());
         } else if r.other_states.is_match(n) {
