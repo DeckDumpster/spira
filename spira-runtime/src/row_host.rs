@@ -162,17 +162,28 @@ pub struct RowHost {
     running: Mutex<Option<Running>>,
     /// Why the rows cannot be registered; it cannot change without a new start, so every pass says it.
     refused: Mutex<Option<String>>,
+    metrics: Option<spira_otel::metrics::MetricsSink>,
 }
 
 impl RowHost {
     pub fn new(cfg: EngineConfig, source: RowSource, clock: Arc<dyn Clock>, client: LcClient, incidents: Box<dyn Incidents>) -> RowHost {
-        RowHost { cfg, source, clock, client, incidents: Mutex::new(Some(incidents)), running: Mutex::new(None), refused: Mutex::new(None) }
+        RowHost { cfg, source, clock, client, incidents: Mutex::new(Some(incidents)), running: Mutex::new(None), refused: Mutex::new(None), metrics: None }
+    }
+
+    /// The host `serve` runs: its engine pushes each pass's measures to the settings' metrics endpoint.
+    pub fn from_settings(s: &Settings, clock: Arc<dyn Clock>, incidents: Box<dyn Incidents>) -> RowHost {
+        let mut host = RowHost::new(s.reconciler_table, s.reconciler_rows.clone(), clock, LcClient::socket(&s.lc_socket), incidents);
+        host.metrics = Some(spira_otel::metrics::MetricsSink::for_component(s.metrics_endpoint.as_deref(), "spira-runtime"));
+        host
     }
 
     fn start(&self) -> Result<Running, String> {
         let records = ControlRecords::open(self.client.clone())?;
         let incidents = self.incidents.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("the incident intake was spent by a start that failed")?;
         let mut engine = Engine::new(self.cfg, self.clock.clone(), Box::new(records), incidents);
+        if let Some(sink) = &self.metrics {
+            engine = engine.with_metrics(sink.clone());
+        }
         for row in self.source.rows() {
             if let Err(e) = engine.register(row) {
                 let why = format!("reconciler rows refused: {e}");
