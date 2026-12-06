@@ -3060,7 +3060,6 @@ fn eject_returns<O: RoundOps>(
     red_filter: Option<&FilterRed>,
     returned: &[crate::mender::Failure],
 ) -> Result<Option<RoundEnd>, String> {
-    let in_round = |id: &Id| members.iter().any(|m| &m.id == id);
     for f in returned {
         use crate::mender::Outcome as Said;
         if f.outcome != Said::Returned {
