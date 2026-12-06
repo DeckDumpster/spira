@@ -60,7 +60,7 @@ pub fn key_of(bead: &str, kind: Kind) -> String {
     format!("holds:{bead}:{}", kind.as_str())
 }
 
-/// The newest delivered question about a bead, and the mailbox it went to.
+/// The newest open ask about a bead, when it was opened, and the mailbox its question went to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskMail {
     pub delivered_at: u64,
@@ -187,7 +187,7 @@ impl Action {
     }
 }
 
-/// `ask` is the newest delivered question for this bead; `last_acted` is when the sweep last
+/// `ask` is the newest open ask for this bead; `last_acted` is when the sweep last
 /// acted on this hold. Each kind acts at its threshold and not before.
 pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u64>) -> Option<Action> {
     let age = hold.since.map(|s| now.saturating_sub(s));
@@ -241,7 +241,7 @@ pub fn save_state(path: &std::path::Path, state: &SweepState) -> std::io::Result
 /// sweep skips what depends on it rather than reading it as "nothing there".
 pub trait Env {
     fn holds(&mut self) -> Result<Vec<Hold>, String>;
-    /// The newest delivered question per bead.
+    /// The newest open ask per work bead.
     fn asks(&mut self) -> Result<BTreeMap<String, AskMail>, String>;
     /// The bead's no-progress exits since its last sign of progress or answer; empty while an
     /// ask on it is live, so a tripped bead is not tripped again.
@@ -296,7 +296,7 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
         report.seen.insert(key.clone());
         let ask = match (hold.kind, &asks) {
             (Kind::Ask, Err(e)) => {
-                report.skipped.push(format!("{key}: mailboxes unreadable: {e}"));
+                report.skipped.push(format!("{key}: asks unreadable: {e}"));
                 continue;
             }
             (Kind::Ask, Ok(m)) => m.get(&hold.bead),
