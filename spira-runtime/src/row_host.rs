@@ -15,10 +15,12 @@ use crate::settings::Settings;
 
 const ROW_VERB: &str = "reconciler-row";
 
+type Build = Arc<dyn Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>;
+
 /// The rows the engine runs, as a recipe so settings stay `Clone` and the engine can be built once, off the loop.
 #[derive(Clone)]
 pub struct RowSource {
-    build: Arc<dyn Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>,
+    build: Build,
     links: Links,
 }
 
