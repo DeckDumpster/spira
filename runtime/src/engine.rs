@@ -300,7 +300,7 @@ struct Ticking {
     last_rev: Option<u64>,
     signal_at: Option<u64>,
     signal_cause: Option<RunCause>,
-    /// A forge delivery that came while one of the task's effects was in flight: when it falls due, run once that effect has ended.
+    /// A forge delivery that came while an effect of the task was in flight: it runs once none is.
     forge_deferred: Option<(u64, RunCause)>,
     due_at: Option<u64>,
     sweep_run: Option<EventId>,
@@ -520,7 +520,7 @@ impl Ticking {
         self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
     }
 
-    /// Arms the tick for a forge delivery: it waits only its delivery delay, never the min-gap, and brings forward a run armed for later.
+    /// A forge delivery waits only its delay, never the min-gap, and brings forward a run armed for later.
     fn arm_forge(&mut self, now: u64, delay_ms: u64, cause: RunCause) {
         let at = now.saturating_add(delay_ms);
         if self.stream.is_none() || self.signal_at.is_some_and(|armed| armed <= at) {
