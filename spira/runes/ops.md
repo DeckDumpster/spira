@@ -193,7 +193,9 @@ is `($(date +%s) - value) / 3600`. `SP_UNSENT_OLDEST_BRANCH` and `SP_UNSENT_OLDE
 the branch that time belongs to and its repository (`?`: the probe could not name it);
 `SP_UNSENT_OLDEST_AT` repeats the epoch, which readers leave unconverted so an alarm can print it exactly.
 
-Quote the current reading in the close reason. If the condition still holds:
+Quote the current reading in the close reason. A `clear:<detector>` label says the filer closes
+this bead itself, with cause `cleared`, when it sees the condition end; `clear:none` says it
+cannot, and the bead closes only as fixed or superseded. If the condition still holds:
 
 - **The cause is a peer bead (stranded branch, unlanded fix):** add the dependency and leave
   this bead open without closing.

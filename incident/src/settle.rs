@@ -17,6 +17,8 @@ pub struct Candidate {
     pub external_ref: Option<String>,
     pub labels: Vec<String>,
     pub fixes: Vec<String>,
+    /// When the incident was filed, in epoch seconds.
+    pub filed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +51,14 @@ pub trait Settler {
     /// `Ok(None)`: the fix landed but the active release does not carry it yet.
     fn landing_in_force(&self, fix: &str) -> Result<Option<Landing>, String>;
     fn detect(&self, c: &Candidate) -> Result<Detector, String>;
+    /// The reading that ended the condition of an incident whose filer declared it can see that
+    /// end; `Ok(None)` when it holds, or when the incident declares no such detector.
+    fn clearing(&self, _: &Candidate) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn close(&self, id: &str, evidence: &str) -> Result<(), String>;
+    /// The close of a condition that ended: the row reads DROPPED, cause `cleared`.
+    fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String>;
     fn persist(&self, id: &str, label: &str, note: &str) -> Result<(), String>;
     fn now_iso(&self) -> String;
 }
@@ -71,6 +80,17 @@ pub fn fired_label(fixes: &[String]) -> String {
 pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
     let skip = |why: String| Outcome::Skipped { id: c.id.clone(), why };
     let wait = |why: String| Outcome::Waiting { id: c.id.clone(), why };
+    match s.clearing(c) {
+        Ok(Some(evidence)) => {
+            return match s.close_cleared(&c.id, &evidence) {
+                Ok(()) => Outcome::Closed { id: c.id.clone(), evidence },
+                Err(e) => skip(format!("close refused: {e}")),
+            }
+        }
+        Ok(None) => {}
+        Err(e) if c.fixes.is_empty() => return skip(format!("clear could not be read: {e}")),
+        Err(_) => {}
+    }
     let mut fixes = c.fixes.clone();
     if fixes.is_empty() {
         return skip("no fix dependency".into());
@@ -194,6 +214,7 @@ mod tests {
         states: HashMap<String, FixState>,
         in_force: bool,
         detector: Detector,
+        clearing: Result<Option<String>, String>,
         closed: RefCell<Vec<(String, String)>>,
         persisted: RefCell<Vec<(String, String, String)>>,
     }
@@ -205,6 +226,7 @@ mod tests {
                 states: [("sp-fix".to_string(), state)].into(),
                 in_force: true,
                 detector,
+                clearing: Ok(None),
                 closed: RefCell::default(),
                 persisted: RefCell::default(),
             }
@@ -227,8 +249,15 @@ mod tests {
         fn detect(&self, _: &Candidate) -> Result<Detector, String> {
             Ok(self.detector.clone())
         }
+        fn clearing(&self, _: &Candidate) -> Result<Option<String>, String> {
+            self.clearing.clone()
+        }
         fn close(&self, id: &str, evidence: &str) -> Result<(), String> {
             self.closed.borrow_mut().push((id.into(), evidence.into()));
+            Ok(())
+        }
+        fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String> {
+            self.closed.borrow_mut().push((id.into(), format!("cleared: {evidence}")));
             Ok(())
         }
         fn persist(&self, id: &str, label: &str, note: &str) -> Result<(), String> {
@@ -241,7 +270,7 @@ mod tests {
     }
 
     fn cand(labels: &[&str]) -> Candidate {
-        Candidate { id: "sp-inc".into(), external_ref: Some("incident:x.service".into()), labels: labels.iter().map(|s| s.to_string()).collect(), fixes: vec!["sp-fix".into()] }
+        Candidate { id: "sp-inc".into(), external_ref: Some("incident:x.service".into()), labels: labels.iter().map(|s| s.to_string()).collect(), fixes: vec!["sp-fix".into()], filed_at: Some(100) }
     }
 
     #[test_id(te0q54j)]
@@ -288,6 +317,26 @@ mod tests {
         assert!(f.closed.borrow()[0].1.contains("fix dropped: sp-fix"));
         let g = Fake::new(FixState::Unlanded("DROPPED".into()), Detector::Firing("failed".into()));
         assert_eq!(settle_one(&g, &cand(&[])), Outcome::Persists { id: "sp-inc".into() });
+    }
+
+    #[test_id(tg3wwj2)]
+    #[test]
+    fn an_incident_whose_detector_read_its_condition_end_closes_as_cleared_with_the_reading_and_needs_no_fix() {
+        let mut f = Fake::new(FixState::Unlanded("READY".into()), Detector::Firing("still".into()));
+        f.clearing = Ok(Some("u.service's latest run ended in success".into()));
+        let none = Candidate { fixes: vec![], ..cand(&[]) };
+        assert!(matches!(settle_one(&f, &none), Outcome::Closed { .. }));
+        assert_eq!(*f.closed.borrow(), [("sp-inc".to_string(), "cleared: u.service's latest run ended in success".to_string())]);
+    }
+
+    #[test_id(tbhgw7s)]
+    #[test]
+    fn a_detector_that_cannot_read_closes_nothing_and_says_so() {
+        let mut f = Fake::new(FixState::Landed, Detector::Quiet);
+        f.clearing = Err("units: bus down".into());
+        let none = Candidate { fixes: vec![], ..cand(&[]) };
+        assert!(matches!(settle_one(&f, &none), Outcome::Skipped { why, .. } if why.contains("bus down")));
+        assert!(f.closed.borrow().is_empty());
     }
 
     #[test_id(tcb43sx)]

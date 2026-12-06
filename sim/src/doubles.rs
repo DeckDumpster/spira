@@ -105,7 +105,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("broker.exec", &["broker.exec.observe", "broker.exec.run"]),
     ("lc.ship", &["lc.ship.observe", "lc.ship.drain", "lc.ship.drain_snapshot"]),
     ("watch.off_box", &["watch.off_box.observe", "watch.publish"]),
-    ("watch.sop_lint", &["watch.sop_lint.observe", "watch.sop_lint.file_incident"]),
+    ("watch.sop_lint", &["watch.sop_lint.observe", "watch.sop_lint.file_incident", "watch.sop_lint.close_incident"]),
     ("inbox.notify", &["inbox.notify.observe", "inbox.notify.ask", "inbox.notify.sop_match", "unit.start", "inbox.notify.sop_applied", "inbox.notify.concierge_note", "inbox.notify.mail_health"]),
     ("incident.probe", &["incident.probe.observe", "incident.probe.send"]),
     ("watch.ci_spill", &["watch.ci_spill.observe", "watch.publish"]),

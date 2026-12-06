@@ -7,11 +7,14 @@
 use std::io::Read;
 use std::process::ExitCode;
 
-use spira_store::incident::{Payload, Recorded, Row, State};
+use spira_store::incident::{Clear, Payload, Recorded, Row, State};
 
 use crate::decide;
 use crate::ports::{Bd, Clock, Mailer, Rows};
 use crate::run::{self, FileConfig, FileOutcome};
+
+/// The detector a failed systemd unit's incident declares: the unit's own later run.
+pub const UNIT_DETECTOR: &str = "unit-run";
 
 /// `std::env::var`, trimmed to "set and non-empty" — no `spira_config` fallback. Used only
 /// inside [`resolved_config`]'s own init, which must not call back into [`env`] (that
@@ -137,6 +140,8 @@ pub struct Env {
     pub retired_keys: Vec<String>,
     /// The repository map's file: where a repository's admitted lanes are read.
     pub repo_map: Option<std::path::PathBuf>,
+    /// What the filer says of its condition's end; a Rust filer must declare it.
+    pub clear: Option<spira_store::incident::Clear>,
 }
 
 impl Env {
@@ -169,6 +174,7 @@ impl Env {
             lock_wait_s: env("SPIRA_INCIDENT_LOCK_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30),
             retired_keys: spira_home_dir().ok().and_then(|h| spira_config::delta::delta_text(&h).ok().flatten()).map(|t| decide::delta_removed_keys(&t)).unwrap_or_default(),
             repo_map: env("SPIRA_REPO_MAP").map(std::path::PathBuf::from),
+            clear: None,
             spira_run,
         }
     }
@@ -208,6 +214,7 @@ impl Env {
             express: self.express,
             provenance,
             retired_keys: &self.retired_keys,
+            clear_label: None,
         }
     }
 }
@@ -361,6 +368,7 @@ fn payload_of(env: &Env, reference: &str, title: &str, body: &[u8], unit: &str, 
         labels: env.labels.clone(),
         fenrir_exempt: env.fenrir_exempt,
         lookback_days: None,
+        clear: env.clear.clone(),
     }
 }
 
@@ -390,6 +398,7 @@ fn file_claimed(
     let p = &row.payload;
     let provenance = decide::provenance(&p.unit, &hostname(), &p.path);
     let cause = decide::sanitize_cause(&p.cause);
+    let clear_label = p.clear.as_ref().map(spira_store::incident::Clear::label);
     let cfg = FileConfig {
         kind: &p.kind,
         priority: &p.priority,
@@ -399,6 +408,7 @@ fn file_claimed(
         repo_declared: p.repo.as_deref(),
         express: p.express,
         dedup_lookback_days: p.lookback_days.unwrap_or(env.dedup_lookback_days),
+        clear_label: clear_label.as_deref(),
         ..env.file_config(&provenance)
     };
     let mut body = if p.body.is_empty() {
@@ -565,7 +575,8 @@ pub fn cmd_systemd(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Cloc
         .unwrap_or_else(|| "(systemctl unavailable)\n".to_string());
     let payload = systemd_payload(unit, &hostname(), &when, &systemctl);
 
-    let raised = with_alarm_label(payload_of(env, &reference, &format!("incident: {unit} failed"), payload.as_bytes(), unit, unit));
+    let mut raised = with_alarm_label(payload_of(env, &reference, &format!("incident: {unit} failed"), payload.as_bytes(), unit, unit));
+    raised.clear = Some(Clear::By(UNIT_DETECTOR.into()));
     match raise_and_file(env, bd, mailer, clock, raised) {
         Ok(_) => ExitCode::SUCCESS,
         Err(why) => {
@@ -620,12 +631,23 @@ pub fn file_body_id(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clo
 /// [`file_body_id`] with why it was not filed: the row's state and reason, or the store error.
 /// The dedup reference is `env.reference`, else the title's slug.
 pub fn file_event(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: &[u8]) -> Result<Option<String>, String> {
-    let reference = env.repo_override_ref().unwrap_or_else(|| {
-        let slug: String = title.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).take(60).collect();
-        format!("incident:{slug}")
-    });
-    let payload = with_alarm_label(payload_of(env, &reference, title, body, &env.unit, &env.path));
+    let reference = env.repo_override_ref().unwrap_or_else(|| title_reference(title));
+    let mut payload = with_alarm_label(payload_of(env, &reference, title, body, &env.unit, &env.path));
+    payload.clear.get_or_insert(Clear::NoClear);
     raise_and_file(env, bd, mailer, clock, payload)
+}
+
+/// The dedup reference of an event filed with no reference of its own: the title's slug.
+pub fn title_reference(title: &str) -> String {
+    let slug: String = title.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).take(60).collect();
+    format!("incident:{slug}")
+}
+
+/// What `tune` declares of the filer's condition end on a freshly loaded environment.
+pub fn declaration_of(tune: impl FnOnce(&mut Env)) -> Option<Clear> {
+    let mut env = Env::load();
+    tune(&mut env);
+    env.clear
 }
 
 /// `incident file <title> -` in-process, with the host's ports: what a Spira caller runs where
@@ -644,6 +666,9 @@ pub fn file_payload_with(title: &str, body: &[u8], tune: impl FnOnce(&mut Env)) 
 pub fn file_payload_with_id(title: &str, body: &[u8], tune: impl FnOnce(&mut Env)) -> Result<Option<String>, String> {
     let mut env = Env::load();
     tune(&mut env);
+    if env.clear.is_none() {
+        return Err(format!("incident file {title:?}: the filer declared neither a detector that clears it nor no clear"));
+    }
     if env.db.is_none() {
         let _ = require_db(&env);
         return Err("SPIRA_DB is not set".into());
@@ -658,7 +683,10 @@ pub struct ReconcilerIntake;
 
 impl reconciler_engine::table::Incidents for ReconcilerIntake {
     fn raise(&mut self, reference: &str, title: &str, body: &str) -> Result<(), String> {
-        file_payload_with(title, body.as_bytes(), |env| env.reference = Some(reference.to_string()))
+        file_payload_with(title, body.as_bytes(), |env| {
+            env.reference = Some(reference.to_string());
+            env.clear = crate::clear::no_clear();
+        })
     }
 }
 
@@ -670,10 +698,10 @@ impl Env {
 
 #[cfg(test)]
 mod tests {
-    use super::{cmd_systemd, eligible, file_body, file_body_id, file_event, file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay, with_incident_lock, Env, FileReport};
+    use super::{file_payload_with_id, cmd_systemd, eligible, file_body, file_body_id, file_event, file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay, with_incident_lock, Env, FileReport};
     use crate::fake::{FakeBd, FakeMailer, FixedClock};
     use crate::ports::Rows as _;
-    use spira_store::incident::{Claim, Payload, Row, State, BODY_CAP};
+    use spira_store::incident::{Claim, Clear, Payload, Row, State, BODY_CAP};
     use std::sync::{mpsc, Arc, Mutex};
 
     const BATCH: usize = 20;
@@ -729,6 +757,7 @@ mod tests {
             lock_wait_s: 0,
             retired_keys: vec![],
             repo_map: None,
+            clear: None,
         }
     }
 
@@ -748,6 +777,36 @@ mod tests {
         let lanes = lanes.to_string();
         bd.incidents.now.set(now);
         file_pending(env, &&bd.incidents, bd, &FakeMailer::default(), &FixedClock(now), &move |_| Some(lanes.clone()), now, batch)
+    }
+
+    fn filed_with(clear: Option<Clear>, repo: Option<&str>) -> Vec<String> {
+        let dir = testkit::TempDir::new("incident-clear-label");
+        let mut env = env_in(&dir);
+        env.clear = clear;
+        env.repo = repo.map(str::to_string);
+        let bd = FakeBd::new();
+        file_event(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", b"p").unwrap().expect("filed");
+        let labels = bd.create_labels.borrow().values().next().cloned().unwrap();
+        labels.split(',').map(str::to_string).collect()
+    }
+
+    #[test_id(tditf1y)]
+    #[test]
+    fn a_filing_carries_its_declaration_as_a_label_in_either_lane() {
+        for repo in [None, Some("spira")] {
+            let by = filed_with(Some(Clear::By("landing-stall".into())), repo);
+            assert_eq!(Clear::of_labels(&by), Some(Clear::By("landing-stall".into())), "{by:?}");
+            let none = filed_with(Some(Clear::NoClear), repo);
+            assert_eq!(Clear::of_labels(&none), Some(Clear::NoClear), "{none:?}");
+        }
+        assert_eq!(Clear::of_labels(&filed_with(None, None)), Some(Clear::NoClear), "an event filed by `incident file` has no detector");
+    }
+
+    #[test_id(tjf7mn7)]
+    #[test]
+    fn a_rust_filer_that_declared_nothing_is_refused_before_anything_is_raised() {
+        let why = file_payload_with_id("t", b"p", |_| {}).unwrap_err();
+        assert!(why.contains("declared neither"), "{why}");
     }
 
     // covers: UC-ops-detection-remediation-10
@@ -904,6 +963,7 @@ mod tests {
         let row = bd.incidents.only();
         assert_eq!((row.payload.reference.as_str(), row.payload.unit.as_str()), ("incident:spira-incident-test.service", "spira-incident-test.service"));
         assert!(row.payload.labels.split(',').any(|l| l == "alarm"), "{}", row.payload.labels);
+        assert_eq!(row.payload.clear, Some(Clear::By(crate::clear::UNIT_DETECTOR.into())), "the settle pass reads this unit's own later run");
     }
 
     #[test_id(t0yrwqi)]

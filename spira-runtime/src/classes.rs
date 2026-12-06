@@ -344,6 +344,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("watch.skew.log", Host),
     ("watch.skew.observe", Git),
     ("watch.skew.refresh", Git),
+    ("watch.sop_lint.close_incident", Store),
     ("watch.sop_lint.file_incident", Store),
     ("watch.sop_lint.observe", Store),
     ("watch.store_unit.mail", Store),

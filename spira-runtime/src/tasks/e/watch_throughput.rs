@@ -581,12 +581,19 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
     env.fenrir_exempt = true;
     env.repo = Some(env.home_repo.clone());
     env.reference = Some(reference);
+    env.clear = incident::clear::by(incident::clear::LANDING_STALL);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tasks::e::duerig::*;
+
+    #[test_id(tr9olzu)]
+    #[test]
+    fn a_stall_incident_declares_the_stall_watcher_as_the_detector_that_clears_it() {
+        assert_eq!(incident::intake::declaration_of(|e| tune(e, "incident:throughput-stall:r:1".into())), incident::clear::by(incident::clear::LANDING_STALL));
+    }
 
     #[test_id(tvt2d22)]
     #[test]

@@ -77,7 +77,8 @@ pub const TICK: EventKindTag = "watch.sop_lint.tick";
 pub const STATE: EventKindTag = "watch.sop_lint.state";
 pub const OBSERVE: &str = "watch.sop_lint.observe";
 pub const FILE_INCIDENT: &str = "watch.sop_lint.file_incident";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT];
+pub const CLOSE_INCIDENT: &str = "watch.sop_lint.close_incident";
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT, CLOSE_INCIDENT];
 /// The incident filer's store. The sop word cap's key is unverified in the contract and not read.
 pub const KEYS: &[&str] = &["SPIRA_DB"];
 /// `OnUnitActiveSec=1h`.
@@ -103,6 +104,9 @@ pub struct Snapshot {
     /// `None` is a shelf that could not be read, not an empty one.
     pub shelf: Option<BTreeMap<String, String>>,
     pub word_cap: u64,
+    /// The references of this task's incidents still open; one the store could not list is left out.
+    #[serde(default)]
+    pub open: Vec<String>,
 }
 
 /// What `file_incident` takes: `incident file <title> -` with `body` on stdin, as a library call.
@@ -142,7 +146,24 @@ pub fn lint(snap: &Snapshot) -> (i32, String) {
     (r.code, r.out.iter().chain(&r.err).cloned().collect::<Vec<_>>().join("\n"))
 }
 
-/// `sop::logic::lint` over the shelf: nothing, file(blind) or file(finding); nothing while halted.
+/// What `close_incident` takes: the incident's reference and the reading that ended its condition.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closing {
+    pub reference: String,
+    pub evidence: String,
+}
+
+/// The close of `title`'s incident when the snapshot holds it open.
+fn closing(snap: &Snapshot, title: &str, evidence: &str) -> Option<EffectSpec> {
+    let reference = incident::intake::title_reference(title);
+    snap.open.contains(&reference).then(|| {
+        let input = serde_json::to_string(&Closing { reference: reference.clone(), evidence: format!("moot: {evidence}") }).unwrap_or_default();
+        EffectSpec::keyed(CLOSE_INCIDENT, format!("watch.sop_lint:close:{reference}"), input, FILE_DEADLINE_MS)
+    })
+}
+
+/// `sop::logic::lint` over the shelf: file(blind) or file(finding), closing the incident each
+/// reading ends; nothing while halted. A shelf that could not be read ends nothing.
 pub fn decide(snap: &Snapshot, _cfg: &Config) -> Vec<EffectSpec> {
     if snap.halted {
         return vec![];
@@ -154,10 +175,14 @@ pub fn decide(snap: &Snapshot, _cfg: &Config) -> Vec<EffectSpec> {
     } else if code != 0 {
         FINDING_TITLE
     } else {
-        return vec![];
+        return [closing(snap, BLIND_TITLE, "sop lint read the production shelf again"), closing(snap, FINDING_TITLE, "sop lint read the production shelf and found no violation")].into_iter().flatten().collect();
     };
     let input = serde_json::to_string(&Filing { title: title.into(), body: out }).unwrap_or_default();
-    vec![EffectSpec::keyed(FILE_INCIDENT, format!("watch.sop_lint:incident:{title}"), input, FILE_DEADLINE_MS)]
+    let mut acts = vec![EffectSpec::keyed(FILE_INCIDENT, format!("watch.sop_lint:incident:{title}"), input, FILE_DEADLINE_MS)];
+    if title == FINDING_TITLE {
+        acts.extend(closing(snap, BLIND_TITLE, "sop lint read the production shelf again"));
+    }
+    acts
 }
 
 /// The sop word cap `sop lint` applies when `SOP_WORD_CAP` is unset (`sop/src/main.rs:47`); the
@@ -173,15 +198,31 @@ pub fn observe(e: &crate::Effects, _key: &str, _spec: &EffectSpec) -> Result<Str
     } else {
         spira_store::lc_call::LcClient::socket(&e.world.lc_socket).answer(&["content", "memories", "--json"]).ok().and_then(|raw| sop::shelf::parse(&raw))
     };
-    serde_json::to_string(&Snapshot { halted, shelf, word_cap: WORD_CAP }).map_err(|e| e.to_string())
+    let open = if halted || shelf.is_none() { vec![] } else { open_references() };
+    serde_json::to_string(&Snapshot { halted, shelf, word_cap: WORD_CAP, open }).map_err(|e| e.to_string())
+}
+
+/// Which of this task's incidents are open; the store not answering lists none, so none closes.
+fn open_references() -> Vec<String> {
+    use incident::clear::Open;
+    let Ok(bd) = incident::real::RealBd::from_env() else { return vec![] };
+    let store = incident::clear::Real(bd);
+    [BLIND_TITLE, FINDING_TITLE].into_iter().map(incident::intake::title_reference).filter(|r| store.open_with(r).is_ok_and(|ids| !ids.is_empty())).collect()
 }
 
 /// The filing, in-process as `incident file <title> -` files it: deduplicated on the incident
 /// reference, held on its incident row while the content store is down.
 pub fn file_incident(_e: &crate::Effects, _key: &str, spec: &EffectSpec) -> Result<String, String> {
     let f: Filing = serde_json::from_str(&spec.input).map_err(|e| format!("{FILE_INCIDENT}: bad input: {e}"))?;
-    incident::intake::file_payload(&f.title, f.body.as_bytes())?;
+    incident::intake::file_payload_with(&f.title, f.body.as_bytes(), |e| e.clear = incident::clear::by(incident::clear::SOP_LINT))?;
     Ok(format!("filed: {}", f.title))
+}
+
+/// Closes the incident whose condition the lint no longer reads, cause `cleared`.
+pub fn close_incident(_e: &crate::Effects, _key: &str, spec: &EffectSpec) -> Result<String, String> {
+    let c: Closing = serde_json::from_str(&spec.input).map_err(|e| format!("{CLOSE_INCIDENT}: bad input: {e}"))?;
+    let bd = incident::real::RealBd::from_env()?;
+    incident::clear::close_cleared(&incident::clear::Real(bd), &c.reference, &c.evidence)
 }
 
 pub struct WatchSopLint {

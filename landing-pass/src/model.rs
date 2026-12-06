@@ -494,8 +494,10 @@ impl RunRecord {
 }
 
 /// One incident the pass files in-process: the intake sets its labels, never the caller.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncidentFiling {
+    /// Whether the pass can see this condition end: the detector that closes it, or no clear.
+    pub clear: spira_store::incident::Clear,
     pub cause: String,
     pub repo: String,
     pub reference: String,
