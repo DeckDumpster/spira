@@ -158,7 +158,7 @@ fn the_sources_serve_starts_are_the_ones_the_composition_builds_over_its_unit_ba
         })
     };
     let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
-    for name in ["mail.arrived", "unit.ran", "file.changed", "forge.changed"] {
+    for name in ["mail.arrived", "unit.ran", "file.changed", "topic.changed", "forge.changed"] {
         assert!(sources.names().iter().any(|n| *n == name), "{name} is not among {:?}", sources.names());
     }
 }

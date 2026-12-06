@@ -179,6 +179,7 @@ pub fn components() -> Vec<Component> {
         component("concierge mail", crate::watchers::reconciler_flow::declared()),
         component("unit manager", unit_declared()),
         component("forge", vec![]),
+        component("topic feed condition", crate::watchers::topic_feed::declared()),
         component("sources", vec![]),
         component("status board", vec![]),
         component("vm pool", vec![]),

@@ -35,6 +35,25 @@ impl TopicFeedWatch {
     }
 }
 
+/// The carry after `feed`, and the publish it asks for if the condition moved.
+fn decide(carry: &Carry, feed: &TopicFeed, at: u64) -> (Carry, Option<EffectSpec>) {
+    let mut next = carry.clone();
+    let held = (!feed.up).then(|| next.watch.kept(SUBJECT, SUBJECT, || format!("BROKER: the runtime is not subscribed, so no topic wakes a task: {}", feed.why)));
+    let publish = next.watch.pass(NAME, held.into_iter().collect(), at);
+    (next, publish)
+}
+
+/// The condition a lost subscription raises, as the composition delivers it to the broker.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
+        let lost = TopicFeed { up: false, why: "probe".into() };
+        let publish = decide(&Carry::default(), &lost, 1).1.ok_or("a lost subscription asked for no publish")?;
+        hosted.run(&publish.name, &publish.input).map(|_| ())
+    };
+    vec![Declared { delivers: Delivery::Topic { family: "watch/topic-feed/broker", sample: "watch/topic-feed/broker" }, drive }]
+}
+
 impl Handler for TopicFeedWatch {
     fn interests(&self) -> &[EventKindTag] {
         &[BOOT, TOPIC_FEED, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
@@ -49,9 +68,7 @@ impl Handler for TopicFeedWatch {
             BOOT => watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect).into_iter().collect(),
             TOPIC_FEED => {
                 let Some(feed) = TopicFeed::parse(&ev.kind.body) else { return vec![] };
-                let mut next = carry.clone();
-                let held = (!feed.up).then(|| next.watch.kept(SUBJECT, SUBJECT, || format!("BROKER: the runtime is not subscribed, so no topic wakes a task: {}", feed.why)));
-                let publish = next.watch.pass(NAME, held.into_iter().collect(), ev.at);
+                let (mut next, publish) = decide(&carry, &feed, ev.at);
                 let mut cmds: Vec<Command> = publish.map(Command::Effect).into_iter().collect();
                 if next != carry {
                     next.rev = carry.rev + 1;
