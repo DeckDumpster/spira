@@ -2055,7 +2055,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
         }
         if actions.is_empty() && probes.exhausted {
             return Ok(FilterEject::Unconverged(unconverged(
-                ops, &f.name, &f.failed, members, &probes,
+                ops, &f.name, &f.failed, members, probes,
             )));
         }
         if actions.is_empty() && kind == "flipped" {
