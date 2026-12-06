@@ -171,7 +171,7 @@ impl Engine {
             let entry = &mut self.rows[i];
             let record = entry.record.get_or_insert_with(|| Record::seen(now));
             record.steps.push(StepTaken { label: stepped.label.clone(), taken_ms: now, gap_before: gap, expected_gap: stepped.expected_gap, judged: None });
-            trim(&mut record.steps, STEPS_KEPT);
+            let _ = trim(&mut record.steps, STEPS_KEPT);
             record.awaiting = Some(Awaiting { step: stepped.label, expected_gap: stepped.expected_gap, taken_ms: now, by_ms: now + stepped.horizon_ms });
             if record.backoff_ms == 0 {
                 record.backoff_ms = stepped.horizon_ms.max(1);
@@ -220,7 +220,7 @@ impl Engine {
         });
         if record.handed_off_ms.is_none() {
             record.measurements.push(Measurement { at_ms: now, gap });
-            trim(&mut record.measurements, MEASUREMENTS_KEPT);
+            record.measurements_dropped += trim(&mut record.measurements, MEASUREMENTS_KEPT) as u64;
             entry.unsaved = true;
         }
         if record.awaiting.as_ref().is_some_and(|a| now < a.by_ms) {
@@ -292,10 +292,10 @@ impl Engine {
     }
 }
 
-fn trim<T>(items: &mut Vec<T>, kept: usize) {
-    if items.len() > kept {
-        items.drain(..items.len() - kept);
-    }
+fn trim<T>(items: &mut Vec<T>, kept: usize) -> usize {
+    let over = items.len().saturating_sub(kept);
+    items.drain(..over);
+    over
 }
 
 fn wake_reaches(wake: &Wake, reads: &Reads) -> bool {

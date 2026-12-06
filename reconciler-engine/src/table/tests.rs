@@ -396,6 +396,24 @@ fn a_row_with_no_declared_step_hands_its_gap_on_once_past_grace_and_never_steps(
     assert!(raised[0].body.contains("declares no step"), "{}", raised[0].body);
 }
 
+#[test_id(tr0uydw)]
+#[test]
+fn a_gap_measured_more_often_than_a_record_keeps_says_in_its_incident_how_many_readings_it_omits() {
+    let w = World::new();
+    let mut e = w.engine(3);
+    e.register_parts(w.parts("r").no_step("resource-of-r")).unwrap();
+    w.set("r", 8.0);
+    for n in 0..=120u64 {
+        w.clock.advance_to(n * 5_000);
+        e.wake(&Wake::Backstop);
+    }
+    let raised = w.incidents.raised();
+    assert_eq!(raised.len(), 1);
+    let kept = e.record_of("r").unwrap().measurements.len();
+    assert_eq!(kept, MEASUREMENTS_KEPT);
+    assert!(raised[0].body.contains(&format!("({} earlier measurements omitted)", 121 - MEASUREMENTS_KEPT)), "{}", raised[0].body);
+}
+
 fn offends(source: &str) -> bool {
     source.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| ["mail", "alarm"].iter().any(|w| l.to_lowercase().contains(w)))
 }

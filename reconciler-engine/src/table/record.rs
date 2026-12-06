@@ -61,11 +61,14 @@ pub struct Record {
     pub measurements: Vec<Measurement>,
     #[serde(default)]
     pub steps: Vec<StepTaken>,
+    /// Measurements trimmed off the front of `measurements`, so the evidence says what it omits.
+    #[serde(default)]
+    pub measurements_dropped: u64,
 }
 
 impl Record {
     pub fn seen(now_ms: u64) -> Record {
-        Record { first_seen_ms: now_ms, awaiting: None, ineffectual: 0, backoff_ms: 0, next_step_ms: 0, handed_off_ms: None, measurements: Vec::new(), steps: Vec::new() }
+        Record { first_seen_ms: now_ms, awaiting: None, ineffectual: 0, backoff_ms: 0, next_step_ms: 0, handed_off_ms: None, measurements: Vec::new(), steps: Vec::new(), measurements_dropped: 0 }
     }
 }
 

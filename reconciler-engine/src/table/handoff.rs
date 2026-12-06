@@ -42,6 +42,9 @@ pub fn body(h: &Handoff, record: &Record) -> String {
         let _ = writeln!(out, "the row declares no step; the gap stood past grace of {}ms", h.grace_ms);
     }
     let _ = writeln!(out, "\nmeasurements:");
+    if record.measurements_dropped > 0 {
+        let _ = writeln!(out, "  ({} earlier measurements omitted)", record.measurements_dropped);
+    }
     for m in &record.measurements {
         let _ = writeln!(out, "  {}ms gap {}", m.at_ms, m.gap);
     }
