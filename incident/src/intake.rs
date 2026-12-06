@@ -643,6 +643,13 @@ pub fn title_reference(title: &str) -> String {
     format!("incident:{slug}")
 }
 
+/// What `tune` declares of the filer's condition end on a freshly loaded environment.
+pub fn declaration_of(tune: impl FnOnce(&mut Env)) -> Option<Clear> {
+    let mut env = Env::load();
+    tune(&mut env);
+    env.clear
+}
+
 /// `incident file <title> -` in-process, with the host's ports: what a Spira caller runs where
 /// it used to spawn `incident.sh file`. `Err` names why nothing was filed.
 pub fn file_payload(title: &str, body: &[u8]) -> Result<(), String> {
@@ -691,10 +698,10 @@ impl Env {
 
 #[cfg(test)]
 mod tests {
-    use super::{cmd_systemd, eligible, file_body, file_body_id, file_event, file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay, with_incident_lock, Env, FileReport};
+    use super::{file_payload_with_id, cmd_systemd, eligible, file_body, file_body_id, file_event, file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay, with_incident_lock, Env, FileReport};
     use crate::fake::{FakeBd, FakeMailer, FixedClock};
     use crate::ports::Rows as _;
-    use spira_store::incident::{Claim, Payload, Row, State, BODY_CAP};
+    use spira_store::incident::{Claim, Clear, Payload, Row, State, BODY_CAP};
     use std::sync::{mpsc, Arc, Mutex};
 
     const BATCH: usize = 20;
@@ -750,6 +757,7 @@ mod tests {
             lock_wait_s: 0,
             retired_keys: vec![],
             repo_map: None,
+            clear: None,
         }
     }
 
@@ -769,6 +777,36 @@ mod tests {
         let lanes = lanes.to_string();
         bd.incidents.now.set(now);
         file_pending(env, &&bd.incidents, bd, &FakeMailer::default(), &FixedClock(now), &move |_| Some(lanes.clone()), now, batch)
+    }
+
+    fn filed_with(clear: Option<Clear>, repo: Option<&str>) -> Vec<String> {
+        let dir = testkit::TempDir::new("incident-clear-label");
+        let mut env = env_in(&dir);
+        env.clear = clear;
+        env.repo = repo.map(str::to_string);
+        let bd = FakeBd::new();
+        file_event(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", b"p").unwrap().expect("filed");
+        let labels = bd.create_labels.borrow().values().next().cloned().unwrap();
+        labels.split(',').map(str::to_string).collect()
+    }
+
+    #[test_id(tditf1y)]
+    #[test]
+    fn a_filing_carries_its_declaration_as_a_label_in_either_lane() {
+        for repo in [None, Some("spira")] {
+            let by = filed_with(Some(Clear::By("landing-stall".into())), repo);
+            assert_eq!(Clear::of_labels(&by), Some(Clear::By("landing-stall".into())), "{by:?}");
+            let none = filed_with(Some(Clear::NoClear), repo);
+            assert_eq!(Clear::of_labels(&none), Some(Clear::NoClear), "{none:?}");
+        }
+        assert_eq!(Clear::of_labels(&filed_with(None, None)), Some(Clear::NoClear), "an event filed by `incident file` has no detector");
+    }
+
+    #[test_id(tjf7mn7)]
+    #[test]
+    fn a_rust_filer_that_declared_nothing_is_refused_before_anything_is_raised() {
+        let why = file_payload_with_id("t", b"p", |_| {}).unwrap_err();
+        assert!(why.contains("declared neither"), "{why}");
     }
 
     // covers: UC-ops-detection-remediation-10

@@ -175,6 +175,14 @@ pub struct Real {
     leases: RefCell<std::collections::HashMap<PathBuf, (spira_config::build_dir::Lease, String, String)>>,
 }
 
+pub(crate) fn base_red_tune(e: &mut incident::intake::Env, repo: &str, test: &str) {
+    e.reference = Some(crate::ports::base_red_reference(repo, test));
+    e.cause = "test-base-red".into();
+    e.repo = Some(repo.into());
+    e.actor = Some("gate".into());
+    e.clear = incident::clear::no_clear();
+}
+
 impl Real {
     /// `timeout <secs> bash -c <cmd>`; with `stall`, the phase is also ended when it shows no progress.
     fn run_watched(
@@ -953,13 +961,7 @@ impl World for Real {
         spira_config::ejection::prior(&spira_config::ejection::cli, since)
     }
     fn file_base_red(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
-        incident::intake::file_payload_with(title, body.as_bytes(), |e| {
-            e.reference = Some(crate::ports::base_red_reference(repo, test));
-            e.cause = "test-base-red".into();
-            e.repo = Some(repo.into());
-            e.actor = Some("gate".into());
-            e.clear = incident::clear::no_clear();
-        })
+        incident::intake::file_payload_with(title, body.as_bytes(), |e| base_red_tune(e, repo, test))
     }
     fn file_flip_fix(&self, repo: &str, _test: &str, title: &str, body: &str) -> Result<String, String> {
         let run = spira_config::process::cfg("SPIRA_RUN")?;
@@ -1448,6 +1450,18 @@ fn end_group(pgid: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t7jto19)]
+    #[test]
+    fn a_base_red_incident_declares_it_has_no_clear_and_keeps_its_reference() {
+        let mut declared = None;
+        let got = incident::intake::declaration_of(|e| {
+            crate::real::base_red_tune(e, "spira", "t::x::t0aaaaa");
+            declared = e.reference.clone();
+        });
+        assert_eq!(got, incident::clear::no_clear());
+        assert_eq!(declared, Some(crate::ports::base_red_reference("spira", "t::x::t0aaaaa")));
+    }
+
     use crate::ports::World;
     use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 

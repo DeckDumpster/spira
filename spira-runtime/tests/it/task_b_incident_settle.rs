@@ -15,7 +15,7 @@ fn fix(id: &str, state: &str, landing: Landing) -> Fix {
 }
 
 fn inc(id: &str, fixes: Vec<Fix>, detector: Detector) -> Inc {
-    Inc { id: id.into(), external_ref: format!("incident:spira-{id}.service"), labels: vec!["incident".into()], fixes, detector }
+    Inc { id: id.into(), external_ref: format!("incident:spira-{id}.service"), labels: vec!["incident".into()], fixes, detector, ..Inc::default() }
 }
 
 /// One incident waiting on an unlanded fix, one with no fix; both already carried.
@@ -195,4 +195,33 @@ fn decide_reopens_a_lost_close_or_note_asks_a_lost_label_again_and_reads_a_failu
     assert_eq!(task::decide(&h.cfg, &carry(Phase::Persists), &failed(task::LABEL, "sp-i1: why"), TICK).unwrap(), (carry(Phase::Open), vec![]));
     assert_eq!(task::decide(&h.cfg, &carry(Phase::Waiting), &lost(task::LOG, &job), TICK).unwrap(), (carry(Phase::Waiting), vec![]));
     assert_eq!(task::decide(&h.cfg, &carry(Phase::Waiting), &failed(task::LOG, "sp-i1: why"), TICK).unwrap(), (carry(Phase::Waiting), vec![]));
+}
+
+fn no_fix_unit_incident(cleared: Option<&str>, clear_err: Option<&str>) -> Inc {
+    Inc { cleared: cleared.map(Into::into), clear_err: clear_err.map(Into::into), ..inc("sp-i9", vec![], Detector::NoProbe) }
+}
+
+#[test_id(t741r0b)]
+#[test]
+fn an_incident_whose_unit_ran_clean_since_its_filing_closes_cleared_with_no_fix() {
+    let h = t::handler::<H>(SET);
+    let ev = "u.service's latest run ended in success at 2026-12-06T10:00:00Z";
+    let snap = Snapshot { incidents: vec![no_fix_unit_incident(Some(ev), None)] };
+    let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    assert_eq!((c.incidents.get("sp-i9").copied(), names(&acts)), (Some(Phase::Closing), vec![task::CLOSE]));
+    let job: task::Job = serde_json::from_str(&acts[0].input).unwrap();
+    assert!(job.cleared && job.text.contains(ev), "{job:?}");
+}
+
+#[test_id(teywa8y)]
+#[test]
+fn an_incident_closed_by_its_fix_is_not_marked_cleared_and_an_unread_clear_closes_nothing() {
+    let h = t::handler::<H>(SET);
+    let landed = Inc { cleared: None, ..inc("sp-i3", vec![fix("sp-f1", "LANDED", Landing::InForce("abc".into()))], Detector::Quiet) };
+    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { incidents: vec![landed] }), TICK).unwrap();
+    assert!(!serde_json::from_str::<task::Job>(&acts[0].input).unwrap().cleared);
+    let unread = Snapshot { incidents: vec![no_fix_unit_incident(None, Some("units: bus down"))] };
+    let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(unread), TICK).unwrap();
+    assert_eq!((c.incidents.get("sp-i9").copied(), names(&acts)), (Some(Phase::Skipped), vec![task::LOG]));
+    assert!(acts[0].input.contains("bus down"), "{}", acts[0].input);
 }

@@ -589,6 +589,12 @@ mod tests {
     use super::*;
     use crate::tasks::e::duerig::*;
 
+    #[test_id(tr9olzu)]
+    #[test]
+    fn a_stall_incident_declares_the_stall_watcher_as_the_detector_that_clears_it() {
+        assert_eq!(incident::intake::declaration_of(|e| tune(e, "incident:throughput-stall:r:1".into())), incident::clear::by(incident::clear::LANDING_STALL));
+    }
+
     #[test_id(tvt2d22)]
     #[test]
     fn a_stall_incident_is_filed_express_p0_against_the_home_repo() {

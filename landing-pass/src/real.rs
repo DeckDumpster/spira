@@ -1876,6 +1876,7 @@ mod incident_tests {
         incident_tune(&f, &mut env);
         assert!(ops_matches(&env.labels, &home), "ops cannot claim labels {:?}", env.labels);
         assert_eq!(env.cause, "base-suite-red");
+        assert_eq!(env.clear, incident::clear::no_clear(), "a red base has no detector of the landing pass to see it end");
         let personas: Vec<(String, String)> = spira_config::runes::rune_names(&home)
             .into_iter()
             .map(|n| {
@@ -1908,6 +1909,7 @@ mod incident_tests {
         incident_tune(&filing(), &mut env);
         assert!(ops_matches(&env.labels, &home), "ops cannot claim labels {:?}", env.labels);
         assert_eq!(env.cause, "gate-unjudged");
+        assert_eq!(env.clear, incident::clear::by(incident::clear::GATE_UNJUDGED));
         assert_eq!((env.actor.as_deref(), env.kind.as_str(), env.priority.as_str()), (Some("landing"), "bug", "1"));
         assert_eq!(env.reference.as_deref(), Some("gate-unjudged:spira:deadline"));
     }

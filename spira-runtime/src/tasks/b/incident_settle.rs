@@ -170,6 +170,10 @@ pub struct Inc {
     pub labels: Vec<String>,
     pub fixes: Vec<Fix>,
     pub detector: Detector,
+    /// The reading that ended the condition, for an incident whose filer can see it end.
+    pub cleared: Option<String>,
+    /// Why that reading could not be taken.
+    pub clear_err: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +231,7 @@ struct Observed<'a> {
     inc: &'a Inc,
     now_iso: String,
     closed: std::cell::RefCell<Option<String>>,
+    cleared: std::cell::Cell<bool>,
     persisted: std::cell::RefCell<Option<(String, String)>>,
 }
 
@@ -266,9 +271,19 @@ impl incident::settle::Settler for Observed<'_> {
             Detector::Err(e) => Err(e.clone()),
         }
     }
+    fn clearing(&self, _: &incident::settle::Candidate) -> Result<Option<String>, String> {
+        match &self.inc.clear_err {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.inc.cleared.clone()),
+        }
+    }
     fn close(&self, _: &str, evidence: &str) -> Result<(), String> {
         *self.closed.borrow_mut() = Some(evidence.into());
         Ok(())
+    }
+    fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String> {
+        self.cleared.set(true);
+        self.close(id, evidence)
     }
     fn persist(&self, _: &str, label: &str, note: &str) -> Result<(), String> {
         *self.persisted.borrow_mut() = Some((label.into(), note.into()));
@@ -286,7 +301,7 @@ impl Observed<'_> {
 }
 
 fn candidate(inc: &Inc) -> incident::settle::Candidate {
-    incident::settle::Candidate { id: inc.id.clone(), external_ref: Some(inc.external_ref.clone()).filter(|r| !r.is_empty()), labels: inc.labels.clone(), fixes: inc.fixes.iter().map(|f| f.id.clone()).collect() }
+    incident::settle::Candidate { id: inc.id.clone(), external_ref: Some(inc.external_ref.clone()).filter(|r| !r.is_empty()), labels: inc.labels.clone(), fixes: inc.fixes.iter().map(|f| f.id.clone()).collect(), filed_at: None }
 }
 
 fn phase_name(p: Phase) -> &'static str {
@@ -310,6 +325,8 @@ pub struct Job {
     pub label: String,
     /// `SPIRA_INCIDENT_LOG`, for `log`.
     pub log: String,
+    /// The close is the detector's own: the row reads DROPPED with cause `cleared`.
+    pub cleared: bool,
 }
 
 fn act(name: &str, key: String, j: Job, deadline_ms: u64) -> Act {
@@ -337,12 +354,12 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 if matches!(phase, Phase::Closing | Phase::Closed) {
                     continue;
                 }
-                let port = Observed { inc, now_iso: incident::run::iso_now_public((now_ms / 1000) as i64), closed: Default::default(), persisted: Default::default() };
+                let port = Observed { inc, now_iso: incident::run::iso_now_public((now_ms / 1000) as i64), closed: Default::default(), cleared: Default::default(), persisted: Default::default() };
                 match incident::settle::settle_one(&port, &candidate(inc)) {
                     incident::settle::Outcome::Closed { evidence, .. } => {
                         next.incidents.insert(inc.id.clone(), Phase::Closing);
                         next.waiting.remove(&inc.id);
-                        acts.push(act(CLOSE, format!("{}:close", inc.id), Job { id: inc.id.clone(), text: evidence, ..Job::default() }, 5_000));
+                        acts.push(act(CLOSE, format!("{}:close", inc.id), Job { id: inc.id.clone(), text: evidence, cleared: port.cleared.get(), ..Job::default() }, 5_000));
                     }
                     incident::settle::Outcome::Persists { .. } => {
                         let (label, note) = port.persisted.borrow().clone().unwrap_or_default();
@@ -457,7 +474,11 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
     };
     let mut incidents = vec![];
     for c in settler.candidates()? {
-        let mut inc = Inc { id: c.id.clone(), external_ref: c.external_ref.clone().unwrap_or_default(), labels: c.labels.clone(), fixes: vec![], detector: Detector::NoProbe };
+        let (cleared, clear_err) = match settler.clearing(&c) {
+            Ok(r) => (r, None),
+            Err(e) => (None, Some(e)),
+        };
+        let mut inc = Inc { id: c.id.clone(), external_ref: c.external_ref.clone().unwrap_or_default(), labels: c.labels.clone(), fixes: vec![], detector: Detector::NoProbe, cleared, clear_err };
         let mut all_landed = true;
         for fix in c.fixes.clone() {
             let (mut target, mut by, mut hops) = (fix.clone(), None, 0);
@@ -510,7 +531,8 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
     let done = || serde_json::to_string(&j).map_err(|e| e.to_string());
     match spec.name.as_str() {
         CLOSE => {
-            let r = super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-", "--actor", "incident"], &j.text).map_err(|why| format!("{}: {why}", j.id))?;
+            let cleared: &[&str] = if j.cleared { &["--cleared"] } else { &[] };
+            let r = super::lc(e).call_stdin(&[&["close", j.id.as_str(), "--reason-file", "-", "--actor", "incident"], cleared].concat(), &j.text).map_err(|why| format!("{}: {why}", j.id))?;
             if r.code != 0 {
                 return Err(format!("{}: close exited {}: {}", j.id, r.code, r.why()));
             }

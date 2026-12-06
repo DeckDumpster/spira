@@ -28,6 +28,18 @@ pub fn detector_of(unit: &str, facts: Result<runtime::units::UnitFacts, String>)
     }
 }
 
+/// What a failed unit's incident reads as cleared: the unit's latest run ended in success after the
+/// incident was filed. A unit merely not failed, or not run since, has not cleared.
+pub fn unit_clearing(unit: &str, facts: Result<runtime::units::UnitFacts, String>, filed_at_ms: u64) -> Result<Option<String>, String> {
+    use runtime::units::{Exit, UnitState};
+    let f = facts?;
+    let ended = matches!(f.state, UnitState::Inactive | UnitState::Active);
+    Ok(match (f.exit, f.since_ms) {
+        (Some(Exit::Code(0)), Some(at)) if ended && at > filed_at_ms => Some(format!("{unit}'s latest run ended in success at {}", crate::run::iso_now_public((at / 1000) as i64))),
+        _ => None,
+    })
+}
+
 /// The host's unit port: the user manager over D-Bus where there is one.
 pub fn host_units() -> Result<Box<dyn runtime::units::Units>, String> {
     #[cfg(target_os = "linux")]
@@ -101,7 +113,7 @@ impl Settler for RealSettler<'_> {
             .list_beads(Scope::Unfinished, Some(&self.incident_label), None, None)?
             .into_iter()
             .filter(|(r, _)| r.status == crate::decide::BeadStatus::Open)
-            .map(|(r, bead)| Candidate { fixes: blocks_of(&bead), id: r.id, external_ref: r.external_ref, labels: r.labels })
+            .map(|(r, bead)| Candidate { fixes: blocks_of(&bead), filed_at: bead.get("created_at").and_then(|v| v.as_str()).and_then(crate::run::parse_iso8601).map(|t| t as u64), id: r.id, external_ref: r.external_ref, labels: r.labels })
             .collect();
         let mut all: Vec<String> = open.iter().flat_map(|c| c.fixes.clone()).collect();
         all.sort();
@@ -155,8 +167,22 @@ impl Settler for RealSettler<'_> {
         detector_of(unit, units.facts(&runtime::units::UnitHandle::named(unit)).map_err(|e| format!("units: {e}")))
     }
 
+    fn clearing(&self, c: &Candidate) -> Result<Option<String>, String> {
+        if spira_store::incident::Clear::of_labels(&c.labels) != crate::clear::by(crate::clear::UNIT_DETECTOR) {
+            return Ok(None);
+        }
+        let unit = c.external_ref.as_deref().and_then(|r| r.strip_prefix("incident:")).ok_or("no unit in the reference")?;
+        let filed = c.filed_at.ok_or("the filing time is unread")?;
+        let units = self.units.as_ref().map_err(|e| format!("units: {e}"))?;
+        unit_clearing(unit, units.facts(&runtime::units::UnitHandle::named(unit)).map_err(|e| format!("units: {e}")), filed * 1000)
+    }
+
     fn close(&self, id: &str, evidence: &str) -> Result<(), String> {
         spira_store::lifecycle_row::close(id, evidence, "incident", None)
+    }
+
+    fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String> {
+        spira_store::lifecycle_row::close_cleared(id, evidence, "incident").map_err(|e| e.to_string())
     }
 
     fn persist(&self, id: &str, label: &str, note: &str) -> Result<(), String> {
@@ -199,6 +225,22 @@ mod tests {
             assert!(matches!(detector_of("u.service", at(quiet)), Ok(Detector::Quiet)));
         }
         assert!(detector_of("u.service", Err("bus down".into())).is_err());
+    }
+
+    #[test_id(td1mss9)]
+    #[test]
+    fn a_failed_unit_clears_on_a_successful_run_since_the_filing_and_not_on_being_merely_not_failed() {
+        use runtime::units::{Exit, UnitFacts, UnitState};
+        let filed = 1_000_000;
+        let facts = |state, exit, since_ms| Ok(UnitFacts { state, exit, since_ms, ..UnitFacts::absent() });
+        assert!(matches!(detector_of("u.service", facts(UnitState::Inactive, Some(Exit::Code(1)), Some(filed - 5))), Ok(Detector::Quiet)), "the settle detector reads it quiet");
+        assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(1)), Some(filed - 5)), filed), Ok(None), "inactive with no run since the filing");
+        assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(0)), Some(filed - 5)), filed), Ok(None), "a success from before the filing");
+        assert_eq!(unit_clearing("u.service", facts(UnitState::Failed, Some(Exit::Code(0)), Some(filed + 5)), filed), Ok(None));
+        assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(1)), Some(filed + 5)), filed), Ok(None), "a later run that failed");
+        let cleared = unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(0)), Some(filed + 5_000)), filed).unwrap().unwrap();
+        assert!(cleared.starts_with("u.service's latest run ended in success at "), "{cleared}");
+        assert!(unit_clearing("u.service", Err("bus down".into()), filed).is_err(), "no facts is no clear");
     }
 
     fn settler<'a>(bd: &'a RealBd) -> RealSettler<'a> {
