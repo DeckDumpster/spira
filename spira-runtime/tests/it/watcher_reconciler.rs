@@ -16,7 +16,7 @@ fn registration_judging_after(effect_passes: u32) -> runtime::Registration {
 }
 
 fn gap(key: &str, remedy: Remedy) -> Group {
-    Group { name: "disk".into(), checks: vec![Check { key: key.into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy }] }
+    Group { name: "cockpit".into(), checks: vec![Check { key: key.into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy }] }
 }
 
 fn reminder() -> Reminder {
@@ -36,7 +36,7 @@ fn passes_judged_after(effect_passes: u32, remedy: Remedy, passes: &[u64], next:
             let asked: ObserveIn = serde_json::from_str(input).unwrap();
             let due = if asked.reminded.contains("susp-1") { vec![] } else { vec![reminder()] };
             let reminders = ReminderPlan { live: ["susp-1".to_string()].into(), due };
-            Ok(serde_json::to_string(&Observation { now_secs: *clock.lock().unwrap(), groups: vec![gap("disk:/", remedy.clone())], reminders, ..Observation::default() }).unwrap())
+            Ok(serde_json::to_string(&Observation { now_secs: *clock.lock().unwrap(), groups: vec![gap("cockpit:/", remedy.clone())], reminders, ..Observation::default() }).unwrap())
         })
         .double(RECORD, |i| Ok(i.into()))
         .double(REMEDY, |i| Ok(i.into()))
@@ -70,11 +70,11 @@ fn gap_already_escalated() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&passes_then(escalating(), &[1000, 2900], 4700), NAME);
-    for k in ["state/disk:/", "alerted/disk:/", "reminded"] {
+    for k in ["state/cockpit:/", "alerted/cockpit:/", "reminded"] {
         assert!(rows.iter().any(|r| r == k), "{k} missing from {rows:?}");
     }
     let rows = kit::assert_kept_as_rows(&passes_then(repairing(), &[1000, 2900], 4700), NAME);
-    assert!(rows.iter().any(|r| r == "pending/disk:/"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "pending/cockpit:/"), "{rows:?}");
 }
 
 #[test_id(tbqpv3p)]
@@ -82,7 +82,7 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 fn the_state_a_no_effect_note_named_is_kept_so_a_standing_gap_is_not_noted_again() {
     let rig = passes_judged_after(1, repairing(), &[1000, 2900, 3000, 3100, 3200, 3300, 3400, 3500, 3600, 3700, 3800], 4000);
     let rows = kit::assert_kept_as_rows(&rig, NAME);
-    assert!(rows.iter().any(|r| r == "noted/disk:/"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "noted/cockpit:/"), "{rows:?}");
     let notes = rig.requested().iter().filter(|q| q.name == MAIL && q.input.contains("had no effect")).count();
     assert_eq!(notes, 1, "{:?}", rig.requested());
 }
@@ -121,8 +121,8 @@ fn a_repinned_cap_reaches_the_observation_the_next_tick_asks_for() {
 #[test_id(t0ck9re)]
 #[test]
 fn a_mail_lost_at_a_restart_is_forgotten_and_the_next_pass_sends_it_again() {
-    let observed = serde_json::to_string(&Observation { now_secs: 2900, groups: vec![gap("disk:/", escalating())], ..Observation::default() }).unwrap();
-    let first = serde_json::to_string(&Observation { now_secs: 1000, groups: vec![gap("disk:/", escalating())], ..Observation::default() }).unwrap();
+    let observed = serde_json::to_string(&Observation { now_secs: 2900, groups: vec![gap("cockpit:/", escalating())], ..Observation::default() }).unwrap();
+    let first = serde_json::to_string(&Observation { now_secs: 1000, groups: vec![gap("cockpit:/", escalating())], ..Observation::default() }).unwrap();
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let mut rig = TaskRig::new(1, registration())
         .unwrap()
@@ -133,7 +133,7 @@ fn a_mail_lost_at_a_restart_is_forgotten_and_the_next_pass_sends_it_again() {
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         rig.clock.advance(1);
     }
-    let alerted = |rig: &TaskRig| rig.journaled().iter().rev().find(|e| e.stream.0 == STREAM && e.kind.tag == STATE).map(|e| serde_json::from_str::<reconciler::Book>(&e.kind.body).unwrap().alerted.contains_key("disk:/"));
+    let alerted = |rig: &TaskRig| rig.journaled().iter().rev().find(|e| e.stream.0 == STREAM && e.kind.tag == STATE).map(|e| serde_json::from_str::<reconciler::Book>(&e.kind.body).unwrap().alerted.contains_key("cockpit:/"));
     let mails = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == MAIL).count();
     assert_eq!((mails(&rig), alerted(&rig)), (1, Some(true)));
     rig.reopen(registration()).unwrap();

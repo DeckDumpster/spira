@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use reconciler::{Check, Group, Observation, Remedy};
-use reconciler_engine::core::RawStatus;
+use reconciler::Observation;
+use reconciler_engine::table::Parts;
 use runtime::changes::ScriptedChanges;
 use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::journal::Journal;
@@ -13,7 +13,9 @@ use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, Engine, ForgeChanged, ForgeKind, MemJournal, FORGE_STREAM};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks;
-use spira_runtime::watchers::reconciler::{ObserveIn, NAME, OBSERVE, REMEDY};
+use spira_runtime::row_host::{PassIn, PassOut, RowSource};
+use spira_runtime::watchers::reconciler::{NAME, OBSERVE};
+use spira_runtime::watchers::reconciler_rows::PASS;
 
 const MIN_AGE_MS: u64 = 17_000;
 const DAY_MS: u64 = 24 * 3_600_000;
@@ -36,23 +38,14 @@ impl Forge {
 impl EffectRunner for Forge {
     fn run(&self, _key: &str, spec: &EffectSpec) -> Result<String, String> {
         match spec.name.as_str() {
-            OBSERVE => {
-                let asked: ObserveIn = serde_json::from_str(&spec.input).unwrap();
-                let mut checks = vec![];
+            OBSERVE => Ok(serde_json::to_string(&Observation::default()).unwrap()),
+            PASS => {
+                let asked: PassIn = serde_json::from_str(&spec.input).unwrap();
                 for repo in &asked.stranded {
                     self.reads.lock().unwrap().push((self.now(), repo.clone()));
-                    checks.push(Check {
-                        key: format!("queue-stranded-run:{repo}:77"),
-                        raw: RawStatus::Gap { desired: "runner online".into(), observed: "queued, runner gone".into(), since_hint: Some(0) },
-                        remedy: Remedy::Noted { note: "n".into(), program: "forge".into(), args: vec!["workflow-rerun".into(), repo.clone(), "77".into(), "--wait-cancel".into(), "120".into()] },
-                    });
+                    self.reruns.lock().unwrap().push((self.now(), format!("forge workflow-rerun {repo} 77 --wait-cancel 120")));
                 }
-                let groups = vec![Group { name: "queue-stranded-runs".into(), checks }];
-                Ok(serde_json::to_string(&Observation { now_secs: self.now() / 1000, groups, ..Observation::default() }).unwrap())
-            }
-            REMEDY => {
-                self.reruns.lock().unwrap().push((self.now(), spec.input.clone()));
-                Ok(String::new())
+                Ok(serde_json::to_string(&PassOut::default()).unwrap())
             }
             _ => Ok(String::new()),
         }
@@ -79,7 +72,12 @@ impl Scheduler {
 
     /// One scheduler lifetime: `script` arrives at its times and the row runs until `until`.
     fn run(&self, script: Vec<(u64, Submit)>, until: u64) {
-        let s = fixture();
+        let mut s = fixture();
+        s.task_modes.insert(NAME.into(), runtime::Mode::Act);
+        s.reconciler_rows = RowSource::new(|| {
+            let row = Parts::named("kept").desired(|| None).observe(|| reconciler_engine::table::Observation::Unknown("none".into())).gap(|_, _| 0.0).step("kept", |_| unreachable!()).judge(|_, _| reconciler_engine::table::Judgement::Effective).reads(reconciler_engine::table::Reads::backstop_only());
+            row.build().into_iter().collect()
+        });
         let row = tasks::all().find(|t| t.name == NAME).unwrap();
         let c: Arc<dyn Clock> = Arc::new(self.clock.clone());
         let mut engine = Engine::open(self.journal.clone(), c, vec![spira_runtime::registration(row, &s)], 1).unwrap().with_sweep(s.sweep_secs * 1000, Arc::new(ScriptedChanges::default()));

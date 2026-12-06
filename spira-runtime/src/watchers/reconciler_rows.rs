@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use runtime::ForgeKind;
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
 use runtime::units::{UnitRan, UNIT_RAN};
@@ -62,7 +63,11 @@ impl Rows {
         if !self.act {
             return vec![];
         }
-        let stranded = Reconciler::book(view, stream).stranded.iter().filter(|(_, due)| **due <= at).map(|(key, _)| super::reconciler::slug_of(key).to_string()).collect();
+        let stranded: BTreeSet<String> = Reconciler::book(view, stream).stranded.iter().filter(|(_, due)| **due <= at).map(|(key, _)| super::reconciler::slug_of(key).to_string()).collect();
+        let mut woken = woken;
+        if !stranded.is_empty() {
+            woken.push(Woken::Forge(ForgeKind::JobQueued.as_str().to_string()));
+        }
         let input = serde_json::to_string(&PassIn { at, tick, woken, stranded }).unwrap_or_default();
         vec![Command::Probe(EffectSpec::probe(PASS, input, PASS_DEADLINE_MS))]
     }
