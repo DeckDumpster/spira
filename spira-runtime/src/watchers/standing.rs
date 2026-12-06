@@ -104,6 +104,7 @@ pub mod suspension_reminders {
     pub const MAIL: &str = "suspension-reminders.mail";
 
     const ROW_PARTS: &[Part] = &[Part::Field("reminded")];
+    pub const RESEND_MS: u64 = 60_000;
 
     /// What the task remembers between looks: the reminders already sent.
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,7 +148,7 @@ pub mod suspension_reminders {
             if !book.reminded.remove(&job.remind) {
                 return vec![];
             }
-            vec![Self::state(&book)]
+            vec![Self::state(&book), Command::Due { at: ev.at + RESEND_MS }]
         }
     }
 

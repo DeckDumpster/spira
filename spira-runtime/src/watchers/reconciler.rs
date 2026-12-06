@@ -112,7 +112,12 @@ impl Handler for Reconciler {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return Self::book(view, &ev.stream).stranded.values().filter(|due| **due > ev.at).min().map(|at| Command::Due { at: *at }).into_iter().collect();
+            // The rows read this event against the book as it stood, so a fired deadline is read once and then forgotten.
+            let carried = Self::book(view, &ev.stream);
+            let mut book = carried.clone();
+            book.stranded.retain(|_, due| *due > ev.at);
+            let due = book.stranded.values().min().map(|at| Command::Due { at: *at });
+            return (book != carried).then(|| Self::state(&book)).into_iter().chain(due).collect();
         }
         self.arm(view, ev)
     }

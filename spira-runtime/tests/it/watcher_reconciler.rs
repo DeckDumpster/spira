@@ -89,3 +89,17 @@ fn a_mail_lost_at_a_restart_is_forgotten_and_the_next_pass_sends_it_again() {
     rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     assert_eq!(mails(&rig), 2, "{:?}", rig.requested());
 }
+
+#[test_id(t9i08yf)]
+#[test]
+fn a_mail_that_fails_is_sent_again_after_the_resend_deadline_with_nothing_else_waking_the_task() {
+    let look = serde_json::to_string(&Observation { now_secs: 1000, reminders: ReminderPlan { live: ["susp-1".to_string()].into(), due: vec![reminder()] }, ..Observation::default() }).unwrap();
+    let settings = spira_runtime::settings::fixture();
+    let row = spira_runtime::tasks::all().find(|t| t.name == NAME).unwrap();
+    let mut rig = TaskRig::new(1, spira_runtime::waking(row, &settings, registration())).unwrap().with_sweep().double(OBSERVE, move |_| Ok(look.clone())).double(MAIL, |_| Err("mailbox down".into()));
+    rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    let mails = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == MAIL).count();
+    assert_eq!(mails(&rig), 1);
+    rig.advance(RESEND_MS).unwrap();
+    assert_eq!(mails(&rig), 2, "{:?}", rig.requested());
+}

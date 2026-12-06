@@ -8,7 +8,7 @@
 //! [`kit`] is the shape every family B and C task shares: the tick, the observe probe, the
 //! carried state and the acceptance helpers T1–T6 are written against.
 
-use super::{Reads, Task};
+use super::{Duty, Period, Reads, Task};
 
 /// `Stub` and `Handler` for a stub module's handler struct `$ty`, which has fields `cadence`
 /// and `cfg`, beside the module's `SPEC`, `KEYS`, `CADENCE_KEY`, `TICK`, `Snapshot`, `Carry`,
@@ -236,7 +236,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
         forge: &[],
-        period: None,
+        period: Some(Period::new(Duty::Heartbeat, "the Alarms section goes stale unless it is observed again inside its maximum age", cadence_ms::<IncidentAlarms>)),
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, _| incident_alarms::observe_with(&lc(e), &e.world.run_dir, now_ms())),
@@ -968,7 +968,8 @@ pub mod kit {
             use runtime::Executor;
             let s = crate::settings::fixture();
             let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.period.is_none()).collect();
-            assert_eq!(rows.len(), b_rows().len(), "no family B row keeps a period");
+            let kept: Vec<&str> = b_rows().iter().filter(|row| row.period.is_some()).map(|row| row.name).collect();
+            assert_eq!(kept, [crate::tasks::b::incident_alarms::NAME], "only the row whose published section ages keeps a period");
             let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
             let clock = runtime::ports::VirtualClock::new(0);
             let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());

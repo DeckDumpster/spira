@@ -2275,6 +2275,7 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     let state_path = cfg.spira_run.join(HOLD_SWEEP_STATE);
     let mut state = holds::load_state(&state_path);
     if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs && !spira_config::hold_diagnosis::due_since(&cfg.spira_run, state.last_pass, cfg.now_secs) {
+        cfg.arm(state.last_pass + cfg.hold_sweep_secs);
         return HoldsReport::default();
     }
     let lc = |argv: &[&str]| cfg.lc(argv);
@@ -2693,6 +2694,7 @@ mod tests {
         cfg.now_secs = 10_000;
         holds::save_state(&cfg.spira_run.join(HOLD_SWEEP_STATE), &holds::SweepState { last_pass: 9_900, ..Default::default() }).unwrap();
         assert!(!sweep_holds(&cfg).ran, "nothing is due inside the interval");
+        assert_eq!(observe_holds(&cfg).due_secs, Some(9_900 + cfg.hold_sweep_secs), "the throttled pass arms the end of the interval");
         let case = spira_config::hold_diagnosis::case_path(&cfg.spira_run, "sp-a", "poison", "1");
         let c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
         spira_config::hold_diagnosis::write_case(&case, &c).unwrap();

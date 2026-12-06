@@ -383,16 +383,20 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("retries"), runtime::rows::Part::Field("knob_inited"), runtime::rows::Part::Field("status")];
 
-/// What an observe showed that is owed at a time: a page's reminder window ending.
+/// What an observe showed that is owed at a time, the earlier of: a page's reminder window
+/// ending, the Alarms section reaching its target latency.
 fn due_on(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-    let Input::Observed(_) = input else { return None };
-    dues(carry).into_iter().map(|(_, at)| at).filter(|at| *at > now_ms).min()
+    let Input::Observed(snap) = input else { return None };
+    dues(carry, snap, now_ms).into_iter().map(|(_, at)| at).filter(|at| *at > now_ms).min()
 }
 
 /// Each owed time and what it is for.
-fn dues(carry: &Carry) -> Vec<(&'static str, u64)> {
+fn dues(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Vec<(&'static str, u64)> {
+    use incident::alarms_pass as ap;
     let at_s = |s: u64| s.saturating_add(1) * 1000;
-    carry.pages.iter().map(|r| ("reminder", at_s((r.sent.max(0) as u64) + incident::page::REMINDER_S as u64))).collect()
+    let mut due: Vec<(&'static str, u64)> = carry.pages.iter().map(|r| ("reminder", at_s((r.sent.max(0) as u64) + incident::page::REMINDER_S as u64))).collect();
+    due.push(("republish", at_s(ap::republish_at(&ap::seen(&snap.section_snapshot), now_ms / 1000))));
+    due
 }
 
 super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_on(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(_cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
@@ -405,8 +409,8 @@ mod due_tests {
     #[test]
     fn each_cause_names_its_own_time() {
         let page = Carry { pages: vec![PageRow { sent: 50, ..PageRow::default() }], ..Carry::default() };
-        let all = dues(&page).into_iter().collect::<std::collections::BTreeMap<_, _>>();
+        let all = dues(&page, &Snapshot::default(), 0).into_iter().collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(all["reminder"], (50 + 86_400 + 1) * 1_000, "a page reminds at its sent time plus the window");
-        assert_eq!(all.len(), 1, "no clock-owed republish");
+        assert_eq!(all["republish"], 301_000, "the section reaches its target latency");
     }
 }

@@ -243,8 +243,10 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
 | `view` | cadence | flips the cockpit between the review view and the wiki view | none |
-| `reconciler` | five prefixes, cadence | the structural pass: checks, remedies, mail | none; mail and store rows |
-| `reconciler-flow` | `lifecycle/`, `planning/`, cadence | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
+| `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
+| `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
+| `suspension-reminders` | `lifecycle/`, the control file | one reminder per due suspension | none; mail |
+| `flow.watch` | `lifecycle/`, `planning/`, cadence | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions
 are bounded to 16 KiB; lines are cut at 1 KiB and those past the bound are counted as "and N more". A

@@ -460,6 +460,13 @@ pub fn previous(seen: &[Seen]) -> Option<&Section> {
     seen.iter().find(|s| s.section.kind == alarms::NAME && s.section.metadata.name == alarms::SECTION).map(|s| &s.section)
 }
 
+/// The second at which the Alarms section next reaches its target latency: its recorded
+/// observation plus the latency while that is inside it, otherwise a publish this pass starts it from `now`.
+pub fn republish_at(seen: &[Seen], now: u64) -> u64 {
+    let observed = previous(seen).and_then(|s| s.metadata.observed_at.as_deref().and_then(parse_rfc3339));
+    observed.filter(|at| now.saturating_sub(*at) < TARGET_LATENCY_S).unwrap_or(now) + TARGET_LATENCY_S
+}
+
 /// The Alarms section's status for this pass, and whether it is unchanged from `prev` and
 /// observed inside the target latency (so it is not published).
 pub fn status_of(prev: Option<&Section>, reading: &AttemptReading, now: u64) -> (Value, bool) {

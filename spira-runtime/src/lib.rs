@@ -422,15 +422,16 @@ impl Effects {
     /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
     fn standing_observe(&self, input: &str, read: impl FnOnce(&reconciler::Config, &watchers::standing::LookIn) -> reconciler::Observation) -> Result<String, String> {
         let input: watchers::standing::LookIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        if self.reconciling.swap(true, Ordering::SeqCst) {
-            return Err("a standing duty's look is still running".into());
-        }
-        let _passing = Passing(&self.reconciling);
         let cfg = self.standing_config(&input)?;
         serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
     }
 
     fn hold_sweep_observe(&self, input: &str) -> Result<String, String> {
+        // The sweep acts as it reads, so two never run at once.
+        if self.reconciling.swap(true, Ordering::SeqCst) {
+            return Err("a hold sweep is still running".into());
+        }
+        let _passing = Passing(&self.reconciling);
         self.standing_observe(input, |cfg, _| reconciler::observe_holds(cfg))
     }
 

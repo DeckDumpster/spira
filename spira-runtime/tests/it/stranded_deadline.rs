@@ -144,3 +144,12 @@ fn a_job_disarmed_while_another_stays_queued_reads_the_forge_once_for_the_one_le
     s.run(vec![(60_000, job(1, ForgeKind::JobQueued, 1)), (61_000, job(2, ForgeKind::JobQueued, 2)), (62_000, job(3, ForgeKind::JobLeftQueue, 1))], 60_000 + 2 * MIN_AGE_MS);
     assert_eq!(s.reads(), vec![(61_000 + MIN_AGE_MS, REPO.to_string())]);
 }
+
+#[test_id(tamjlvi)]
+#[test]
+fn a_fired_deadline_is_read_once_and_a_later_pass_asks_the_forge_nothing() {
+    let s = Scheduler::new();
+    let queued = 60_000;
+    s.run(vec![(queued, job(1, ForgeKind::JobQueued, 9))], queued + 3 * MIN_AGE_MS);
+    assert_eq!(s.reads(), vec![(queued + MIN_AGE_MS, REPO.to_string())]);
+}
