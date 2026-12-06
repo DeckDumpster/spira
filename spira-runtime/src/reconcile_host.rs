@@ -81,15 +81,13 @@ pub struct RuntimeHost {
     pub landrefs: Arc<Landrefs>,
     /// The user manager's bus socket; `None` finds it from the environment.
     pub bus: Option<String>,
-    /// The scheduler's status board, where the sentinel's last pass is carried; `None` where no scheduler runs.
-    pub board: Option<Arc<runtime::engine::StatusBoard>>,
     units: OnceLock<Result<Units, String>>,
 }
 
 impl RuntimeHost {
     #[allow(clippy::too_many_arguments)]
     pub fn new(world: World, forge: Forge, mail: Option<Arc<mail::env::Env>>, home: PathBuf, runes: String, stranded_min_age: u64, now: u64, enabled: String, landrefs: Arc<Landrefs>) -> RuntimeHost {
-        RuntimeHost { world, forge, mail, home, runes, stranded_min_age, now, enabled, landrefs, bus: None, board: None, units: OnceLock::new() }
+        RuntimeHost { world, forge, mail, home, runes, stranded_min_age, now, enabled, landrefs, bus: None, units: OnceLock::new() }
     }
 
     fn units(&self) -> Result<&Units, String> {
@@ -128,16 +126,6 @@ pub fn free_pct(path: &str) -> Option<i64> {
     (total > 0).then(|| (avail * 100 / total) as i64)
 }
 
-/// Dwarves of `rune` the unit snapshot shows live, as `strand dwarf-count` counts them from `list-units`.
-fn live_dwarves(active: &BTreeMap<String, String>, rune: &str) -> i64 {
-    active
-        .iter()
-        .filter(|(name, state)| {
-            runtime::units::is_live_dwarf(name, runtime::units::state_of_word(state)) && runtime::units::is_dwarf_of(name, rune, rune)
-        })
-        .count() as i64
-}
-
 static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Each distinct line once in the life of the process, since a pass a minute would repeat it
@@ -169,38 +157,7 @@ pub fn send_mail(env: Option<&mail::env::Env>, m: &Mail) -> Result<(), String> {
     mail::cmds::send(&bd, env, &args, m.body.clone()).map(|_| ())
 }
 
-impl RuntimeHost {
-    /// Starts per rune whose unit is not yet live: a live one is already in `dwarf_count`.
-    pub fn starts_not_yet_live(&self, in_flight: &BTreeMap<String, String>) -> BTreeMap<String, u64> {
-        not_yet_live(in_flight, &self.units().map(|u| u.active.clone()).unwrap_or_default())
-    }
-}
-
-fn not_yet_live(in_flight: &BTreeMap<String, String>, active: &BTreeMap<String, String>) -> BTreeMap<String, u64> {
-    let mut starting = BTreeMap::new();
-    for (unit, rune) in in_flight {
-        let live = active.get(unit).is_some_and(|state| runtime::units::is_live_dwarf(unit, runtime::units::state_of_word(state)));
-        if !live {
-            *starting.entry(rune.clone()).or_insert(0) += 1;
-        }
-    }
-    starting
-}
-
-/// `ready-count --json`'s answer as ready rows; a non-zero exit is its stderr, whatever it printed.
-fn hosted_ready_rows(out: &spira_claim::cli::Outcome) -> Result<Vec<(String, String)>, String> {
-    if out.code != 0 {
-        return Err(out.err.trim().to_string());
-    }
-    reconciler::parse_ready_rows(&out.out)
-}
-
 impl Host for RuntimeHost {
-    fn uncalled(&self) -> Option<Result<BTreeMap<String, String>, String>> {
-        let board = self.board.as_ref()?;
-        Some(crate::status::sentinel_carry(board).map_err(|e| e.to_string()).and_then(|c| c.uncalled.ok_or_else(|| crate::status::NO_PASS.to_string())))
-    }
-
     fn unit_listing(&self) -> Result<(), String> {
         self.units().map(|_| ())
     }
@@ -287,20 +244,6 @@ impl Host for RuntimeHost {
         read_ref_in(repo, name)
     }
 
-    fn one_claim_view(&self) -> Option<Box<dyn std::any::Any>> {
-        Some(Box::new(spira_claim::cli::TickView::begin()))
-    }
-
-    fn dwarf_count(&self, rune: &str) -> Option<i64> {
-        Some(live_dwarves(&self.units().ok()?.active, rune))
-    }
-
-    fn ready_rows(&self, labels: &str, exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
-        let argv = ["ready-count".to_string(), labels.to_string(), exclude.to_string(), "--json".to_string()];
-        let out = spira_claim::cli::dispatch_in(&argv, &mut std::io::empty(), &|k| std::env::var(k).ok());
-        Some(hosted_ready_rows(&out))
-    }
-
     fn tmux_server(&self) -> Option<Option<String>> {
         spira_config::cockpit_hooks::server_identity().map(Some)
     }
@@ -323,24 +266,7 @@ impl Host for RuntimeHost {
 
 #[cfg(test)]
 mod tests {
-    #[test_id(t5rml9e)]
-    #[test]
-    fn a_hosted_ready_count_that_exits_non_zero_is_an_error_whatever_it_printed() {
-        let said = |code, out: &str| spira_claim::cli::Outcome { code, out: out.into(), err: "store gone\n".into() };
-        assert_eq!(super::hosted_ready_rows(&said(1, "[]")), Err("store gone".into()));
-        assert_eq!(super::hosted_ready_rows(&said(0, "[]")), Ok(vec![]));
-    }
-
     use super::*;
-
-    #[test_id(tn4efjk)]
-    #[test]
-    fn a_start_already_live_is_not_counted_twice_as_a_start_in_flight() {
-        let unit = |rune: &str, n: u32| runtime::units::unit_name("sentinel-call", &format!("{rune}-1000-{n}")).unwrap();
-        let in_flight: BTreeMap<String, String> = [(unit("builder", 0), "builder".to_string()), (unit("builder", 1), "builder".to_string()), (unit("ops", 0), "ops".to_string())].into();
-        let active: BTreeMap<String, String> = [(unit("builder", 0), "active".to_string()), (unit("ops", 0), "inactive".to_string())].into();
-        assert_eq!(not_yet_live(&in_flight, &active), BTreeMap::from([("builder".to_string(), 1), ("ops".to_string(), 1)]));
-    }
 
     #[test_id(te1eqgz)]
     #[test]
@@ -365,25 +291,6 @@ mod tests {
         host.bus = Some(d.join("no-such-bus").display().to_string());
         let listing = host.unit_listing().unwrap_err();
         assert_eq!(host.unit_state("is-enabled", "spira-x.timer").unwrap_err(), listing);
-    }
-
-    #[test_id(trn44bc)]
-    #[test]
-    fn dwarves_of_a_rune_are_the_live_units_of_that_name_a_directed_one_included() {
-        let units = |l: &[(&str, &str)]| l.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect::<BTreeMap<_, _>>();
-        let active = units(&[
-            ("spira-dwarf-builder-1.service", "active"),
-            ("spira-dwarf-builder-2.service", "activating"),
-            ("spira-dwarf-builder-3.service", "inactive"),
-            ("spira-dwarf-builder-4.service", "failed"),
-            ("spira-dwarf-builder-directed-5.service", "active"),
-            ("spira-dwarf-builderx-6.service", "active"),
-            ("spira-dwarf-other-7.service", "active"),
-            ("unrelated.service", "active"),
-        ]);
-        assert_eq!(live_dwarves(&active, "builder"), 3, "two pooled and the directed one");
-        assert_eq!(live_dwarves(&active, "other"), 1);
-        assert_eq!(live_dwarves(&active, "nobody"), 0);
     }
 
     #[test_id(t2v1nrn)]

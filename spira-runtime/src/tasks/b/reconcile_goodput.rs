@@ -217,7 +217,7 @@ fn secs(cfg: &Cfg, key: &str) -> Result<u64, String> {
 }
 
 fn shadow(cfg: &Cfg) -> Vec<String> {
-    cfg.get(SHADOW_KINDS_KEY).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default()
+    reconciler_engine::effect::shadowing_rows(cfg.get(SHADOW_KINDS_KEY).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default())
 }
 
 fn act(name: &str, key: &str, input: &impl Serialize) -> Result<Act, String> {

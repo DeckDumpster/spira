@@ -4,6 +4,9 @@
 
 use std::sync::Arc;
 
+pub mod duties;
+pub mod world;
+
 use reconciler_engine::table::{Awaiting, Judgement, Observation, Parts, Reads, Stepped, Wake};
 use serde_json::json;
 use store_view::{Polled, Projection};
@@ -23,8 +26,11 @@ pub struct Declared {
     pub desired: &'static [Desired],
 }
 
-/// One entry per invariant, in `INVARIANTS` order.
-pub const DECLARED: [Declared; 14] = [
+/// The duties that are rows of the engine, and so are acted on by no structural check.
+pub const DUTY_ROWS: [&str; 9] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift"];
+
+/// One entry per row, the duty rows then the invariants the structural pass still judges.
+pub const DECLARED: [Declared; 15] = [
     Declared { row: "units", desired: &[Desired::Config(&["SPIRA_RELEASES"])] },
     Declared {
         row: "fleet",
@@ -41,6 +47,7 @@ pub const DECLARED: [Declared; 14] = [
     Declared { row: "batch-landed", desired: &[Desired::Prefixes(&["batches/"]), Desired::View("batch_view_ended")] },
     Declared { row: "junk-row", desired: &[Desired::Prefixes(&["lifecycle/"])] },
     Declared { row: "epic-edges", desired: &[Desired::Prefixes(&["planning/"])] },
+    Declared { row: "hold-lift", desired: &[Desired::Prefixes(&["lifecycle/"])] },
     Declared {
         row: "main-health",
         desired: &[Desired::Config(&["SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS", "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS"])],

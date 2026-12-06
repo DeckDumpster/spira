@@ -1,8 +1,8 @@
 # reconciler
 
 `reconciler` is the structural control loop: it compares what the host should look like with what it does
-look like, across fourteen invariants, and for each gap either runs one deterministic remedy or mails the
-Concierge. It also sweeps held beads and reminds owners of expired suspensions. The pass logic lives in the
+look like. Six invariants are judged by the structural pass, which for each gap either runs one deterministic remedy or mails the
+Concierge. Nine duties are rows of the reconciler's one engine (`rows`, below). The pass also sweeps held beads and reminds owners of expired suspensions. The pass logic lives in the
 library so the scheduler's `reconciler` task (`spira-runtime/src/watchers/reconciler.rs`) runs it in-process;
 the `reconciler` program runs the same pass from a shell and adds two verbs for the goodput loop. Hysteresis,
 alert rules and the goodput pass itself come from `reconciler-engine`; desired values come from
@@ -64,18 +64,10 @@ the `Remedy` to use if it is a gap. An observer that panics yields one unobserva
 
 | Invariant | Gap | Remedy |
 |---|---|---|
-| `units` | A declared unit is not enabled or not active (`units:*`, `units-timer:*`, `units-daemon:*`, `store:*`). A unit suspended in the control file reads as deliberate. A daemon that reads `activating` while the live release activation waits on it (asked of `release activating`) reads as deliberate, `waiting on activation <sha>`, with no remedy: a restart would reset its start timeout and the activation could never see it fail. If the release component cannot answer, that unit reads unobservable and is not restarted. | `systemctl --user enable --now` or `restart`; otherwise escalate. |
-| `fleet` | A builder partition has claimable beads and fewer live dwarves than desired (`fleet:<labels>`). | Ask the sentinel's call pass to run (`CallWanted`). |
 | `cockpit` | The operator's tmux server lacks a session or a dashboard, unless the layout was taken down on purpose. | Rebuild the cockpit, or `layout ensure` when only a dashboard is missing. |
 | `release` | The production checkout is neither the activated release nor on the main branch. | Escalate; the checkout is never written. |
-| `disk` | A watched path is below `SPIRA_DISK_FLOOR_PCT` free (`disk:<path>`). | Reap build output of landed worktrees and prune dangling container images and volumes; for the store's data directory, start its online collection unit. |
 | `untagged-images` | More dangling container images than `SPIRA_UNTAGGED_IMAGES_MAX`. | Escalate. |
-| `queue-mergeable` | A queued branch no longer merges onto its base. | Hand the branch back through the `queue` tool. |
 | `queue-lock-age` | A queue lock file is older than its bound. | Escalate. |
-| `queue-stranded-runs` | A CI job sat queued past `SPIRA_STRANDED_RUNNER_MIN_AGE` with no runner. | Re-run the workflow through `forge`, waiting for the cancel. |
-| `lc-orphans` | The lifecycle store reports beads in delivery with no batch. | `spira-lc requeue-orphans --apply`, re-probed first. |
-| `batch-landed` | A green batch's head is already on the landing ref but the batch is still open. | A `spira-lc` write that records the landing. |
-| `junk-row` | A READY lifecycle row names no bead in the content store. | A `spira-lc` write that removes the row. |
 | `epic-edges` | A `blocks` edge points at an open epic, which can never clear. | `bead dep convert` to a parent-child edge. |
 | `main-health` | The landing ref fails the `lint` or `lifecycle-guard` fence every branch is judged by. | Escalate at once. |
 
@@ -92,11 +84,32 @@ An escalation is one mail of kind `alert` to the Concierge per gap streak, carry
 long, and the last remedy tried. A remedy with no measured effect after `SPIRA_RECONCILER_EFFECT_PASSES`
 passes sends a `note`. If a mail cannot be sent the streak is forgotten so the next pass sends it again.
 
-`perform` carries the acts out. Remedy steps that are `spira-lc` verbs the store serves go over the store's
-socket; the rest run as bounded child programs. A `CallWanted` act needs the scheduler: under `--pass` it is
-logged as not sent.
+### Rows
 
-Keys of things that come and go (stranded runs, landed batches, junk rows, epic edges) are pruned from the
+The nine duties below are rows of `reconciler_engine::table::Engine`; no structural check or goodput step acts on them. A row is
+built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers the checks used, or by `rows::fleet_row`, and
+`rows::world::duties` wires every row but the fleet's over a `World`. A step is bounded to one object and is judged by the gap it leaves.
+
+| Row | Gap (unit) | One step |
+|---|---|---|
+| `units` | declared units not running | `systemctl --user restart` or `enable` of one unit; a unit a live release activation waits on is deliberate, and a query that cannot be answered reads unknown |
+| `fleet` | builders short of the claimable work, bounded by `SPIRA_MAX_LIVE_DWARVES` | one call of the scheduler for builders |
+| `lc-orphans` | items in delivery with no open batch | `spira-lc requeue-orphans --apply --only <item>` |
+| `batch-landed` | green batches whose head is on the land ref | `spira-lc land` of one batch |
+| `queue-mergeable` | certified branches that no longer merge | `queue eject` of one branch |
+| `queue-stranded-runs` | CI jobs stranded with no runner; the forge is asked only for a repository whose queued-job deadline is due | `forge` rerun of one job |
+| `junk-row` | ready rows that name no item | `spira-lc drop` of one row |
+| `disk` | percentage points under `SPIRA_DISK_FLOOR_PCT`, summed over paths | one prune step for each path under its floor |
+| `hold-lift` | waits whose recorded time has passed and that the no-progress breaker has not tripped | `spira-lc unhold` of one wait |
+
+The units row persists nothing: it runs on a unit's change and on every backstop pass, so a unit that went down while the runtime
+was stopped is started by the first backstop pass after the start. The goodput loop plans `DwarfFleet` and `Host` steps and writes
+none (`reconciler_engine::effect::shadowing_rows`).
+
+`perform` carries the acts out. Remedy steps that are `spira-lc` verbs the store serves go over the store's
+socket; the rest run as bounded child programs.
+
+Keys of things that come and go (epic edges) are pruned from the
 state when their invariant no longer reports them.
 
 After the checks, the hold sweep runs at most every 600 seconds (`reconciler_engine::holds`, through
@@ -115,7 +128,7 @@ over the store's socket. Under a halt the pass still runs and records, but takes
   `reconciler: refused — <why>`; the stamp is still written.
 - A config key that does not resolve: `Config::from_process` returns the error and the verb exits 1.
 - An input an observer cannot read yields `Unobservable` for that key, which escalates after grace like a
-  gap. The first unobservable read of a unit on a fresh state is not treated as a gap.
+  gap.
 - A remedy step that fails or times out is logged; the next pass sees the gap persist and escalates.
 - `requeue-orphans` whose dry run cannot be read applies nothing and says so.
 - `arm-check` exits 1 with `<kind> is not ready to arm: <failed checks>` when a precondition fails, and with

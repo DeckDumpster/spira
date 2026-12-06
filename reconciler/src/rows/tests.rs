@@ -21,7 +21,12 @@ fn value_of(key: &str) -> String {
 #[test_id(towmsu7)]
 #[test]
 fn every_invariant_declares_a_desired_side_that_names_a_store_prefix_a_view_or_a_config_key() {
-    assert_eq!(DECLARED.iter().map(|d| d.row).collect::<Vec<_>>(), crate::INVARIANTS);
+    let mut declared: Vec<&str> = DECLARED.iter().map(|d| d.row).collect();
+    let mut owned: Vec<&str> = DUTY_ROWS.iter().chain(crate::INVARIANTS.iter()).copied().collect();
+    declared.sort_unstable();
+    owned.sort_unstable();
+    assert_eq!(declared, owned);
+    assert!(crate::INVARIANTS.iter().all(|i| !DUTY_ROWS.contains(i)), "a duty has one actuator: a row or a structural check");
     for d in &DECLARED {
         assert!(!d.desired.is_empty(), "{} names no source for its desired side", d.row);
         for source in d.desired {
