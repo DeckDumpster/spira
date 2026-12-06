@@ -8489,6 +8489,7 @@ pub(crate) mod tests {
     ) -> (Fake, Ops, RoundEnd) {
         let mut f = Fake::new(|_, _| false);
         f.prior_build = Some(prior.to_string());
+        f.bisects = true;
         let mut ops = Ops {
             diffs,
             mender_says,
@@ -9333,7 +9334,7 @@ pub(crate) mod tests {
 
         #[test_id(tknkrfo)]
         #[test]
-    fn a_workspace_build_red_two_members_cause_ejects_and_sequences_nobody_when_the_mender_is_unsure() {
+    fn a_workspace_build_red_two_members_cause_with_unrunnable_probes_ejects_and_sequences_nobody_when_the_mender_is_unsure() {
         let mut f = Fake::new(|_, _| false);
         f.compiler = Some(broken_by(&["m1", "m2"]));
         let mut ops = Ops {
@@ -9355,7 +9356,7 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+        assert!(matches!(end, RoundEnd::Faulted(_)), "{end:?}");
         assert!(ops.ejected.is_empty() && ops.sequenced.is_empty(), "{:?}", ops.ejected);
         assert_eq!(ops.asked_menders, vec![WORKSPACE_BUILD.to_string()]);
     }
@@ -11764,20 +11765,22 @@ pub(crate) mod tests {
 
     #[test_id(tjqj35d)]
     #[test]
-    fn a_compiler_error_at_a_file_one_member_touches_blocks_when_the_mender_is_unsure() {
+    fn a_compiler_error_at_a_file_one_member_touches_faults_when_the_mender_is_unsure_and_no_probe_can_run() {
         let mut f = Fake::new(|_, _| false);
         f.compiler = Some(broken_by(&["m2"]));
         let ops = Ops {
             diffs: vec![md("m2", "lc/src/callers.rs", "+x\n"), md("m1", "doc/x.md", "+p\n")],
             ..Ops::default()
         };
-        blocked_without_a_mender(f, ops, three(), WORKSPACE_BUILD);
+        let end = unsure_round(f, ops, three(), WORKSPACE_BUILD);
+        assert!(matches!(&end, RoundEnd::Faulted(_)), "{end:?}");
     }
 
     #[test_id(tcab7yb)]
     #[test]
     fn a_manifest_error_two_members_touch_blocks_when_the_mender_is_unsure() {
         let mut f = Fake::new(|_, _| false);
+        f.bisects = true;
         f.compiler = Some(Box::new(|_| {
             Some("error: duplicate key\n  --> spira-lc/Cargo.toml:44:1\n".to_string())
         }));
