@@ -84,9 +84,70 @@ pub fn flip_test_id(test: &str) -> Option<String> {
     shaped.then(|| format!("test:{id}"))
 }
 
-/// The incident reference of a flipping test: its id when it carries one, so a rename files no second incident.
-pub fn flip_reference(repo: &str, test: &str) -> String {
-    format!("test-flip:{repo}:{}", flip_test_id(test).as_deref().unwrap_or(test))
+/// The incident reference of a test the judge ruled red on the base: its id when it carries one, so a rename files no second incident.
+pub fn base_red_reference(repo: &str, test: &str) -> String {
+    format!("test-base-red:{repo}:{}", flip_test_id(test).as_deref().unwrap_or(test))
+}
+
+/// A tree the gate judge may have the failing tests rerun on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Branch,
+    Base,
+}
+
+/// What the gate judge rules on a red other items showed on disjoint diffs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    Branch,
+    Base,
+    Flaky,
+}
+
+impl Call {
+    pub fn parse(word: &str) -> Option<Call> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "branch" => Some(Call::Branch),
+            "base" => Some(Call::Base),
+            "flaky" => Some(Call::Flaky),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Call::Branch => "branch",
+            Call::Base => "base",
+            Call::Flaky => "flaky",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub call: Call,
+    pub evidence: String,
+}
+
+/// Another item that showed one of the failing tests on a diff sharing no file with the branch's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherRed {
+    pub bead: String,
+    pub tests: Vec<String>,
+    pub digest: String,
+    pub paths: Vec<String>,
+}
+
+/// What the gate judge is handed: the red, the items that showed it, the base's result as the gate
+/// has it, and `rerun`, which runs the failing tests on a side's tree and answers the output.
+pub struct JudgeAsk<'a> {
+    pub bead: &'a str,
+    pub tip: &'a str,
+    pub repo: &'a Path,
+    pub output: &'a str,
+    pub others: &'a [OtherRed],
+    pub base_result: &'a str,
+    pub deadline_secs: u64,
+    pub rerun: &'a dyn Fn(Side) -> String,
 }
 
 pub trait World {
@@ -199,9 +260,14 @@ pub trait World {
     }
     /// `spira-lc fact add <bead> --kind gate-start`: the gate holds its tree and begins running.
     fn lc_gate_start(&self, bead: &str);
-    /// Files the Ops incident asking for the flipping `test` of `repo` to be deleted. Dedups on the test.
-    fn file_flip(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<(), String> {
+    /// Files the Ops incident naming `test` of `repo` as red on the base. Dedups on the test.
+    fn file_base_red(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<(), String> {
         Ok(())
+    }
+    /// Asks the gate judge to rule on a red; Err is no verdict (unavailable, missed its deadline, or
+    /// answered outside `branch`, `base`, `flaky`).
+    fn gate_judge(&self, _ask: &JudgeAsk) -> Result<Judged, String> {
+        Err("no gate judge in this world".into())
     }
     /// Files the fix bead for a test that flipped in this gate and returns its id.
     fn file_flip_fix(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<String, String> {

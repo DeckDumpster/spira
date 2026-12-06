@@ -9,7 +9,7 @@ use crate::own;
 use spira_config::ejection;
 use crate::machine::{self, GateState, Run};
 use crate::parse::{self, Attribution};
-use crate::ports::{Ctx, Merge, World};
+use crate::ports::{Call, Ctx, JudgeAsk, Judged, Merge, OtherRed, Side, World};
 use rebase_stale::merge_into;
 use crate::stall;
 use crate::stopped::Stopped;
@@ -197,20 +197,29 @@ struct State {
 /// `batcher/src/drive.rs`.
 pub const MAX_GATE_FLIPS: usize = 3;
 
+/// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
+fn red_rerun_command(comp: &Composition, out: &str) -> String {
+    let Composition::Unit { crates, targets, .. } = comp else { return String::new() };
+    let rerunnable = |t: &&String| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+    let failed = parse::failed_tests(out);
+    let nextest: Vec<String> = parse::failed_nextest(out).into_iter().filter(|t| rerunnable(&t)).collect();
+    let libtest: Vec<String> = failed.iter().filter(|t| !parse::failed_nextest(out).contains(t)).filter(rerunnable).cloned().collect();
+    compose::unit_rerun_command(crates, *targets, &nextest, &parse::cargo_reruns(out), &libtest)
+}
+
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
 /// the failing tests run once more on the same tree under the same nextest config. A test
 /// green on the rerun is a flip: fix bead filed, registry row written, verdict stands without
 /// it. `Err` is a verdict that ends the trial.
 fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Result<RerunNote, Verdict> {
-    let Composition::Unit { crates, targets, .. } = at.comp else { return Ok(RerunNote::default()) };
+    if !matches!(at.comp, Composition::Unit { .. }) {
+        return Ok(RerunNote::default());
+    }
     let failed = parse::failed_tests(at.out);
     if parse::red_units(at.out, at.tiers) != ["phase:test"] || failed.is_empty() || parse::red_fence(at.out) {
         return Ok(RerunNote::default());
     }
-    let rerunnable = |t: &&String| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
-    let nextest: Vec<String> = parse::failed_nextest(at.out).into_iter().filter(|t| rerunnable(&t)).collect();
-    let libtest: Vec<String> = failed.iter().filter(|t| !parse::failed_nextest(at.out).contains(t)).filter(rerunnable).cloned().collect();
-    let rerun_cmd = compose::unit_rerun_command(crates, *targets, &nextest, &parse::cargo_reruns(at.out), &libtest);
+    let rerun_cmd = red_rerun_command(at.comp, at.out);
     let mut again = String::new();
     if !rerun_cmd.is_empty() {
         if *at.test_secs >= at.deadline {
@@ -289,14 +298,9 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         let body = format!(
             "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\nRerun:     {}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
             line(at.out), line(&again), tree = at.tree_id);
-        let unrecordable = |what: &str, e: String| v(NOVERDICT, "flip-unrecorded", format!(
-            "gate: {name}'s test {t} flipped (red, then green on a rerun of the same tree {}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {bead}.", at.tree_id));
-        let fix = w.file_flip_fix(at.repo, &t, &title, &body).map_err(|e| unrecordable("its fix bead could not be filed", e))?;
-        let reason = format!("{id} flipped in the gate of {bead} (red, then green on a rerun of the same tree {})", at.tree_id);
-        let row = w.registry_disable(&id, &fix, &reason).map_err(|e| unrecordable(&format!("its registry row could not be written (fix bead {fix})"), e))?;
-        let until = crate::real::utc_of(row.until.max(0) as u64);
-        let line = format!("gate: flipped — {t} red, then green on a rerun of the same tree; disabled until {}, fix bead {fix}", &until[..10]);
-        w.eprint(&line);
+        let seen = format!("red, then green on a rerun of the same tree {}", at.tree_id);
+        let reason = format!("{id} flipped in the gate of {bead} ({seen})");
+        let line = disable_test(w, &DisableScope { repo: at.repo, name, bead: &bead, seen: &seen }, &t, &id, &title, &body, &reason)?;
         notes.push_str(&line);
         notes.push('\n');
         flipped.push(t);
@@ -323,6 +327,44 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         tail.push('\n');
     }
     Ok(RerunNote { text: format!("\n{}", tail.trim_end()), held: !held.is_empty() })
+}
+
+struct Shared {
+    flips: Vec<(String, Vec<String>)>,
+    others: Vec<OtherRed>,
+}
+
+/// Why a judged flaky red did not pass: a verdict that ends the gate, or a reason to charge the branch.
+enum Stop {
+    Verdict(Verdict),
+    Branch(String),
+}
+
+/// The config key bounding the gate judge's wait.
+const JUDGE_DEADLINE_KEY: &str = "SPIRA_GATE_JUDGE_DEADLINE_SECS";
+
+fn judge_deadline(raw: &str) -> Result<u64, String> {
+    raw.trim().parse::<u64>().ok().filter(|s| *s > 0).ok_or_else(|| format!("{JUDGE_DEADLINE_KEY} is not a positive number of seconds: {raw:?}"))
+}
+
+struct DisableScope<'a> {
+    repo: &'a str,
+    name: &'a str,
+    bead: &'a str,
+    seen: &'a str,
+}
+
+/// The fix bead and the registry row that disable `test`; the note line on success. A record that
+/// cannot be written is the `flip-unrecorded` NO_VERDICT: a flip is never passed without it.
+fn disable_test<W: World>(w: &W, at: &DisableScope, test: &str, id: &str, title: &str, body: &str, reason: &str) -> Result<String, Verdict> {
+    let unrecordable = |what: &str, e: String| v(NOVERDICT, "flip-unrecorded", format!(
+        "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead));
+    let fix = w.file_flip_fix(at.repo, test, title, body).map_err(|e| unrecordable("its fix bead could not be filed", e))?;
+    let row = w.registry_disable(id, &fix, reason).map_err(|e| unrecordable(&format!("its registry row could not be written (fix bead {fix})"), e))?;
+    let until = crate::real::utc_of(row.until.max(0) as u64);
+    let line = format!("gate: flipped — {test} {}; disabled until {}, fix bead {fix}", at.seen, &until[..10]);
+    w.eprint(&line);
+    Ok(line)
 }
 
 #[derive(Default)]
@@ -1315,13 +1357,16 @@ impl<'w, W: World> Trial<'w, W> {
         }
 
         // THE RERUN comes before the checkout of the base: it runs on the tree the first run ran on.
-        let rerun = {
+        let rerun_env = {
             let mut rerun_env = compose::test_phase_env(&with_bins(env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED")), tree_def.as_ref(), tools.as_ref()), jobs);
             rerun_env.retain(|(k, _)| k != spira_config::unit_tier::DENY_LIST_ENV);
             rerun_env.push((spira_config::unit_tier::DENY_LIST_ENV.to_string(), tree.join(compose::DENY_LIST).to_string_lossy().into_owned()));
+            rerun_env
+        };
+        let rerun = {
             let timeout_left = eff(self.s.test_secs);
             let tree_id = if self.s.branch_tree.is_empty() { want_tree.clone() } else { self.s.branch_tree.clone() };
-            let attempt = RerunScope { comp: &comp, out: &out, tiers: &tiers, env: rerun_env, tree: &tree, tree_id: &tree_id, timeout: &timeout_left, deadline, by_deadline, repo: &self.s.repo_name, bead: &self.s.bead, test_secs: &mut self.s.test_secs, phases: &mut self.s.phases, reruns: &mut self.s.reruns };
+            let attempt = RerunScope { comp: &comp, out: &out, tiers: &tiers, env: rerun_env.clone(), tree: &tree, tree_id: &tree_id, timeout: &timeout_left, deadline, by_deadline, repo: &self.s.repo_name, bead: &self.s.bead, test_secs: &mut self.s.test_secs, phases: &mut self.s.phases, reruns: &mut self.s.reruns };
             match rerun_red_tests(w, attempt, &name, &cmd) {
                 Ok(note) => note,
                 Err(verdict) => return verdict,
@@ -1552,19 +1597,51 @@ impl<'w, W: World> Trial<'w, W> {
                         "gate: {name}'s own gate failed: {cmd}\n{out}\ngate: {own}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}",
                         spaced(&inherited), spaced(&base_reds), rerun.text));
                 }
-                if let Some(flips) = (!rerun.held).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
-                    let notes: String = flips.iter().map(|(t, beads)| format!(
-                        "gate: not judged — {t} also failed on {} with disjoint diffs in the last 7d: a red on the base or in the gate, not this branch's\n",
-                        beads.join(", "))).collect();
-                    let held = self.file_flips(&flips, &out);
-                    let held = if held.is_empty() {
-                        String::new()
+                let mut judged_note = String::new();
+                if let Some(shared) = (!rerun.held).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
+                    let rerun_cmd = red_rerun_command(&comp, &out);
+                    let rerun_timeout = eff(self.s.test_secs);
+                    let base_result = if base_out.trim().is_empty() {
+                        format!("{base} gave no result: its tests were not run")
                     } else {
-                        let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no deletion incident filed", held.join(" "));
-                        self.w.eprint(&line);
-                        format!("{line}\n")
+                        format!("{base}'s fences were run, not its tests (unit mode tries the base's fences only):\n{}", parse::tail_bytes(&base_out, 4000))
                     };
-                    return v(PASS, "pass", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{notes}{held}"));
+                    let (judge_secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
+                    let rerun_on = |side: Side| -> String {
+                        let rev_of = if side == Side::Branch { (&rev, &want) } else { (&base_rev, &base_rev) };
+                        if rerun_cmd.is_empty() {
+                            return "no rerun command can be built for this red".into();
+                        }
+                        if let Err(e) = w.checkout(&repo, &tree, rev_of.0, rev_of.1) {
+                            return format!("the tree could not be put at {}: {e}", rev_of.0);
+                        }
+                        moved.set(true);
+                        let t = w.now();
+                        let (rc, o) = w.run_gate(&tree, &rerun_env, &rerun_timeout, &rerun_cmd);
+                        judge_secs.set(judge_secs.get() + w.now().saturating_sub(t));
+                        format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
+                    };
+                    let asked = judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
+                        w.gate_judge(&JudgeAsk { bead: &self.s.bead, tip: &self.s.branch_tip, repo: &repo, output: &out, others: &shared.others, base_result: &base_result, deadline_secs, rerun: &rerun_on })
+                    });
+                    self.s.test_secs += judge_secs.get();
+                    if moved.get() {
+                        if let Err(e) = w.checkout(&repo, &tree, &rev, &want) {
+                            w.eprint(&format!("gate: the tree could not be put back at {rev} after the judge's reruns: {e}"));
+                        }
+                    }
+                    match asked {
+                        Ok(Judged { call: Call::Base, evidence }) => {
+                            return self.pass_judged_base(&shared.flips, &out, &name, &cmd, &evidence);
+                        }
+                        Ok(Judged { call: Call::Flaky, evidence }) => match self.pass_judged_flaky(&shared.flips, &out, &name, &cmd, &evidence) {
+                            Ok(verdict) => return verdict,
+                            Err(Stop::Verdict(verdict)) => return verdict,
+                            Err(Stop::Branch(why)) => judged_note = format!("\ngate: the gate judge ruled the red flaky, but {why}; it is charged to this branch"),
+                        },
+                        Ok(Judged { call: Call::Branch, evidence }) => judged_note = format!("\ngate: the gate judge ruled the red this branch's: {evidence}"),
+                        Err(why) => judged_note = format!("\ngate: the gate judge gave no verdict ({why}); the red is charged to this branch"),
+                    }
                 }
                 let failed = parse::failed_tests(&out);
                 let closing = if !base_ran && rerun.held {
@@ -1577,7 +1654,7 @@ impl<'w, W: World> Trial<'w, W> {
                 } else {
                     format!("gate: the same command passes against {base}, so this is the branch's own.")
                 };
-                v(FAIL, "branch-red", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}", rerun.text))
+                v(FAIL, "branch-red", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}{judged_note}", rerun.text))
             }
             Attribution::BaseTimeout(s) => {
                 self.s.suite = s;
@@ -1812,20 +1889,30 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// The failing tests of `out` when the unit test phase is its only red and every failing test
-    /// also failed on other beads with disjoint diffs; `None` on any doubt, leaving the red the branch's.
-    fn shared_unit_red(&self, out: &str, tiers: &[Tier]) -> Option<Vec<(String, Vec<String>)>> {
+    /// also failed on other beads with disjoint diffs, with those beads; `None` on any doubt,
+    /// leaving the red the branch's. It only decides whether the gate judge is asked.
+    fn shared_unit_red(&self, out: &str, tiers: &[Tier]) -> Option<Shared> {
         let tip = self.s.branch_tip.as_str();
         if self.s.bead.is_empty() || tip.is_empty() || tip == "-" || parse::red_units(out, tiers) != ["phase:test"] || parse::failed_tests(out).is_empty() || parse::red_fence(out) {
             return None;
         }
         let digest = ejection::digest(tip, &self.changed_paths(), out);
         let prior = self.w.lc_prior_failures(self.w.now() as i64 - ejection::LOOKBACK_SECS).ok()?;
-        ejection::flipped(&self.s.bead, &digest, &prior)
+        let flips = ejection::flipped(&self.s.bead, &digest, &prior)?;
+        let others = ejection::shared_reds(&self.s.bead, &digest, &prior)
+            .into_iter()
+            .map(|(bead, tests)| {
+                let digests: Vec<&str> = prior.iter().filter(|(b, _)| *b == bead).map(|(_, d)| d.as_str()).collect();
+                let paths = digests.iter().flat_map(|d| ejection::parse(d).files).collect();
+                OtherRed { bead, tests, digest: digests.join("\n"), paths }
+            })
+            .collect();
+        Some(Shared { flips, others })
     }
 
-    /// One deletion incident for each of the first [`MAX_GATE_FLIPS`] flipping tests; returns the
-    /// rest, held back. A filing, failed or held, never changes the verdict.
-    fn file_flips(&self, flips: &[(String, Vec<String>)], out: &str) -> Vec<String> {
+    /// The judge ruled the red the base's: one incident for each of the first [`MAX_GATE_FLIPS`]
+    /// tests, the rest named as held back. A filing, failed or held, never changes the verdict.
+    fn pass_judged_base(&self, flips: &[(String, Vec<String>)], out: &str, name: &str, cmd: &str, evidence: &str) -> Verdict {
         let failures = ejection::failures(out);
         let (filed, held) = flips.split_at(flips.len().min(MAX_GATE_FLIPS));
         for (test, beads) in filed {
@@ -1834,15 +1921,55 @@ impl<'w, W: World> Trial<'w, W> {
                 Some(id) => format!("{test} [{id}]"),
                 None => test.clone(),
             };
-            let title = format!("test {named} flips: red on {} beads with disjoint diffs", beads.len() + 1);
+            let title = format!("test {named} is red on the base: it failed on {} beads with disjoint diffs", beads.len() + 1);
             let body = format!(
-                "{named} fails at {at} on {} (tip {}) and on {} with disjoint diffs: a test that fails on unrelated diffs flips.\n\nDelete it in the same round (law-a-test-that-flips-is-deleted) and file a follow-on bead that restores the coverage it gave.\n",
+                "{named} fails at {at} on {} (tip {}) and on {}, on diffs sharing no file; the gate judge ruled it red on the base, not in any of those branches.\n\nThe judge's evidence:\n{evidence}\n",
                 self.s.bead, self.s.branch_tip, beads.join(", "));
-            if let Err(e) = self.w.file_flip(&self.s.repo_name, test, &title, &body) {
-                self.w.eprint(&format!("gate: could not file the deletion of flipping test {test}: {e}"));
+            if let Err(e) = self.w.file_base_red(&self.s.repo_name, test, &title, &body) {
+                self.w.eprint(&format!("gate: could not file the base red of {test}: {e}"));
             }
         }
-        held.iter().map(|(test, _)| test.clone()).collect()
+        let mut text = format!("gate: {name}'s own gate failed: {cmd}\n{out}\ngate: the gate judge ruled the red the base's, not this branch's: {evidence}\n");
+        for (t, beads) in flips {
+            text.push_str(&format!("gate: not judged against this branch — {t} also failed on {} with disjoint diffs in the last 7d\n", beads.join(", ")));
+        }
+        if !held.is_empty() {
+            let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no base-red incident filed", held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "));
+            self.w.eprint(&line);
+            text.push_str(&format!("{line}\n"));
+        }
+        v(PASS, "pass", text)
+    }
+
+    /// The judge ruled the red flaky: each of the first [`MAX_GATE_FLIPS`] tests is disabled as a
+    /// gate flip is, the rest named as held back. A test with no id cannot be disabled, so the red stays
+    /// the branch's.
+    fn pass_judged_flaky(&self, flips: &[(String, Vec<String>)], out: &str, name: &str, cmd: &str, evidence: &str) -> Result<Verdict, Stop> {
+        let (disable, held) = flips.split_at(flips.len().min(MAX_GATE_FLIPS));
+        let ids: Vec<(String, String)> = disable.iter().filter_map(|(t, _)| crate::ports::flip_test_id(t).map(|id| (t.clone(), id))).collect();
+        if ids.len() != disable.len() {
+            let unnamed: Vec<&str> = disable.iter().map(|(t, _)| t.as_str()).filter(|t| crate::ports::flip_test_id(t).is_none()).collect();
+            return Err(Stop::Branch(format!("{} carries no test id, so no registry row can hold it", unnamed.join(" "))));
+        }
+        let (repo, bead) = (self.s.repo_name.as_str(), self.s.bead.as_str());
+        let seen = format!("red in this gate and ruled flaky by the gate judge on {} beads' evidence", flips.first().map_or(0, |(_, b)| b.len() + 1));
+        let mut text = format!("gate: {name}'s own gate failed: {cmd}\n{out}\ngate: the gate judge ruled the red flaky, not this branch's: {evidence}\n");
+        for (t, id) in &ids {
+            let beads = flips.iter().find(|(f, _)| f == t).map(|(_, b)| b.join(", ")).unwrap_or_default();
+            let title = format!("{repo}: {t} was ruled flaky by the gate judge in the gate of {bead} and was disabled — fix it or replace it with a deterministic test");
+            let body = format!(
+                "{t} was red in the gate of {bead} and on {beads}, on diffs sharing no file. The gate judge ruled it flaky, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n");
+            let reason = format!("{id} ruled flaky by the gate judge in the gate of {bead}");
+            let line = disable_test(self.w, &DisableScope { repo, name, bead, seen: &seen }, t, id, &title, &body, &reason).map_err(Stop::Verdict)?;
+            text.push_str(&line);
+            text.push('\n');
+        }
+        if !held.is_empty() {
+            let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no row, no bead", held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "));
+            self.w.eprint(&line);
+            text.push_str(&format!("{line}\n"));
+        }
+        Ok(v(PASS, "pass", text))
     }
 
     /// EJECTED SUITES: the first line of `$SPIRA_RUN/ejected/<bead>` — the suites a
