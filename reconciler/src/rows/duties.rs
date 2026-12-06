@@ -138,9 +138,10 @@ impl Duty {
         }
     }
 
-    /// One step runs the remedy of one gap, except a path under its floor, which takes one prune step each.
+    /// One step runs the remedy of one gap; a path under its floor and a stranded job each take their own,
+    /// since a job is read once, when its deadline falls.
     fn steps_each(self) -> bool {
-        self == Duty::Disk
+        matches!(self, Duty::Disk | Duty::StrandedRuns)
     }
 }
 
@@ -165,8 +166,8 @@ fn acts(check: &Check) -> bool {
     !matches!(check.remedy, Remedy::Escalate)
 }
 
-/// A row over what `observe` reads: a gap is a check that reads `Gap`; a reading nobody can take
-/// is unknown, and so is a pass where every check is unreadable.
+/// A row over what `observe` reads: a gap is a check that reads `Gap`; a pass that may not act is
+/// unknown, and one that finds no gap and cannot read some check is unreadable.
 pub fn duty_row(
     duty: Duty,
     units: &[String],
@@ -186,7 +187,7 @@ pub fn duty_row(
             let unreadable = checks.iter().find_map(|c| if let RawStatus::Unobservable { reason } = &c.raw { Some(reason.clone()) } else { None });
             let gaps: Vec<Check> = checks.into_iter().filter(|c| matches!(c.raw, RawStatus::Gap { .. })).collect();
             if let (true, Some(why)) = (gaps.is_empty(), unreadable) {
-                return Observation::Unknown(why);
+                return Observation::Unreadable(why);
             }
             let size = duty.measure(&gaps);
             *seen.lock().unwrap_or_else(|p| p.into_inner()) = gaps;

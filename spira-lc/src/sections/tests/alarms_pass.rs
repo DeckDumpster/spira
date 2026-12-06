@@ -188,6 +188,17 @@ fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
     assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(false), "a warming rate never clears it");
 }
 
+#[test_id(tlpqjjx)]
+#[test]
+fn when_the_alarms_pass_stops_its_section_reads_stale() {
+    let r = rig();
+    let w = World::new("alarms-stale", Some("sp-ask"));
+    assert!(w.pass(&r).published);
+    assert_eq!(alarms_section(&r)["freshness"]["state"], "Fresh");
+    r.clock.advance(16 * MIN);
+    assert_eq!(alarms_section(&r)["freshness"]["state"], "Stale");
+}
+
 #[test_id(tlve41b)]
 #[test]
 fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe() {

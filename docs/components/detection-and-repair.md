@@ -29,7 +29,7 @@ they have stood for a per-condition sustain period and cleared on the first read
 **3. Remedy.** Where a fault has a mechanical fix, the detector applies it once per occurrence and checks
 on the next pass whether it worked. A remedy that did not close the gap is never repeated silently; the
 finding moves to stage 4. Kinds listed in `SPIRA_RECONCILER_SHADOW_KINDS` are observed and recorded but not
-remedied. As shipped, the shadow list holds the goodput sections `Lifecycle` and `Alarms`.
+remedied.
 
 **4. Tell someone.** There are four sinks, and which one a detector uses is fixed:
 
@@ -100,7 +100,6 @@ detector acts and what every other observer does. Four words mark an observer th
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: incident when the production checkout is off the activated release | none |
 | A container, volume or user unit left by an ended session | `watchtower` `session-leftover`: alarm per object, naming its bead and session; removes nothing | none |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
-| Goodput gaps in `Lifecycle` and `Alarms` | nothing: both sections are on the shadow list, so a step is planned and recorded and no intent is written | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
 | Repeated refused events | `refusal-watch`: incident bead | none |

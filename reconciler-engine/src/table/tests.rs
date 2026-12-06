@@ -225,6 +225,39 @@ fn a_row_whose_observe_is_unknown_takes_no_step_and_is_not_satisfied() {
     assert!(w.records.keys().is_empty());
 }
 
+#[test_id(tl4h2jo)]
+#[test]
+fn a_reading_that_stays_unreadable_past_grace_is_handed_on_once_and_takes_no_step() {
+    let w = World::new();
+    let mut e = w.engine(3);
+    let readable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = readable.clone();
+    let row = w.parts("r").observe(move || match seen.load(Ordering::Relaxed) {
+        true => Observation::Known(json!(0)),
+        false => Observation::Unreadable("the forge did not answer".into()),
+    });
+    e.register_parts(row).unwrap();
+    for at in [0, 599_999] {
+        w.clock.advance_to(at);
+        let report = e.wake(&Wake::Backstop);
+        assert_eq!((report.unknown, report.handed_off), (vec!["r".to_string()], Vec::<String>::new()));
+    }
+    w.clock.advance_to(600_000);
+    assert_eq!(e.wake(&Wake::Backstop).handed_off, ["r"]);
+    w.clock.advance_to(900_000);
+    assert!(e.wake(&Wake::Backstop).handed_off.is_empty(), "once");
+    let raised = w.incidents.raised();
+    assert_eq!(raised.len(), 1);
+    assert!(raised[0].body.contains("the forge did not answer"), "{}", raised[0].body);
+    assert!(w.stepped().is_empty());
+
+    readable.store(true, Ordering::Relaxed);
+    e.wake(&Wake::Backstop);
+    readable.store(false, Ordering::Relaxed);
+    w.clock.advance_to(1_000_000);
+    assert!(e.wake(&Wake::Backstop).handed_off.is_empty(), "a reading that came back starts the grace again");
+}
+
 #[test_id(tyw81jf)]
 #[test]
 fn a_gap_that_reads_zero_deletes_the_record_and_a_zero_gap_never_writes_one() {

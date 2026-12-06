@@ -14,6 +14,7 @@ use spira_store::lc_call::LcClient;
 use crate::settings::Settings;
 
 const ROW_VERB: &str = "reconciler-row";
+const STRANDED_ROW: &str = "queue-stranded-runs";
 
 type Build = Arc<dyn Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>;
 
@@ -145,6 +146,9 @@ pub struct PassOut {
     /// Builder calls the fleet row asked for; the handler asks the scheduler for them.
     #[serde(default)]
     pub calls: u64,
+    /// The stranded-run row read what it was asked and stepped on it or found nothing to do.
+    #[serde(default)]
+    pub stranded_settled: bool,
 }
 
 struct Running {
@@ -208,6 +212,8 @@ impl RowHost {
         let mut out = PassOut::default();
         *self.source.links.stranded.lock().unwrap_or_else(|p| p.into_inner()) = input.stranded.clone();
         let mut merge = |report: reconciler_engine::table::PassReport| {
+            let settles = |rows: &[String]| rows.iter().any(|r| r == STRANDED_ROW);
+            out.stranded_settled |= settles(&report.stepped) || settles(&report.satisfied);
             out.ran.extend(report.ran);
             out.stepped.extend(report.stepped);
             out.errors.extend(report.store_errors.into_iter().chain(report.handoff_errors));

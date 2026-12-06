@@ -8,6 +8,8 @@ use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
+use crate::row_host::PassIn;
+
 pub const STREAM: &str = "watch.reconciler";
 pub const TICK: EventKindTag = "reconciler.tick";
 pub const STATE: EventKindTag = "reconciler.state";
@@ -68,6 +70,16 @@ impl Reconciler {
         Command::Emit(EventKind::new(STATE, &serde_json::to_string(book).unwrap_or_default()))
     }
 
+    /// Forgets the fired deadlines the answered pass was asked to read. Until a pass settles them they
+    /// stay, so one that failed, timed out or was halted is read again on the next tick.
+    pub(super) fn forget_read(view: &Projection, ev: &Event) -> Option<Command> {
+        let asked: PassIn = serde_json::from_str(&super::answered_spec(view, ev)?.input).ok()?;
+        let carried = Self::book(view, &ev.stream);
+        let mut book = carried.clone();
+        book.stranded.retain(|key, due| !(asked.stranded.contains(slug_of(key)) && *due <= asked.at));
+        (book != carried).then(|| Self::state(&book))
+    }
+
     /// A job's delivery is passed to the task's own stream, where the deadline it arms or disarms is carried.
     fn job_delivery(&self, ev: &Event) -> Vec<Command> {
         let Some(ForgeChanged { repository, kind, number: Some(job) }) = ForgeChanged::parse(&ev.kind.body) else { return vec![] };
@@ -112,12 +124,7 @@ impl Handler for Reconciler {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            // The rows read this event against the book as it stood, so a fired deadline is read once and then forgotten.
-            let carried = Self::book(view, &ev.stream);
-            let mut book = carried.clone();
-            book.stranded.retain(|_, due| *due > ev.at);
-            let due = book.stranded.values().min().map(|at| Command::Due { at: *at });
-            return (book != carried).then(|| Self::state(&book)).into_iter().chain(due).collect();
+            return Self::book(view, &ev.stream).stranded.values().filter(|due| **due > ev.at).min().map(|at| Command::Due { at: *at }).into_iter().collect();
         }
         self.arm(view, ev)
     }

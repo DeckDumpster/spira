@@ -26,6 +26,7 @@ struct Forge {
     clock: Mutex<Option<VirtualClock>>,
     reads: Mutex<Vec<(u64, String)>>,
     reruns: Mutex<Vec<(u64, String)>>,
+    failing: std::sync::atomic::AtomicBool,
 }
 
 impl Forge {
@@ -43,7 +44,10 @@ impl EffectRunner for Forge {
                     self.reads.lock().unwrap().push((self.now(), repo.clone()));
                     self.reruns.lock().unwrap().push((self.now(), format!("forge workflow-rerun {repo} 77 --wait-cancel 120")));
                 }
-                Ok(serde_json::to_string(&PassOut::default()).unwrap())
+                if !asked.stranded.is_empty() && self.failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    return Err("the forge did not answer".into());
+                }
+                Ok(serde_json::to_string(&PassOut { stranded_settled: true, ..PassOut::default() }).unwrap())
             }
             _ => Ok(String::new()),
         }
@@ -152,4 +156,17 @@ fn a_fired_deadline_is_read_once_and_a_later_pass_asks_the_forge_nothing() {
     let queued = 60_000;
     s.run(vec![(queued, job(1, ForgeKind::JobQueued, 9))], queued + 3 * MIN_AGE_MS);
     assert_eq!(s.reads(), vec![(queued + MIN_AGE_MS, REPO.to_string())]);
+}
+
+#[test_id(teohk09)]
+#[test]
+fn a_deadline_whose_pass_failed_is_read_again_by_a_later_pass_and_then_forgotten() {
+    let s = Scheduler::new();
+    s.forge.failing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let queued = 60_000;
+    s.run(vec![(queued, job(1, ForgeKind::JobQueued, 9))], DAY_MS);
+    let reads = s.reads();
+    assert_eq!(reads.len(), 2, "the failed read and one more: {reads:?}");
+    assert_eq!(reads[0], (queued + MIN_AGE_MS, REPO.to_string()));
+    assert!(reads[1].0 > reads[0].0);
 }

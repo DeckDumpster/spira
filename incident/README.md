@@ -5,7 +5,7 @@ detector that filed beads itself would file one per pass; a detector that mailed
 crate gives every finding a reference, and keeps one open bead per reference however often it is raised: a
 repeat becomes a recurrence note, a recent closure is reopened, and a filing that cannot reach the bead
 store is kept on a row and retried. It also owns the lighter sink, the retained alarm topic, the pass that
-pages the operator when the goodput loop has no lever left, and the rule by which an incident closes
+pages on a raised condition, and the rule by which an incident closes
 itself. Detectors link the library (`refusal-watch`, `watchtower`, `gate`, `landing-pass`,
 `spira-lc`, the scheduler); the `incident` program gives the same verbs to shells and to the Ops persona
 through the `work` tool.
@@ -65,7 +65,7 @@ Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 | `<run>/alarms-pages.tsv` | Pages sent, per section and condition, kept seven days. |
 | `<run>/alarms-floor.tsv` | The standing floor ask. |
 | Alarm-attempt rows in the time series | Every attempt to reach someone, with its outcome; a failed one keeps the message. |
-| The `Alarms` section in the store | Published by `alarms-pass`: delivery health, dead-man and heartbeat readings. |
+| The `Alarms` section in the store | Published by `alarms-pass`: delivery health. |
 | Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `settle-fired:<fix set>`, `delivers:action` or `delivers:note:<ledger>`. |
 
 ## How it works
@@ -149,16 +149,9 @@ its open round-red incidents whose last filing (creation or recurrence stamp; a 
 
 ### The alarms pass
 
-`alarms_pass::run` is the owner of the `Alarms` section in the goodput loop. From one section snapshot it:
-applies any retry-delivery intent addressed to it; computes the dead-man over the goodput pass; builds
-page candidates from the pass record (a gap with no lever, or with every action exhausted), from
-conditions marked page-on-raise, and from a stale dead-man; pages them; keeps one standing ask open while
-the goodput rate is under its floor; pings the off-host heartbeat URL under a five-second deadline, only
-while the dead-man is fresh; and publishes the section.
-
-`page::decide` sends a page-on-raise condition once per raise. For the others it sends when a condition
-has no page inside the last day, stays quiet when identity and evidence are unchanged, and otherwise adds
-a note to the open ask.
+`alarms_pass::run` is the owner of the `Alarms` section. From one section snapshot it: applies any
+retry-delivery intent addressed to it; pages conditions marked page-on-raise, once per raise; keeps one
+standing ask open while the goodput rate is under its floor; and publishes the section.
 
 `deliver` tries the primary path, the mail library in-process, and on failure the fallback, which writes
 the message directly into the mailbox directory. Every attempt is recorded. `--no-fallback` and the probe
@@ -182,8 +175,7 @@ use the primary path alone, so `incident.probe` proves it works.
 | Broker does not take a clear | `alarm --clear: alarm/<reference> not cleared: <error>`, exit 1; the alarm stays listed for another try. |
 | Primary page delivery fails | The fallback writes the mailbox file; both attempts are recorded. With `--no-fallback` the error is returned. |
 | Both delivery paths fail | The error names both; the failed attempt keeps the message, and the `Alarms` section counts it as undelivered for a later retry intent. |
-| Section snapshot unreadable, or the pass record does not decode | `alarms-pass` fails with that error and publishes nothing. |
-| Observability plane halted, or the goodput task not armed | The dead-man is `Waiting`, not stale: no page. |
+| Section snapshot unreadable | `alarms-pass` fails with that error and publishes nothing. |
 | `settle` cannot list its candidates | Exit 1. A skipped incident is not a failure. |
 | `floor-cleared` cannot read the section | An error, which a moot check reads as still standing. |
 

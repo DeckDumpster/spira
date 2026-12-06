@@ -991,7 +991,7 @@ pub fn plan_reminders(cfg: &Config, ctrl: &spira_ctrl::CtrlData, sent: &std::col
         let reason = spira_ctrl::reason(ctrl, subject).unwrap_or("");
         let mail = Mail {
             mailbox: "concierge".into(),
-            subject: format!("reconciler: suspension of {} is due for review", subject),
+            subject: format!("SUSPENSION: {} is due for review", subject),
             kind: "note".into(),
             default: None,
             class: None,
@@ -2335,6 +2335,10 @@ pub fn sweep_holds(cfg: &Config) -> HoldsReport {
         }
     }
     let _ = holds::save_state(&state_path, &state);
+    // A hold that stands ages toward a threshold no event announces, so the next look is armed.
+    if report.visited > 0 || report.cannot_tell.is_some() {
+        cfg.arm(cfg.now_secs + cfg.hold_sweep_secs);
+    }
     report
 }
 
@@ -2638,7 +2642,10 @@ mod tests {
 
 
 
+    #[derive(Default)]
     struct Filings {
+        /// What `list` answers, when a test seeds the holds.
+        listed: Option<&'static str>,
         lc: std::sync::Mutex<Vec<String>>,
         incidents: std::sync::Mutex<Vec<String>>,
     }
@@ -2655,7 +2662,12 @@ mod tests {
         }
         fn lc(&self, argv: &[&str]) -> Result<String, String> {
             self.lc.lock().unwrap().push(argv.join("\u{1f}"));
-            Ok("sp-new\n".into())
+            Ok(match (self.listed, argv.first().copied()) {
+                (Some(rows), Some("list")) => rows.into(),
+                (Some(_), Some("history")) => r#"[{"seq":1,"event":"Hold","applied":1,"actor":"x","at":9000,"to_state":"READY","evidence":{"Hold":{"kind":"Manual","cause":"manual-hold"}}}]"#.into(),
+                (Some(_), Some("list-asks")) => "[]".into(),
+                _ => "sp-new\n".into(),
+            })
         }
         fn certified_list(&self, _: &Path) -> String {
             String::new()
@@ -2679,7 +2691,7 @@ mod tests {
     #[test]
     fn a_filing_of_the_hold_sweep_reaches_the_store_or_the_incident_intake_in_the_shape_its_kind_names() {
         use hold_sweep::{Filing, FilingKind};
-        let host = Arc::new(Filings { lc: Default::default(), incidents: Default::default() });
+        let host = Arc::new(Filings::default());
         let mut cfg = test_config();
         cfg.host = Some(host.clone());
         let file = |kind, title| cfg.file_bead(&Filing { kind, title, body: "the body", repo: "spira" });
@@ -2697,7 +2709,7 @@ mod tests {
     #[test]
     fn a_pass_inside_the_sweep_interval_still_runs_when_a_verdict_arrived_or_a_deadline_fell() {
         let dir = scratch_dir("hold-sweep-due");
-        let host = Arc::new(Filings { lc: Default::default(), incidents: Default::default() });
+        let host = Arc::new(Filings::default());
         let mut cfg = test_config();
         cfg.host = Some(host);
         cfg.spira_run = dir.to_path_buf();
@@ -2709,6 +2721,22 @@ mod tests {
         let c = spira_config::hold_diagnosis::Case { kind: "hold-diagnosis".into(), bead: "sp-a".into(), repo: "spira".into(), trigger: "poison".into(), id: "1".into(), started: 9_000, deadline: 9_950, reason: String::new(), transcript: String::new(), claims: vec![], history: String::new(), session: String::new(), done: vec![] };
         spira_config::hold_diagnosis::write_case(&case, &c).unwrap();
         assert!(sweep_holds(&cfg).ran, "its deadline fell after the last pass");
+    }
+
+    #[test_id(tswzsfr)]
+    #[test]
+    fn a_sweep_that_runs_arms_the_next_look_while_anything_is_held_and_none_when_nothing_is() {
+        for (listed, armed) in [(r#"[{"bead_id":"sp-a"}]"#, true), ("[]", false)] {
+            let dir = scratch_dir("hold-sweep-rearm");
+            let mut cfg = test_config();
+            cfg.host = Some(Arc::new(Filings { listed: Some(listed), ..Filings::default() }));
+            cfg.spira_run = dir.to_path_buf();
+            cfg.mail_root = dir.join("mail");
+            cfg.now_secs = 10_000;
+            let seen = observe_holds(&cfg);
+            assert!(seen.holds.ran && seen.holds.cannot_tell.is_none(), "{:?}", seen.holds.cannot_tell);
+            assert_eq!(seen.due_secs, armed.then_some(10_000 + cfg.hold_sweep_secs), "holds listed: {listed}");
+        }
     }
 
     #[test_id(tdjvxtb)]
@@ -3465,6 +3493,19 @@ mod tests {
         fn send_mail(&self, _: &Mail) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test_id(tz3fjj9)]
+    #[test]
+    fn one_diverging_timer_is_the_only_unit_gap_when_listing_answers() {
+        let mut h = Listing::new(21);
+        h.disabled = Some("spira-u4.timer".into());
+        let mut cfg = test_config();
+        cfg.host = Some(Arc::new(h));
+        let checks = observe_units(&cfg);
+        let gaps: Vec<&str> = checks.iter().filter(|c| matches!(c.raw, RawStatus::Gap { .. })).map(|c| c.key.as_str()).collect();
+        assert_eq!(gaps, ["units-timer:spira-u4.timer"]);
+        assert!(checks.iter().any(|c| c.key == "units:listing" && matches!(c.raw, RawStatus::Satisfied)));
     }
 
 
