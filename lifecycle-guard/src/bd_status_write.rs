@@ -8,6 +8,7 @@
 
 use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
+use crate::logical;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -40,20 +41,16 @@ pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
 }
 
 pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
-    let code = mask_rust(text);
-    let lines: Vec<String> = text.lines().zip(code.lines()).map(|(o, c)| restore_short_literals(o, c)).collect();
     let mut out = Vec::new();
-    for (idx, n) in lines.iter().enumerate() {
-        if n.trim_start().starts_with("#[cfg(test)]")
-            && lines.get(idx + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.contains(" mod "))
-        {
+    for line in logical::lines(&restore_short_literals(text, &mask_rust(text))) {
+        if logical::opens_test_module(&line.text) {
             break;
         }
-        if let Some(c) = status_write().captures(n) {
+        for c in status_write().captures_iter(&line.text) {
             out.push(Finding {
                 class: Class::BdStatusWrite,
                 file: rel.to_string(),
-                line: idx + 1,
+                line: line.source_line(c.get(0).map_or(0, |m| m.start())),
                 function: None,
                 callee: Some(c[1].to_string()),
                 detail: format!("a bd status write outside reconcile-content; write the control plane and let {WRITER} make bd agree"),

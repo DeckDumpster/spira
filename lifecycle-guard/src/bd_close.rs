@@ -12,8 +12,8 @@
 //! may name a bd `close`. `spira-store/src/lifecycle_row.rs` (`close`) is the one client that
 //! hands spira-lc one.
 //!
-//! Line-oriented over the masked source (`bd_status::mask_rust`) with short literals restored,
-//! the same shape as `bd_status.rs`. A line that also names `"pr"`/`"issue"`/`"run"` is gh's
+//! Judged by logical line (`logical.rs`) over the masked source (`bd_status::mask_rust`) with
+//! short literals restored, the same shape as `bd_status.rs`. A line that also names `"pr"`/`"issue"`/`"run"` is gh's
 //! close, not bd's. Test code is out of scope (a `tests/` directory, `tests.rs`, or what
 //! follows a `#[cfg(test)] mod`).
 //!
@@ -29,6 +29,7 @@
 
 use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
+use crate::logical;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -52,14 +53,24 @@ pub(crate) fn machine_door() -> &'static Regex {
     })
 }
 
-/// `line` with every [`machine_door`] span blanked, so what remains is judged as bd's.
+/// `line` with every [`machine_door`] span blanked, so what remains is judged as bd's. Offsets
+/// are kept.
 pub(crate) fn without_doors(line: &str) -> String {
-    machine_door().replace_all(line, "").into_owned()
+    machine_door().replace_all(line, |c: &regex::Captures<'_>| " ".repeat(c[0].len())).into_owned()
 }
 
-pub(crate) fn gh_close() -> &'static Regex {
+/// Whether the argument vector that `m` (a close or reopen match in `line`) sits in is gh's. A
+/// bracketed vector speaks for itself; a `.arg(` chain is judged with its whole statement.
+pub(crate) fn is_gh(line: &str, m: &regex::Match<'_>) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#""(?:pr|issue|run)""#).unwrap())
+    let names = R.get_or_init(|| Regex::new(r#""(?:pr|issue|run)""#).unwrap());
+    let vector = if m.as_str().starts_with('[') {
+        let end = line[m.start()..].find(']').map_or(line.len(), |p| m.start() + p);
+        &line[m.start()..end]
+    } else {
+        line
+    };
+    names.is_match(vector)
 }
 
 /// The machine, this analyser, and the doors: `bd.rs`, and `content.rs`, the cockpit's
@@ -87,35 +98,47 @@ pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     findings
 }
 
-/// A match arm whose pattern is a slice (`["close", id, ..] => …`) matches a verb; it hands bd nothing.
-fn is_slice_pattern_arm(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with('[') && t.contains("=>")
+/// A const or static list in which `close` follows another name, with no flag anywhere before
+/// it, is a table of verb names, not an argument vector: only flags and their values ever
+/// precede a bd verb.
+fn is_verb_table(line: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"^(?:#\[[^\]]*\] )*(?:pub(?:\([a-z]+\))? )?(?:const|static) [A-Z0-9_]+:[^=]*=[^"]*(?:"[^"-][^"]*", )*"[a-z][^"]*", "close""#).unwrap()
+    })
+    .is_match(line)
+}
+
+/// `line` without the slice pattern that heads a match arm (`["close", id, ..] => …`): it
+/// matches a verb and hands bd nothing.
+fn without_slice_pattern(line: &str) -> String {
+    match line.find("=>") {
+        Some(arrow) if line.starts_with('[') => format!("{}{}", " ".repeat(arrow), &line[arrow..]),
+        _ => line.to_string(),
+    }
 }
 
 pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
-    let code = mask_rust(text);
-    let lines: Vec<String> = text.lines().zip(code.lines()).map(|(o, c)| restore_short_literals(o, c)).collect();
     let mut out = Vec::new();
-    for (idx, n) in lines.iter().enumerate() {
-        if n.trim_start().starts_with("#[cfg(test)]")
-            && lines.get(idx + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.contains(" mod "))
-        {
+    for line in logical::lines(&restore_short_literals(text, &mask_rust(text))) {
+        if logical::opens_test_module(&line.text) {
             break;
         }
-        if is_slice_pattern_arm(n) {
+        if is_verb_table(&line.text) {
             continue;
         }
-        if close_arg().is_match(&without_doors(n)) && !gh_close().is_match(n) {
-            out.push(Finding {
-                class: Class::BdCloseRust,
-                file: rel.to_string(),
-                line: idx + 1,
-                function: None,
-                callee: Some("close".into()),
-                detail: "bd close from Rust bypasses the lifecycle machine; close through `spira-lc close <id> --reason-file -`".into(),
-            });
-        }
+        let judged = without_doors(&without_slice_pattern(&line.text));
+        let Some(m) = close_arg().find_iter(&judged).find(|m| !is_gh(&line.text, m)) else {
+            continue;
+        };
+        out.push(Finding {
+            class: Class::BdCloseRust,
+            file: rel.to_string(),
+            line: line.source_line(m.start() + m.as_str().rfind("\"close\"").unwrap_or(0)),
+            function: None,
+            callee: Some("close".into()),
+            detail: "bd close from Rust bypasses the lifecycle machine; close through `spira-lc close <id> --reason-file -`".into(),
+        });
     }
     out
 }

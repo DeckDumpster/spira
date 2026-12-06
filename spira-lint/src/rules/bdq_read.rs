@@ -11,7 +11,7 @@ use regex::Regex;
 
 use crate::lex::shell;
 use crate::rules::call_deadline::parse_count_allow;
-use crate::rules::store_door::{crate_of, line_at, rust_text, unwrapped};
+use crate::rules::store_door::{crate_of, rust_text, uncovered, unwrapped};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct BdqRead;
@@ -94,13 +94,14 @@ fn in_client_call(text: &str, at: usize) -> bool {
     false
 }
 
-fn rust_hits(text: &str) -> Vec<usize> {
+/// Reads as byte offsets.
+fn rust_hits(text: &str) -> Vec<(usize, ())> {
     static ARGV: OnceLock<Regex> = OnceLock::new();
     let re = ARGV.get_or_init(|| Regex::new(r#"(?:&\s*\[|\bvec!\s*\[)\s*"([a-z-]+)"(?:\s*,\s*"([a-z-]+)")?"#).expect("static regex"));
     re.captures_iter(text)
         .filter(|c| is_read(&c[1], c.get(2).map(|m| m.as_str())))
         .filter(|c| !in_client_call(text, c.get(0).unwrap().start()))
-        .map(|c| line_at(text, c.get(0).unwrap().start()))
+        .map(|c| (c.get(0).unwrap().start(), ()))
         .collect()
 }
 
@@ -135,7 +136,8 @@ fn violations(tree: &Tree) -> Result<Vec<(String, usize)>, LintError> {
             continue;
         }
         for (e, c, t) in fs.iter().filter(|(e, _, _)| !exempt(&e.path)) {
-            keep(&e.path, c, rust_hits(t), &mut out);
+            let lines = uncovered(NAME, OVERRIDE, &e.path, c, t, rust_hits(t));
+            keep(&e.path, c, lines.into_iter().map(|(n, ())| n).collect(), &mut out);
         }
     }
     out.sort();

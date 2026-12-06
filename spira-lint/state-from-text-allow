@@ -11,7 +11,7 @@
 1 unit-name doctor/src/lib.rs
 1 output hel/src/real.rs
 1 unit-name install/src/bin/install.rs
-2 unit-name install/src/bin/units_install.rs
+1 unit-name install/src/bin/units_install.rs
 1 unit-name install/src/guards.rs
 3 unit-name install/src/install_units.rs
 2 unit-name install/src/manifest.rs

@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use regex::bytes::Regex;
 
+use crate::lex::cover::{Covered, Shape};
 use crate::lex::rust;
 use crate::rust_test::{shape, whole_test_files};
 use crate::{Entry, Finding, LintError, Rule, Tree};
@@ -87,17 +88,16 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let cl = rust::classify(src);
     let code = cl.code_only();
     let in_test = |at: usize| whole || regions.iter().any(|(a, b)| *a <= at && at < *b);
-    let line_bounds = |at: usize| {
-        let ls = code[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-        let le = code[at..].iter().position(|b| *b == b'\n').map_or(code.len(), |p| at + p);
-        (ls, le)
-    };
-    let marked = |at: usize| {
+    let structure = Shape::new(&cl);
+    let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
+    let line_marked = |at: usize| {
         let ls = src[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
         let prev = src[..ls.saturating_sub(1)].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
         let end = src[at..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| at + p);
         src[prev..end].windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
     };
+    // The line rule is also read where the statement starts, so wrapping it moves nothing.
+    let marked = |at: usize| covered.has(at) || line_marked(at) || line_marked(structure.first_code(structure.statement(at).0));
     let paused_fn = |at: usize| {
         enclosing_fn(&code, at)
             .is_some_and(|(attrs, open, close)| paused.is_match(&code[attrs..open]) || pause_call.is_match(&code[open..close]))
@@ -109,9 +109,9 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
             brace < at && matching(&code, brace).is_some_and(|end| end > at)
         })
     };
-    let line_asserts = |at: usize| {
-        let (ls, le) = line_bounds(at);
-        assert.is_match(&code[ls..le])
+    let asserts = |at: usize| {
+        let (from, to) = structure.statement(at);
+        assert.is_match(&code[from..to])
     };
     let mut out = Vec::new();
     for m in sleep.find_iter(&code) {
@@ -127,13 +127,13 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     }
     for m in clock.find_iter(&code) {
         let at = m.start();
-        let (ls, le) = line_bounds(at);
-        if !in_test(at) || !cmp.is_match(&code[ls..le]) {
+        let (from, to) = structure.statement(at);
+        if !in_test(at) || !cmp.is_match(&code[from..to]) {
             continue;
         }
         if !marked(at) {
             out.push((cl.line_of(at), COMPARE));
-        } else if line_asserts(at) {
+        } else if asserts(at) {
             out.push((cl.line_of(at), MARKED_COMPARE));
         }
     }

@@ -395,8 +395,7 @@ fn run_main() -> ExitCode {
                 if report.masked.contains(u) {
                     return false;
                 }
-                let subject = u.strip_suffix(&format!("-{instance}.service")).or_else(|| u.strip_suffix(&format!("-{instance}.timer"))).or_else(|| u.strip_suffix(".service")).or_else(|| u.strip_suffix(".timer")).unwrap_or(u.as_str());
-                !suspended.contains(subject)
+                !suspended.contains(&install_units::ctrl_subject(u, &instance))
             })
             .collect();
         let candidates: Vec<String> = live

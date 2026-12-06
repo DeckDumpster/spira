@@ -4,7 +4,7 @@
 //! lifecycle row's `holder`, and nothing reads either off a bd row to decide something.
 //!
 //! The shell half is `lifecycle-read` (shell.rs, a bd show/list in a conditional). Rust has
-//! no grammar in this crate, so this is a line-oriented pass over the masked source
+//! no grammar in this crate, so this is a pass by logical line (`logical.rs`) over the masked source
 //! ([`mask_rust`]: comments blanked, string contents blanked), with a short,
 //! identifier-like literal's text restored so `"closed"` and `"status"` stay visible while
 //! prose inside a longer string never matches. Four shapes are a finding:
@@ -28,6 +28,7 @@
 //! scope that carries bd status for non-work beads.
 
 use crate::finding::{Class, Finding};
+use crate::logical;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -47,7 +48,9 @@ struct Res {
     match_head: Regex,
     status_flag: Regex,
     status_flag_bare: Regex,
+    status_flag_chain: Regex,
     status_value_line: Regex,
+    operands: Regex,
     status_var: Regex,
     other_states: Regex,
     list_call: Regex,
@@ -74,6 +77,8 @@ fn res() -> &'static Res {
             match_head: Regex::new(r"\bmatch\b").unwrap(),
             status_flag: Regex::new(&format!(r#""--status=(?:{BD_STATUSES})|"--status"\s*,\s*"(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
             status_flag_bare: Regex::new(r#""--status"(?:\.into\(\)|\.to_string\(\))?\s*[,)]\s*(?:\S.*)?$"#).unwrap(),
+            status_flag_chain: Regex::new(&format!(r#""--status"(?:\.into\(\)|\.to_string\(\))?\)\.(?:arg|push)\("(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
+            operands: Regex::new(r"&&|\|\|").unwrap(),
             status_value_line: Regex::new(&format!(r#"^\s*(?:\.arg\(|\.push\()?"(?:{BD_STATUSES})(?:,(?:{BD_STATUSES}))*""#)).unwrap(),
             status_var: Regex::new(r#""list".*"--status"\s*,\s*&?[a-z_]*status|"--status"\s*,\s*&?[a-z_]*statuses|"list".*"--status"\s*,\s*[A-Z][A-Z_]*\b|"--status"\.into\(\)\s*,\s*[a-z_]*status"#).unwrap(),
             other_states: Regex::new(r#""(?:queued|completed|merged|success|failure|waiting|pending|requested|cancelled)""#).unwrap(),
@@ -129,6 +134,12 @@ fn compares_status(r: &Res, n: &str) -> bool {
 /// allow-list file, and a second entry is a design change, not a configuration.
 pub const ROWLESS_CONTROLS: &[(&str, &str)] =
     &[("watchtower/src/probes.rs", "rowless_beads")];
+
+/// What an operand compares: the last word left of its `==` or `!=`.
+fn subject(operand: &str) -> &str {
+    let left = operand.split_once("==").or_else(|| operand.split_once("!=")).map_or(operand, |(l, _)| l);
+    left.split_whitespace().last().unwrap_or("").trim_start_matches('(')
+}
 
 /// Test code decides nothing in production: a file under a `tests/` directory, or named
 /// `tests.rs` / `*_tests.rs`.
@@ -302,8 +313,7 @@ pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
 
 pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
     let r = res();
-    let code = mask_rust(text);
-    let lines: Vec<String> = text.lines().zip(code.lines()).map(|(o, c)| restore_short_literals(o, c)).collect();
+    let lines = logical::lines(&restore_short_literals(text, &mask_rust(text)));
     let mut out = Vec::new();
     // The status-named `match` heads still open: (brace depth at the head, line).
     let mut depth: i64 = 0;
@@ -312,10 +322,9 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         ROWLESS_CONTROLS.iter().filter(|(f, _)| *f == rel).map(|(_, n)| *n).collect();
     // Inside a rowless control: the brace depth its `fn` line opened from.
     let mut control: Option<i64> = None;
-    for (idx, n) in lines.iter().enumerate() {
-        if n.trim_start().starts_with("#[cfg(test)]")
-            && lines.get(idx + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.contains(" mod "))
-        {
+    for (idx, line) in lines.iter().enumerate() {
+        let n = line.text.as_str();
+        if logical::opens_test_module(n) {
             break;
         }
         if control.is_none()
@@ -327,32 +336,37 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         }
         let in_control = control.is_some();
         let has_status = r.status_tok.is_match(n);
-        let mut push = |shape: &str, detail: String| {
+        let mut push = |shape: &str, at: Option<regex::Match<'_>>, detail: String| {
             if in_control {
                 return;
             }
             out.push(Finding {
                 class: Class::BdStatusRead,
                 file: rel.to_string(),
-                line: idx + 1,
+                line: line.source_line(at.map_or(0, |m| m.start())),
                 function: None,
                 callee: Some(shape.to_string()),
                 detail,
             });
         };
         let flag_next = r.status_flag_bare.is_match(n)
-            && lines[idx + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| r.status_value_line.is_match(l));
-        if r.other_states.is_match(n) {
-            // A line that also names a GitHub run/PR state ("queued", "merged", …) is about
-            // that state, not a bead's.
-        } else if has_status && compares_status(r, n) {
-            push("compare", "a bd status compared to decide; read the bead's state from spira-lc (show/list/state) instead".into());
+            && lines.get(idx + 1).is_some_and(|l| r.status_value_line.is_match(&l.text));
+        // An operand that names a GitHub run/PR state ("queued", "merged", …) shows its subject
+        // is that run or PR; it speaks for no comparison of anything else in the statement.
+        let operands: Vec<&str> = r.operands.split(n).collect();
+        let elsewhere: Vec<&str> = operands.iter().filter(|o| r.other_states.is_match(o)).map(|o| subject(o)).collect();
+        let compares = operands.iter().any(|o| {
+            !r.other_states.is_match(o) && !elsewhere.contains(&subject(o)) && r.status_tok.is_match(o) && compares_status(r, o)
+        });
+        if compares {
+            push("compare", r.lit.find(n), "a bd status compared to decide; read the bead's state from spira-lc (show/list/state) instead".into());
+        } else if r.other_states.is_match(n) {
         } else if !heads.is_empty() && r.arm.is_match(n) {
-            push("match", "a match arm on a bd status; read the bead's state from spira-lc (show/list/state) instead".into());
-        } else if r.status_flag.is_match(n) || flag_next || r.status_var.is_match(n) || r.list_call.is_match(n) {
-            push("query", "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or spira_config::nonwork for a non-work bead".into());
+            push("match", r.lit.find(n), "a match arm on a bd status; read the bead's state from spira-lc (show/list/state) instead".into());
+        } else if r.status_flag.is_match(n) || r.status_flag_chain.is_match(n) || flag_next || r.status_var.is_match(n) || r.list_call.is_match(n) {
+            push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or spira_config::nonwork for a non-work bead".into());
         } else if r.assignee.is_match(n) && r.assignee_cond.is_match(n) {
-            push("assignee", "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());
+            push("assignee", r.assignee.find(n), "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());
         }
         let opens = n.matches('{').count() as i64;
         let closes = n.matches('}').count() as i64;

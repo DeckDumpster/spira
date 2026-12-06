@@ -74,6 +74,10 @@ Three properties hold for every rule.
   anything is itself a finding, and new code gets no entry.
 - Named exemptions. Where a single line is a considered exception, the rule accepts a marker in a comment on
   that line, or for some rules on the line above, that must carry a reason.
+- Layout independence. `cargo fmt` changes no verdict. In Rust a marker comment also covers the construct it
+  annotates, found from brackets and separators (`lex::cover`): a trailing comment covers the statement or list
+  element it ends, and a comment on its own line the one that follows it, or, after an opening bracket or at the
+  end of a block, the code rustfmt moved it away from. A count list counts each occurrence, never each line.
 
 Allow files share one syntax: a line is an entry unless it is blank or its first non-blank character is `#`.
 They come in three shapes.

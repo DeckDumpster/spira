@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use regex::bytes::Regex;
 
+use crate::lex::cover::Covered;
 use crate::lex::rust::{self, Class};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
@@ -89,8 +90,14 @@ fn is_root_literal(text: &[u8]) -> bool {
     ROOTS.iter().any(|r| t == *r || t.starts_with(&format!("{r}/")) || t.starts_with(&format!("{r}:")))
 }
 
+/// The last `n` bytes before the indentation and line breaks that precede a literal.
+fn trailing(before: &[u8], n: usize) -> &[u8] {
+    let before = before.trim_ascii_end();
+    &before[before.len().saturating_sub(n)..]
+}
+
 fn not_a_path(code_before: &[u8], text: &[u8]) -> bool {
-    let window = &code_before[code_before.len().saturating_sub(48)..];
+    let window = trailing(code_before, 48);
     if text.starts_with(b"/org/freedesktop/") || whole_arg_re().is_match(window) {
         return true;
     }
@@ -161,6 +168,7 @@ impl Rule for CompileTimePath {
             }
             let code = cl.code_only();
             let texts = &text;
+            let covered = Covered::new(&cl, |c| marker_re().is_match(c));
             let mut at = 0;
             while at < src.len() {
                 if cl.class[at] != Class::Literal {
@@ -173,13 +181,16 @@ impl Rule for CompileTimePath {
                 }
                 let Some(text) = literal_text(&src[start..at]) else { continue };
                 let before = &texts[..start];
-                if !is_candidate(text) || after_env_re().is_match(&before[before.len().saturating_sub(96)..]) || not_a_path(&code[..start], text) || skip.iter().any(|(a, b)| *a <= start && start < *b) {
+                if !is_candidate(text) || after_env_re().is_match(trailing(before, 96)) || not_a_path(&code[..start], text) || skip.iter().any(|(a, b)| *a <= start && start < *b) {
                     continue;
                 }
                 let line = cl.line_of(start);
                 let line_start = src[..start].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
                 let line_end = src[start..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| start + p);
-                let message = match marker_re().captures(&src[line_start..line_end]) {
+                let marker = marker_re()
+                    .captures(&src[line_start..line_end])
+                    .or_else(|| covered.by(start).and_then(|c| marker_re().captures(c)));
+                let message = match marker {
                     Some(c) if c[1].iter().all(u8::is_ascii_whitespace) || is_root_literal(text) => MARKER_MESSAGE,
                     Some(_) => continue,
                     None => LITERAL_MESSAGE,

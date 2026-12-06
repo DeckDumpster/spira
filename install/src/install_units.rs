@@ -42,7 +42,7 @@ pub struct Report {
 
 /// Strip the unit's instance suffix and extension back to `ctrl.sh`'s subject name — e.g.
 /// `spira-groom-prod.timer` -> `spira-groom`.
-fn ctrl_subject(unit: &str, instance: &str) -> String {
+pub fn ctrl_subject(unit: &str, instance: &str) -> String {
     let s = unit.to_string();
     for suf in [format!("-{instance}.service"), format!("-{instance}.timer"), ".service".to_string(), ".timer".to_string()] {
         if let Some(stripped) = s.strip_suffix(&suf) {
