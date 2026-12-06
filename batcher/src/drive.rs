@@ -356,6 +356,8 @@ pub trait RoundOps {
     /// row's reason) for the registry's hold, naming a follow-on bead for each, and puts the rows
     /// on the round's deny list; an error blocks the round.
     fn disable_flips(&mut self, flips: &[(String, String)]) -> Result<(), String>;
+    /// The registry ids each flip judgement of this round disabled, one entry per judgement, across its passes.
+    fn flip_judgements(&self) -> Vec<Vec<String>>;
     /// Leaves the flip proof's runs on the failure of `suite`, where its mender reads them.
     fn record_flip_proof(&mut self, _suite: &str, _runs: &[ProofRun]) {}
     /// The registry rows this round lifted, each as (registry test id, owner member).
@@ -1046,8 +1048,24 @@ pub enum RoundEnd {
         red: String,
         probes: usize,
         suspects: Vec<Id>,
+        answers: ProbeAnswers,
     },
+    /// A third pass of the round was red on tests that would again go to the flip judgement: the
+    /// round ends on the tests it flipped, charging and suspecting no member.
+    FlipLimit { tests: Vec<String> },
 }
+
+/// What the probes spent on one red answered, and whether the full membership reproduced it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeAnswers {
+    pub red: usize,
+    pub green: usize,
+    pub none: usize,
+    pub reproduced: bool,
+}
+
+/// Flip judgements one round may take across its passes.
+pub const MAX_FLIP_JUDGEMENTS: usize = 2;
 
 /// Runs each rerun a mender left in `dir` that has no answer yet, on the base plus the members
 /// it does not remove, and writes the answer beside the request.
@@ -1148,6 +1166,8 @@ fn recorded_probes(
 struct Probes {
     used: usize,
     ceiling: usize,
+    size: usize,
+    answers: ProbeAnswers,
     exhausted: bool,
     smallest_red: Option<Vec<Id>>,
     seen: BTreeMap<(Vec<String>, Vec<Id>), Probed>,
@@ -1218,6 +1238,8 @@ impl Probes {
         Probes {
             used: 0,
             ceiling: members + 2,
+            size: members,
+            answers: ProbeAnswers::default(),
             exhausted: false,
             smallest_red: None,
             seen: BTreeMap::new(),
@@ -1246,6 +1268,7 @@ impl Probes {
         self.used += 1;
         let got = probe();
         let v = got.verdict;
+        self.tally(v, members.len());
         if v.is_some() {
             self.ran.push((key.clone(), got.clone()));
             self.seen.insert(key, got.clone());
@@ -1261,8 +1284,29 @@ impl Probes {
         got
     }
 
+    fn tally(&mut self, verdict: Option<bool>, held: usize) {
+        match verdict {
+            Some(true) => self.answers.green += 1,
+            Some(false) => {
+                self.answers.red += 1;
+                self.answers.reproduced |= held == self.size;
+            }
+            None => self.answers.none += 1,
+        }
+    }
+
+    /// Whether a probe of exactly `members` came back green on the failing tests.
+    fn full_green(&self, members: &[Member]) -> bool {
+        let mut ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
+        ids.sort();
+        self.seen
+            .iter()
+            .any(|((_, held), p)| *held == ids && p.verdict == Some(true))
+    }
+
     /// Takes a probe already run elsewhere as had, uncharged.
     fn seed(&mut self, key: ProbeKey, got: Probed) {
+        self.tally(got.verdict, key.1.len());
         if got.verdict == Some(false) {
             let ids = key.1.clone();
             if self.smallest_red.as_ref().is_none_or(|r| ids.len() < r.len()) {
@@ -1335,6 +1379,7 @@ impl Probes {
         RoundEnd::Unconverged {
             red: red.to_string(),
             probes: self.used,
+            answers: self.answers,
             suspects: self
                 .smallest_red
                 .clone()
@@ -2023,6 +2068,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 })
                 .collect();
         }
+        flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
         if actions.is_empty() && kind != "flipped" {
             actions = convict_recurring(runner, ops, f, &tests, &scope, members, probes);
         }
@@ -2041,6 +2087,7 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 },
             );
             (actions, kind, cleared) = narrow;
+            flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
             if actions.is_empty() && kind == "unattributed" && scope != packages {
                 (actions, kind, cleared) = probe_filter_owners(
                     runner,
@@ -2053,7 +2100,8 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
                 );
             }
         }
-        if actions.is_empty() && probes.exhausted {
+        flip_on_full_green(probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
+        if actions.is_empty() && probes.exhausted && kind != "flipped" {
             return Ok(FilterEject::Unconverged(unconverged(
                 ops, &f.name, &f.failed, members, probes,
             )));
@@ -2061,6 +2109,13 @@ fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
         if actions.is_empty() && kind == "flipped" {
             let ids = flip_ids(&f.failed);
             if let Some(ids) = ids.filter(|ids| ids.len() <= MAX_FLIP_TESTS) {
+                let judged = ops.flip_judgements();
+                if judged.len() >= MAX_FLIP_JUDGEMENTS {
+                    let mut tests: Vec<String> = judged.into_iter().flatten().chain(ids).collect();
+                    let mut seen = BTreeSet::new();
+                    tests.retain(|t| seen.insert(t.clone()));
+                    return Ok(FilterEject::FlipLimit(tests));
+                }
                 println!(
                     "batcher: {} red{tests} is red on the round tree, green on rerun, on the base and on every member alone — shaped like a flip, asking its mender",
                     f.name
@@ -2412,6 +2467,24 @@ fn confirmed_attribution<R: RoundRunner, O: RoundOps>(
     )))
 }
 
+/// A red whose search found no owner and whose full membership came back green on the failing
+/// tests is judged as a flip, whichever probe it was.
+fn flip_on_full_green(
+    probes: &Probes,
+    members: &[Member],
+    actions: &[Action],
+    kind: &mut &'static str,
+    cleared: &mut String,
+    tests: &str,
+    red: &str,
+) {
+    if *kind != "flipped" && actions.is_empty() && members.len() > 1 && probes.full_green(members) {
+        *kind = "flipped";
+        *cleared = NOT_IN_PROBE.to_string();
+        println!("batcher: {red} red{tests}: {NOT_IN_PROBE}");
+    }
+}
+
 /// The base-red reason: what failed, then the last commit on the base that touched it.
 fn base_why<O: RoundOps>(ops: &O, paths: &[String], red: &str) -> String {
     match ops.last_touching(paths) {
@@ -2443,6 +2516,8 @@ enum FilterEject {
     },
     /// The probe ceiling was reached: the end the round takes.
     Unconverged(RoundEnd),
+    /// The round's third flip judgement: every test it flipped, the new ones last.
+    FlipLimit(Vec<String>),
 }
 
 /// The smallest `k` for which the first `k` of `members` fail to build, given that all of them do.
@@ -3533,6 +3608,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 green_on,
             } => return Ok(runner_difference(ops, tests, red_on, green_on)),
             FilterEject::Unconverged(end) => return Ok(end),
+            FilterEject::FlipLimit(tests) => return Ok(RoundEnd::FlipLimit { tests }),
         }
     }
     let prior_reds: Vec<String> = prior_suites
@@ -3779,6 +3855,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     green_on,
                 } => return Ok(runner_difference(ops, tests, red_on, green_on)),
                 FilterEject::Unconverged(end) => return Ok(end),
+                FilterEject::FlipLimit(tests) => return Ok(RoundEnd::FlipLimit { tests }),
             };
             runner.stop_main()?;
             members = next;
@@ -4218,6 +4295,8 @@ pub(crate) mod tests {
         pub narrow_clears: bool,
         /// The failing scope rerun on every member together comes back green.
         pub rerun_green: bool,
+        /// Only a rerun narrowed to the failing tests, on every member together, comes back green.
+        pub green_at_named_scope: bool,
         /// A scoped probe is red unless every token is `package=test`, and then red exactly when
         /// the tree holds m3.
         pub m3_alone_fails_named_tests: bool,
@@ -4301,6 +4380,7 @@ pub(crate) mod tests {
                 runner_started: false,
                 narrow_clears: false,
                 rerun_green: false,
+                green_at_named_scope: false,
                 m3_alone_fails_named_tests: false,
                 fails_other: None,
                 fails_other_wide_only: false,
@@ -4356,6 +4436,14 @@ pub(crate) mod tests {
                     .push(members.iter().map(|m| m.id.clone()).collect());
             }
             if self.rerun_green && members.len() == self.members.len() {
+                self.probes
+                    .push(members.iter().map(|m| m.id.clone()).collect());
+                return Some(true);
+            }
+            if self.green_at_named_scope
+                && members.len() == self.members.len()
+                && packages.iter().any(|p| p.contains('='))
+            {
                 self.probes
                     .push(members.iter().map(|m| m.id.clone()).collect());
                 return Some(true);
@@ -4903,6 +4991,9 @@ pub(crate) mod tests {
             self.disabled.push(flips.iter().map(|(t, _)| t.clone()).collect());
             self.disabled_why.extend(flips.iter().cloned());
             Ok(())
+        }
+        fn flip_judgements(&self) -> Vec<Vec<String>> {
+            self.disabled.clone()
         }
         fn record_flip_proof(&mut self, suite: &str, runs: &[ProofRun]) {
             self.proofs.push((suite.to_string(), runs.to_vec()));
@@ -10451,6 +10542,85 @@ pub(crate) mod tests {
         assert!(matches!(end, RoundEnd::Unconverged { .. }), "{end:?}");
     }
 
+    const FLIP_UNIT_B: &str = "FAIL loom factory::tests::a::t0factb";
+    const FLIP_UNIT_C: &str = "FAIL loom factory::tests::a::t0factc";
+
+    fn two() -> Vec<Member> {
+        vec![member("m1"), member("m2")]
+    }
+
+    fn red_on_two_at_package_scope() -> Fake {
+        let mut f = Fake::new(|_, _| false);
+        f.bisects = true;
+        f.green_at_named_scope = true;
+        f.filter = Some(Box::new(|tree| (tree.len() >= 2).then(|| flip_red(&[FLIP_UNIT]))));
+        f
+    }
+
+    fn pass_on(f: &mut Fake, ops: &mut Ops, red: &str) -> RoundEnd {
+        f.prior = Some(flip_red(&[red]));
+        attribute_round(f, ops, &corpus(3), two(), Budget { slots: 6, maxpar: 2 }).unwrap()
+    }
+
+    #[test_id(teuom5i)]
+    #[test]
+    fn a_red_whose_full_membership_reruns_green_at_the_failing_tests_scope_is_disabled_when_the_mender_says_flaky(
+    ) {
+        let mut f = red_on_two_at_package_scope();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
+        let end = pass_on(&mut f, &mut ops, FLIP_UNIT);
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+        assert_eq!(land_ids(end), vec!["m1", "m2"]);
+    }
+
+    #[test_id(t33lrnn)]
+    #[test]
+    fn a_red_whose_full_membership_reruns_green_at_the_failing_tests_scope_is_kept_unnamed_when_no_mender_answers(
+    ) {
+        let mut f = red_on_two_at_package_scope();
+        let mut ops = Ops::default();
+        let end = pass_on(&mut f, &mut ops, FLIP_UNIT);
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+        assert!(ops.incidents.iter().any(|(k, _)| k == "unattributed"), "{:?}", ops.incidents);
+        assert!(ops.unnamed.is_some());
+    }
+
+    #[test_id(truvq9v)]
+    #[test]
+    fn a_later_pass_of_the_round_that_flips_on_a_different_test_is_disabled_too() {
+        let mut f = red_on_two_at_package_scope();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")], vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
+        land_ids(pass_on(&mut f, &mut ops, FLIP_UNIT));
+        let end = pass_on(&mut f, &mut ops, FLIP_UNIT_B);
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()], vec!["test:t0factb".to_string()]]);
+        assert_eq!(land_ids(end), vec!["m1", "m2"]);
+    }
+
+    #[test_id(t80c9cd)]
+    #[test]
+    fn a_third_pass_that_would_flip_again_ends_the_round_on_the_tests_it_flipped_charging_no_member() {
+        let mut f = red_on_two_at_package_scope();
+        let mut ops = Ops {
+            mender_failures: vec![vec![said_flaky("unit-tests")], vec![said_flaky("unit-tests")], vec![said_flaky("unit-tests")]],
+            ..Ops::default()
+        };
+        land_ids(pass_on(&mut f, &mut ops, FLIP_UNIT));
+        land_ids(pass_on(&mut f, &mut ops, FLIP_UNIT_B));
+        let end = pass_on(&mut f, &mut ops, FLIP_UNIT_C);
+        let RoundEnd::FlipLimit { tests } = end else { panic!("{end:?}") };
+        assert_eq!(tests, vec!["test:t0facta", "test:t0factb", "test:t0factc"]);
+        assert_eq!(ops.disabled.len(), 2, "the third red disables nothing: {:?}", ops.disabled);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+    }
+
     const TIMEOUT_UNIT: &str = "TIMEOUT test:git_idle sim::git_idle::t0facta";
 
     #[test_id(thx11xq)]
@@ -11119,9 +11289,9 @@ pub(crate) mod tests {
         assert!(f.untold.is_empty(), "{:?}", f.untold);
     }
 
-    #[test_id(tydztu8)]
+    #[test_id(ttyzm9x)]
     #[test]
-    fn a_red_its_named_tests_do_not_reproduce_alone_is_attributed_on_the_whole_package() {
+    fn a_red_its_named_tests_pass_on_the_full_membership_is_a_flip_not_attributed_on_the_whole_package() {
         let red = FilterRed {
             harness: vec![],
             name: "integration-tests".into(),
@@ -11157,17 +11327,9 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            ops.ejected,
-            vec![("m2".to_string(), vec!["integration-tests".to_string()])]
-        );
-        assert!(
-            f.scoped.iter().any(|s| s == &["testenv=lint_x"])
-                && f.scoped.iter().any(|s| s == &["testenv"]),
-            "{:?}",
-            f.scoped
-        );
-        assert_eq!(land_ids(end), vec!["m1"]);
+        assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+        assert!(ops.incidents.iter().any(|(k, _)| k == "unattributed"), "{:?}", ops.incidents);
     }
 
     #[test_id(tcwcwii)]
@@ -11581,9 +11743,9 @@ pub(crate) mod tests {
         }
     }
 
-    #[test_id(tqar5d6)]
+    #[test_id(t3pwp9p)]
     #[test]
-    fn a_red_the_named_tests_clear_and_no_probe_isolates_stops_at_one_budget_of_members_plus_two() {
+    fn a_red_the_named_tests_clear_on_the_full_membership_goes_to_the_flip_judgement_not_the_probe_ceiling() {
         let red = wide_only_red();
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
@@ -11592,13 +11754,8 @@ pub(crate) mod tests {
         let mut ops = testenv_graph();
         ops.diffs = vec![];
         let end = attribute_round(&mut f, &mut ops, &corpus(3), six(), budget6()).unwrap();
-        assert!(matches!(end, RoundEnd::Unconverged { .. }), "{end:?}");
-        assert!(
-            f.scoped.len() <= 8,
-            "{} probes: {:?}",
-            f.scoped.len(),
-            f.scoped
-        );
+        assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
+        assert!(f.scoped.len() <= 2, "{:?}", f.scoped);
         assert!(ops.ejected.is_empty());
         assert!(ops.unnamed.is_some(), "the red is kept for the next round");
     }

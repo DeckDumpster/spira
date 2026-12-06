@@ -163,7 +163,12 @@ pub enum BatchEventKind {
     BaseMoved,
     FastForward { sha: String },
     Settle,
-    Abandon { reason: String },
+    /// `uncharged`: the round ended with no member red, so its members carry no red out of it.
+    Abandon {
+        reason: String,
+        #[serde(default)]
+        uncharged: bool,
+    },
     /// A manual, operator/czar-initiated single-member eject, valid while OPEN, ATTRIBUTING,
     /// GREEN (which returns to OPEN: the head changed), or CI_RUNNING for a forge batch (one
     /// with a `run`); a queue round's running pass refuses it — before any verdict exists. Distinct from the CI-driven
@@ -224,7 +229,7 @@ pub fn apply(row: &BatchRow, ev: &BatchEvent) -> Outcome<BatchRow> {
 
     match &ev.kind {
         // Orthogonal: valid from any non-terminal state.
-        BatchEventKind::Abandon { reason } => {
+        BatchEventKind::Abandon { reason, .. } => {
             if row.state.is_terminal() {
                 return terminal(row);
             }
@@ -447,7 +452,7 @@ fn event_probes() -> Vec<BatchEventKind> {
         BatchEventKind::BaseMoved,
         BatchEventKind::FastForward { sha: "sha1".into() },
         BatchEventKind::Settle,
-        BatchEventKind::Abandon { reason: "r".into() },
+        BatchEventKind::Abandon { reason: "r".into(), uncharged: false },
         BatchEventKind::Eject { bead_id: "sp-1".into(), reason: "manual".into() },
         BatchEventKind::Promote { head: "h3".into(), base: "b3".into() },
         BatchEventKind::Discard { reason: "n red".into() },
@@ -641,7 +646,7 @@ mod tests {
     fn abandon_available_from_every_non_terminal_state() {
         for &state in &[BatchState::Open, BatchState::CiRunning, BatchState::Green, BatchState::Rebuilding, BatchState::Attributing] {
             let r = row(state);
-            let out = apply(&r, &ev(state, 0, BatchEventKind::Abandon { reason: "gave up".into() }));
+            let out = apply(&r, &ev(state, 0, BatchEventKind::Abandon { reason: "gave up".into(), uncharged: false }));
             assert!(out.applied, "{state:?} should accept abandon");
             assert_eq!(out.row.state, BatchState::Abandoned);
         }
@@ -945,7 +950,7 @@ mod tests {
         for kind in [
             BatchEventKind::PassStarted { n: 1, head: "h".into() },
             BatchEventKind::CiStarted { run: "x".into() },
-            BatchEventKind::Abandon { reason: "r".into() },
+            BatchEventKind::Abandon { reason: "r".into(), uncharged: false },
             BatchEventKind::Eject { bead_id: "sp-1".into(), reason: "m".into() },
             BatchEventKind::MemberAdded { bead_id: "sp-1".into(), tip: "t".into() },
         ] {

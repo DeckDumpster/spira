@@ -283,7 +283,7 @@ fn an_orphan_released_from_a_round_whose_last_pass_was_red_carries_the_red_at_it
     };
     send(BatchState::Open, BatchEventKind::PassStarted { n: 1, head: "h1".into() });
     send(BatchState::CiRunning, BatchEventKind::PassRed { n: 1, red_suites: vec!["tkfuiq1".into()], suites_s: 1, build_s: 1, runner: None });
-    send(BatchState::Attributing, BatchEventKind::Abandon { reason: "ended outside the cascade".into() });
+    send(BatchState::Attributing, BatchEventKind::Abandon { reason: "ended outside the cascade".into(), uncharged: false });
     assert_eq!(r.state("sp-a"), BeadState::InDelivery);
     let out =
         r.s.requeue_orphans("test", true, 1800, AT + 3600, &none(), &r.req())

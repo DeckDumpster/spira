@@ -886,6 +886,10 @@ impl drive::RoundOps for LiveOps<'_> {
         let red = self.red_output();
         let (env, repo, branch) = (self.env, self.repo, self.round_branch.clone());
         let rows = io::disable_flips_quoting(env, repo, &registry, Path::new(&self.evidence), &branch, red.as_deref(), tests)?;
+        if let Some(batch) = self.batch {
+            let judged: Vec<String> = tests.iter().map(|(t, _)| t.clone()).collect();
+            io::keep_flip_judgement(&self.env.run, batch, &judged)?;
+        }
         for r in rows {
             println!(
                 "batcher {}: {} flipped — disabled until {}, follow-up {}",
@@ -896,6 +900,10 @@ impl drive::RoundOps for LiveOps<'_> {
             );
         }
         Ok(())
+    }
+
+    fn flip_judgements(&self) -> Vec<Vec<String>> {
+        self.batch.map(|batch| io::flip_judgements(&self.env.run, batch)).unwrap_or_default()
     }
 
     fn lifted(&self) -> Vec<(String, batcher::core::Id)> {
@@ -1333,7 +1341,11 @@ fn stabilize_round(
             println!("batcher {}: round emptied — {why}", repo.name);
             Ok(Stabilized::Emptied)
         }
-        drive::RoundEnd::Unconverged { red, probes, suspects } => {
+        drive::RoundEnd::FlipLimit { tests } => {
+            println!("batcher {}: the round flipped on a different test in every pass ({}) — stopped, no member charged", repo.name, tests.join(","));
+            Ok(Stabilized::Blocked)
+        }
+        drive::RoundEnd::Unconverged { red, probes, suspects, .. } => {
             println!("batcher {}: attribution of {red} did not converge — {probes} probes, suspects {}", repo.name, suspects.join(","));
             Ok(Stabilized::Blocked)
         }

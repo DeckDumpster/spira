@@ -11,6 +11,7 @@ fn an_abandon_whose_member_moved_after_the_plan_writes_nothing() {
         4,
         BatchEventKind::Abandon {
             reason: "stopped".into(),
+            uncharged: false,
         },
     );
     let p = r.s.plan_abandon("b-1", &ev, AT, &req).unwrap();
@@ -41,6 +42,7 @@ fn an_abandon_notes_its_reason_on_each_released_member() {
         4,
         BatchEventKind::Abandon {
             reason: "attribution leg died".into(),
+            uncharged: false,
         },
     );
     let req = r.req();
@@ -70,6 +72,10 @@ fn pass_event(n: u32, red: bool) -> BatchEventKind {
 /// `sp-a` SUBMITTED at T1 in a round whose pass 1 ended as `ended`, abandoned and then certified
 /// by the gate at T1, with `sp-b` waiting on it.
 fn abandoned_at_the_pass(ended: Option<bool>, restarted: bool) -> Rig {
+    abandoned_at_the_pass_charging(ended, restarted, false)
+}
+
+fn abandoned_at_the_pass_charging(ended: Option<bool>, restarted: bool, uncharged: bool) -> Rig {
     let r = Rig::new();
     r.submitted_with("sp-a", T1, CLAIM);
     r.ok(&["set-claim-inputs", "sp-a"]);
@@ -94,7 +100,7 @@ fn abandoned_at_the_pass(ended: Option<bool>, restarted: bool) -> Rig {
         }
     }
     let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
-    let ev = batch_ev(from, rec.value.row.version, BatchEventKind::Abandon { reason: "names no member that can be ejected".into() });
+    let ev = batch_ev(from, rec.value.row.version, BatchEventKind::Abandon { reason: "names no member that can be ejected".into(), uncharged });
     let req = r.req();
     let p = r.s.plan_abandon("b-1", &ev, AT + 20, &req).unwrap();
     r.s.run_planned(p, &req, "abandon").unwrap();
@@ -182,11 +188,20 @@ fn an_abandon_of_a_round_rebuilt_open_after_a_red_pass_records_the_red_and_a_pas
     send(BatchState::Attributing, BatchEventKind::PassRebuilt { head: "h2".into() });
     let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
     assert_eq!(rec.value.row.state, BatchState::Open);
-    let ev = batch_ev(BatchState::Open, rec.value.row.version, BatchEventKind::Abandon { reason: "stopped".into() });
+    let ev = batch_ev(BatchState::Open, rec.value.row.version, BatchEventKind::Abandon { reason: "stopped".into(), uncharged: false });
     let p = r.s.plan_abandon("b-1", &ev, AT + 20, &r.req()).unwrap();
     r.s.run_planned(p, &r.req(), "abandon").unwrap();
     assert_eq!(round_red_of(&r, "sp-a").0.as_deref(), Some(T1));
 
     let none = abandoned_at_the_pass(Some(false), false);
     assert_eq!(round_red_of(&none, "sp-a"), (None, None), "an incomplete pass is no red");
+}
+
+#[test_id(tkp5luu)]
+#[test]
+fn an_uncharged_abandon_of_a_red_pass_leaves_no_red_on_its_members_and_their_blocked_work_claimable() {
+    let r = abandoned_at_the_pass_charging(Some(true), false, true);
+    assert_eq!(round_red_of(&r, "sp-a"), (None, None));
+    assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "claimable");
+    assert!(matches!(claim_of_b_on(&r, T1), crate::control::store::Outcome::Applied { .. }));
 }

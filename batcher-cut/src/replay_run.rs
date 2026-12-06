@@ -318,6 +318,9 @@ impl RoundOps for ReplayOps {
         let ids: Vec<&str> = tests.iter().map(|(t, _)| t.as_str()).collect();
         Err(format!("replay: a flip of {} would write a registry row, and a replay writes none", ids.join(",")))
     }
+    fn flip_judgements(&self) -> Vec<Vec<String>> {
+        vec![]
+    }
     fn record(&mut self, _: u32, _: &batcher::attrib::Decision) {}
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {
         self.returned.clone()

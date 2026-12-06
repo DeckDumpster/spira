@@ -289,6 +289,25 @@ fn an_unconverged_attribution_abandons_the_round_with_cause_attribution_not_conv
     assert_eq!(ATTRIBUTION_NOT_CONVERGING, "attribution-not-converging");
 }
 
+/// A round that flipped on a different test in every pass abandons whole under its own cause, which
+/// the queue abandons uncharged along with the unconverged one.
+#[test_id(t9yfxs7)]
+#[test]
+fn a_flip_limit_outcome_abandons_the_round_with_cause_round_flip_limit_naming_the_tests() {
+    use batcher_cut::attribute::Attribution;
+    let line = Attribution::FlipLimit(vec!["test:t0facta".into(), "test:t0factb".into(), "test:t0factc".into()]).line();
+    let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of(NAME, "spira.a2").unwrap(), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+    let out = runtime::units::RanOutput::captured(line.as_bytes(), b"");
+    let (_, acts) = on_ran_with(&driving(State::Attributing, "spira.a2"), &ran, &out, NOW).expect("its own leg");
+    let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
+    assert!(!names.contains(&PAUSE) && !names.contains(&CERTIFY), "{names:?}");
+    let abandon: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("no abandon: {names:?}")).input).unwrap();
+    assert_eq!(abandon.bead, ROUND_FLIP_LIMIT);
+    assert!(["test:t0facta", "test:t0factb", "test:t0factc"].iter().all(|t| abandon.why.contains(t)), "{}", abandon.why);
+    assert_eq!(ROUND_FLIP_LIMIT, "round-flip-limit");
+    assert!(queue::ops::round::UNCHARGED_ABANDON_CAUSES.contains(&ROUND_FLIP_LIMIT));
+}
+
 /// A leg whose reruns faulted is not a red: no abandon, no pause, and the page says so.
 #[test_id(t2iznh8)]
 #[test]
