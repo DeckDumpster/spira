@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=reconciler
+DOC=Seconds a stranded run's rerun waits for the cancel of the run it replaces. A positive integer.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RECONCILER_CANCEL_WAIT_SECS:=120}"
+SPIRA_CONF_DEFAULT_EOF

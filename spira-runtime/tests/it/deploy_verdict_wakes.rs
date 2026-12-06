@@ -125,7 +125,7 @@ fn a_push_then_a_check_delivery_gives_a_green_deploy_exactly_one_verdict_and_mai
     assert!(giveup_due() > CHECK_AT, "the check arrives inside the give-up window");
     let forge = drive(Scene::Green, pushed_then_checked(), NOW + DAY_MS);
     let looks = forge.times(dv::OBSERVE);
-    assert_eq!(looks[1..], [PUSH_AT, PUSH_AT + dv::CADENCE_MS, giveup_due()], "after the boot: the push, the check once the cadence has passed, and the give-up time the push armed");
+    assert_eq!(looks[1..], [PUSH_AT, CHECK_AT, giveup_due()], "after the boot: the push, the check at its delivery without waiting out the cadence, and the give-up time the push armed");
     let carried = last_carry(&forge);
     assert_eq!((carried.repos["widgets"].judged.clone(), carried.repos["widgets"].deploys.len()), (vec![NEW.to_string()], 0), "judged once, queued no more");
     assert!(forge.asked(dv::OPERATOR_NOTE).is_empty() && published(&forge).is_empty());

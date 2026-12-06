@@ -416,6 +416,12 @@ pub trait RoundOps {
     fn mender_pass(&self) -> Option<u32> {
         None
     }
+    /// The probes recorded on this pass's failure of `suite`, the mender's and the batcher's.
+    fn pass_probes(&self, _suite: &str) -> Vec<lifecycle::mending::ProbeRecord> {
+        vec![]
+    }
+    /// Records a probe the search ran on this pass's failure of `suite`, when the pass has one.
+    fn record_probe(&mut self, _suite: &str, _record: lifecycle::mending::ProbeRecord) {}
 }
 
 /// What the mender of a red said. Anything but a return naming a member of the round is silence.
@@ -1125,6 +1131,36 @@ fn answered_probes(
         .collect()
 }
 
+/// Every green or red rerun recorded on the failure of these `failed` tests, as the probe it was.
+fn recorded_probes(
+    records: &[lifecycle::mending::ProbeRecord],
+    failed: &[String],
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> Vec<(ProbeKey, Probed)> {
+    let sorted = |lines: &[String]| {
+        let mut lines = lines.to_vec();
+        lines.sort();
+        lines
+    };
+    let wanted = sorted(failed);
+    records
+        .iter()
+        .filter(|r| r.call == "rerun" && sorted(&r.tests) == wanted)
+        .filter_map(|r| {
+            let verdict = match r.answer.as_str() {
+                "green" => true,
+                "red" => false,
+                _ => return None,
+            };
+            let mut ids: Vec<Id> = members.iter().filter(|m| !r.without.contains(&m.id)).map(|m| m.id.clone()).collect();
+            ids.sort();
+            let probed = Probed { verdict: Some(verdict), output: r.failed.join("\n"), kept: r.kept.clone() };
+            Some(((unitattr::rerun_scope(&r.tests, graph), ids), probed))
+        })
+        .collect()
+}
+
 /// The probes one attributed red may spend: one per member and two more, the positive control
 /// included. A count, like `attribute_members`' `bound`, not a config key.
 struct Probes {
@@ -1135,6 +1171,8 @@ struct Probes {
     exhausted: bool,
     smallest_red: Option<Vec<Id>>,
     seen: BTreeMap<(Vec<String>, Vec<Id>), Probed>,
+    /// Every probe this search ran with a verdict, in order; a seeded answer is not one.
+    ran: Vec<(ProbeKey, Probed)>,
 }
 
 /// What a probing pass is followed by, which decides what it need not run itself.
@@ -1205,6 +1243,7 @@ impl Probes {
             exhausted: false,
             smallest_red: None,
             seen: BTreeMap::new(),
+            ran: vec![],
         }
     }
 
@@ -1231,6 +1270,7 @@ impl Probes {
         let v = got.verdict;
         self.tally(v, members.len());
         if v.is_some() {
+            self.ran.push((key.clone(), got.clone()));
             self.seen.insert(key, got.clone());
         }
         if v == Some(false)
@@ -1698,6 +1738,46 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
     f: &FilterRed,
     members: &[Member],
 ) -> Result<FilterEject, String> {
+    let mut probes = Probes::new(members.len());
+    let ejected = eject_filter_owners_probing(runner, ops, f, members, &mut probes);
+    record_ran_probes(ops, f, members, &probes);
+    ejected
+}
+
+/// Leaves each probe the search ran at the failing tests' own scope on the failure, as the batcher's.
+fn record_ran_probes<O: RoundOps>(ops: &mut O, f: &FilterRed, members: &[Member], probes: &Probes) {
+    let scope = unitattr::rerun_scope(&f.failed, ops.package_graph().as_ref());
+    for ((ran_at, kept_ids), got) in &probes.ran {
+        let answer = match got.verdict {
+            Some(true) => "green",
+            Some(false) => "red",
+            None => continue,
+        };
+        if *ran_at != scope || f.failed.is_empty() {
+            continue;
+        }
+        let mut without: Vec<Id> = members.iter().map(|m| m.id.clone()).filter(|id| !kept_ids.contains(id)).collect();
+        without.sort();
+        let record = lifecycle::mending::ProbeRecord {
+            call: "rerun".into(),
+            by: lifecycle::mending::BATCHER.into(),
+            without,
+            tests: f.failed.clone(),
+            answer: answer.into(),
+            kept: got.kept.clone(),
+            ..Default::default()
+        };
+        ops.record_probe(&f.name, record);
+    }
+}
+
+fn eject_filter_owners_probing<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    f: &FilterRed,
+    members: &[Member],
+    probes: &mut Probes,
+) -> Result<FilterEject, String> {
     let mut named: Vec<&(Id, String)> = f
         .named
         .iter()
@@ -1788,11 +1868,13 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         let mut actions: Vec<Action> = vec![];
         let mut kind = "unattributed";
         let mut cleared = String::new();
-        let mut probes = Probes::new(members.len());
         if let Some((dir, pass)) = &heard {
             for (key, got) in answered_probes(dir, *pass, &f.name, members, graph.as_ref()) {
                 probes.seed(key, got);
             }
+        }
+        for (key, got) in recorded_probes(&ops.pass_probes(&f.name), &f.failed, members, graph.as_ref()) {
+            probes.seed(key, got);
         }
         let moved = match (runner.prior_runner(), runner.green_runner(&f.name)) {
             (Some(red_on), Some(green_on)) if red_on != green_on && members.len() > 1 => {
@@ -1817,7 +1899,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 },
             )
         };
-        let control = reproduced(runner, &mut probes);
+        let control = reproduced(runner, probes);
         let red_again = matches!(control, Control::Red);
         if let (Control::Green, Some((red_on, green_on))) = (&control, &moved) {
             return Ok(FilterEject::RunnerDifference {
@@ -1949,7 +2031,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 &tests,
                 &scope,
                 &suspects,
-                &mut probes,
+                probes,
                 if scope != packages {
                     Follow::Wider
                 } else {
@@ -1963,7 +2045,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                     &tests,
                     &packages,
                     &suspects,
-                    &mut probes,
+                    probes,
                     Follow::Anything,
                 );
             }
@@ -1988,7 +2070,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         }
         flip_on_full_green(&probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
         if actions.is_empty() && kind != "flipped" {
-            actions = convict_recurring(runner, ops, f, &tests, &scope, members, &mut probes);
+            actions = convict_recurring(runner, ops, f, &tests, &scope, members, probes);
         }
         if actions.is_empty() && kind != "flipped" {
             let narrow = probe_filter_owners(
@@ -1997,7 +2079,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 &tests,
                 &scope,
                 members,
-                &mut probes,
+                probes,
                 if scope != packages {
                     Follow::Wider
                 } else {
@@ -2013,7 +2095,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                     &tests,
                     &packages,
                     members,
-                    &mut probes,
+                    probes,
                     Follow::Nothing,
                 );
             }
@@ -2021,7 +2103,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         flip_on_full_green(&probes, members, &actions, &mut kind, &mut cleared, &tests, &f.name);
         if actions.is_empty() && probes.exhausted && kind != "flipped" {
             return Ok(FilterEject::Unconverged(unconverged(
-                ops, &f.name, &f.failed, members, &probes,
+                ops, &f.name, &f.failed, members, probes,
             )));
         }
         if actions.is_empty() && kind == "flipped" {
@@ -4668,6 +4750,9 @@ pub(crate) mod tests {
         pub disabled_why: Vec<(String, String)>,
         /// The flip proof runs left for each suite's mender.
         pub proofs: Vec<(String, Vec<ProofRun>)>,
+        /// The probes the pass's failure already holds, and those the search leaves on it.
+        pub held_probes: Vec<lifecycle::mending::ProbeRecord>,
+        pub left_probes: Vec<(String, lifecycle::mending::ProbeRecord)>,
         pub judged: Vec<(Vec<String>, Vec<String>)>,
         /// Base shas the base will move to, one per `base_moved` call; empty means it never moves.
         pub moves: Vec<String>,
@@ -4744,6 +4829,12 @@ pub(crate) mod tests {
         }
         fn probe_dir(&self) -> Option<std::path::PathBuf> {
             self.probe_dir_at.clone()
+        }
+        fn pass_probes(&self, _suite: &str) -> Vec<lifecycle::mending::ProbeRecord> {
+            self.held_probes.clone()
+        }
+        fn record_probe(&mut self, suite: &str, record: lifecycle::mending::ProbeRecord) {
+            self.left_probes.push((suite.to_string(), record));
         }
 
         fn suspects(&self, suite: &str, members: &[Id]) -> Vec<Id> {
@@ -7524,6 +7615,15 @@ pub(crate) mod tests {
         probe_dir_at: Option<std::path::PathBuf>,
         red_everywhere: bool,
     ) -> (Ops, Fake, RoundEnd) {
+        config_round_holding(awaited, probe_dir_at, red_everywhere, vec![])
+    }
+
+    fn config_round_holding(
+        awaited: Vec<Option<crate::mender::Failure>>,
+        probe_dir_at: Option<std::path::PathBuf>,
+        red_everywhere: bool,
+        held_probes: Vec<lifecycle::mending::ProbeRecord>,
+    ) -> (Ops, Fake, RoundEnd) {
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.filter = Some(if red_everywhere {
@@ -7546,10 +7646,88 @@ pub(crate) mod tests {
             ],
             awaited,
             probe_dir_at,
+            held_probes,
             ..Ops::default()
         };
         let end = attribute_round(&mut f, &mut ops, &corpus(3), three(), budget6()).unwrap();
         (ops, f, end)
+    }
+
+    fn held_rerun(without: &[&str], answer: &str, by: &str) -> lifecycle::mending::ProbeRecord {
+        lifecycle::mending::ProbeRecord {
+            call: "rerun".into(),
+            by: by.into(),
+            without: without.iter().map(|s| s.to_string()).collect(),
+            tests: vec![CONFIG_FAILING.to_string()],
+            answer: answer.into(),
+            ..Default::default()
+        }
+    }
+
+    fn round_holding_probes(held: Vec<lifecycle::mending::ProbeRecord>) -> (Ops, Fake) {
+        use crate::mender::Outcome;
+        let (ops, f, _) = config_round_holding(vec![mender_says(Outcome::Unsure, &[], "ran one rerun")], None, false, held);
+        (ops, f)
+    }
+
+    fn ran(f: &Fake, subset: &[&str]) -> usize {
+        f.probes.iter().filter(|p| **p == subset).count()
+    }
+
+    #[test_id(tybsosv)]
+    #[test]
+    fn a_green_rerun_recorded_on_the_failure_is_not_run_again_by_the_search() {
+        let (_, fresh) = round_holding_probes(vec![]);
+        let (ops, held) = round_holding_probes(vec![held_rerun(&["m2", "m3"], "green", "")]);
+        assert!(ran(&fresh, &["m1"]) > 0, "the search runs it unless told: {:?}", fresh.probes);
+        assert_eq!(ran(&held, &["m1"]), 0, "{:?}", held.probes);
+        assert!(held.probes.len() < fresh.probes.len());
+        assert_eq!(ops.ejected.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m2"]);
+    }
+
+    #[test_id(t9bii0r)]
+    #[test]
+    fn a_red_rerun_recorded_on_the_failure_is_not_run_again_by_the_search() {
+        let (_, fresh) = round_holding_probes(vec![]);
+        let (ops, held) = round_holding_probes(vec![held_rerun(&["m3"], "red", "")]);
+        assert!(ran(&fresh, &["m1", "m2"]) > 0, "{:?}", fresh.probes);
+        assert_eq!(ran(&held, &["m1", "m2"]), 0, "{:?}", held.probes);
+        assert_eq!(ops.ejected.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m2"]);
+    }
+
+    #[test_id(ttuxzaw)]
+    #[test]
+    fn a_recorded_rerun_with_no_verdict_or_other_tests_or_another_member_set_is_run_again() {
+        let (_, fresh) = round_holding_probes(vec![]);
+        let mut other_tests = held_rerun(&["m2", "m3"], "green", "");
+        other_tests.tests = vec!["FAIL spira-config::other::t".into()];
+        let held = [held_rerun(&["m2"], "no verdict: deadline", ""), other_tests, held_rerun(&["m2"], "green", "")];
+        for record in held {
+            let (_, f) = round_holding_probes(vec![record.clone()]);
+            assert_eq!(ran(&f, &["m1"]), ran(&fresh, &["m1"]), "{record:?}: {:?}", f.probes);
+        }
+    }
+
+    #[test_id(tisljsh)]
+    #[test]
+    fn a_probe_the_search_runs_is_recorded_on_the_failure_as_the_batchers() {
+        let (ops, f) = round_holding_probes(vec![]);
+        assert!(ran(&f, &["m1"]) > 0, "{:?}", f.probes);
+        let (suite, rec) = ops.left_probes.iter().find(|(_, r)| r.without == ["m2", "m3"]).expect("the without-m2 probe is recorded");
+        assert_eq!(suite, "unit-tests");
+        assert_eq!((rec.call.as_str(), rec.by.as_str(), rec.answer.as_str()), ("rerun", lifecycle::mending::BATCHER, "green"));
+        assert_eq!(rec.tests, [CONFIG_FAILING.to_string()]);
+        let red = ops.left_probes.iter().find(|(_, r)| r.without == ["m3"]).expect("the without-m3 probe is recorded").1.clone();
+        assert_eq!((red.answer.as_str(), red.by.as_str()), ("red", lifecycle::mending::BATCHER));
+        let (_, held) = round_holding_probes(vec![held_rerun(&["m2", "m3"], "green", "")]);
+        assert_eq!(ran(&held, &["m1"]), 0);
+    }
+
+    #[test_id(t2p61q8)]
+    #[test]
+    fn a_probe_answered_from_the_failures_record_is_not_recorded_again() {
+        let (ops, _) = round_holding_probes(vec![held_rerun(&["m2", "m3"], "green", "")]);
+        assert!(ops.left_probes.iter().all(|(_, r)| r.without != ["m2", "m3"]), "{:?}", ops.left_probes);
     }
 
     #[test_id(tm8bj94)]

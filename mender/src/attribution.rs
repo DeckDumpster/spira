@@ -174,7 +174,7 @@ pub fn attribution(w: &dyn World, spec_path: &str) -> Result<String, String> {
     suite(&mut out, &spec, &ds);
     resolution(w, &mut out, &spec, &members);
     flip_proof(w, &mut out, &spec);
-    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new() };
+    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
     out.push_str(&verbs::record(w, &spec, rec));
     Ok(out)
 }

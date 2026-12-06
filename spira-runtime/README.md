@@ -72,7 +72,7 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_RUNTIME_HEARTBEAT_URL`, `SPIRA_RUNTIME_HEARTBEAT_SECS` | the heartbeat task |
 | `SPIRA_POOL_CAP_STORE`, `_UNIT`, `_GIT`, `_FORGE`, `_HOST`, `_CONTAINER`; `SPIRA_RUNTIME_BROKER_CAP` | effect class caps |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT` | where journal history and metrics are shipped |
-| `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR`, `SPIRA_DESIRED_DIR` | repositories and queues |
+| `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR` | repositories and queues |
 | `SPIRA_MAIL`, `SPIRA_MAIL_READERS`, `SPIRA_WIKI`, `SPIRA_ASK_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_VIEW_SESSION` | mailboxes, wiki, labels, the cockpit session |
 | `SPIRA_GH`, `SPIRA_GH_API`, `SPIRA_BROKER_GH_TOKEN`, `SPIRA_BROKER_GH_CONFIG_DIR` | forge access |
 | `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener |

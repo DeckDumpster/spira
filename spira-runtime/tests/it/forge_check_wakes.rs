@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
-use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
+use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, MemSink, NullMarker};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{batcher_forge, queue_step};
 use spira_runtime::tasks::e::watch_off_box::{Snapshot, OBSERVE as OFF_BOX_OBSERVE};
@@ -15,6 +15,8 @@ use spira_runtime::{open_engine, start_tasks};
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
 const DAY_MS: u64 = 86_400_000;
+/// The end of the gap after queue.step's boot run, which the engine begins 6 250 ms in.
+const FIRST_RUN: u64 = NOW + 6_250 + queue_step::CADENCE_MS;
 const CONCLUDES_AT: u64 = NOW + 45_000;
 
 struct Forge {
@@ -63,17 +65,25 @@ fn run(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, 
 }
 
 fn drive(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, until: u64) -> (Arc<Forge>, VirtualDriver) {
+    let (forge, d, _) = drive_with_files(check, deliveries, vec![], until);
+    (forge, d)
+}
+
+fn drive_with_files(check: queue_step::Check, deliveries: Vec<(u64, runtime::host::Submit)>, files: Vec<(u64, std::path::PathBuf)>, until: u64) -> (Arc<Forge>, VirtualDriver, Arc<MemSink>) {
     let clock = VirtualClock::new(NOW);
     let forge = Arc::new(Forge { clock: clock.clone(), check, asked: Mutex::new(vec![]) });
+    let sink = MemSink::new();
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
     changes.set(1);
-    let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
+    let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), sink.clone(), vec![], std::time::Duration::from_secs(10)).unwrap().with_sink(sink.clone()).with_sweep(3_600_000, changes).with_forge_repos([REPO.to_string()].into());
     start_tasks(&mut engine);
     let mut sources = Sources::default();
     sources.register(Box::new(ScriptedSource::new("forge.script", Arc::new(clock.clone()), deliveries))).unwrap();
+    let script = files.into_iter().enumerate().map(|(i, (at, path))| (at, runtime::FileChanged { seq: i as u64 + 1, paths: vec![path.to_string_lossy().into_owned()], ..Default::default() })).collect();
+    sources.register(Box::new(runtime::sources::scripted_file_changes(Arc::new(clock.clone()), script))).unwrap();
     let mut d = VirtualDriver::new(engine, clock, forge.clone()).with_sources(sources).unwrap();
     d.run_until(until).unwrap();
-    (forge, d)
+    (forge, d, sink)
 }
 
 #[test_id(tnwtkhc)]
@@ -131,6 +141,51 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
     let other = delivery_for("other", "acme/elsewhere", ForgeKind::PullRequest);
     let forge = run(queue_step::Check::Pending, vec![(NOW + 10_000, other)], NOW + DAY_MS);
     assert_eq!((forge.times(batcher_forge::OBSERVE).len(), forge.times(queue_step::OBSERVE).len()), (1, 1));
+}
+
+fn queue_step_causes(sink: &MemSink) -> Vec<String> {
+    sink.records().iter().filter(|r| r.get("unit") == Some(&"task.run".into()) && r.get("task") == Some(&queue_step::NAME.into())).map(|r| match r.get("cause") { Some(runtime::Value::Str(s)) => s.clone(), other => panic!("{other:?}") }).collect()
+}
+
+/// A file wake of queue.step is armed for the end of its gap when `kind` is delivered 5 s after its run.
+fn delivery_during_a_file_armed_gap(kind: ForgeKind) -> (Vec<u64>, Vec<String>) {
+    let file = fixture().world.run_dir.join("queue-step-input");
+    let gap = queue_step::CADENCE_MS;
+    let first = FIRST_RUN;
+    let files = vec![(NOW + 10_000, file.clone()), (first + 1_000, file)];
+    let (forge, _, sink) = drive_with_files(queue_step::Check::Pending, vec![(first + 5_000, delivery("d", kind))], files, first + 2 * gap);
+    (forge.times(queue_step::OBSERVE), queue_step_causes(&sink))
+}
+
+#[test_id(tfq3d7m)]
+#[test]
+fn a_check_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_the_gap() {
+    let (looks, causes) = delivery_during_a_file_armed_gap(ForgeKind::Check);
+    let first = FIRST_RUN;
+    assert_eq!(looks[1], first, "the file change ran it at the end of the gap: {looks:?}");
+    assert!(looks[2] < first + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
+    assert_eq!(causes[2], "forge", "{causes:?}");
+}
+
+#[test_id(tq9z4wk)]
+#[test]
+fn a_pull_request_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_the_gap() {
+    let (looks, causes) = delivery_during_a_file_armed_gap(ForgeKind::PullRequest);
+    assert_eq!(looks[1], FIRST_RUN, "the file change ran it at the end of the gap: {looks:?}");
+    assert!(looks[2] < FIRST_RUN + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
+    assert_eq!(causes[2], "forge", "{causes:?}");
+}
+
+#[test_id(tr8c1vn)]
+#[test]
+fn a_file_change_five_seconds_after_a_run_still_waits_out_the_gap() {
+    let file = fixture().world.run_dir.join("queue-step-input");
+    let first = FIRST_RUN;
+    let files = vec![(NOW + 10_000, file.clone()), (first + 5_000, file)];
+    let (forge, _, sink) = drive_with_files(queue_step::Check::Pending, vec![], files, first + 2 * queue_step::CADENCE_MS);
+    let looks = forge.times(queue_step::OBSERVE);
+    assert_eq!(looks[2], first + queue_step::CADENCE_MS, "{looks:?}");
+    assert_eq!(queue_step_causes(&sink)[2], "file");
 }
 
 /// Every task row that re-arms on a period, with that period in ms (one entry per row). The

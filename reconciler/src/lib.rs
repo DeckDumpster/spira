@@ -24,10 +24,8 @@ use reconciler_engine::effect::{
 };
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
 use spira_config::cockpit_hooks;
-use spira_desired_state::compose::Composite;
-use spira_desired_state::resource::{parse_resource, CockpitSpec, DiskSpec, FleetSpec, KindSpec, ReleaseSpec, UnitsSpec};
-use spira_desired_state::store::FsStore;
 pub mod hold_sweep;
+pub mod rows;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -40,56 +38,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use spira_store::lc_call::LcClient;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Desired state: the typed Composite this host last materialised via `spira
-// apply`/`spira compose` (spira-desired-state) is the primary source for Fleet, Units,
-// Cockpit and Release. A kind absent from the Composite — including "no Composite at all",
-// the state of every install that has not yet adopted it — falls back to the bash/env
-// default that kind always had, per resource rather than for the whole pass.
-// ──────────────────────────────────────────────────────────────────────────────
-
-#[derive(Default, Clone)]
-pub struct DesiredState {
-    pub fleet: Option<FleetSpec>,
-    pub units: Option<UnitsSpec>,
-    pub cockpit: Option<CockpitSpec>,
-    pub release: Option<ReleaseSpec>,
-    pub disk: Option<DiskSpec>,
-}
-
-impl DesiredState {
-    pub fn load(cfg_log: impl Fn(&str), dir: &Path) -> DesiredState {
-        let composite = match FsStore::new(dir).read_current() {
-            Ok(Some(c)) => c,
-            Ok(None) => return DesiredState::default(),
-            Err(e) => {
-                cfg_log(&format!("reconciler: desired-state at {} unreadable: {}", dir.display(), e));
-                return DesiredState::default();
-            }
-        };
-        DesiredState::from_composite(&composite)
-    }
-
-    fn from_composite(composite: &Composite) -> DesiredState {
-        let mut ds = DesiredState::default();
-        for resource in composite.resources.values() {
-            let parsed = match parse_resource(&resource.raw) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            match parsed.spec {
-                KindSpec::Fleet(f) => ds.fleet = Some(f),
-                KindSpec::Units(u) => ds.units = Some(u),
-                KindSpec::Cockpit(c) => ds.cockpit = Some(c),
-                KindSpec::Release(r) => ds.release = Some(r),
-                KindSpec::Disk(d) => ds.disk = Some(d),
-                _ => {}
-            }
-        }
-        ds
-    }
-}
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -201,10 +149,12 @@ pub struct Config {
     pub repo_map: Option<PathBuf>,
     pub releases_dir: PathBuf,
     pub cockpit_sessions: Vec<String>,
-    pub cockpit_mail: String,
     pub dolt_data: String,
-    pub max_live_dwarves: String,
-    pub max_dwarves: String,
+    /// `None` when the operator declares the key empty: no ceiling.
+    pub max_live_dwarves: Option<i64>,
+    pub max_dwarves: Option<i64>,
+    pub cockpit_dashboards: Vec<String>,
+    pub disk_paths: Vec<String>,
     pub disk_floor_pct: u32,
     pub untagged_images_max: u64,
     pub grace_secs: u64,
@@ -213,8 +163,6 @@ pub struct Config {
     pub preflight_wall_secs: u64,
     pub now_secs: u64,
     pub now_iso: String,
-    pub desired_dir: PathBuf,
-    pub desired: DesiredState,
     pub ctrl_path: PathBuf,
     pub instance: String,
     pub reminders_path: PathBuf,
@@ -232,6 +180,10 @@ pub struct Config {
     pub deadlines: Arc<std::sync::Mutex<Vec<u64>>>,
     /// Seconds a job may sit queued before its runner is judged gone.
     pub stranded_min_age: u64,
+    /// Seconds a stranded run's rerun waits for its cancel.
+    pub cancel_wait_secs: u64,
+    /// Seconds between hold sweeps.
+    pub hold_sweep_secs: u64,
     /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
     pub stranded_due: std::collections::BTreeSet<String>,
     /// Builder starts in flight per rune: begun by the sentinel, no dwarf live yet.
@@ -384,7 +336,6 @@ impl Config {
     /// Every registered key `from_lookup` reads.
     pub const KEYS: &'static [&'static str] = &[
         "COCKPIT_SESSIONS",
-        "COCKPIT_MAIL",
         "SPIRA_METRICS_ENDPOINT",
         "SPIRA_MAIL",
         "SPIRA_RECONCILER_SHADOW_KINDS",
@@ -395,6 +346,8 @@ impl Config {
         "SPIRA_DOLT_DATA",
         "SPIRA_MAX_LIVE_DWARVES",
         "SPIRA_MAX_DWARVES",
+        "COCKPIT_DASHBOARDS",
+        "SPIRA_DISK_PATHS",
         "SPIRA_DISK_FLOOR_PCT",
         "SPIRA_UNTAGGED_IMAGES_MAX",
         "SPIRA_RECONCILER_GRACE_SECS",
@@ -403,10 +356,11 @@ impl Config {
         "SPIRA_PREFLIGHT_WALL_SECS",
         "SPIRA_CTRL",
         "SPIRA_INSTANCE",
-        "SPIRA_DESIRED_DIR",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS",
         "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
         "SPIRA_STRANDED_RUNNER_MIN_AGE",
+        "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
+        "SPIRA_RECONCILER_HOLD_SWEEP_SECS",
     ];
 
     pub fn from_process(seams: Seams) -> Result<Config, String> {
@@ -424,6 +378,13 @@ impl Config {
         fn parsed<T: std::str::FromStr>(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<T, String> {
             let raw = get(key)?;
             raw.trim().parse::<T>().map_err(|_| format!("{key} is not a valid value: {raw:?}"))
+        }
+        fn optional_count(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<Option<i64>, String> {
+            let raw = get(key)?;
+            match raw.trim() {
+                "" => Ok(None),
+                n => n.parse::<i64>().map(Some).map_err(|_| format!("{key} is not a valid value: {raw:?}")),
+            }
         }
         let sessions = get("COCKPIT_SESSIONS")?.split_whitespace().map(String::from).collect();
         let breaker = parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_CLAIMS").and_then(|c| Ok((c, parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES")?)));
@@ -446,10 +407,11 @@ impl Config {
             repo_map: Some(PathBuf::from(get("SPIRA_REPO_MAP")?)),
             releases_dir: PathBuf::from(get("SPIRA_RELEASES")?),
             cockpit_sessions: sessions,
-            cockpit_mail: get("COCKPIT_MAIL")?,
             dolt_data: get("SPIRA_DOLT_DATA")?,
-            max_live_dwarves: get("SPIRA_MAX_LIVE_DWARVES")?,
-            max_dwarves: get("SPIRA_MAX_DWARVES")?,
+            max_live_dwarves: optional_count(get, "SPIRA_MAX_LIVE_DWARVES")?,
+            max_dwarves: optional_count(get, "SPIRA_MAX_DWARVES")?,
+            cockpit_dashboards: get("COCKPIT_DASHBOARDS")?.split_whitespace().map(String::from).collect(),
+            disk_paths: get("SPIRA_DISK_PATHS")?.split_whitespace().map(String::from).collect(),
             disk_floor_pct: parsed::<u32>(get, "SPIRA_DISK_FLOOR_PCT")?,
             untagged_images_max: parsed::<u64>(get, "SPIRA_UNTAGGED_IMAGES_MAX")?,
             grace_secs: parsed::<u64>(get, "SPIRA_RECONCILER_GRACE_SECS")?,
@@ -458,8 +420,6 @@ impl Config {
             preflight_wall_secs: parsed::<u64>(get, "SPIRA_PREFLIGHT_WALL_SECS")?,
             now_secs,
             now_iso,
-            desired_dir: PathBuf::from(get("SPIRA_DESIRED_DIR")?),
-            desired: DesiredState::default(),
             ctrl_path: PathBuf::from(get("SPIRA_CTRL")?),
             instance: get("SPIRA_INSTANCE")?,
             reminders_path: paths::reminders(&spira_run),
@@ -470,17 +430,14 @@ impl Config {
             memo: Arc::default(),
             deadlines: Arc::default(),
             stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
+            cancel_wait_secs: parsed::<u64>(get, "SPIRA_RECONCILER_CANCEL_WAIT_SECS")?,
+            hold_sweep_secs: parsed::<u64>(get, "SPIRA_RECONCILER_HOLD_SWEEP_SECS")?,
             stranded_due: Default::default(),
             starting: Default::default(),
             seams,
             spira_run,
             spira_home,
         })
-    }
-
-    pub fn with_desired_state(mut self) -> Config {
-        self.desired = DesiredState::load(|msg| eprintln!("{}", msg), &self.desired_dir);
-        self
     }
 
     pub fn with_memo(mut self, memo: Arc<std::sync::Mutex<Memo>>) -> Config {
@@ -808,13 +765,16 @@ pub fn run_cmd_stdout(program: &str, args: &[&str]) -> Result<String, String> {
 }
 
 const WAIT_CANCEL_FLAG: &str = "--wait-cancel";
-const WAIT_CANCEL_SECS: u64 = 120;
-const WAIT_CANCEL_STEP_SECS: &str = "150";
+const CANCEL_STEP_MARGIN_SECS: u64 = 30;
 
 /// A remedy step that waits on a cancel is given the wait plus the calls around it; every other
 /// step keeps the plain call deadline.
-fn remedy_step_deadline(args: &[&str]) -> &'static str {
-    if args.contains(&WAIT_CANCEL_FLAG) { WAIT_CANCEL_STEP_SECS } else { spira_config::bounded::CALL_TIMEOUT_SECS }
+fn remedy_step_deadline(args: &[&str]) -> String {
+    let wait = args.iter().position(|a| *a == WAIT_CANCEL_FLAG).and_then(|i| args.get(i + 1)).and_then(|w| w.parse::<u64>().ok());
+    match wait {
+        Some(wait) => (wait + CANCEL_STEP_MARGIN_SECS).to_string(),
+        None => spira_config::bounded::CALL_TIMEOUT_SECS.to_string(),
+    }
 }
 
 pub fn remedy_step_failed(program: &str, args: &[&str], why: &str) -> String {
@@ -824,7 +784,7 @@ pub fn remedy_step_failed(program: &str, args: &[&str], why: &str) -> String {
 /// One remedy step, `Err` naming its program, args and how it failed.
 pub fn run_remedy_step(program: &str, args: &[&str]) -> Result<(), String> {
     let said = |why: &str| remedy_step_failed(program, args, why);
-    let status = spira_config::bounded::bounded_for(program, remedy_step_deadline(args))
+    let status = spira_config::bounded::bounded_for(program, &remedy_step_deadline(args))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -958,21 +918,6 @@ fn systemctl_state(systemctl: &str, verb: &str, unit: &str) -> Result<String, St
     };
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Err(format!("systemctl {} {}: {}; stdout {:?}; stderr {:?}", verb, unit, how, word, stderr))
-}
-
-/// A unit's desired (enabled, active) — from the Composite's UnitsSpec when it names the
-/// unit, else the legacy assumption every name in the manifest carries: it should be both
-/// (the ENABLE set only ever lists what should be enabled, never what should not be, so a
-/// unit the Composite has not caught up to yet keeps the old default rather than being
-/// treated as having no desired state at all).
-fn desired_unit_state(cfg: &Config, unit: &str) -> (bool, bool) {
-    match &cfg.desired.units {
-        Some(spec) => match spec.units.iter().find(|u| u.name == unit) {
-            Some(u) => (u.enabled, u.active),
-            None => (true, true),
-        },
-        None => (true, true),
-    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1142,16 +1087,8 @@ fn unit_key(cfg: &Config, unit: &str) -> String {
 }
 
 fn observe_units(cfg: &Config) -> Vec<Check> {
-    // The Composite's UnitsSpec.units is the declared unit set; an install that has not
-    // materialised one yet falls back to the installer's own ENABLE set.
-    let manifest_names;
-    let unit_names: Vec<&str> = match &cfg.desired.units {
-        Some(spec) if !spec.units.is_empty() => spec.units.iter().map(|u| u.name.as_str()).collect(),
-        _ => {
-            manifest_names = cfg.list_enable();
-            manifest_names.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
-        }
-    };
+    let manifest_names = cfg.list_enable();
+    let unit_names: Vec<&str> = manifest_names.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let ctrl = load_ctrl(cfg);
     let mut checks = Vec::new();
     let mut to_read = Vec::new();
@@ -1210,7 +1147,8 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
             continue;
         }
 
-        let (want_enabled, want_active) = desired_unit_state(cfg, unit);
+        // The release's install list names only what should be enabled and running.
+        let (want_enabled, want_active) = (true, true);
 
         if want_active && active == "activating" && !unit.ends_with(".timer") {
             let waiting = activation.get_or_insert_with(|| cfg.activation());
@@ -1235,9 +1173,7 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
                     since_hint: None,
                 }
             };
-            // No deterministic remedy exists here for anything but "should be enabled and
-            // active" — the only shape the ENABLE set (or the Composite's own
-            // examples/default.toml) has ever declared.
+            // The only desired shape is "enabled and active", the only one with a remedy.
             let remedy = if want_enabled && want_active {
                 Remedy::Command {
                     program: cfg.seams.systemctl.clone(),
@@ -1374,8 +1310,8 @@ fn fleet_readings(cfg: &Config) -> FleetReadings {
         rows,
         live_reactive,
         live_total,
-        max_live: cfg.max_live_dwarves.trim().parse().ok(),
-        pool: cfg.max_dwarves.trim().parse().ok(),
+        max_live: cfg.max_live_dwarves,
+        pool: cfg.max_dwarves,
     }
 }
 
@@ -1386,28 +1322,12 @@ fn fleet_gap(desired_live: i64, ready: &[ReadyBead], live: i64, now_secs: u64) -
 fn observe_fleet(cfg: &Config) -> Vec<Check> {
     let FleetReadings { rows, live_reactive, live_total, max_live, pool } = fleet_readings(cfg);
 
-    // The Composite's FleetSpec.ceiling is the declared desired state; an install that has
-    // not materialised one yet falls back to SPIRA_MAX_LIVE_DWARVES.
-    let max_live = cfg.desired.fleet.as_ref().map(|f| f.ceiling as i64).or(max_live);
-
     let mut checks = Vec::new();
-    let max_live = match max_live {
-        Some(m) => m,
-        None => {
-            // Neither the Composite nor SPIRA_MAX_LIVE_DWARVES declares a ceiling — there is
-            // no ceiling to diff against, so this is not a gap, it is unobservable. Every
-            // partition shares the one missing ceiling, so this is one Check, not one per
-            // partition: fanning N incident.sh filings out of a single pass can
-            // outrun the oneshot's own TimeoutStartSec.
-            if !rows.is_empty() {
-                checks.push(Check {
-                    key: "fleet".into(),
-                    raw: RawStatus::Unobservable { reason: "no Fleet ceiling declared".into() },
-                    remedy: Remedy::Escalate,
-                });
-            }
-            return checks;
+    let Some(max_live) = max_live else {
+        if !rows.is_empty() {
+            checks.push(Check { key: "fleet".into(), raw: RawStatus::Unobservable { reason: "SPIRA_MAX_LIVE_DWARVES is declared empty: no fleet ceiling".into() }, remedy: Remedy::Escalate });
         }
+        return checks;
     };
 
     let uncalled = if rows.is_empty() { None } else { cfg.host.as_ref().and_then(|h| h.uncalled()) };
@@ -1473,19 +1393,7 @@ fn observe_cockpit(cfg: &Config) -> Check {
         };
     }
     let satisfied = Check { key: "cockpit".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
-    // The Composite's CockpitSpec.dashboards is the declared set; an install that
-    // has not materialised one yet falls back to health always, plus mail when COCKPIT_MAIL
-    // names an aggregator, exactly as before.
-    let want_dashboards: Vec<String> = match &cfg.desired.cockpit {
-        Some(spec) => spec.dashboards.clone(),
-        None => {
-            let mut d = vec!["health".to_string()];
-            if !cfg.cockpit_mail.is_empty() {
-                d.push("mail".to_string());
-            }
-            d
-        }
-    };
+    let want_dashboards = &cfg.cockpit_dashboards;
     // The stamp is read before the look, so a change during it is asked about again.
     let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(|_| "absent".to_string(), |m| format!("{}.{}", m.mtime(), m.mtime_nsec()));
     let identity = server.flatten().map(|id| format!("{id}:{}:{}:{moved}", cfg.cockpit_sessions.join(","), want_dashboards.join(",")));
@@ -1588,22 +1496,7 @@ fn observe_release(cfg: &Config) -> Check {
     let home_resolved = fs::canonicalize(&cfg.spira_home).ok();
     let on_main = on_main_branch(cfg);
 
-    // The Composite's ReleaseSpec names the declared target explicitly; an install
-    // that has not materialised one yet falls back to "latest" against $SPIRA_RELEASES —
-    // exactly the target the old on_main-or-releases_dir/current logic always meant.
-    let (target, allow_override) = match &cfg.desired.release {
-        Some(spec) => (spec.release.clone(), spec.allow_override),
-        None => ("latest".to_string(), false),
-    };
-
-    let target_dir = if target == "main" || cfg.releases_dir.as_os_str().is_empty() {
-        None
-    } else if target == "latest" {
-        Some(cfg.releases_dir.join("current"))
-    } else {
-        Some(cfg.releases_dir.join(&target))
-    };
-    let target_resolved = target_dir.and_then(|p| fs::canonicalize(p).ok());
+    let target_resolved = (!cfg.releases_dir.as_os_str().is_empty()).then(|| cfg.releases_dir.join("current")).and_then(|p| fs::canonicalize(p).ok());
 
     let at_target = match (&home_resolved, &target_resolved) {
         (Some(h), Some(t)) => h.starts_with(t) || h == t,
@@ -1623,15 +1516,10 @@ fn observe_release(cfg: &Config) -> Check {
             remedy: Remedy::Escalate,
         };
     }
-    if allow_override {
-        // The Composite explicitly permits a local override away from its declared release
-        // — a deliberate state, not a fault (law-a-deliberate-state-is-not-a-fault).
-        return Check { key: "release".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
-    }
     Check {
         key: "release".into(),
         raw: RawStatus::Gap {
-            desired: format!("release {}", target),
+            desired: "the active release".to_string(),
             observed: format!("{:?}", home_resolved.unwrap()),
             since_hint: None,
         },
@@ -1649,11 +1537,10 @@ fn observe_release(cfg: &Config) -> Check {
 // floor, the streak escalates to the Concierge exactly like any other remedy that did not hold.
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// Without a Composite DiskSpec: the root filesystem, the store's data directory, and
-/// podman's storage root. A default-set path that cannot be read (podman not installed, the
+/// The store's data directory and podman's storage root, beside the configured paths. A derived path that cannot be read (podman not installed, the
 /// store in server mode elsewhere) is simply omitted — there is no declared expectation it exist.
 fn default_disk_paths(cfg: &Config) -> Vec<String> {
-    let mut paths = vec!["/".to_string()];
+    let mut paths = Vec::new();
     if !cfg.dolt_data.is_empty() {
         paths.push(cfg.dolt_data.clone());
     }
@@ -1680,20 +1567,16 @@ fn disk_remedy(cfg: &Config, path: &str) -> Remedy {
 }
 
 fn observe_disk(cfg: &Config) -> Vec<Check> {
-    let (floor_pct, declared_paths): (u32, &[String]) = match &cfg.desired.disk {
-        Some(d) => (d.floor_pct, d.paths.as_slice()),
-        None => (cfg.disk_floor_pct, &[]),
-    };
-    let explicit = !declared_paths.is_empty();
-    let paths: Vec<String> = if explicit { declared_paths.to_vec() } else { default_disk_paths(cfg) };
+    let floor_pct = cfg.disk_floor_pct;
+    let mut paths = cfg.disk_paths.clone();
+    paths.extend(default_disk_paths(cfg));
+    let mut seen = HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
 
     let mut checks = Vec::new();
     for path in paths {
         let raw = match cfg.free_pct(&path) {
-            // A path the Composite names that cannot be read still gets a row (unobservable,
-            // never silently dropped) so a typo cannot vanish from the check set
-            // (law-a-control-that-cannot-check-must-refuse).
-            None if explicit => RawStatus::Unobservable { reason: format!("could not read free space for {}", path) },
+            None if cfg.disk_paths.contains(&path) => RawStatus::Unobservable { reason: format!("could not read free space for {}", path) },
             None => continue,
             Some(free) if free >= floor_pct as i64 => RawStatus::Satisfied,
             Some(free) => RawStatus::Gap {
@@ -1907,7 +1790,7 @@ fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
                 remedy: Remedy::Noted {
                     note: format!("repo={repo_name} run={run} job=\"{job}\" label={label} queued={queued} runner={runner}"),
                     program: cfg.seams.forge.clone(),
-                    args: vec!["workflow-rerun".into(), repo_str.clone(), run, WAIT_CANCEL_FLAG.into(), WAIT_CANCEL_SECS.to_string()],
+                    args: vec!["workflow-rerun".into(), repo_str.clone(), run, WAIT_CANCEL_FLAG.into(), cfg.cancel_wait_secs.to_string()],
                 },
             });
         }
@@ -2681,8 +2564,6 @@ fn escalate(rules: &Rules, acts: &mut Vec<Act>, alerted: &mut AlertedSinceMap, k
 // telemetered and measured like any other, under the kind `holds`.
 // ──────────────────────────────────────────────────────────────────────────────
 
-const HOLD_SWEEP_INTERVAL_SECS: u64 = 600;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepOutcome {
     Done,
@@ -2713,7 +2594,7 @@ pub struct HoldsReport {
 pub fn sweep_holds(cfg: &Config) -> HoldsReport {
     let state_path = cfg.spira_run.join("reconciler-holds.json");
     let mut state = holds::load_state(&state_path);
-    if cfg.now_secs.saturating_sub(state.last_pass) < HOLD_SWEEP_INTERVAL_SECS {
+    if cfg.now_secs.saturating_sub(state.last_pass) < cfg.hold_sweep_secs {
         return HoldsReport::default();
     }
     let lc = |argv: &[&str]| cfg.lc(argv);
@@ -2956,7 +2837,7 @@ pub fn checks_of(groups: Vec<Group>) -> Vec<Check> {
 }
 
 pub fn run_pass() -> Result<(), String> {
-    let cfg = Config::from_process(Seams::production()?)?.with_desired_state();
+    let cfg = Config::from_process(Seams::production()?)?;
 
     if let Some(why) = held(&cfg) {
         log_print(&cfg, &why);
@@ -3505,13 +3386,14 @@ mod tests {
     #[test_id(t7hl8p7)]
     #[test]
     fn the_stranded_remedy_asks_the_rerun_to_wait_for_its_cancel() {
-        let (cfg, _host, _dir) = stranded_world("stranded-args", &["beta"]);
+        let (mut cfg, _host, _dir) = stranded_world("stranded-args", &["beta"]);
+        cfg.cancel_wait_secs = 95;
         let checks = observe_queue_stranded_runs(&cfg);
         let Remedy::Noted { args, .. } = &checks[0].remedy else { panic!("not a noted remedy") };
-        assert_eq!(&args[2..], ["77", "--wait-cancel", "120"]);
+        assert_eq!(&args[2..], ["77", "--wait-cancel", "95"]);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert_eq!(remedy_step_deadline(&argv), "150");
-        assert_eq!(remedy_step_deadline(&["workflow-rerun", "r", "7"]), spira_config::bounded::CALL_TIMEOUT_SECS);
+        assert_eq!(remedy_step_deadline(&argv), "125");
+        assert_eq!(remedy_step_deadline(&["workflow-rerun", "r", "7"]), spira_config::bounded::CALL_TIMEOUT_SECS.to_string());
     }
 
     #[test_id(tgfkd7k)]
@@ -3944,7 +3826,7 @@ mod tests {
         let (cfg, _log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
         let mut cfg = cfg.with_memo(Arc::default());
         assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
-        cfg.cockpit_mail = "mutt".into();
+        cfg.cockpit_dashboards = vec!["health".into(), "mail".into()];
         assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,mail"));
     }
 
@@ -4476,7 +4358,7 @@ mod tests {
 
     fn reactive_check(planned_live: i64, ceiling: &str) -> RawStatus {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = ceiling.into();
+        cfg.max_live_dwarves = ceiling.parse().ok();
         cfg.host = Some(Arc::new(Fleet { planned_live, reactive_live: 0, partition_rune: "ops", ready: 3, named: vec![], uncalled: None }));
         let checks = observe_fleet(&cfg);
         assert_eq!(checks.len(), 1, "{checks:?}");
@@ -4491,7 +4373,7 @@ mod tests {
 
     fn uncalled_check(uncalled: Option<Result<std::collections::BTreeMap<String, String>, String>>) -> RawStatus {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = "9".into();
+        cfg.max_live_dwarves = Some(9);
         cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "mender", ready: 4, named: vec![], uncalled }));
         observe_fleet(&cfg).remove(0).raw
     }
@@ -4500,7 +4382,7 @@ mod tests {
     #[test]
     fn a_partition_whose_ready_rows_cannot_be_read_is_unobservable_never_satisfied() {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = "9".into();
+        cfg.max_live_dwarves = Some(9);
         cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "builder", ready: UNREAD, named: vec![], uncalled: None }));
         assert_eq!(observe_fleet(&cfg).remove(0).raw, RawStatus::Unobservable { reason: "claim view unreadable".into() });
     }
@@ -4561,8 +4443,8 @@ mod tests {
 
     fn plan_fleet(named: &[(&str, &str)]) -> Config {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = "5".into();
-        cfg.max_dwarves = "3".into();
+        cfg.max_live_dwarves = Some(5);
+        cfg.max_dwarves = Some(3);
         cfg.now_secs = 1_793_166_343;
         let named: Vec<(String, String)> = named.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "plan", ready: named.len() as i64, named, uncalled: None }));
@@ -4604,8 +4486,8 @@ mod tests {
         let named: Vec<(String, String)> = (0..7).map(|i| (format!("sp-{i}"), String::new())).collect();
         let named: Vec<(&str, &str)> = named.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let mut cfg = plan_fleet(&named);
-        cfg.max_dwarves = "9".into();
-        cfg.max_live_dwarves = "9".into();
+        cfg.max_dwarves = Some(9);
+        cfg.max_live_dwarves = Some(9);
         match observe_fleet(&cfg).remove(0).raw {
             RawStatus::Gap { desired, .. } => assert_eq!(desired, "7 (sp-0, sp-1, sp-2, sp-3, sp-4, +2 more)"),
             other => panic!("{other:?}"),
@@ -4626,8 +4508,8 @@ mod tests {
 
     fn task_check(pool: &str, builders_live: i64) -> RawStatus {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = "5".into();
-        cfg.max_dwarves = pool.into();
+        cfg.max_live_dwarves = Some(5);
+        cfg.max_dwarves = pool.parse().ok();
         cfg.host = Some(Arc::new(Fleet { planned_live: builders_live, reactive_live: 0, partition_rune: "builder", ready: 10, named: vec![], uncalled: None }));
         let checks = observe_fleet(&cfg);
         assert_eq!(checks.len(), 1, "{checks:?}");
@@ -4656,8 +4538,8 @@ mod tests {
     #[test]
     fn reactive_dwarves_do_not_spend_the_task_pool() {
         let mut cfg = test_config();
-        cfg.max_live_dwarves = "9".into();
-        cfg.max_dwarves = "3".into();
+        cfg.max_live_dwarves = Some(9);
+        cfg.max_dwarves = Some(3);
         cfg.host = Some(Arc::new(Fleet { planned_live: 2, reactive_live: 4, partition_rune: "builder", ready: 10, named: vec![], uncalled: None }));
         assert_eq!(desired_count(&observe_fleet(&cfg)[0].raw), ("3".to_string(), "2".to_string()));
     }
@@ -4674,8 +4556,8 @@ mod tests {
     fn a_task_partition_with_a_start_in_flight_is_satisfied_and_without_it_a_gap() {
         let check = |starting: &[(&str, u64)]| {
             let mut cfg = test_config();
-            cfg.max_live_dwarves = "5".into();
-            cfg.max_dwarves = "3".into();
+            cfg.max_live_dwarves = Some(5);
+            cfg.max_dwarves = Some(3);
             cfg.starting = starting.iter().map(|(r, n)| (r.to_string(), *n)).collect();
             cfg.host = Some(Arc::new(Fleet { planned_live: 2, reactive_live: 0, partition_rune: "builder", ready: 5, named: vec![], uncalled: None }));
             observe_fleet(&cfg)[0].raw.clone()
@@ -4872,10 +4754,11 @@ mod tests {
             repo_map: None,
             releases_dir: PathBuf::new(),
             cockpit_sessions: vec!["brain".into(), "hunk".into(), "chat".into()],
-            cockpit_mail: String::new(),
+            cockpit_dashboards: vec!["health".into()],
+            disk_paths: vec!["/".into()],
             dolt_data: String::new(),
-            max_live_dwarves: String::new(),
-            max_dwarves: String::new(),
+            max_live_dwarves: None,
+            max_dwarves: None,
             disk_floor_pct: 15,
             untagged_images_max: 40,
             grace_secs: 300,
@@ -4884,8 +4767,6 @@ mod tests {
             preflight_wall_secs: 240,
             now_secs: 0,
             now_iso: "2026-09-25T00:00:00Z".into(),
-            desired_dir: PathBuf::from(system_paths::DEV_NULL),
-            desired: DesiredState::default(),
             ctrl_path: PathBuf::from(system_paths::DEV_NULL),
             instance: "prod".into(),
             reminders_path: PathBuf::from(system_paths::DEV_NULL),
@@ -4896,6 +4777,8 @@ mod tests {
             memo: Arc::default(),
             deadlines: Arc::default(),
             stranded_min_age: 600,
+            cancel_wait_secs: 120,
+            hold_sweep_secs: 600,
             stranded_due: Default::default(),
             starting: Default::default(),
         }
@@ -4907,7 +4790,8 @@ mod tests {
         let (store, other) = (testkit::TempDir::new("disk-store"), testkit::TempDir::new("disk-other"));
         let mut cfg = test_config();
         cfg.dolt_data = store.path().display().to_string();
-        cfg.desired.disk = Some(DiskSpec { floor_pct: 101, paths: vec![format!("{}/", cfg.dolt_data), other.path().display().to_string()] });
+        cfg.disk_floor_pct = 101;
+        cfg.disk_paths = vec![format!("{}/", cfg.dolt_data), other.path().display().to_string()];
         let checks = observe_disk(&cfg);
         let remedy = |p: &Path| checks.iter().find(|c| c.key.starts_with(&format!("disk:{}", p.display()))).unwrap().remedy.describe();
         assert_eq!(remedy(store.path()), format!("{} --user start --no-block dolt-store-gc.service", cfg.seams.systemctl));

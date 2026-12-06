@@ -5,7 +5,7 @@ say whether the parts are in place; these flow invariants say whether beads actu
 drains, each stage keeps its velocity, beads do not dwell, rounds do not flip back to red. The crate is a
 library of two halves. `core` is pure and turns observed numbers into a
 `reconciler_engine::core::RawStatus`. `io` reads the numbers from the time series under `<run>/tsd/`, the
-lifecycle rows and the desired-state document. The scheduler's `reconciler-flow` task
+lifecycle rows. The scheduler's `reconciler-flow` task
 (`spira-runtime/src/watchers/reconciler_flow.rs`, fed by `spira-runtime/src/world.rs`) calls both, applies
 hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap. A flow gap has no remedy.
 
@@ -27,12 +27,12 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 `io` functions used by the scheduler: `stage_rows`, `dwell_metrics`,
 `round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `is_waiting_unheld`,
 `backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`,
-`sentinel_pass_wall_seconds`, `flow_floors`.
+`sentinel_pass_wall_seconds`.
 
 Config keys read by the task: `SPIRA_RUNTIME_RECONCILER_FLOW_SECS` (cadence), `SPIRA_FLOW_WINDOW_HOURS`,
 `SPIRA_FLOW_BASELINE_HOURS`, `SPIRA_FLOW_GRACE_SECS`, `SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS`,
-`SPIRA_FLOW_REWORK_WINDOW_HOURS`, `SPIRA_FLOW_SENTINEL_PERIOD_SECS`, `SPIRA_RECONCILER_SHADOW_KINDS`. Floors
-and dwell limits come from the `Flow` resource of the desired-state composite (`flow_floors`).
+`SPIRA_FLOW_REWORK_WINDOW_HOURS`, `SPIRA_FLOW_SENTINEL_PERIOD_SECS`, `SPIRA_RECONCILER_SHADOW_KINDS`,
+`SPIRA_FLOW_VELOCITY_FLOOR` and `SPIRA_FLOW_DWELL_LIMIT_SECS` (the floor and limit).
 
 ## State it owns
 
@@ -72,8 +72,6 @@ history covers the baseline window.
   reads unobservable and is mailed once it outlasts the unobservable grace.
 - No samples yet for backlog or slots: the baseline is zero or the pair is missing; backlog reads satisfied,
   idle capacity reads unobservable.
-- Desired-state composite missing or without a `Flow` resource: `flow_floors` returns no floor and no
-  limit, and the baseline ratios apply alone.
 - A sample that cannot be appended returns `Err` to the caller; the judgement for this pass stands.
 
 ## How it is tested

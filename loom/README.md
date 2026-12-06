@@ -52,7 +52,7 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.en
 | `SPIRA_LOOM_ADDR` | Listen address; the default is `127.0.0.1:8788`. |
 | `SPIRA_LOOM_BUDGET_MS` | The deadline on one store read or one child process behind a request. |
 | `SPIRA_LOOM_CACHE_S` | How long a built answer is held (default 15). |
-| `SPIRA_RUN`, `SPIRA_RUNTIME_SOCKET`, `SPIRA_DESIRED_DIR`, `SPIRA_PATH` | The run directory, the scheduler's socket, the declared unit set, the path child processes run with. |
+| `SPIRA_RUN`, `SPIRA_RUNTIME_SOCKET`, `SPIRA_PATH` | The run directory, the scheduler's socket, the path child processes run with. |
 | `SPIRA_METRICS_ENDPOINT` | The metrics store; optional. |
 | `SPIRA_VICTORIALOGS_URL` | The log store; required. |
 | The factory limit keys (`factory::LIMIT_KEYS`) | Eleven keys, such as `SPIRA_MAX_LIVE_DWARVES` and `SPIRA_CERTIFY_PAR`, read fresh on each factory build and shown as queue limits. |

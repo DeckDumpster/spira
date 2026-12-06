@@ -19,7 +19,6 @@ const OWN_SOURCE: &str = "spira-lint/src/rules/config_door.rs";
 const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "desired-state/src/store.rs",
     "reconciler-engine/src/causal_map.rs",
-    "reconciler-flow/src/io.rs",
     "spira-lint/src/rules/lockfile_lint.rs",
     "spira-lint/src/rules/integration_opt_in.rs",
     "spira-lint/src/rules/dep_features_aligned.rs",
@@ -172,7 +171,7 @@ mod tests {
     #[test]
     fn their_own_document_parse_is_clean_only_by_its_exemption() {
         let ws = workspace();
-        for exempt in ["desired-state/src/store.rs", "reconciler-flow/src/io.rs"] {
+        for exempt in ["desired-state/src/store.rs", "reconciler-engine/src/causal_map.rs"] {
             let real = std::fs::read_to_string(ws.join(exempt)).unwrap();
             let moved = exempt.replace("/src/", &["/", "src/moved_"].concat());
             let t = TempDir::new("cdoor-moved");

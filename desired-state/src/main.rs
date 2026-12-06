@@ -9,7 +9,7 @@
 //! that is not a special case, just the smallest federation. `compose` with no arguments
 //! merges every `*.toml` fragment already sitting in `SPIRA_DESIRED_FRAGMENTS_DIR`.
 //!
-//! The composite and its version history live under `SPIRA_DESIRED_DIR`.
+//! Nothing reads a materialised composite: `compose` publishes the section specs to the store.
 
 use std::env;
 use std::fs;
@@ -19,11 +19,6 @@ use std::process::ExitCode;
 use spira_desired_state::compose::{compose, publish_specs};
 use spira_desired_state::producer::{parse_fragment, Fragment};
 use spira_desired_state::resource::json_schema;
-use spira_desired_state::store::{now_rfc3339, FsStore, MaterializeOutcome};
-
-fn desired_dir() -> Result<PathBuf, String> {
-    spira_desired_state::store::default_dir()
-}
 
 /// The operator's own fragments — one producer among the federation, not a special case.
 fn desired_fragments_dir() -> Result<PathBuf, String> {
@@ -71,24 +66,6 @@ fn run_compose(paths: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let contributors: Vec<_> = fragments.iter().map(|f| f.producer.clone()).collect();
-    let dir = match desired_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("spira: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let store = FsStore::new(dir);
-    let materialised = match store.write_version(&composite, &contributors, &now_rfc3339()) {
-        Ok(MaterializeOutcome::NewVersion { version }) => format!("materialised version {version}"),
-        Ok(MaterializeOutcome::Unchanged { version }) => format!("unchanged at version {version}"),
-        Err(e) => {
-            eprintln!("spira: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    println!("{materialised}");
     match publish_specs(&composite, &mut apply_spec) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(n) => {

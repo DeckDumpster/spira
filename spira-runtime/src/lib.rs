@@ -330,7 +330,7 @@ impl Effects {
     }
 
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
-        let build = || spira_pub::Publisher::new("spira-runtime").inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
+        let build = || pr_topics::source_publisher().inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
         self.watch_topics.get_or_init(build).as_ref()
     }
 
@@ -404,7 +404,7 @@ impl Effects {
         let mut cfg = reconciler::Config::from_lookup(&pinned, match self.seams.clone() {
             Some(s) => s,
             None => reconciler::Seams::production()?,
-        }, run, r.home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_desired_state().with_host(Arc::new(host));
+        }, run, r.home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host));
         cfg = cfg.with_memo(self.memo.clone());
         cfg.skip_units = own_skip_units(&instance);
         cfg.starting = starting;

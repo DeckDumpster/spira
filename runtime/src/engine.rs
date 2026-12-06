@@ -300,6 +300,8 @@ struct Ticking {
     last_rev: Option<u64>,
     signal_at: Option<u64>,
     signal_cause: Option<RunCause>,
+    /// A forge delivery that came while an effect of the task was in flight: it runs once none is.
+    forge_deferred: Option<(u64, RunCause)>,
     due_at: Option<u64>,
     sweep_run: Option<EventId>,
     /// The row's `last_rev` before the sweep's run, and the revision that run was begun at.
@@ -518,6 +520,16 @@ impl Ticking {
         self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
     }
 
+    /// A forge delivery waits only its delay, never the min-gap, and brings forward a run armed for later.
+    fn arm_forge(&mut self, now: u64, delay_ms: u64, cause: RunCause) {
+        let at = now.saturating_add(delay_ms);
+        if self.stream.is_none() || self.signal_at.is_some_and(|armed| armed <= at) {
+            return;
+        }
+        self.signal_cause = Some(cause);
+        self.signal_at = Some(at);
+    }
+
     /// Whether the sweep may run this task for a store move: not when it reads no store key, and not when everything it heard under its reads was heard on demand.
     fn sweepable(&self) -> bool {
         if self.wake.reads.is_empty() {
@@ -629,7 +641,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, forge_deferred: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
@@ -1712,13 +1724,19 @@ impl Engine {
             return;
         }
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut().filter(|t| t.wake.forge.contains(&change.kind)) {
+        let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
+        for (name, t) in self.ticking.iter_mut().filter(|(_, t)| t.wake.forge.contains(&change.kind)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.forge_heard.entry(change.kind).or_insert(ev.at);
                 if t.wake.keys {
                     t.pending_keys.insert(format!("{FORGE_KIND_PREFIX}{}", change.kind.as_str()));
                 }
-                t.arm(now, delay, RunCause::new(CauseKind::Forge, &change.repository));
+                let cause = RunCause::new(CauseKind::Forge, &change.repository);
+                if flying.contains(name) {
+                    t.forge_deferred.get_or_insert((now.saturating_add(delay), cause));
+                } else {
+                    t.arm_forge(now, delay, cause);
+                }
             }
         }
     }
@@ -1763,6 +1781,12 @@ impl Engine {
         let names: Vec<String> = self.ticking.keys().cloned().collect();
         let mut woken = BTreeSet::new();
         if self.sweep.is_some() {
+            let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
+            for (_, t) in self.ticking.iter_mut().filter(|(n, _)| !flying.contains(n.as_str())) {
+                if let Some((at, cause)) = t.forge_deferred.take() {
+                    t.arm_forge(now, at.saturating_sub(now), cause);
+                }
+            }
             for name in &names {
                 let t = &self.ticking[name];
                 let (signal, due) = (t.signal_at.filter(|a| *a <= now), t.due_at.filter(|a| *a <= now));
@@ -3309,6 +3333,38 @@ mod tests {
             let ms = match r.get("forge.delivery_to_act_ms") { Some(Value::Int(i)) => *i, other => panic!("{other:?}") };
             (text("task"), text("forge.kind"), ms)
         }).collect()
+    }
+
+    struct ForgeLooker(&'static str);
+
+    impl Handler for ForgeLooker {
+        fn interests(&self) -> &[EventKindTag] {
+            std::slice::from_ref(&self.0)
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            vec![Command::Probe(EffectSpec::probe("look", "", 60_000))]
+        }
+    }
+
+    #[test_id(tj4n6xe)]
+    #[test]
+    fn a_forge_delivery_while_the_look_is_unanswered_brings_one_more_run_after_it_ends_with_no_other_wake() {
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let wake = crate::event::Wake { forge: vec![ForgeKind::Check], min_gap_ms: 120_000, ..Default::default() };
+        let regs = vec![Registration::new("q", ForgeLooker("q")).with_wake(wake)];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes).with_sink(sink.clone()).with_forge_repos(["acme/widgets".to_string()].into());
+        e.start("q", EventKind::new("q", ""));
+        e.run_until_idle().unwrap();
+        clock.advance(5_000);
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Check, Some(7));
+        e.run_until_idle().unwrap();
+        let causes = || -> Vec<Value> { sink.records().iter().filter(|r| r.get("unit") == Some(&RUN_UNIT.into())).map(|r| r["cause"].clone()).collect() };
+        assert_eq!(causes(), vec!["boot".into()], "the delivery began no run while the look was in flight");
+        let look = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the look is unanswered").key;
+        assert!(e.complete(&look, Outcome::Succeeded(String::new())).unwrap());
+        e.run_until_idle().unwrap();
+        assert_eq!(causes(), vec!["boot".into(), "forge".into()], "the answer to the look let the delivery's run begin");
     }
 
     #[test_id(tanmygi)]
