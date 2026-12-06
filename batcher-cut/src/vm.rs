@@ -2486,7 +2486,7 @@ mod tests {
             provisional: false,
             entangled: vec![],
         };
-        let ms = vec![mk("sp-a"), mk("sp-b")];
+        let ms = [mk("sp-a"), mk("sp-b")];
         fs::write(
             d.path().join("integration.json"),
             "{\"stage\":\"integration-tests\",\"verdict\":\"red\"}",
