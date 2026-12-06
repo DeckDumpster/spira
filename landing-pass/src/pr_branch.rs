@@ -258,6 +258,9 @@ mod tests {
             self.rec(format!("event {kind} {id}"));
         }
         fn noverdict(&self, _: &str, _: &str, _: &str, _: &str, _: &str, _: &str) {}
+        fn start_death_diagnosis(&self, _: &spira_config::gate_death::Case, _: &Path) -> Result<String, String> {
+            Err("no mender in this fake".into())
+        }
         fn file_incident(&self, _: &crate::model::IncidentFiling) -> Result<String, String> {
             Ok(String::new())
         }
@@ -448,6 +451,9 @@ mod tests {
         forge_calls: RefCell<Vec<String>>,
     }
     impl Tools for FTools {
+        fn pressure(&self) -> String {
+            String::new()
+        }
         fn image_check(&self, _: &Path, _: &str) -> crate::ports::ImageCheck {
             crate::ports::ImageCheck::Present
         }

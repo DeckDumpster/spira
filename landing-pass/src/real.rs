@@ -184,6 +184,9 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         noverdict_max: num("noverdict_max", 3).max(1) as u32,
         noverdict_class_window: num("noverdict_class_window", 86_400).max(0),
         gate_backoff: num("gate_backoff", 300).max(0),
+        mender_deadline: num("mender_deadline", 300).max(1),
+        mender_label: g("mender_label"),
+        scope_label: g("scope_label"),
         unrounded_grace: num("unrounded_grace", 3600).max(0),
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
@@ -408,6 +411,23 @@ impl<'a> Lib for RealLib<'a> {
     }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
         spira_store::lifecycle_row::close(id, evidence, "landing", None)
+    }
+    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String> {
+        let (title, body) = death_call(case, case_path);
+        let labels = death_labels(&self.s, &case.repo);
+        let reference = format!("gate-death:{}:{}", case.repo, case.tip);
+        match incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
+            e.reference = Some(reference.clone());
+            e.cause = "gate-death".into();
+            e.repo = Some(case.repo.clone());
+            e.actor = Some("landing".into());
+            e.kind = "bug".into();
+            e.priority = "1".into();
+            e.labels = labels.clone();
+        })? {
+            Some(id) => Ok(id),
+            None => Err("the intake filed nothing".into()),
+        }
     }
     /// lib.sh `spira_ask_rebase_loop` — ported natively (sp-31hjr; was the S7 seam). Mail
     /// send **concierge**, kind note — every call, never deduped: the repetition is
@@ -1222,6 +1242,9 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn pressure(&self) -> String {
+        pressure_in(Path::new(system_paths::PROC_PRESSURE))
+    }
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
@@ -1725,6 +1748,36 @@ mod store_tests {
     }
 }
 
+/// One `cpu|memory|io <psi line>` per line of the pressure files in `dir`.
+pub(crate) fn pressure_in(dir: &Path) -> String {
+    ["cpu", "memory", "io"]
+        .iter()
+        .filter_map(|k| std::fs::read_to_string(dir.join(k)).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The labels that call a mender to the bead, and the repository it works in.
+pub(crate) fn death_labels(s: &Settings, repo: &str) -> String {
+    [s.scope_label.as_str(), s.mender_label.as_str()].into_iter().filter(|l| !l.is_empty()).map(str::to_string).chain([format!("repo:{repo}")]).collect::<Vec<_>>().join(",")
+}
+
+/// The bead that calls a mender: its title and its body, which names the case as `spec:`.
+pub(crate) fn death_call(case: &spira_config::gate_death::Case, case_path: &Path) -> (String, String) {
+    let title = format!("judge {}'s dead gate on {} at {}", case.repo, case.bead, case.tip);
+    let body = format!(
+        "{}'s certification gate died twice running on {} ({} at {}) and has judged nothing. Say whether the branch or the host killed it.\n\nspec: {}\nKind: {}\nDeadline: unix {}; an answer after it is not read.\nAnswer with `work mender death verdict <spec> branch|host|unsure --evidence <what you relied on>`, the diagnosis on stdin.\n",
+        case.repo,
+        case.bead,
+        case.branch,
+        case.tip,
+        case_path.display(),
+        spira_config::gate_death::CASE_KIND,
+        case.deadline
+    );
+    (title, body)
+}
+
 pub(crate) fn incident_tune(f: &IncidentFiling, env: &mut incident::intake::Env) {
     env.reference = Some(f.reference.clone());
     env.cause = f.cause.clone();
@@ -1732,6 +1785,50 @@ pub(crate) fn incident_tune(f: &IncidentFiling, env: &mut incident::intake::Env)
     env.actor = Some("landing".into());
     env.kind = "bug".into();
     env.priority = "1".into();
+}
+
+#[cfg(test)]
+mod death_call_tests {
+    use super::*;
+
+    #[test_id(ttx9rl9)]
+    #[test]
+    fn the_call_names_the_case_as_its_spec_and_carries_the_menders_labels() {
+        let mut s = Settings::for_run(PathBuf::from("run"));
+        s.mender_label = "judge-me".into();
+        s.scope_label = "scope-x".into();
+        assert_eq!(death_labels(&s, "dumpstar"), "scope-x,judge-me,repo:dumpstar");
+        s.scope_label = String::new();
+        assert_eq!(death_labels(&s, "dumpstar"), "judge-me,repo:dumpstar");
+        let path = spira_config::gate_death::case_path(Path::new("run"), "spira/sp-a", "t1");
+        let case = spira_config::gate_death::Case {
+            kind: spira_config::gate_death::CASE_KIND.into(),
+            repo: "dumpstar".into(),
+            branch: "spira/sp-a".into(),
+            bead: "sp-a".into(),
+            tip: "t1".into(),
+            started: 1,
+            deadline: 301,
+            deaths: vec![],
+            gate_runs: String::new(),
+            sccache: String::new(),
+        };
+        let (title, body) = death_call(&case, &path);
+        assert!(title.contains("sp-a") && title.contains("dumpstar"), "{title}");
+        assert!(body.lines().any(|l| l == format!("spec: {}", path.display())), "{body}");
+        assert!(body.contains("work mender death verdict"), "{body}");
+    }
+
+    #[test_id(t0al2wa)]
+    #[test]
+    fn the_pressure_reading_is_each_files_lines_prefixed_by_its_resource() {
+        let dir = testkit::TempDir::new("pressure-dir");
+        std::fs::write(dir.join("cpu"), "some avg10=1.00 avg60=2.00 avg300=3.00 total=9\n").unwrap();
+        std::fs::write(dir.join("io"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=4.00 avg60=5.00 avg300=6.00 total=2\n").unwrap();
+        let got = pressure_in(dir.path());
+        assert_eq!(got.lines().collect::<Vec<_>>(), vec!["cpu some avg10=1.00 avg60=2.00 avg300=3.00 total=9", "io some avg10=0.00 avg60=0.00 avg300=0.00 total=1", "io full avg10=4.00 avg60=5.00 avg300=6.00 total=2"]);
+        assert_eq!(pressure_in(&dir.join("absent")), "");
+    }
 }
 
 #[cfg(test)]

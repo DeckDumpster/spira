@@ -70,6 +70,21 @@ added. `return` when the resolution turns on intent or a physical constraint
 are refused for it, a resolution that drops a line a side added is returned, and the round holds its
 first pass until you settle or the deadline passes.
 
+## A dead gate
+
+A bead whose body says a certification gate died twice running names a `spec:` case, not a round.
+The gate judged nothing; you say whose fault the deaths were. Skip `start`. Read, in any order:
+`work mender death log <spec>` (each death's `ran=`, phases and the gate's tail),
+`death pressure <spec>` (the host's CPU, memory and IO pressure with each death),
+`death gates <spec>` (every other gate run in or near the same windows) and `death sccache <spec>`
+(what the wedge check answered near them). They report; you weigh them.
+
+Answer once, with the diagnosis on stdin:
+`work mender death verdict <spec> branch|host|unsure --evidence "<what you relied on>"`.
+`branch` and `host` are refused without evidence: a branch answer records the tip red and sends
+the builder back with your diagnosis; a host answer charges nothing. Say `unsure` when the evidence
+does not settle it. An answer after the deadline is not read. Then `work done`.
+
 ## Mending
 
 - Read the whole bead of the member before changing it: a mend that satisfies the failing line

@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -115,6 +115,7 @@ fn run(args: &[String]) -> Result<String, String> {
         ["passes", spec] => verbs::passes(&w, spec),
         ["verdicts", spec] => verbs::verdicts(&w, spec),
         ["landing", spec] => verbs::landing(&w, spec),
+        ["death", rest @ ..] => mender::death::run(rest, u64::try_from(w.now()).unwrap_or(0), &if rest.first() == Some(&"verdict") { stdin() } else { String::new() }),
         ["triaged", spec] => verbs::triaged(&w, spec),
         ["diagnose", spec] => verbs::diagnose(&w, spec, &stdin()),
         ["outcome", spec, kind, flags @ ..] => {

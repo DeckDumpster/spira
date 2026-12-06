@@ -576,10 +576,11 @@ pub fn collect_body(args: &[String], read_file: impl Fn(&str) -> Result<String, 
     Ok((out, body))
 }
 
-/// `mender diagnose|outcome` always carry their text on stdin; a lone `-` is dropped, since the
+/// `mender diagnose|outcome` and `mender death verdict` always carry their text on stdin; a lone `-` is dropped, since the
 /// mender tool takes no such argument.
 pub fn collect_mender_body(args: &[String], read_stdin: impl FnOnce() -> Result<String, String>) -> Result<(Vec<String>, Option<String>), String> {
-    if !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
+    let death_verdict = args.first().map(String::as_str) == Some("death") && args.get(1).map(String::as_str) == Some("verdict");
+    if !death_verdict && !matches!(args.first().map(String::as_str), Some("diagnose" | "outcome")) {
         return Ok((args.to_vec(), None));
     }
     let rest: Vec<String> = args.iter().filter(|a| a.as_str() != "-").cloned().collect();
@@ -995,6 +996,17 @@ mod tests {
         assert_eq!((a, b.as_deref()), (v(&["diagnose", "s"]), Some("d")));
         let (a, b) = collect_mender_body(&v(&["pack", "s"]), || panic!("stdin not wanted")).unwrap();
         assert_eq!((a, b), (v(&["pack", "s"]), None));
+    }
+
+    #[test_id(t36j5ol)]
+    #[test]
+    fn a_mender_death_verdict_carries_its_diagnosis_on_stdin_and_the_death_reads_carry_none() {
+        let (a, b) = collect_mender_body(&v(&["death", "verdict", "s", "host", "--evidence", "e"]), || Ok("wedged".to_string())).unwrap();
+        assert_eq!((a, b.as_deref()), (v(&["death", "verdict", "s", "host", "--evidence", "e"]), Some("wedged")));
+        for sub in ["log", "pressure", "gates", "sccache"] {
+            let (a, b) = collect_mender_body(&v(&["death", sub, "s"]), || panic!("stdin not wanted")).unwrap();
+            assert_eq!((a, b), (v(&["death", sub, "s"]), None));
+        }
     }
 
     #[test_id(t9njotm)]

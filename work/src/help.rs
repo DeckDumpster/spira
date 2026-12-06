@@ -422,7 +422,7 @@ pub static ENTRIES: &[Entry] = &[
     lane("strand", "Runs the stranded-work tool.", "Operations persona only.", &["<sub>"]),
     lane("fence", "Runs the fence tool.", "Operations persona only.", &["<sub>"]),
     lane("hel", "Runs the hel tool.", "Operations persona only.", &["<sub>"]),
-    lane("mender", "Runs the mender tool.", "Mender persona only.", &["diagnose|outcome <path> ... (text on stdin)"]),
+    lane("mender", "Runs the mender tool.", "Mender persona only.", &["diagnose|outcome <path> ... (text on stdin)", "death <log|pressure|gates|sccache|verdict> <case> ... (verdict: diagnosis on stdin)"]),
     Entry {
         verb: "prime",
         group: Group::Read,
