@@ -399,6 +399,16 @@ pub trait RoundOps {
     fn mender_returns(&self) -> Vec<crate::mender::Failure> {
         vec![]
     }
+    /// Waits for the outcome of the mender of the failing test phase `suite`, calling `serve`
+    /// between polls so its reruns are answered. `None` when no mender took the failure; an
+    /// outcome the mender never gave by its deadline comes back as `Unsure`.
+    fn await_mender(&mut self, _suite: &str, _serve: &mut dyn FnMut()) -> Option<crate::mender::Failure> {
+        None
+    }
+    /// The pass the mender last awaited works in.
+    fn mender_pass(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The round-level pseudo-suite name a workspace build failure (exit 4) reports under —
@@ -1050,6 +1060,41 @@ pub fn serve_probe_requests<R: RoundRunner>(runner: &mut R, dir: &std::path::Pat
     }
 }
 
+type ProbeKey = (Vec<String>, Vec<Id>);
+
+/// Every rerun a mender asked of `suite` in `pass` that has an answer, as the probe it was.
+fn answered_probes(
+    dir: &std::path::Path,
+    pass: Option<u32>,
+    suite: &str,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> Vec<(ProbeKey, Probed)> {
+    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut asked: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "req")).collect();
+    asked.sort();
+    asked
+        .into_iter()
+        .filter_map(|path| {
+            let req = std::fs::read_to_string(&path).ok().and_then(|t| ProbeRequest::from_json(&t))?;
+            if req.suite != suite || pass.is_some_and(|p| p != req.pass) {
+                return None;
+            }
+            let answer = ProbeAnswer::from_json(&std::fs::read_to_string(path.with_extension("ans")).ok()?).ok()?;
+            let mut ids: Vec<Id> = members.iter().filter(|m| !req.without.contains(&m.id)).map(|m| m.id.clone()).collect();
+            ids.sort();
+            let verdict = match answer {
+                ProbeAnswer::Green { .. } => Some(true),
+                ProbeAnswer::Red { .. } => Some(false),
+                ProbeAnswer::NoVerdict { .. } => return None,
+            };
+            let probed = Probed { verdict, output: String::new(), kept: String::new() };
+            Some(((unitattr::rerun_scope(&req.tests, graph), ids), probed))
+        })
+        .collect()
+}
+
 /// The probes one attributed red may spend: one per member and two more, the positive control
 /// included. A count, like `attribute_members`' `bound`, not a config key.
 struct Probes {
@@ -1162,6 +1207,17 @@ impl Probes {
             self.smallest_red = Some(members.iter().map(|m| m.id.clone()).collect());
         }
         got
+    }
+
+    /// Takes a probe already run elsewhere as had, uncharged.
+    fn seed(&mut self, key: ProbeKey, got: Probed) {
+        if got.verdict == Some(false) {
+            let ids = key.1.clone();
+            if self.smallest_red.as_ref().is_none_or(|r| ids.len() < r.len()) {
+                self.smallest_red = Some(ids);
+            }
+        }
+        self.seen.entry(key).or_insert(got);
     }
 
     fn verdict(&self, scope: &[String], members: &[Member]) -> Option<bool> {
@@ -1604,6 +1660,32 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         )));
     }
     if named.is_empty() {
+        let mut heard = None;
+        if is_test_phase(&f.name) && members.len() > 1 {
+            let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
+            let mut serve = || {
+                if let Some(dir) = &probe_dir {
+                    serve_probe_requests(runner, dir, members, graph.as_ref());
+                }
+            };
+            if let Some(outcome) = ops.await_mender(&f.name, &mut serve) {
+                if outcome.outcome == crate::mender::Outcome::Returned {
+                    if let Some((out, survivors)) = eject_returned_failure(ops, members, &outcome)? {
+                        let left = who_left(members, &out);
+                        if survivors.is_empty() {
+                            return Ok(FilterEject::Emptied(left));
+                        }
+                        let rebuilt = ops.rebuild(&survivors)?;
+                        return Ok(if rebuilt.is_empty() {
+                            FilterEject::Emptied(left)
+                        } else {
+                            FilterEject::Survivors(rebuilt)
+                        });
+                    }
+                }
+                heard = probe_dir.map(|dir| (dir, ops.mender_pass()));
+            }
+        }
         let ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
         let graph = ops.package_graph();
         let mut packages = unitattr::failing_packages(&f.failed);
@@ -1627,6 +1709,11 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         let mut kind = "unattributed";
         let mut cleared = String::new();
         let mut probes = Probes::new(members.len());
+        if let Some((dir, pass)) = &heard {
+            for (key, got) in answered_probes(dir, *pass, &f.name, members, graph.as_ref()) {
+                probes.seed(key, got);
+            }
+        }
         let moved = match (runner.prior_runner(), runner.green_runner(&f.name)) {
             (Some(red_on), Some(green_on)) if red_on != green_on && members.len() > 1 => {
                 Some((red_on, green_on))
@@ -2938,6 +3025,10 @@ fn runner_difference<O: RoundOps>(
     }
 }
 
+pub fn is_test_phase(name: &str) -> bool {
+    matches!(name, "unit-tests" | "integration-tests")
+}
+
 pub fn is_filter_suite(name: &str) -> bool {
     matches!(name, "unit-tests" | "integration-tests" | "spira-lint") || name.starts_with("fence-")
 }
@@ -2973,34 +3064,12 @@ fn eject_returns<O: RoundOps>(
         } else {
             red_suites.contains(&f.suite)
         };
-        if f.members.is_empty() || !f.members.iter().all(in_round) || !red {
+        if !red {
             continue;
         }
-        let mut out: BTreeMap<Id, Vec<String>> = f
-            .members
-            .iter()
-            .map(|id| (id.clone(), vec![f.suite.clone()]))
-            .collect();
-        with_dependents(members, &mut out);
-        let survivors: Vec<Member> = members
-            .iter()
-            .filter(|m| !out.contains_key(&m.id))
-            .cloned()
-            .collect();
-        let named = f.members.join(",");
-        let evidence = format!("{} — returned by the mender of {}", f.diagnosis, f.suite);
-        println!(
-            "batcher: the mender returned {named} for {}: {evidence}",
-            f.suite
-        );
-        for m in members.iter().filter(|m| out.contains_key(&m.id)) {
-            if f.members.contains(&m.id) {
-                ops.eject_returned(m, &out[&m.id], &evidence)
-            } else {
-                ops.eject(m, &out[&m.id], false)
-            }
-            .map_err(refused)?;
-        }
+        let Some((_, survivors)) = eject_returned_failure(ops, members, &f)? else {
+            continue;
+        };
         if survivors.is_empty() {
             return Ok(Some(RoundEnd::Emptied("round emptied by ejection".into())));
         }
@@ -3010,6 +3079,45 @@ fn eject_returns<O: RoundOps>(
         }));
     }
     Ok(None)
+}
+
+/// Ejects the members one returned failure names, their dependents with them; `None` when it
+/// names nobody or a stranger. Answers who left and who stays.
+fn eject_returned_failure<O: RoundOps>(
+    ops: &mut O,
+    members: &[Member],
+    f: &crate::mender::Failure,
+) -> Result<Option<(BTreeMap<Id, Vec<String>>, Vec<Member>)>, String> {
+    let in_round = |id: &Id| members.iter().any(|m| &m.id == id);
+    if f.members.is_empty() || !f.members.iter().all(in_round) {
+        return Ok(None);
+    }
+    let mut out: BTreeMap<Id, Vec<String>> = f
+        .members
+        .iter()
+        .map(|id| (id.clone(), vec![f.suite.clone()]))
+        .collect();
+    with_dependents(members, &mut out);
+    let survivors: Vec<Member> = members
+        .iter()
+        .filter(|m| !out.contains_key(&m.id))
+        .cloned()
+        .collect();
+    let named = f.members.join(",");
+    let evidence = format!("{} — returned by the mender of {}", f.diagnosis, f.suite);
+    println!(
+        "batcher: the mender returned {named} for {}: {evidence}",
+        f.suite
+    );
+    for m in members.iter().filter(|m| out.contains_key(&m.id)) {
+        if f.members.contains(&m.id) {
+            ops.eject_returned(m, &out[&m.id], &evidence)
+        } else {
+            ops.eject(m, &out[&m.id], false)
+        }
+        .map_err(refused)?;
+    }
+    Ok(Some((out, survivors)))
 }
 
 fn attribute_members<R: RoundRunner, O: RoundOps>(
