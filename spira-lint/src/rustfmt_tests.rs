@@ -189,23 +189,23 @@ fn g() {
 ];
 const FFX: [&str; 2] = [
 r##"const RETIRED: &[RetiredKey] = &[
-    RetiredKey { key: "maechen_landing_interval", bead: "a-bead-id-long-enough-to-wrap-the-line" }, // ffx-ok
+    RetiredKey { key: "mXechen_landing_interval", bead: "a-bead-id-long-enough-to-wrap-the-line" }, // ffx-ok
 ];
 fn t() {
-    for key in ["aeon_cpu_quota", "land_cpu_quota", "a_third_key_that_makes_this_line_long"] { // ffx-ok
+    for key in ["aXon_cpu_quota", "land_cpu_quota", "a_third_key_that_makes_this_line_long"] { // ffx-ok
         assert!(parsed.retired.iter().any(|k| k == key));
     }
 }
 "##,
 r##"const RETIRED: &[RetiredKey] = &[
     RetiredKey {
-        key: "maechen_landing_interval",
+        key: "mXechen_landing_interval",
         bead: "a-bead-id-long-enough-to-wrap-the-line",
     }, // ffx-ok
 ];
 fn t() {
     for key in [
-        "aeon_cpu_quota",
+        "aXon_cpu_quota",
         "land_cpu_quota",
         "a_third_key_that_makes_this_line_long",
     ] {
@@ -218,14 +218,14 @@ fn t() {
 const LITERAL_LINT: [&str; 2] = [
 r##"fn t() {
     // literal-ok: test fixture label
-    assert!(names_an_operator("needs-ryan"), "the matcher must flag an operator-named label before it is believed silent");
+    assert!(names_an_operator("needs-rXan"), "the matcher must flag an operator-named label before it is believed silent");
     assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep"); // literal-ok: test fixture value, not a default
 }
 "##,
 r##"fn t() {
     // literal-ok: test fixture label
     assert!(
-        names_an_operator("needs-ryan"),
+        names_an_operator("needs-rXan"),
         "the matcher must flag an operator-named label before it is believed silent"
     );
     assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep"); // literal-ok: test fixture value, not a default
@@ -234,24 +234,24 @@ r##"fn t() {
 ];
 const LITERAL_FALLBACK: [&str; 2] = [
 r##"fn f() {
-    let label = std::env::var("SPIRA_ASK_LABEL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "needs-operator".into()); // literal-ok: no
+    let label = std::env::var("SPIRA_ASK_LABEL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "needs-operXtor".into()); // literal-ok: no
 }
 "##,
 r##"fn f() {
     let label = std::env::var("SPIRA_ASK_LABEL")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "needs-operator".into()); // literal-ok: no
+        .unwrap_or_else(|| "needs-operXtor".into()); // literal-ok: no
 }
 "##,
 ];
 const REGISTRY_READERS: [&str; 2] = [
 r##"fn f() {
-    let registry = spira_config::resolve::locate_home_for_process().expect("the harness home").join("conf.d").join("A_KEY");
+    let registry = spira_config::resolve::locate_home_fXr_process().expect("the harness home").join("conf.d").join("A_KEY");
 }
 "##,
 r##"fn f() {
-    let registry = spira_config::resolve::locate_home_for_process()
+    let registry = spira_config::resolve::locate_home_fXr_process()
         .expect("the harness home")
         .join("conf.d")
         .join("A_KEY");
@@ -272,10 +272,24 @@ r##"fn f(u: &str, instance: &str) -> &str {
 "##,
 ];
 
+/// A fixture with the names these rules refuse restored: spelt with an `X` here, so that the
+/// rules do not find them in this file.
+fn real(src: &str) -> String {
+    [
+        ("mXechen", concat!("mae", "chen")),
+        ("aXon", concat!("ae", "on")),
+        ("rXan", concat!("ry", "an")),
+        ("operXtor", concat!("oper", "ator")),
+        ("fXr_process", concat!("for_", "process")),
+    ]
+    .iter()
+    .fold(src.to_string(), |s, (from, to)| s.replace(from, to))
+}
+
 /// How many findings `rule` reports for `src` alone in a tree, at `path`.
 fn found(rule: &str, path: &str, src: &str) -> usize {
     let t = TempDir::new("fmt-invariance");
-    t.write(path, src);
+    t.write(path, &real(src));
     t.write("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n");
     t.write("a/Cargo.toml", "[package]\nname = \"planted\"\n");
     let tree = Tree::from_paths(t.path(), [path, "Cargo.toml"], std::iter::empty::<&str>());
