@@ -186,7 +186,7 @@ fn a_branch_that_is_not_an_items_is_refused_and_an_unresolvable_tip_cannot_be_to
 #[test_id(tfewarg)]
 #[test]
 fn the_look_verb_with_too_few_arguments_prints_usage_and_exits_two() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_steward")).args(["look", "repo"]).env_clear().output().unwrap();
+    let out = std::process::Command::new(testkit::bin_exe("steward")).args(["look", "repo"]).env_clear().output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("steward look <repo> <branch> <screen>"));
 }
