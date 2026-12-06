@@ -100,7 +100,6 @@ fn a_batch_prs_deliveries_publish_opened_red_green_and_merged_once_each_by_queue
     let want: Vec<(String, String)> = [format!("{OPENED}|"), format!("{FAIL_RED}|build,lint"), format!("{GREEN}|"), "MERGED|".to_string()].into_iter().map(|s| ("pr/spira/88".to_string(), s)).collect();
     assert_eq!(told(&asked, queue_step::PR_TOPIC), want, "each state once, the red naming its failing checks, and a reordering of them no second red");
     assert!(told(&asked, publish::PR_TOPIC).is_empty());
-    assert!(asked.iter().all(|a| !a.name.starts_with("pr-notify.publish")), "pr-notify publishes no pull request");
 }
 
 fn options(socket: &std::path::Path) -> Options {

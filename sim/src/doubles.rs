@@ -51,7 +51,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
     ("forge-hook", &["forge-hook.funnel-returned", "watch.publish"]),
     ("margin-comments", &["margin.deliver", "margin.publish", "watch.publish"]),
-    ("pr-notify", &["pr-notify.observe", "operator.note", "watch.publish"]),
+    ("deploy.verdict", &["deploy.verdict.observe", "operator.note", "watch.publish"]),
     ("cr-cadence", &["cr-cadence.observe", "cr-cadence.open", "watch.publish"]),
     ("asks", &["asks.observe", "watch.publish"]),
     ("design-asks", &["design-asks.observe", "watch.publish"]),

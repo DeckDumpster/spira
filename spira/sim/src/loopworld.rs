@@ -677,7 +677,7 @@ fn attribute_flips(w: &World, leg: &bl::Leg, flips: &[Flip]) -> Result<String, S
         }
     }
     let pass = reg.pass_dir(now, &format!("pass-{}", leg.batch))?;
-    let tests: Vec<String> = flips.iter().map(|f| f.test.clone()).collect();
+    let tests: Vec<(String, String)> = flips.iter().map(|f| (f.test.clone(), "the scenario's mender answered flaky".to_string())).collect();
     let rows = {
         let mut lc = w.lc();
         let mut file_bead = |test: &str| {

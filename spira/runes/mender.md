@@ -12,8 +12,8 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
 
 1. `work mender start <spec>` — takes the failure and starts the deadline.
 2. `work mender pack <spec>` — the failing suite's output, the environment signatures found in
-   it, the members whose diff touches what the suite exercises, every member's diff, and the
-   whole bead of each member the evidence points at. It is input, not a verdict: disagree.
+   it, every member of the round with its changed paths and diff, and the
+   whole bead (title included) of each member. It is input, not a verdict: disagree.
 3. Decide by reading code: the failure's output beside the diffs, and by asking the round:
    - `work mender paths <spec>` — per member, the changed paths the failure's output names. A
      match that is only the failing test's own file or the panic location is marked as such:
@@ -55,7 +55,13 @@ menders of this round), `work mender passes <spec>` (earlier passes), `work mend
 | `unsure` | you cannot tell | what you ruled out |
 
 A guess never ejects anyone. Only `return` sends a member back, and only with a diagnosis a
-builder can act on without starting blind. If you are not sure it is the member's code, say
+builder can act on without starting blind.
+
+You own the attribution of your failure: in a round of several members the batcher ejects no one
+for a test red until you return or the deadline passes, and a path match alone never ejects. A
+`return` quotes its evidence: a member's diff shown to reach the failing assertion's code, or a
+green `rerun --without` that member. On `unsure` the batcher runs its own rerun search, reusing
+the reruns you made. If you are not sure it is the member's code, say
 `unsure`. An environment signature in the output is evidence, not a conclusion: a member's
 diff that touches what the suite exercises outranks it.
 
@@ -69,6 +75,21 @@ added. `return` when the resolution turns on intent or a physical constraint
 (`law-conflicts-are-not-escalations`), citing the hunk as `<file>:<line>`. `environment` and `flaky`
 are refused for it, a resolution that drops a line a side added is returned, and the round holds its
 first pass until you settle or the deadline passes.
+
+## A dead gate
+
+A bead whose body says a certification gate died twice running names a `spec:` case, not a round.
+The gate judged nothing; you say whose fault the deaths were. Skip `start`. Read, in any order:
+`work mender death log <spec>` (each death's `ran=`, phases and the gate's tail),
+`death pressure <spec>` (the host's CPU, memory and IO pressure with each death),
+`death gates <spec>` (every other gate run in or near the same windows) and `death sccache <spec>`
+(what the wedge check answered near them). They report; you weigh them.
+
+Answer once, with the diagnosis on stdin:
+`work mender death verdict <spec> branch|host|unsure --evidence "<what you relied on>"`.
+`branch` and `host` are refused without evidence: a branch answer records the tip red and sends
+the builder back with your diagnosis; a host answer charges nothing. Say `unsure` when the evidence
+does not settle it. An answer after the deadline is not read. Then `work done`.
 
 ## Mending
 

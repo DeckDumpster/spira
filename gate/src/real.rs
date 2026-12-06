@@ -113,6 +113,8 @@ pub const RETIRED_VARS: &[&str] = &[
     "SPIRA_CERTIFY_PAR",
     "SPIRA_GATE_BUDGET",
     "SPIRA_GATE_DEADLINE",
+    "SPIRA_GATE_JUDGE_DEADLINE_SECS",
+    "SPIRA_GATE_JUDGE_MODEL",
     "SPIRA_GATE_UNIT_MAX_CRATES",
     "SPIRA_GATE_BUILD_STALL",
     "SPIRA_GATE_BUILDER_DIR_WAIT_SECS",
@@ -950,10 +952,10 @@ impl World for Real {
     fn lc_prior_failures(&self, since: i64) -> Result<Vec<(String, String)>, String> {
         spira_config::ejection::prior(&spira_config::ejection::cli, since)
     }
-    fn file_flip(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
+    fn file_base_red(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
         incident::intake::file_payload_with(title, body.as_bytes(), |e| {
-            e.reference = Some(crate::ports::flip_reference(repo, test));
-            e.cause = "test-flip".into();
+            e.reference = Some(crate::ports::base_red_reference(repo, test));
+            e.cause = "test-base-red".into();
             e.repo = Some(repo.into());
             e.actor = Some("gate".into());
         })
@@ -961,6 +963,11 @@ impl World for Real {
     fn file_flip_fix(&self, repo: &str, _test: &str, title: &str, body: &str) -> Result<String, String> {
         let run = spira_config::process::cfg("SPIRA_RUN")?;
         crate::flip::file_bead(&Path::new(&run).join("tmp"), repo, "batcher", "flip", title, body)
+    }
+    fn gate_judge(&self, ask: &crate::ports::JudgeAsk) -> Result<crate::ports::Judged, String> {
+        let cfg = |k: &str| spira_config::process::cfg(k);
+        let (agent, model, run) = (cfg("SPIRA_AGENT")?, cfg("SPIRA_GATE_JUDGE_MODEL")?, cfg("SPIRA_RUN")?);
+        crate::judge::ask(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
     }
     fn registry_disable(&self, test: &str, bead: &str, reason: &str) -> Result<crate::flip::DisabledRow, String> {
         let bin = spira_config::release_env::tool("test-registry")?;

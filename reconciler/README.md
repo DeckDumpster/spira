@@ -33,7 +33,7 @@ Config keys read by `Config::from_lookup`: `SPIRA_RUN`, `SPIRA_RECONCILER_GRACE_
 `SPIRA_NO_PROGRESS_BREAKER_CLAIMS`, `SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES`, `SPIRA_METRICS_ENDPOINT`.
 `goodput-pass` also reads `SPIRA_RECONCILER_PASS_TIMEOUT_SECS`.
 
-The scheduler's cadence keys are `SPIRA_RUNTIME_RECONCILER_SECS` for the structural pass and
+The scheduler's cadence keys are `SPIRA_RUNTIME_RECONCILER_SECS` for the minimum gap between structural passes and `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` for the longest a pass may be put off, and
 `SPIRA_RUNTIME_RECONCILE_GOODPUT_SECS` for the goodput pass.
 
 `causal-map.toml` in this crate is the reviewed seed file of weights the goodput loop ranks with: one

@@ -16,6 +16,7 @@ pub mod engine;
 pub mod fence;
 pub mod fixture;
 pub mod grafana_log;
+pub mod judge;
 pub mod flip;
 pub mod forced;
 pub mod fencecache;

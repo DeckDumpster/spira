@@ -228,7 +228,6 @@ fn walk(ends: &'static str) {
     let said = said(&asked);
     assert_eq!(said.iter().map(|(l, _, _)| l.as_str()).collect::<Vec<_>>(), ["OPENED #1301".to_string(), "FAIL RED #1301".into(), "GREEN #1301".into(), format!("{ends} #1301")], "each told once, in the order the reads came");
     assert_eq!(said[1].2["fail"], "gate");
-    assert!(asked.iter().all(|a| a.name != "pr-notify.publish"), "pr-notify publishes no pull request");
 }
 
 #[test_id(tkb4m4z)]

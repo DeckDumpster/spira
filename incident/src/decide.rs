@@ -598,6 +598,7 @@ mod tests {
             ("basefail-local:other:t:FAIL:1", "spira,incident", Some("dumpstar"), "plan"),
             ("test-flip:dumpstar:t", "spira,incident,planning", Some("dumpstar"), "plan"),
             ("test-flip:dumpstar:t", "spira,,incident", Some("dumpstar"), ""),
+            ("test-base-red:dumpstar:t", "spira,incident,planning", Some("dumpstar"), "plan"),
         ] {
             assert_eq!(to(reference, labels, repo, plan), home, "{reference} {labels} {repo:?}");
         }

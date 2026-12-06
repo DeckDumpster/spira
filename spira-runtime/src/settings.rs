@@ -7,7 +7,7 @@ use spira_config::process::cfg;
 
 use crate::forge::Forge;
 use crate::watchers::cr_cadence::CrCadence;
-use crate::watchers::pr_notify::PrNotify;
+use crate::watchers::deploy_verdict::DeployVerdict;
 use crate::watchers::design_asks::DesignAsks;
 use crate::watchers::brain_dirty::BrainDirty;
 use crate::watchers::claim_count::ClaimCount;
@@ -29,13 +29,15 @@ pub struct Settings {
     pub stall_limit: u32,
     /// Seconds between the engine's in-process sweeps for a store change nobody was told of.
     pub sweep_secs: u64,
+    /// How long a reconciler row may go without a pass of any cause before it looks anyway.
+    pub reconciler_backstop_secs: u64,
     pub metrics_endpoint: Option<String>,
     pub run_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub lc_socket: PathBuf,
     /// Where every event is shipped; required, so a runtime that could not ship refuses to start.
     pub victorialogs_url: String,
-    pub pr_notify: PrNotify,
+    pub deploy_verdict: DeployVerdict,
     pub cr_cadence: CrCadence,
     pub forge: Forge,
     pub design_asks: DesignAsks,
@@ -183,7 +185,7 @@ impl Settings {
         if home_repo.is_empty() {
             return Err("SPIRA_HOME_REPO is empty — no task can tell which repo is the home one".into());
         }
-        let pr_notify = PrNotify { interval_ms: secs("SPIRA_RUNTIME_PR_NOTIFY_SECS")? * 1000, deploy_giveup_secs: secs("SPIRA_PR_DEPLOY_GIVEUP")? };
+        let deploy_verdict = DeployVerdict { deploy_giveup_secs: secs("SPIRA_PR_DEPLOY_GIVEUP")? };
         let cr_cadence = CrCadence { interval_ms: secs("SPIRA_RUNTIME_CR_CADENCE_SECS")? * 1000, stale_days: secs("SPIRA_CR_STALE_DAYS")? };
         let forge = Forge { api: get("SPIRA_GH_API")?, token: get("SPIRA_BROKER_GH_TOKEN")?, gh_config_dir: get("SPIRA_BROKER_GH_CONFIG_DIR")?, gh: get("SPIRA_GH")?, metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()), ..Forge::default() };
         let design_asks = DesignAsks { interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000 };
@@ -273,7 +275,7 @@ impl Settings {
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
             control_socket: PathBuf::from(control_socket),
             units,
-            pr_notify,
+            deploy_verdict,
             cr_cadence,
             forge,
             design_asks,
@@ -293,6 +295,7 @@ impl Settings {
             heartbeat_secs: num("SPIRA_RUNTIME_HEARTBEAT_SECS", &get("SPIRA_RUNTIME_HEARTBEAT_SECS")?)?,
             stall_limit: num("SPIRA_RUNTIME_STALL_LIMIT", &get("SPIRA_RUNTIME_STALL_LIMIT")?)?,
             sweep_secs: secs("SPIRA_RUNTIME_SWEEP_SECS")?,
+            reconciler_backstop_secs: secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")?,
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             run_dir,
             runtime_dir: PathBuf::new(),
@@ -326,7 +329,7 @@ impl Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     pub fn hash(&self) -> String {
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.pr_notify, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units);
+        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.deploy_verdict, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units, self.reconciler_backstop_secs);
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
         format!("{h:016x}")
     }
@@ -538,7 +541,7 @@ mod tests {
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();
-        assert!(e.contains(crate::modes::KEY) && e.contains("pr-notify"), "{e}");
+        assert!(e.contains(crate::modes::KEY) && e.contains("deploy.verdict"), "{e}");
     }
 
     #[test_id(ttlktrm)]

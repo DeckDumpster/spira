@@ -82,6 +82,7 @@ pub mod legacy_map;
 pub mod local_pass;
 pub mod escalation;
 pub mod fact_kind;
+pub mod gate_death;
 pub mod gate_source;
 pub mod foreign_cache;
 pub mod git_lock;

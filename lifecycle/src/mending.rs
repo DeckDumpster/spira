@@ -140,6 +140,12 @@ impl ProbeRequest {
     }
 }
 
+/// The file in a round's probe directory that holds the flip proof's runs of `suite` in `pass`.
+pub fn proof_file(pass: u32, suite: &str) -> String {
+    let suite: String = suite.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("{pass}-{suite}.proof")
+}
+
 /// One call a mender made to learn who a failure belongs to, and what it was answered.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {

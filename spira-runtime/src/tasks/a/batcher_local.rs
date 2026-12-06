@@ -4915,7 +4915,8 @@ pub mod edge {
             certify.extend(decide(&ended, &at(NOW + LEG_START_GRACE_MS + 31_000)).1);
             let certify = certify.iter().find(|a| a.effect == CERTIFY).unwrap_or_else(|| panic!("no certify: {certify:?}"));
             let asked: Leg = serde_json::from_str(&certify.input).unwrap();
-            assert_eq!((ids(&asked.members), asked.head), (fx.expect.survivors.clone(), done.head.clone()));
+            let rebuilt = if done.head == fx.round.cut_head { String::new() } else { done.head.clone() };
+            assert_eq!((ids(&asked.members), asked.head), (fx.expect.survivors.clone(), rebuilt));
         }
 
         #[test_id(teo297c)]

@@ -157,21 +157,21 @@ armed by a failed call.
 
 ### Other task rows that call GitHub on a period
 
-Rows outside the six that make a GitHub read from the clock. `pr-notify` and `reconciler` declare
-`Duty::Poll` and their `why` is quoted from the `Period` in `tasks.rs`. `watch.skew` and
+Rows outside the six that make a GitHub read from the clock. `reconciler` declares
+`Duty::Poll` and its `why` is quoted from the `Period` in `tasks.rs`. `watch.skew` and
 `intake.gh_closeout` declare no `Period`; they are listed because they read GitHub on a cadence
 (`cadence_ms`) and have none declared (`why`: none). `sentinel.pass` was checked: it only pins
 `SPIRA_GH` as an environment value and makes no GitHub call itself.
 
 | Task | Period | `why` | GitHub reads | Event |
 |---|---|---|---|---|
-| `pr-notify` | `SPIRA_RUNTIME_PR_NOTIFY_SECS` (default 90 s), `Duty::Poll` | "a forge poll no event on this host announces" | `GET /repos/{slug}/pulls/{n}`, `commits/{sha}/check-runs`, `actions/runs?head_sha=`, for each recorded or carried PR; `final_state` (`pulls/{n}`) for a PR that left the open list; `actions/workflows/deploy.yml/runs?head_sha=`; `actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1`; `actions/runs/{id}/jobs`, `check-runs/{id}/annotations` for failure lines (all in process, http, ETag-conditional) | `pull_request`: closed, reopened, synchronize; `check_run`; `workflow_run`: completed; `workflow_job`: completed. The daily acceptance run is raised by a schedule, and its completion by `workflow_run`: completed. |
-| `reconciler` | `SPIRA_RUNTIME_RECONCILER_SECS` (default 60 s), `Duty::Poll` | "the git and unit state it audits has no event source" | `stranded_runners`: `actions/runs?per_page=50`, `actions/runs/{id}/jobs`, `actions/runners` for the repo and the org | runs and jobs: `workflow_run`, `workflow_job` (queued). Runner online/offline: none, and a stranded job is by definition one no event follows. |
+| `reconciler` | `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` (default 900 s), `Duty::Backstop`; its event wakes stand; `SPIRA_RUNTIME_RECONCILER_SECS` is its minimum gap | "finds what a lost or unpublished event hid, including free disk and untagged images" | `stranded_runners`: `actions/runs?per_page=50`, `actions/runs/{id}/jobs`, `actions/runners` for the repo and the org | runs and jobs: `workflow_run`, `workflow_job` (queued). Runner online/offline: none, and a stranded job is by definition one no event follows. |
 | `watch.skew` | none declared; `CADENCE_MS` (1 h) | none (it has no `Period`) | `gh release list` through `skew::real` | `release`: published, created, deleted, edited |
 | `intake.gh_closeout` | none declared; cadence `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`; it also wakes on `gh-closeout/` | none | `gh issue view <n> --json state`, then `gh issue comment` and `gh issue close` | `issues`: closed, reopened |
 
-`pr-notify` is outside the design's six tasks and, with `reconciler`, keeps GitHub reads on a clock
-after the six lose theirs.
+`reconciler` keeps GitHub reads on a clock after the six lose theirs.
+
+`deploy.verdict` is outside the six but reads GitHub from no clock. It is woken by the `push` and `check` kinds of `forge.changed` and by the one time it arms for a queued commit's `SPIRA_PR_DEPLOY_GIVEUP`. A check delivery is a `check_suite` completed delivery, and GitHub Actions opens one check suite per workflow run, so it announces both a `deploy.yml` run and the scheduled acceptance run finishing. Its calls are counted under `deploy.verdict` by the forge spend report. A forge read it makes is `actions/workflows/deploy.yml/runs?head_sha=`, `actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1`, and `actions/runs/{id}/jobs` and `check-runs/{id}/annotations` for failure lines.
 
 ## Reads of the forge crate no task of the six calls
 

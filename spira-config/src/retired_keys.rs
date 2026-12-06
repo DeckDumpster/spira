@@ -270,4 +270,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "archivist_fail_backoff", bead: "sp-w926tj" },
     RetiredKey { key: "archivist_idle", bead: "sp-w926tj" },
     RetiredKey { key: "runtime_persona_archivist_secs", bead: "sp-w926tj" },
+    RetiredKey { key: "runtime_pr_notify_secs", bead: "sp-9ro3hm" },
 ];

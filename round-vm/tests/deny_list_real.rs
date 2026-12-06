@@ -209,7 +209,7 @@ fn a_test_red_once_on_the_round_tree_is_disabled_through_the_rounds_own_path_and
         },
         &results,
         "spira/batcher-attr/tiny-1",
-        &ids,
+        &ids.iter().map(|id| (id.clone(), "a race".to_string())).collect::<Vec<_>>(),
     )
     .unwrap();
     assert_eq!((rows[0].test.as_str(), rows[0].state.as_str(), rows[0].bead.as_str()), ("test:t0aaaaa", "disabled", "sp-flip1"));

@@ -268,6 +268,27 @@ impl Menders for LcMenders<'_> {
     }
 }
 
+/// The mending rows of one suite alone.
+pub struct OneSuite<'a, M> {
+    pub inner: M,
+    pub suite: &'a str,
+}
+
+impl<M: Menders> Menders for OneSuite<'_, M> {
+    fn now(&self) -> i64 {
+        self.inner.now()
+    }
+    fn sleep(&mut self, secs: i64) {
+        self.inner.sleep(secs)
+    }
+    fn rows(&mut self) -> Result<Vec<Row>, String> {
+        Ok(self.inner.rows()?.into_iter().filter(|r| r.suite == self.suite).collect())
+    }
+    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
+        self.inner.sweep(deadline_s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +311,16 @@ mod tests {
             ask_open: false,
         }
     }
+    #[test_id(t5ykr5v)]
+    #[test]
+    fn waiting_on_one_suite_ignores_a_live_row_of_another() {
+        let script = vec![(0, vec![row("unit-tests", "RETURNED", None), row("test-x.sh", "MENDING", Some(10_000))])];
+        let mut m = OneSuite { inner: Fake { t: 0, slept: 0, script, swept: 0, stuck: false }, suite: "unit-tests" };
+        let got = wait(&mut m, 300).unwrap();
+        assert_eq!(got.iter().map(|f| (f.suite.as_str(), f.outcome)).collect::<Vec<_>>(), [("unit-tests", Outcome::Returned)]);
+        assert_eq!(m.inner.slept, 0, "the other suite's row is not waited on");
+    }
+
     impl Menders for Fake {
         fn now(&self) -> i64 {
             self.t

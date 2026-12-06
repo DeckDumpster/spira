@@ -314,14 +314,15 @@ impl RoundOps for ReplayOps {
         let path = format!("spira/{suite}");
         members.iter().filter(|m| self.holds(m, &path)).cloned().collect()
     }
-    fn disable_flips(&mut self, tests: &[String]) -> Result<(), String> {
-        Err(format!("replay: a flip of {} would write a registry row, and a replay writes none", tests.join(",")))
+    fn disable_flips(&mut self, tests: &[(String, String)]) -> Result<(), String> {
+        let ids: Vec<&str> = tests.iter().map(|(t, _)| t.as_str()).collect();
+        Err(format!("replay: a flip of {} would write a registry row, and a replay writes none", ids.join(",")))
     }
     fn record(&mut self, _: u32, _: &batcher::attrib::Decision) {}
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {
         self.returned.clone()
     }
-    fn await_mender(&mut self, red: &str, _: &[Member], _: &mut dyn FnMut()) -> batcher::drive::MenderSays {
+    fn await_red_mender(&mut self, red: &str, _: &[Member], _: &mut dyn FnMut()) -> batcher::drive::MenderSays {
         crate::endpass::says_of(self.returned.clone(), red).unwrap_or_else(|why| batcher::drive::MenderSays::Silent { why })
     }
 }

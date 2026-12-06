@@ -2269,6 +2269,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("mender triaged", &["mender"]),
     ("mender diagnose", &["mender"]),
     ("mender outcome", &["mender"]),
+    ("mender death", &["mender"]),
 ];
 
 /// A request's own arguments with the client's reserved trailer split off: `... [--stdin
@@ -4765,7 +4766,7 @@ mod tests {
     #[test_id(t2m4mga)]
     #[test]
     fn only_the_mender_runs_the_mender_tool_and_it_forwards_verbatim() {
-        for sub in ["start", "pack", "diff", "bead", "paths", "attribution", "rerun", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome"] {
+        for sub in ["start", "pack", "diff", "bead", "paths", "attribution", "rerun", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome", "death"] {
             assert!(gate("mender", &v(&[sub, "s", "--actor", "mender"])).is_ok(), "{sub}");
             assert_eq!(gate("mender", &v(&[sub, "s", "--actor", "builder"])).unwrap_err().0, REFUSED, "{sub}");
         }

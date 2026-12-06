@@ -8,6 +8,6 @@
    "sp-rntiti"
   ],
   "ask_open": false,
-  "diagnosis": "sp-rntiti breaks the failing assertion."
+  "diagnosis": "Return sp-rntiti. Defect: its change to spira-lc/src/composed.rs reaches the failing writer-credential assertions; a rerun without sp-rntiti is green."
  }
 ]

@@ -320,6 +320,14 @@ fn returned_from_listing(json: &str) -> Result<(Option<u32>, Vec<batcher::mender
     Ok((returned.iter().map(|(p, _)| *p).max(), returned.into_iter().map(|(_, f)| f).collect()))
 }
 
+/// Leaves the proof runs where the mender's attribution reads them: one line per run.
+fn write_flip_proof(dir: &Path, pass: u32, suite: &str, runs: &[drive::ProofRun]) -> Result<(), String> {
+    let text: String = runs.iter().map(|r| format!("{}\n", r.label())).collect();
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(lifecycle::mending::proof_file(pass, suite)), text))
+        .map_err(|e| e.to_string())
+}
+
 impl LiveOps<'_> {
     /// The red pass's test output, kept in the round's record before a later pass replaces it.
     fn red_output(&mut self) -> Option<PathBuf> {
@@ -382,6 +390,7 @@ impl LiveOps<'_> {
         self.prior = decision.prior;
         Ok(Some(drive::Mended {
             next: decision.next,
+            failures: failures.clone(),
             unattributed: decision.unattributed,
             suites: failures.into_iter().map(|f| f.suite).collect(),
         }))
@@ -411,7 +420,7 @@ impl LiveOps<'_> {
         }
         let head = io::head_of(self.wt)?;
         let decision = batcher::mender::decide(&head, members, &mended, &failures, &batcher::mender::Prior::default());
-        Ok(drive::Mended { next: decision.next, unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
+        Ok(drive::Mended { next: decision.next, failures: failures.clone(), unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
     }
 
     /// The mender of `red` on the batch's current pass, opened when the pass did not open it,
@@ -487,6 +496,30 @@ impl LiveOps<'_> {
 }
 
 impl drive::RoundOps for LiveOps<'_> {
+    fn await_mender(&mut self, suite: &str, serve: &mut dyn FnMut()) -> Option<batcher::mender::Failure> {
+        let batch = self.batch?;
+        let waited = batch_pass(self.env, batch).and_then(|pass| {
+            self.mend_pass.set(pass);
+            let deadline = cfg_parse::<i64>("SPIRA_MENDER_DEADLINE_SECS")?;
+            let mut lc = endpass::OneSuite {
+                inner: endpass::LcMenders { env: self.env, batch, pass, serve: Some(serve) },
+                suite,
+            };
+            endpass::wait(&mut lc, deadline)
+        });
+        match waited {
+            Ok(failures) => failures.into_iter().next(),
+            Err(e) => {
+                eprintln!("batcher {}: waiting on the mender of {suite}: {e}", self.repo.name);
+                None
+            }
+        }
+    }
+
+    fn mender_pass(&self) -> Option<u32> {
+        self.batch.map(|_| self.mend_pass.get())
+    }
+
     fn suspects(&self, _suite: &str, members: &[String]) -> Vec<String> {
         batcher::attrib::suspect_order(members, &self.changed)
     }
@@ -848,7 +881,7 @@ impl drive::RoundOps for LiveOps<'_> {
             .collect()
     }
 
-    fn disable_flips(&mut self, tests: &[String]) -> Result<(), String> {
+    fn disable_flips(&mut self, tests: &[(String, String)]) -> Result<(), String> {
         let registry = spira_config::release_env::tool("test-registry")?;
         let red = self.red_output();
         let (env, repo, branch) = (self.env, self.repo, self.round_branch.clone());
@@ -913,6 +946,14 @@ impl drive::RoundOps for LiveOps<'_> {
         self.mending(batch, d, members, serve).transpose()
     }
 
+    fn record_flip_proof(&mut self, suite: &str, runs: &[drive::ProofRun]) {
+        let (Some(dir), Some(batch)) = (self.probe_dir(), self.batch) else { return };
+        let written = batch_pass(self.env, batch).and_then(|pass| write_flip_proof(&dir, pass, suite, runs));
+        if let Err(e) = written {
+            eprintln!("batcher {}: the flip proof of {suite} was not left for its mender: {e}", self.repo.name);
+        }
+    }
+
     fn probe_dir(&self) -> Option<PathBuf> {
         self.batch.map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
@@ -925,7 +966,7 @@ impl drive::RoundOps for LiveOps<'_> {
         })
     }
 
-    fn await_mender(&mut self, red: &str, _members: &[Member], serve: &mut dyn FnMut()) -> drive::MenderSays {
+    fn await_red_mender(&mut self, red: &str, _members: &[Member], serve: &mut dyn FnMut()) -> drive::MenderSays {
         let silent = |why: String| drive::MenderSays::Silent { why };
         let Some(batch) = self.batch else { return silent("the round has no batch".into()) };
         match self.wait_on_mender(batch, red, serve) {
@@ -3459,6 +3500,19 @@ mod cut_tests {
         })
     }
 
+    #[test_id(tcxsvl1)]
+    #[test]
+    fn the_flip_proof_is_left_in_the_file_the_mender_reads_one_line_per_run() {
+        let d = testkit::TempDir::new("batcher-cut-flip-proof");
+        let runs = [
+            drive::ProofRun { removal: vec![], result: "green".into() },
+            drive::ProofRun { removal: vec!["sp-1".into(), "sp-2".into()], result: "red".into() },
+        ];
+        write_flip_proof(d.path(), 3, "unit-tests", &runs).unwrap();
+        let text = std::fs::read_to_string(d.path().join(lifecycle::mending::proof_file(3, "unit-tests"))).unwrap();
+        assert_eq!(text, "without []: green\nwithout [sp-1,sp-2]: red\n");
+    }
+
     #[test_id(t5qcncs)]
     #[test]
     fn a_flip_files_one_bead_per_test_then_writes_one_row_naming_it_as_the_batcher_and_extends_the_deny_list() {
@@ -3476,13 +3530,13 @@ mod cut_tests {
             &mut io::through_registry(bin.to_str().unwrap(), &env),
             &results,
             "spira/batcher-attr/fx-1",
-            &["test:t0aaaaa".to_string(), "suite:test-x.sh".to_string()],
+            &[("test:t0aaaaa".to_string(), "a race".to_string()), ("suite:test-x.sh".to_string(), "a race".to_string())],
         )
         .unwrap();
         assert_eq!(filed, ["test:t0aaaaa", "suite:test-x.sh"]);
         let lines = port.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with("disable --json --test test:t0aaaaa --bead sp-new1 --reason test:t0aaaaa flipped in spira/batcher-attr/fx-1 ("), "{}", lines[0]);
+        assert!(lines[0].starts_with("disable --json --test test:t0aaaaa --bead sp-new1 --reason test:t0aaaaa flipped in spira/batcher-attr/fx-1; its mender answered flaky: a race"), "{}", lines[0]);
         assert!(lines[0].ends_with("--actor batcher") && !lines[0].contains("--until"), "{}", lines[0]);
         assert!(lines[1].contains("--bead sp-new2"), "{}", lines[1]);
         assert_eq!(rows.iter().map(|r| r.bead.as_str()).collect::<Vec<_>>(), ["sp-new1", "sp-new2"]);
@@ -3538,7 +3592,7 @@ mod cut_tests {
                 "test-registry" => Some(Ok(serde_json::json!({"ok": true, "row": {"test": c.args[3], "state": "disabled", "bead": c.args[5], "until": 5000}}).to_string())),
                 _ => None,
             });
-            io::disable_flips_quoting(&env, &repo, bin.to_str().unwrap(), &results, "spira/batcher-attr/fx-1", ops_red.as_deref(), &["test:t0aaaaa".to_string()]).unwrap();
+            io::disable_flips_quoting(&env, &repo, bin.to_str().unwrap(), &results, "spira/batcher-attr/fx-1", ops_red.as_deref(), &[("test:t0aaaaa".to_string(), "a race".to_string())]).unwrap();
             let body = bodies.lock().unwrap()[0].clone();
             for want in ["FAIL [   0.010s] ( 2/4) fx t::bad::t0aaaaa", "panicked at fx/src/t.rs:9:5", "assertion failed: left == right"] {
                 assert!(body.contains(want), "step_only={step_only}: {want} missing from {body}");
@@ -3557,7 +3611,7 @@ mod cut_tests {
         let (env, results, bin) = flip_fixture(&d);
         let port = Fake::install(|c| (c.program == "refuse").then(|| Err("locked\n".into())));
         let before = std::fs::read_to_string(results.join("deny-list")).unwrap();
-        let ids = ["test:t0aaaaa".to_string()];
+        let ids = [("test:t0aaaaa".to_string(), "a race".to_string())];
         let err = io::disable_flips_with(&mut |_| Err("bead store down".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &ids).unwrap_err();
         assert!(err.contains("bead store down") && err.contains("test:t0aaaaa"), "{err}");
         assert!(port.calls().is_empty(), "{:?}", port.calls());
@@ -3572,7 +3626,7 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-flip-kept");
         let (env, results, bin) = flip_fixture(&d);
         let _registry = disabling_registry();
-        io::disable_flips_with(&mut |_| Ok("sp-new1".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &["test:t0aaaaa".to_string()]).unwrap();
+        io::disable_flips_with(&mut |_| Ok("sp-new1".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &[("test:t0aaaaa".to_string(), "a race".to_string())]).unwrap();
         let run = d.join("run");
         io::keep_attribution_deny_list(&run, "r-1", &results).unwrap();
         let kept = std::fs::read_to_string(io::round_results_dir(&run, "r-1").join("deny-list")).unwrap();

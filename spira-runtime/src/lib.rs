@@ -63,7 +63,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME, ..Default::default() }
+    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME, ..Default::default() }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has
@@ -268,11 +268,11 @@ pub struct Effects {
     pub tower: sentinel::tower::Carry,
 }
 
-/// The mail environment operator alerts are sent under: no bd (an alert needs no tracking bead, and an empty db keeps the mailer from launching one), the operator override pr-notify's alerts are admitted by, and the repeat guard overridden because consecutive merges normalise to one subject.
+/// The mail environment operator alerts are sent under: no bd (an alert needs no tracking bead, and an empty db keeps the mailer from launching one), the operator override deploy.verdict's alerts are admitted by, and the repeat guard overridden because consecutive merges normalise to one subject.
 pub fn operator_mail(mut env: mail::env::Env) -> mail::env::Env {
     env.db.clear();
-    env.repeat_considered = Some("pr-notify deduplicates by merge sha; subjects differ only in PR number and sha".into());
-    env.operator_considered = Some("pr-notify reports a deploy that failed or never went live".into());
+    env.repeat_considered = Some("deploy.verdict deduplicates by merge sha; subjects differ only in PR number and sha".into());
+    env.operator_considered = Some("deploy.verdict reports a deploy that failed or never went live".into());
     env
 }
 
@@ -356,8 +356,8 @@ impl Effects {
     }
 
     fn operator_note(&self, input: &str) -> Result<String, String> {
-        let note: watchers::pr_notify::Note = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.operator_mail("PR Notify <pr-notify@spira>", &note.subject, &note.body, true).inspect_err(|_| eprintln!("pr-notify: operator mail failed for: {}", note.subject))
+        let note: watchers::deploy_verdict::Note = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        self.operator_mail("Deploy Verdict <deploy-verdict@spira>", &note.subject, &note.body, true).inspect_err(|_| eprintln!("deploy.verdict: operator mail failed for: {}", note.subject))
     }
 
     /// One mail to the operator that is not folded into a digest.
@@ -554,7 +554,7 @@ mod operator_note_tests {
     // covers: UC-operator-channel-38
     #[test_id(t0f7q3u)]
     #[test]
-    fn a_pr_notify_note_passes_the_lint_and_reaches_the_operator_as_a_digest_alert() {
+    fn a_deploy_verdict_note_passes_the_lint_and_reaches_the_operator_as_a_digest_alert() {
         let tmp = testkit::TempDir::new("operator-note");
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("run")).unwrap();
@@ -585,10 +585,11 @@ mod operator_note_tests {
             condition: None,
         };
         let effects = Effects { mail: Some(Arc::new(operator_mail(base))), ..Effects::default() };
-        let note = watchers::pr_notify::Note { subject: "NOT LIVE [r] 012345678".into(), body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into() };
+        let note = watchers::deploy_verdict::Note { subject: "NOT LIVE [r] 012345678".into(), body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into() };
         let path = effects.operator_note(&serde_json::to_string(&note).unwrap()).unwrap();
         assert!(std::path::Path::new(&path).starts_with(root.join("mail/operator")), "{path}");
         let sent = std::fs::read_to_string(path).unwrap();
+        assert!(sent.contains("Deploy Verdict <deploy-verdict@spira>"), "{sent}");
         assert!(sent.contains("\nX-Spira-Kind: alert\n") && sent.contains("\nX-Spira-Digest: yes\n") && sent.contains("\n## Alert\n"), "{sent}");
     }
 }
