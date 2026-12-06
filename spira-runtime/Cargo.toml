@@ -241,3 +241,8 @@ required-features = ["integration"]
 name = "sources_on_the_loop"
 path = "tests/sources_on_the_loop.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "queue_step_observe_carry"
+path = "tests/queue_step_observe_carry.rs"
+required-features = ["integration"]

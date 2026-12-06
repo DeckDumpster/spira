@@ -635,7 +635,7 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
 /// environment or counts process-wide state, which a binary shared by cargo's threads cannot hold.
 const RUNTIME_STANDALONE_TESTS: &[&str] = &[
     "batcher_cut_blockers", "batcher_image_build", "cockpit_tiers_idle", "fixture_door_after_early_reader", "intake_gh_quiet_observe", "persona_ops_brief",
-    "publish_observe_open_prs", "sentinel_call_own_account", "sentinel_call_quiet_observe", "sentinel_pass_quiet_observe", "sift_reads", "sources_on_the_loop",
+    "publish_observe_open_prs", "queue_step_observe_carry", "sentinel_call_own_account", "sentinel_call_quiet_observe", "sentinel_pass_quiet_observe", "sift_reads", "sources_on_the_loop",
     "store_quiet_tick", "sweep_reclaim_runners", "task_d_broker_exec", "task_f_incident_file_runners", "task_reads_observed", "task_reads_world",
     "throughput_quiet_observe", "watch_topics", "world_publish_backlog", "world_readiness_dependents", "world_readiness_dependents_off",
 ];
