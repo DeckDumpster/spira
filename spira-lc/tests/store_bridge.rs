@@ -419,3 +419,39 @@ fn a_refused_close_ask_publishes_nothing() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(next(&mut watching).0, "ask/sp-b");
 }
+
+#[test_id(t01fyto)]
+#[test]
+fn republish_state_puts_a_records_message_back_over_a_stale_retained_value_without_writing_the_store() {
+    let broker = Broker::up();
+    let server = watched(Server::start(&broker, "", |store| seed_dropped(store, "sp-brgone")), &broker);
+    let mut watching = Subscriber::to(broker.socket(), &["bead/sp-bra/state"]);
+    server.create("sp-bra");
+    server.claim("sp-bra");
+    let claimed = until_state(&mut watching, "WORKING");
+    let head = server.call(&["event-seq", "--head"]);
+    let stale = json!({"state": "READY", "from": null, "actor": null, "at": 1}).to_string();
+    testkit::broker::retain(broker.socket(), &[("bead/sp-bra/state".into(), stale.clone()), ("bead/sp-brgone/state".into(), stale)]);
+
+    for id in ["sp-bra", "sp-brgone"] {
+        let (code, out) = server.call(&["republish-state", id]);
+        assert_eq!(code, 0, "{out}");
+    }
+
+    let mut after = Subscriber::to(broker.socket(), &["bead/sp-brgone/state"]);
+    while next(&mut after).1["state"] != "DROPPED" {}
+    let held: BTreeMap<String, String> = broker.retained("bead/sp-bra/state").into_iter().collect();
+    assert_eq!(serde_json::from_str::<Value>(&held["bead/sp-bra/state"]).unwrap(), claimed, "the transition's own message, who moved it included");
+    assert_eq!(server.call(&["event-seq", "--head"]), head, "the store is the record and is not written");
+    let (code, out) = server.call(&["republish-state", "sp-nosuch"]);
+    assert_eq!(code, 2, "{out}");
+}
+
+fn until_state(sub: &mut Subscriber, state: &str) -> Value {
+    loop {
+        let (_, value) = next(sub);
+        if value["state"] == state {
+            return value;
+        }
+    }
+}

@@ -11,6 +11,7 @@ mod reconciler_backstop;
 mod reconciler_duties;
 mod reconciler_rows;
 mod reconciler_table;
+mod reconciler_transitions;
 mod replay;
 mod runtime_tasks;
 mod whole_loop;

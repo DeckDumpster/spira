@@ -32,6 +32,18 @@ impl std::str::FromStr for Class {
     }
 }
 
+/// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
+pub const BEAD_STATES: &str = "bead/+/state";
+
+pub fn bead_state(id: &str) -> String {
+    format!("bead/{id}/state")
+}
+
+/// The bead a [`bead_state`] topic is of.
+pub fn bead_of_state(topic: &str) -> Option<&str> {
+    topic.strip_prefix("bead/")?.strip_suffix("/state").filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
 pub enum Segment<'a> {
     Literal(&'a str),
     Any,

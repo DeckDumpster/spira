@@ -2,7 +2,7 @@
 //! `bead/<id>/state` and `bead/<id>/sessions`, each unfiled incident as `incident/<ref>`
 //! (cleared once its row goes), each open ask as `ask/<id>` (once it closes, the closed ask is
 //! published and then cleared), and every open bead's, unfiled incident's and open ask's again
-//! on each connect to the broker. A store call only hands a message to the publishing thread, because a publish waits while the
+//! on each connect to the broker, and one bead's state again when asked. A store call only hands a message to the publishing thread, because a publish waits while the
 //! publisher is connecting.
 
 use std::collections::HashMap;
@@ -87,26 +87,49 @@ fn sessions_message(row: &LifecycleRow, at: Option<i64>) -> Message {
 /// What a connect republishes of `r`, or nothing once it is terminal. A row records neither who
 /// moved it, from where, nor when it was last claimed unless it still is, so those are null.
 fn row_messages(r: &LifecycleRecord) -> Option<[Message; 2]> {
-    let at = r.row.since.or(Some(r.updated_at));
-    let claimed_at = at.filter(|_| r.row.state == BeadState::Working);
-    (!r.row.state.is_terminal())
-        .then(|| [state_of(&r.row.bead_id, r.row.state.as_str(), None, None, at), sessions_message(&r.row, claimed_at)])
+    let claimed_at = r.row.since.or(Some(r.updated_at)).filter(|_| r.row.state == BeadState::Working);
+    (!r.row.state.is_terminal()).then(|| [row_state(r), sessions_message(&r.row, claimed_at)])
+}
+
+fn row_state(r: &LifecycleRecord) -> Message {
+    state_of(&r.row.bead_id, r.row.state.as_str(), None, None, r.row.since.or(Some(r.updated_at)))
+}
+
+/// Hands the publishing thread `id`'s state again, ended or not, and answers its topic. Nothing
+/// is written to the store.
+pub(super) fn republish_state<B: Backend>(store: &Store<B>, id: &str) -> Result<String, String> {
+    let r = store.record(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("{id} has no lifecycle record"))?;
+    let m = row_state(&r.value);
+    let topic = m.topic.clone();
+    store.bridge_again(r.mod_rev.main, m)?;
+    Ok(topic)
 }
 
 /// The store's end of the bridge.
-pub(crate) struct Outbox(SyncSender<(u64, Message)>);
+pub(crate) struct Outbox(SyncSender<Handed>);
+
+/// A message, the revision it was read at, and whether it is one said again from its record.
+type Handed = (u64, Message, bool);
 
 impl Outbox {
     /// An outbox and every topic handed to it, with whether the message clears it.
     #[cfg(test)]
     pub(crate) fn captured() -> (Outbox, impl Fn() -> Vec<(String, bool)>) {
         let (tx, rx) = sync_channel(BACKLOG);
-        (Outbox(tx), move || rx.try_iter().map(|(_, m)| (m.topic, m.payload.is_null())).collect())
+        (Outbox(tx), move || rx.try_iter().map(|(_, m, _)| (m.topic, m.payload.is_null())).collect())
     }
 
     fn send(&self, rev: u64, m: Message) {
-        if let Err(e) = self.0.try_send((rev, m)) {
-            let (std::sync::mpsc::TrySendError::Full((_, m)) | std::sync::mpsc::TrySendError::Disconnected((_, m))) = e;
+        self.hand((rev, m, false));
+    }
+
+    pub(super) fn again(&self, rev: u64, m: Message) {
+        self.hand((rev, m, true));
+    }
+
+    fn hand(&self, handed: Handed) {
+        if let Err(e) = self.0.try_send(handed) {
+            let (std::sync::mpsc::TrySendError::Full((_, m, _)) | std::sync::mpsc::TrySendError::Disconnected((_, m, _))) = e;
             eprintln!("spira-lc serve: publish failed ({}): the publishing thread has not kept up", m.topic);
         }
     }
@@ -160,6 +183,15 @@ impl Ledger {
         let mut gone: Vec<String> = self.topics.iter().filter(|(t, (_, p))| [topics::INCIDENTS, topics::ASKS].iter().any(|f| t.starts_with(f)) && p.is_null()).map(|(t, _)| t.clone()).collect();
         gone.sort();
         gone
+    }
+
+    /// [`republished`](Ledger::republished) for one asked-for row, unless a later commit of its
+    /// topic has been handed over since it was read.
+    fn redriven(&mut self, rev: u64, row: Message) -> Option<Message> {
+        if self.topics.get(&row.topic).is_some_and(|(last, _)| rev < *last) {
+            return None;
+        }
+        Some(self.republished(rev, row))
     }
 
     /// What a connect says for `row`, read from a record last written at `rev`: what this
@@ -227,16 +259,18 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: P
     let (weak, hooked, metrics) = (Arc::downgrade(store), shared.clone(), Arc::new(metrics));
     publisher.resident();
     publisher.on_connect(move |again| republish(&weak, &hooked, again, &metrics));
-    let (tx, rx) = sync_channel::<(u64, Message)>(BACKLOG);
+    let (tx, rx) = sync_channel::<Handed>(BACKLOG);
     std::thread::Builder::new()
         .name("lc-publish".into())
         .spawn(move || {
             // A failure is already logged; the connect is asked for so a later broker is joined.
             let _ = publisher.connect();
-            for (rev, m) in rx {
-                if !shared.between_republishes().admits(rev, &m) {
-                    continue;
-                }
+            for (rev, m, again) in rx {
+                let news = {
+                    let mut ledger = shared.between_republishes();
+                    if again { ledger.redriven(rev, m) } else { ledger.admits(rev, &m).then_some(m) }
+                };
+                let Some(m) = news else { continue };
                 // A republish can fill the publisher's queue. What a flush finds lost, and what
                 // a publish fails on, the publisher has already logged; neither is retried.
                 let _ = publisher.flush(DRAIN);
@@ -419,8 +453,8 @@ mod tests {
         let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: Some(140) };
         Outbox(outbox).ask_closed(4, &ask);
         let said: Vec<_> = rx.try_iter().collect();
-        assert_eq!(said.iter().map(|(_, m)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
-        assert!(said.iter().all(|(rev, m)| ledger.admits(*rev, m)));
+        assert_eq!(said.iter().map(|(_, m, _)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
+        assert!(said.iter().all(|(rev, m, _)| ledger.admits(*rev, m)));
         assert_eq!(ledger.cleared(), ["ask/sp-a"]);
     }
 
@@ -441,6 +475,16 @@ mod tests {
         assert_eq!(ledger.republished(9, row.clone()), row);
         assert!(!ledger.admits(8, &moved("WORKING", "READY")), "the record was written again after that commit");
         assert!(ledger.admits(9, &moved("SUBMITTED", "WORKING")), "the record's own last commit says who moved it");
+    }
+
+    #[test_id(tmysf26)]
+    #[test]
+    fn an_asked_for_row_older_than_a_commit_already_handed_over_says_nothing() {
+        let mut ledger = Ledger::default();
+        assert!(ledger.admits(7, &moved("SUBMITTED", "WORKING")));
+        assert_eq!(ledger.redriven(6, state_of("sp-a", "WORKING", None, None, Some(90))), None);
+        let row = state_of("sp-a", "SUBMITTED", None, None, Some(100));
+        assert_eq!(ledger.redriven(7, row), Some(moved("SUBMITTED", "WORKING")), "the same facts are said as first said");
     }
 
     #[test_id(tyjmbxh)]
@@ -482,6 +526,6 @@ mod tests {
         let outbox = Outbox(tx);
         outbox.transitions(1, &[audit("READY", "WORKING", true, "bead")]);
         outbox.transitions(2, &[audit("WORKING", "SUBMITTED", true, "bead")]);
-        assert_eq!(rx.try_iter().map(|(rev, _)| rev).collect::<Vec<_>>(), [1]);
+        assert_eq!(rx.try_iter().map(|(rev, ..)| rev).collect::<Vec<_>>(), [1]);
     }
 }

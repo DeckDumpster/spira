@@ -64,6 +64,9 @@ that is not all lowercase letters becomes `+` (`bead/sp-1/state` belongs to `bea
 `topics::identity` names the payload fields that decide whether two values of one topic are the same news;
 for `bead/+/state` these are `state` and `at`, for every other family all fields.
 
+**Reading retained values.** `Retained` mirrors every retained value under one filter in the reading process. It
+refuses until the broker's retained burst has ended and again from the moment the broker is lost.
+
 **One connection, one thread.** A `Publisher` owns a worker thread named `spira-pub`. The thread connects on
 the first `publish` or `connect` call. Its MQTT client id is `spira-pub-<name>-<pid>-<random hex>`, so two
 processes that use one name never evict each other. Messages wait in a queue of at most 1024; a payload may
