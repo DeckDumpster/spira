@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reconciler::rows::{fleet_row, reads_of, wakes};
-use reconciler_engine::table::{Engine, EngineConfig, Judgement, MemRecords, Observation, Parts, Wake};
+use reconciler_engine::table::{Engine, EngineConfig, Judgement, MemIncidents, MemRecords, Observation, Parts, Wake};
 use runtime::ports::{Clock, VirtualClock};
 use serde_json::json;
 use sim::Sim;
@@ -69,8 +69,8 @@ impl Rig {
     }
 
     fn engine(&self) -> Engine {
-        let cfg = EngineConfig { backstop_ms: 300 * SECOND, step_budget: 3, handoff: 3 };
-        let mut engine = Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(MemRecords::default()));
+        let cfg = EngineConfig { backstop_ms: 300 * SECOND, step_budget: 3, handoff: 3, grace_ms: 600 * SECOND };
+        let mut engine = Engine::new(cfg, Arc::new(self.clock.clone()), Box::new(MemRecords::default()), Box::new(MemIncidents::default()));
         let (steps, observes) = (self.steps.clone(), self.fleet_observes.clone());
         let fleet = fleet_row(
             self.projection.clone(),
