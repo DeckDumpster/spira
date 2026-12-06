@@ -109,15 +109,15 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Twelve rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock` and `registry-readers`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock`, `registry-readers` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
-The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+The crate holds 77 rules in 75 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |
@@ -200,6 +200,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `wall-clock-budget` | A test asserting a measured duration against a constant. Paths with a `perf-checks` component are out of scope; that is where a real latency check lives. | `spira-lint/wall-clock-budget-allow` |
 | `wiki-add-fence` | Blanket staging (`git add -A`, `git add .`, `git commit -a`) aimed at the wiki checkout. | none |
 | `workflow-config` | A workflow step that runs a release binary with no resolvable `SPIRA_TOML`. | none |
+| `workspace-license` | A `[workspace] members` crate that does not give `Apache-2.0` as its licence, directly or by inheriting the root `[workspace.package]`; a root `LICENSE` that is missing or is not the Apache License 2.0 text; a missing root `NOTICE`. | none |
 
 ## How it fails
 

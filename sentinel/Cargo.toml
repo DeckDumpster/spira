@@ -1,5 +1,6 @@
 [package]
 name = "sentinel"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "sentinel — the library the scheduler's sentinel tasks link: the work-graph model, the pass checks, the dwarf call plan and the ask to the Concierge."

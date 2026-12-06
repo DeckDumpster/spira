@@ -77,3 +77,4 @@ pub mod unit_test_binary;
 pub mod wall_clock_budget;
 pub mod wiki_add_fence;
 pub mod workflow_config;
+pub mod workspace_license;

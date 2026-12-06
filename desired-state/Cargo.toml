@@ -1,5 +1,6 @@
 [package]
 name = "spira-desired-state"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "spira desired-state — typed resource kinds, the producer contract, the composer, and `spira apply`."

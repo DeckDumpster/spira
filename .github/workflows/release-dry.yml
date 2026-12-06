@@ -40,3 +40,7 @@ jobs:
             --release-repo "$GITHUB_REPOSITORY")
           tar -tzf "$tarball" | grep -q '/vendor/bin/aerc$' || {
             printf 'dry run: %s carries no vendor/bin/aerc\n' "$tarball" >&2; exit 1; }
+          tar -tzf "$tarball" | grep -q '/LICENSE$' || {
+            printf 'dry run: %s carries no LICENSE\n' "$tarball" >&2; exit 1; }
+          tar -tzf "$tarball" | grep -q '/NOTICE$' || {
+            printf 'dry run: %s carries no NOTICE\n' "$tarball" >&2; exit 1; }

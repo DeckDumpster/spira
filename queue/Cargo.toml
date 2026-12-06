@@ -1,5 +1,6 @@
 [package]
 name = "queue"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "queue — the merge queue's operator and landing tool (submit, eject, abandon, open-batch, claim/release, land-local, publish, to-forge/to-local, rollback-local, stats). Replaces spira/queue.sh."

@@ -1,5 +1,6 @@
 [package]
 name = "forge"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "forge — the one seam onto GitHub (pr/run/branch-protection queries and mutations). Replaces spira/forge.sh."

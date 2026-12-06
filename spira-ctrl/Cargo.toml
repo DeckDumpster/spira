@@ -1,5 +1,6 @@
 [package]
 name = "spira-ctrl"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "spira-ctrl — the operational control plane: durable suspend/resume state outside source control. Replaces spira/ctrl.sh."

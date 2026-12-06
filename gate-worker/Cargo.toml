@@ -1,5 +1,6 @@
 [package]
 name = "gate-worker"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "gate-worker — the lock wait a gate is given and how its status is read as a verdict, for the scheduler's gate.worker task."

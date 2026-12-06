@@ -1,5 +1,6 @@
 [package]
 name = "sop"
+license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "sop — write, match, recall and synthesise a Standard Operating Procedure. Replaces spira/sop.sh."
