@@ -24,6 +24,7 @@ pub mod d;
 pub mod e;
 pub mod f;
 pub mod g;
+pub mod h;
 
 /// What a task reads from the store, so the engine can wake it on a change rather than poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,7 +359,6 @@ pub static CORE: &[Task] = &[
     }), (cr_cadence::OPEN, |e, _, _| e.world.cr_open())], keys: &[&["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]], build: |s| s.cr_cadence.clone().registration() },
     Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
     Task { name: forge_hook::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: forge_hook::ForgeHook::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[forge_hook::FUNNEL_RETURNED, WATCH_PUBLISH], runners: &[(forge_hook::FUNNEL_RETURNED, |e, _, _| e.funnel_returned())], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |_| forge_hook::ForgeHook.registration() },
-    Task { name: topic_feed::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: topic_feed::TopicFeedWatch::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |_| topic_feed::TopicFeedWatch.registration() },
     Task { name: asks::NAME, reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: asks::Asks::boot, cadence_ms: |s| s.sweep_secs * 1000, files: design_dirs, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[asks::OBSERVE, WATCH_PUBLISH], runners: &[(asks::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.asks_snapshot()
@@ -408,7 +408,7 @@ pub static CORE: &[Task] = &[
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
-pub static FAMILIES: &[&[Task]] = &[CORE, a::TASKS, b::TASKS, c::TASKS, d::TASKS, e::TASKS, f::TASKS, g::TASKS];
+pub static FAMILIES: &[&[Task]] = &[CORE, a::TASKS, b::TASKS, c::TASKS, d::TASKS, e::TASKS, f::TASKS, g::TASKS, h::TASKS];
 
 /// The prefixes every `Only` row declares, each once: what the store's projection must keep current.
 pub fn watched_prefixes() -> Vec<&'static str> {
@@ -662,7 +662,7 @@ mod tests {
     fn every_family_file_is_in_the_families_list() {
         let src = std::fs::read_to_string(testkit::manifest_dir().join("src/tasks.rs")).unwrap();
         let stems = family_stems();
-        assert_eq!(stems, ["a", "b", "c", "d", "e", "f", "g"], "the scan must find the family files");
+        assert_eq!(stems, ["a", "b", "c", "d", "e", "f", "g", "h"], "the scan must find the family files");
         let planted = [stems.clone(), vec!["planted".to_string()]].concat();
         assert_eq!(unreachable_families(&src, &planted), ["planted"], "a family file left out of FAMILIES must be caught");
         assert_eq!(unreachable_families(&src, &stems), Vec::<String>::new());
@@ -1650,7 +1650,7 @@ mod tests {
     #[test]
     fn no_core_row_without_a_period_waits_on_the_store_sweep_alone() {
         let (s, _tree) = settings_over_a_tree();
-        let event_fed = [margin_comments::NAME, forge_hook::NAME, topic_feed::NAME];
+        let event_fed = [margin_comments::NAME, forge_hook::NAME];
         let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.forge.is_empty() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
         assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
     }
