@@ -259,6 +259,27 @@ impl Menders for LcMenders<'_> {
     }
 }
 
+/// The mending rows of one suite alone.
+pub struct OneSuite<'a, M> {
+    pub inner: M,
+    pub suite: &'a str,
+}
+
+impl<M: Menders> Menders for OneSuite<'_, M> {
+    fn now(&self) -> i64 {
+        self.inner.now()
+    }
+    fn sleep(&mut self, secs: i64) {
+        self.inner.sleep(secs)
+    }
+    fn rows(&mut self) -> Result<Vec<Row>, String> {
+        Ok(self.inner.rows()?.into_iter().filter(|r| r.suite == self.suite).collect())
+    }
+    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
+        self.inner.sweep(deadline_s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
