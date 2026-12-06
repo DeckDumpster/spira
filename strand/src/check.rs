@@ -494,6 +494,9 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
         }
     }
     if !dry {
+        for (key, entry) in st.iter().filter(|(k, e)| e.escalated == 0 && !keep.contains_key(*k) && !k.starts_with(&format!("{}:", crate::unrostered::PART))) {
+            crate::diagnose::drop_ended(cfg, key, entry.first);
+        }
         if let Err(e) = state::save(&state_path, &keep) {
             warn(&format!("check: cannot write {}: {e}", state_path.display()));
         }

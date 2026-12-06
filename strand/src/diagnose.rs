@@ -170,6 +170,13 @@ pub fn look(cfg: &Config, door: &Door, ep: &Episode, now: u64) -> Outcome {
     }
 }
 
+/// The row cleared before a verdict: the episode ends with its case.
+pub fn drop_ended(cfg: &Config, key: &str, first: i64) {
+    let mut parts = key.splitn(3, ':');
+    let (Some(part), Some(kind), Some(bead)) = (parts.next(), parts.next(), parts.next()) else { return };
+    close(cfg, &Episode { part, kind, bead, detail: "", action: "", first });
+}
+
 /// The alert went out in place of a verdict: the episode is done with its case.
 pub fn close(cfg: &Config, ep: &Episode) {
     if let Some(run) = cfg.run.as_ref() {
@@ -217,12 +224,22 @@ mod tests {
             let mail = run.join("mail");
             let mail_log = run.join("mail.log");
             testkit::write_exe(&mail, &format!("#!/bin/sh\n{{ echo \"ARGS $*\"; cat; }} >> {}\n", mail_log.display()));
-            let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, mail_bin: mail.to_string_lossy().into_owned(), diagnosis_deadline_secs: 600, ..Config::test_fixture() };
+            let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, mail_bin: mail.to_string_lossy().into_owned(), diagnosis_deadline_secs: 137, ..Config::test_fixture() };
             Rig { run, cfg, store: Arc::new(Store { seen: Mutex::new(Vec::new()) }), mail_log }
         }
 
         fn pass(&self) {
-            let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", Disposition::Escalate, "nothing moves it".into(), "look at it".into()) }];
+            self.pass_row(Disposition::Escalate, 0);
+        }
+
+        fn pass_row(&self, disp: Disposition, acted: i64) {
+            if acted != 0 {
+                let key = state::key("spira,plan", "stuck", "sp-x");
+                let mut st = state::load(&self.cfg.state_path().unwrap());
+                if let Some(e) = st.get_mut(&key) { e.acted = acted; }
+                state::save(&self.cfg.state_path().unwrap(), &st).unwrap();
+            }
+            let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", disp, "nothing moves it".into(), "look at it".into()) }];
             let c = Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None };
             let door = Ok(LcClient::over(self.store.clone(), true));
             let reporter = spira_pub::report::Reporter { bus: spira_pub::report::Bus::Off, name: "strand".into() };
@@ -328,6 +345,33 @@ mod tests {
         assert_eq!(files_for(&rig, "groomer"), 1);
     }
 
+    #[test_id(tjl4icb)]
+    #[test]
+    fn an_act_row_whose_fix_did_not_clear_it_is_diagnosed_not_mailed() {
+        let rig = Rig::new();
+        rig.pass();
+        rig.pass_row(Disposition::Act, 1);
+        assert_eq!(rig.sessions(), 1);
+        assert!(rig.mail().is_empty(), "{}", rig.mail());
+        let case = diagnosis::read_case(&rig.case().unwrap()).unwrap();
+        assert_eq!(case.deadline - case.started, 137, "the configured deadline, not the default");
+    }
+
+    #[test_id(te5i9gl)]
+    #[test]
+    fn a_row_that_clears_before_a_verdict_leaves_no_case_and_a_pending_pass_marks_nothing() {
+        let rig = Rig::new();
+        rig.pass();
+        assert!(rig.case().is_some() && rig.escalated() == 0, "pending: a case, nothing marked");
+        let c = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None };
+        let door = Ok(LcClient::over(rig.store.clone(), true));
+        let reporter = spira_pub::report::Reporter { bus: spira_pub::report::Bus::Off, name: "strand".into() };
+        assert_eq!(check_into(&rig.cfg, &door, &reporter, c, false), 0);
+        assert!(rig.case().is_none(), "the cleared episode's case is removed");
+        rig.pass();
+        assert_eq!(rig.sessions(), 2, "a returning row is a fresh episode with its own session");
+    }
+
     #[test_id(ty7pd2k)]
     #[test]
     fn a_row_with_no_verdict_by_the_deadline_sends_the_alert_with_the_reason_added_once() {
@@ -339,7 +383,7 @@ mod tests {
         rig.pass();
         let mail = rig.mail();
         assert!(mail.contains("--subject Spira: sp-x is stranded (stuck)") && mail.contains("--kind alert"), "{mail}");
-        assert!(mail.contains("No diagnosis: no verdict by the deadline (600s after the session was called)"), "{mail}");
+        assert!(mail.contains("No diagnosis: no verdict by the deadline (137s after the session was called)"), "{mail}");
         assert_eq!(rig.escalated(), 1);
         rig.pass();
         assert_eq!(rig.mail().matches("ARGS send operator").count(), 1, "the alert is sent once");
