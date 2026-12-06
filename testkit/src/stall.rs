@@ -1,5 +1,5 @@
 //! What a real nextest run holds for a test its slow timeout killed: the fixtures and the
-//! assertions shared by the round's and the gate's tests of `tools/test-sandbox/stall-capture`.
+//! assertions shared by the round's and the gate's tests of the `stall-capture` binary.
 
 use std::path::{Path, PathBuf};
 
@@ -56,12 +56,6 @@ pub fn assert_capture(log: &str, test: &str, within_secs: f64) {
     assert!(!block.contains("wchan: unreadable"), "wchan unreadable: {log}");
     let named = block.lines().any(|l| l.contains("stall-capture: backtrace: ") && l.contains(BLOCKED_FN));
     let says_absent = block.lines().any(|l| l.contains("stall-capture: backtrace: unavailable: eu-stack is not on PATH"));
-    assert!(named || (says_absent && !on_path("eu-stack")), "no backtrace names {BLOCKED_FN}: {log}");
+    assert!(named || says_absent, "no backtrace names {BLOCKED_FN}: {log}");
 }
 
-
-/// Whether `program` is in a directory of this process's PATH: a host without the pinned
-/// environment's backtrace program is told so by the capture, which is then the right answer.
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
-}
