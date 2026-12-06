@@ -1115,6 +1115,7 @@ fn create_script(db: &str, env: &Env, c: &Create, id: &str, labels: &[String], c
     if let Some(p) = &c.parent {
         s.extend(touch_coordination(db, p, env));
     }
+    let closed_at = if c.status == CLOSED { "UTC_TIMESTAMP()" } else { "NULL" };
     s.push(format!(
         "INSERT INTO {db}.issues (id, content_hash, title, description, design, acceptance_criteria, notes, status, priority, issue_type, assignee, created_at, created_by, owner, updated_at, external_ref, spec_id, work_type, closed_at, close_reason, row_lock) VALUES ('{q}', '{hash}', {}, {}, '', '', '', {}, {}, {}, {}, UTC_TIMESTAMP(), '{ACTOR}', '', UTC_TIMESTAMP(), {}, '', '', {}, '', {ROW_LOCK})",
         lit(&c.title),
@@ -1124,7 +1125,7 @@ fn create_script(db: &str, env: &Env, c: &Create, id: &str, labels: &[String], c
         lit(&c.issue_type),
         optional(&c.assignee),
         optional(&c.external_ref),
-        if c.status == CLOSED { "UTC_TIMESTAMP()" } else { "NULL" }
+        closed_at
     ));
     s.push(event_row(db, &q, "created", "''", "''", "NULL", ""));
     for l in labels {

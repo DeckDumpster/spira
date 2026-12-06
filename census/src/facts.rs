@@ -297,7 +297,7 @@ pub fn deliberate(rows: &[FactRow], since: Option<i64>, causes: &[String]) -> St
             (
                 t.beads,
                 vec![
-                    "reopen".into(),
+                    g[0].event_type.clone(),
                     v.into(),
                     t.beads.to_string(),
                     t.events.to_string(),
