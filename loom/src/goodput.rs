@@ -50,7 +50,7 @@ mod tests {
     fn the_page_serves_the_lines_the_pane_prints() {
         let snap = Snapshot::parse(FIXTURE);
         let v = render_json(&snap, NOW);
-        let pane = |f: fn(&Snapshot, i64, i64, i64) -> Vec<String>| f(&snap, PHONE_COLS, NOW).iter().map(|l| strip_ansi(l)).collect::<Vec<_>>();
+        let pane = |f: fn(&Snapshot, i64, i64) -> Vec<String>| f(&snap, PHONE_COLS, NOW).iter().map(|l| strip_ansi(l)).collect::<Vec<_>>();
         assert_eq!(lines(&v, "top"), pane(top_lines));
         assert_eq!(lines(&v, "sections"), pane(sections_section));
     }

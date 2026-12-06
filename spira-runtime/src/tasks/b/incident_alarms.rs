@@ -512,8 +512,6 @@ super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = 
 mod due_tests {
     use super::*;
 
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
-
     #[test_id(thvqqt5)]
     #[test]
     fn each_cause_names_its_own_time() {

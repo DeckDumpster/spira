@@ -333,11 +333,6 @@ impl Settings {
         Ok(runtime::marker::path_in(&self.runtime_dir))
     }
 
-    /// Where the `unit.ran` source keeps what it last delivered, so the next start compares against it.
-    pub fn unit_marks_path(&self) -> PathBuf {
-        self.run_dir.join("unit-ran-marks.json")
-    }
-
     pub fn otel_dir(&self) -> PathBuf {
         spira_otel::dir_of(&self.run_dir)
     }

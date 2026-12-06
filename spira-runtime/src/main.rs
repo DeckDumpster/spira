@@ -112,10 +112,8 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     // One unit manager: the `unit.*` effects and the `unit.ran` source share it, so one reader drains its signals.
     let backend = runtime::units::from_value(clock.clone(), Some(&settings.units)).map_err(|e| format!("unit manager: {e}"))?;
     let catchup = spira_runtime::sources::forge_catchup::Handles::default();
-    let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
-    let units = (backend.completions(), runtime::unit_catch_up::CatchUp::new(backend.units(), spira_runtime::tasks::declared_units(&settings), Arc::new(marks)));
     let forge = spira_runtime::sources::forge_hook::Admit { repos, kinds: spira_runtime::tasks::forge_kinds(&settings), catchup: catchup.clone() };
-    let _sources = spira_runtime::sources::real(&|k: &str| spira_config::process::cfg(k), units, clock.clone(), store, settings.world.ctx_status_dir.clone(), spira_runtime::tasks::watched_files(&settings), forge)?.start(tx.clone());
+    let _sources = spira_runtime::sources::real(&|k: &str| spira_config::process::cfg(k), backend.completions(), clock.clone(), store, settings.world.ctx_status_dir.clone(), spira_runtime::tasks::watched_files(&settings), forge)?.start(tx.clone());
     let repin = Arc::new(spira_runtime::repin::Repin::new(settings.clone(), Arc::new(|keys: &[String]| spira_config::process::fresh(keys)), Arc::new(|k: &str| spira_config::process::cfg(k))));
     let control = spira_runtime::status::Control::new(board.clone(), spira_runtime::control_submit(tx), clock.clone()).with_repin(repin.clone()).with_forge_catchup(catchup.status.clone());
     spira_runtime::spawn_control(&settings.control_socket, control)?;

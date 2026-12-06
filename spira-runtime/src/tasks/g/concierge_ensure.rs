@@ -451,13 +451,10 @@ mod tests {
     #[test]
     fn a_restart_runs_the_row_once_and_starts_the_concierge_only_when_its_scope_went_while_the_scheduler_was_down() {
         use runtime::ports::{Clock, VirtualClock};
-        use runtime::sources::Source;
-        use runtime::unit_catch_up::{CatchUp, MemMemory};
         use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
         use std::sync::{Arc, Mutex};
         let clock = Arc::new(VirtualClock::new(0));
         let units = Arc::new(ScriptedUnits::new(clock.clone()));
-        let memory = Arc::new(MemMemory::default());
         let seen = Arc::new(Mutex::new(Snapshot { obs: observed(), unit_result: Some("success".into()), reading: None, run_down: false }));
         let looked = seen.clone();
         let config = Config { run: "run".into(), settings: "settings".into(), releases: "releases".into(), sub_socket: "sub.sock".into() };
@@ -470,10 +467,6 @@ mod tests {
         let scope = |state| units.install(SCOPE, UnitFacts { state, main_pid: None, exit: None, since_ms: Some(clock.now_ms()) });
         let restart = |rig: &mut runtime::taskrig::TaskRig| {
             units.restart_reader();
-            let mut source = crate::sources::units::scripted_catching_up(units.clone(), clock.clone(), CatchUp::new(units.clone(), vec![SERVICE.into(), SCOPE.into()], memory.clone()));
-            for sub in source.scripted().unwrap().take_due(clock.now_ms()) {
-                rig.deliver(&sub.stream, sub.kind).unwrap();
-            }
             rig.advance(FIRST_TICK_MS).unwrap();
         };
         scope(UnitState::Active);

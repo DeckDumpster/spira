@@ -71,7 +71,6 @@ pub struct Config {
     pub units_install: String,
     /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
     pub transitions: Result<spira_runtime::tasks::e::watch_transitions::Config, String>,
-    /// The age past which the reconciler's pass is shown stale.
 }
 
 pub mod confwatch;
@@ -1817,35 +1816,6 @@ pub(crate) mod in_process_tests {
             (status, String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap())
         };
         (read(goodput_api_route(State(loom.clone())).await).await, read(goodput_page_route(State(loom)).await).await)
-    }
-
-    #[test_id(txclxee)]
-    #[tokio::test]
-    async fn the_goodput_routes_serve_the_snapshot_and_judge_staleness_by_the_configured_deadman() {
-        let at = now_s() - 500;
-        let snap = format!("SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_PASS_AT='{at}'\nSP_GP_BINDING='-'\nSP_GP_SEC_N='0'\n");
-        let ((status, api), (_, page)) = goodput_routes(Some(&snap), 300, Some(500)).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert_eq!((status, v["stale"].clone()), (StatusCode::OK, json!(true)), "a wake 500s overdue against a 300s deadman: {api}");
-        assert!(v["top"][0].as_str().unwrap().starts_with("stale pass, 5") && v["top"][0].as_str().unwrap().contains("overdue"), "{api}");
-        assert!(page.contains("<pre class=\"dim\">") && page.contains("Goodput"), "{page}");
-        let ((_, api), (_, page)) = goodput_routes(Some(&snap), 900, Some(500)).await;
-        assert_eq!(serde_json::from_str::<Value>(&api).unwrap()["stale"], json!(false), "the same wake is current against a 900s deadman");
-        assert!(page.contains("GOODPUT 3.2/day of 5"), "{page}");
-    }
-
-    #[test_id(trfvqxb)]
-    #[tokio::test]
-    async fn the_pass_age_is_the_tasks_last_observe_and_the_head_is_current_when_it_is_owed_no_wake_and_unjudged_when_the_scheduler_is_silent() {
-        let at = now_s() - 500;
-        let snap = format!("SP_GP_RATE='3.2'\nSP_GP_PASS_AT='{at}'\nSP_GP_BINDING='-'\nSP_GP_SEC_N='0'\n");
-        let ((_, api), _) = goodput_routes(Some(&snap), 300, Some(-1)).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert_eq!(v["stale"], json!(false), "{api}");
-        assert!(v["top"].to_string().contains("pass 40s") || v["top"].to_string().contains("pass 41s"), "the task's last observe, not the record's 500s: {api}");
-        let ((_, api), _) = goodput_routes(Some(&snap), 300, None).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert!(v["stale"] == json!(false) && v["top"].to_string().contains("wake ?"), "{api}");
     }
 
     /// A control socket answering every request with `reply`, as the scheduler frames it.

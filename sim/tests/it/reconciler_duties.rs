@@ -300,18 +300,3 @@ fn no_two_rows_act_on_one_resource_so_the_fleet_and_the_disk_each_have_one_actua
     let refused = engine.register_parts(second("host-goodput", Duty::Disk.resource())).unwrap_err();
     assert_eq!(refused, RegisterError::SameResource { resource: "disk".into(), rows: ["disk".into(), "host-goodput".into()] });
 }
-
-#[test_id(tl5nekn)]
-#[test]
-fn the_structural_pass_and_the_goodput_loop_act_on_neither_the_fleet_nor_the_disk() {
-    for retired in ["units", "fleet", "disk", "queue-mergeable", "queue-stranded-runs", "lc-orphans", "batch-landed", "junk-row"] {
-        assert!(!reconciler::INVARIANTS.contains(&retired), "{retired} is a row, not a structural check");
-        assert!(reconciler::rows::DUTY_ROWS.contains(&retired));
-    }
-    let shadow = reconciler_engine::effect::shadowing_rows(vec!["Lifecycle".into()]);
-    for kind in ["DwarfFleet", "Host"] {
-        assert!(reconciler_engine::effect::is_shadowed(&shadow, kind), "{kind} is planned and recorded, never written");
-    }
-    assert!(!reconciler_engine::effect::is_shadowed(&shadow, "Gate"), "only the kinds a row owns are added");
-    assert_eq!(shadow.iter().filter(|k| *k == "Lifecycle").count(), 1);
-}

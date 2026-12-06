@@ -3408,9 +3408,6 @@ mod tests {
         fn fail(&self) {
             *self.listing.lock().unwrap() = Err("ListUnits: no reply within 5s".into());
         }
-        fn heal(&self) {
-            *self.listing.lock().unwrap() = Ok(());
-        }
     }
 
     impl Host for Listing {
@@ -3532,6 +3529,33 @@ mod tests {
 
     fn live_activation() -> Activation {
         Activation { sha: "17965beb22".into(), units: vec![STARTING_UNIT.into()] }
+    }
+
+    #[test_id(te0vok5)]
+    #[test]
+    fn a_unit_a_live_activation_waits_on_reads_deliberate_and_starts_nothing() {
+        let (report, asked) = starting_row_pass(Ok(Some(live_activation())));
+        assert_eq!((asked, report.stepped, report.satisfied), (1, Vec::<String>::new(), vec!["units".to_string()]), "the units row finds a unit the activation waits on deliberate, and starts nothing");
+    }
+
+    #[test_id(thn9jsr)]
+    #[test]
+    fn an_activating_unit_no_activation_waits_on_still_gets_the_restart_remedy() {
+        for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
+            let mut cfg = test_config();
+            cfg.host = Some(Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) }));
+            let checks = observe_units(&cfg);
+            let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
+            assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
+            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "restart", STARTING_UNIT]), "{check:?}");
+        }
+    }
+
+    #[test_id(tgfyv4j)]
+    #[test]
+    fn an_activation_query_that_cannot_be_answered_reads_unknown_and_restarts_nothing() {
+        let (report, _) = starting_row_pass(Err("release activating exited 1".into()));
+        assert_eq!((report.unknown, report.stepped), (vec!["units".to_string()], Vec::<String>::new()), "the units row reads the unit unknown and starts nothing");
     }
 
 
