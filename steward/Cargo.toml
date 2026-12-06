@@ -1,0 +1,30 @@
+[package]
+name = "steward"
+version = "1.0.0"
+edition = "2021"
+autotests = false
+description = "steward — what Spira already has of one kind (tables, topics, tasks, verbs, keys), read from a checkout's code and the running system."
+
+[lib]
+name = "steward"
+path = "src/lib.rs"
+
+[[bin]]
+name = "steward"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+runtime = { path = "../runtime" }
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

@@ -93,6 +93,7 @@ members = [
     "cr",
     "margin-client",
     "design-review",
+    "steward",
 ]
 resolver = "2"
 
