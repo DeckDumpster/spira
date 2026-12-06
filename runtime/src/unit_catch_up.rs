@@ -200,12 +200,16 @@ impl CatchUp {
     /// Records what a source has now delivered, so the next start compares against it.
     pub fn refresh(&self, completions: &dyn UnitCompletions) -> Vec<String> {
         let mut notes = Vec::new();
-        let mut marks = self.memory.load().unwrap_or_default();
+        let held = self.memory.load().ok();
+        let mut marks = held.clone().unwrap_or_default();
         marks.following = completions.following().unwrap_or_default().into_iter().collect();
         for name in self.declared_names(&marks.states, &mut notes) {
             if let Ok(d) = self.read(&name) {
                 marks.states.insert(name, Mark::of(&d));
             }
+        }
+        if held.as_ref() == Some(&marks) {
+            return notes;
         }
         if let Err(e) = self.memory.save(&marks) {
             notes.push(format!("marks not saved: {e}"));
@@ -246,6 +250,41 @@ mod tests {
         fn facts(&self, _: &UnitHandle) -> Result<crate::units::UnitFacts> {
             Err(RuntimeError::new("no manager"))
         }
+    }
+
+    #[derive(Default)]
+    struct Counting {
+        inner: MemMemory,
+        saves: std::sync::atomic::AtomicUsize,
+    }
+
+    impl UnitMemory for Counting {
+        fn load(&self) -> Result<UnitMarks> {
+            self.inner.load()
+        }
+        fn save(&self, marks: &UnitMarks) -> Result<()> {
+            self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.save(marks)
+        }
+    }
+
+    #[test_id(t11v2u2)]
+    #[test]
+    fn a_refresh_that_finds_the_marks_unchanged_saves_nothing() {
+        let memory = Arc::new(Counting::default());
+        let mut held = UnitMarks::default();
+        held.following.insert("gone.service".into());
+        memory.inner.save(&held).unwrap();
+        let catch_up = CatchUp::new(Arc::new(Unreadable), vec!["x.service".into()], memory.clone());
+        let completions = crate::units::ScriptedUnits::new(Arc::new(crate::ports::VirtualClock::new(0)));
+        let saves = || memory.saves.load(std::sync::atomic::Ordering::SeqCst);
+        catch_up.refresh(&completions);
+        assert_eq!(saves(), 1, "a refresh that drops a followed run saves once");
+        assert!(memory.load().unwrap().following.is_empty());
+        for _ in 0..50 {
+            catch_up.refresh(&completions);
+        }
+        assert_eq!(saves(), 1, "fifty refreshes with nothing changed must not write the marks again");
     }
 
     #[test_id(tunwgaj)]
