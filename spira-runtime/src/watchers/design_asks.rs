@@ -13,6 +13,7 @@ use crate::watch_topics::{self, Standing, Watched};
 pub const STREAM: &str = "watch.design-asks";
 pub const TICK: EventKindTag = "design-asks.tick";
 pub const STATE: EventKindTag = "design-asks.state";
+pub const LOOK: EventKindTag = "design-asks.look";
 pub const OBSERVE: &str = "design-asks.observe";
 pub const NAME: &str = "design-asks";
 
@@ -37,6 +38,9 @@ pub struct Page {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub failure: Option<String>,
+    /// Epoch seconds at which the harness's restart of the ask store is over, when the read was refused inside one.
+    #[serde(default)]
+    pub restart_ends_at: Option<u64>,
     pub asks: String,
     pub pages: Vec<Page>,
 }
@@ -72,6 +76,9 @@ const FAILED: &str = "failed/";
 /// What the topic holds after this pass. A pass that cannot list the pages ends none of their
 /// conditions.
 fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
+    if snap.restart_ends_at.is_some() {
+        return watch.held.clone();
+    }
     if let Some(why) = &snap.failure {
         let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(FAILED)).cloned().collect();
         held.push(watch.kept(&crate::watch_topics::digest_id(FAILED, why), "all", || failed_line(why)));
@@ -101,18 +108,19 @@ impl DesignAsks {
 
 impl Handler for DesignAsks {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
+        &[TICK, LOOK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 != STREAM {
             return vec![];
         }
+        let probe = || Command::Probe(EffectSpec::probe(OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(NAME), DEADLINE_MS));
+        if ev.kind.tag == LOOK {
+            return vec![probe()];
+        }
         if ev.kind.tag == TICK {
-            return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(NAME), DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
-            ];
+            return vec![probe(), Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
             return vec![Command::Effect(again)];
@@ -130,6 +138,7 @@ impl Handler for DesignAsks {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
         cmds.extend(change.map(Command::Effect));
+        cmds.extend(snap.restart_ends_at.map(|end| Command::Timer { at: (end * 1000).max(ev.at + 1), kind: EventKind::new(LOOK, "") }));
         cmds
     }
 }
@@ -147,7 +156,7 @@ mod tests {
     }
 
     fn snap(pages: Vec<Page>, asks: &str) -> Snapshot {
-        Snapshot { failure: None, asks: asks.into(), pages }
+        Snapshot { failure: None, restart_ends_at: None, asks: asks.into(), pages }
     }
 
     const REL: &str = "wiki/projects/zed/designs/alpha.md";
@@ -194,5 +203,42 @@ mod tests {
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with(&format!("DESIGN WITHOUT ASK: {REL} is draft")), "{change:?}");
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    fn refused(restart_ends_at: Option<u64>) -> String {
+        serde_json::to_string(&Snapshot { failure: Some("the ask store could not be read: 127.0.0.1:3307 Connection refused".into()), restart_ends_at, ..Snapshot::default() }).unwrap()
+    }
+
+    fn looks(answers: Vec<String>) -> runtime::taskrig::TaskRig {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(answers[next.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(answers.len() - 1)].clone()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        rig
+    }
+
+    #[test_id(tqx4k7m)]
+    #[test]
+    fn a_refusal_inside_a_harness_restart_raises_nothing_and_the_look_after_it_reports() {
+        let clean = serde_json::to_string(&snap(vec![page(REL, "draft")], "")).unwrap();
+        let mut rig = looks(vec![refused(Some(120)), clean]);
+        assert!(watch_topics::asked(&rig).is_empty(), "no condition while the store restarts");
+        rig.advance(119_000).unwrap();
+        assert!(watch_topics::asked(&rig).is_empty());
+        rig.advance(2_000).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish after the restart ends") };
+        assert!(change.set["all"].text.starts_with("DESIGN WITHOUT ASK:"), "{change:?}");
+    }
+
+    #[test_id(tn8c2vd)]
+    #[test]
+    fn a_refusal_outside_a_restart_or_after_it_ended_publishes_the_failure() {
+        let rig = looks(vec![refused(None)]);
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert!(change.set["all"].text.starts_with("DESIGN-ASKS FAILED: the ask store could not be read: "), "{change:?}");
+
+        let mut rig = looks(vec![refused(Some(120)), refused(None)]);
+        rig.advance(121_000).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert!(change.set["all"].text.starts_with("DESIGN-ASKS FAILED: the ask store could not be read: "), "{change:?}");
     }
 }

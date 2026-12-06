@@ -771,6 +771,12 @@ impl World {
         serde_json::to_string(&asks::Snapshot { open, moot: moot_facts(&rows, &states, &read) }).map_err(|e| e.to_string())
     }
 
+    /// When the activation now restarting the store is over, from the release records that perform it.
+    fn store_restart_ends_at(&self) -> Option<u64> {
+        let bound: u64 = spira_config::process::cfg_parse("SPIRA_ACTIVATION_STORE_BOUND").ok()?;
+        crate::watchers::current_activation(&self.run_dir).map(|a| a.since + bound + 1)
+    }
+
     pub fn design_asks_snapshot(&self) -> Result<String, String> {
         self.design_asks_snapshot_from(&|read| self.asks_text(read), &Self::read_mail)
     }
@@ -786,7 +792,10 @@ impl World {
         }
         let asks = match asks_text(read) {
             Ok(a) => a,
-            Err(why) => return failed(format!("the ask store could not be read: {why}")),
+            Err(why) => {
+                let ends = self.store_restart_ends_at();
+                return serde_json::to_string(&design_asks::Snapshot { failure: Some(format!("the ask store could not be read: {why}")), restart_ends_at: ends, ..Default::default() }).map_err(|e| e.to_string());
+            }
         };
         let mut pages = vec![];
         let mut hold_all = PAGE_HOLD.lock().unwrap_or_else(|e| e.into_inner());
@@ -814,7 +823,7 @@ impl World {
             }
         }
         hold.retain(|p, _| seen.contains(p));
-        serde_json::to_string(&design_asks::Snapshot { failure: None, asks, pages }).map_err(|e| e.to_string())
+        serde_json::to_string(&design_asks::Snapshot { failure: None, restart_ends_at: None, asks, pages }).map_err(|e| e.to_string())
     }
 
     /// The readiness look: the records with an event in the one slice after `input`'s revision, and
@@ -3287,6 +3296,23 @@ mod ask_mail_tests {
             self.reads.set(0);
             serde_json::from_str(&w.design_asks_snapshot_from(&asks, &counting).unwrap()).unwrap()
         }
+    }
+
+    #[test_id(t6zwrcr)]
+    #[test]
+    fn an_ask_read_refused_inside_an_activation_names_when_the_restart_ends() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("design-asks-restart");
+        fs::create_dir_all(t.path().join("wiki/projects")).unwrap();
+        let w = World { wiki: t.path().into(), run_dir: t.path().into(), ..World::default() };
+        let refuse = |_: &Reader<'_>| Err::<String, String>("Connection refused".into());
+        let unread = |_: &Path| None;
+        let look = || -> design_asks::Snapshot { serde_json::from_str(&w.design_asks_snapshot_from(&refuse, &unread).unwrap()).unwrap() };
+        assert_eq!(look().restart_ends_at, None, "no activation, no restart");
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        let snap = look();
+        assert!(snap.restart_ends_at.is_some(), "{snap:?}");
+        assert!(snap.failure.is_some_and(|f| f.starts_with("the ask store could not be read: ")));
     }
 
     #[test_id(tsqpbvk)]
