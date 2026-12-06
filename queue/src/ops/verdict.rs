@@ -2765,12 +2765,11 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
             ));
         }
     }
-    drop_record(w, c, b);
     if failed {
-        FAIL
-    } else {
-        OK
+        return FAIL;
     }
+    drop_record(w, c, b);
+    OK
 }
 
 /// A red naming a test in a member's own file ejects that member. Any other test red goes to

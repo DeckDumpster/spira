@@ -3952,3 +3952,43 @@ fn the_worktree_of_a_member_the_judgement_moved_is_brought_to_the_branch_head() 
         t.git.calls.borrow()
     );
 }
+
+#[test_id(tb8c2fn)]
+#[test]
+fn a_member_spira_lc_refuses_keeps_the_record_so_the_next_pass_settles_it() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta", "DONE");
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    t.lc.submit_only_refused.set(true);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 1);
+    assert!(t.qfile("open").exists() && t.err().contains("sp-a"), "{}", t.err());
+    t.lc.submit_only_refused.set(false);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.lc.has("submit_only sp-a fixa") && !t.qfile("open").exists());
+}
+
+#[test_id(tg4h7ju)]
+#[test]
+fn a_judgement_whose_row_cannot_be_read_is_not_taken_as_ended() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta", "DONE");
+    t.lc.row_fails.set(true);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.out().contains("judgement already called (sp-j1)"), "{}", t.out());
+    assert!(!has_call(&t.forge.calls, "pr-close") && t.qfile("open").exists());
+}
+
+#[test_id(tk9d5vs)]
+#[test]
+fn a_hand_cut_batch_whose_judgement_ended_is_settled_the_same_way() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta", "DONE");
+    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nowner=operator\nbatch_id=spira-1\nversion=3\njudgement=sp-j1\n");
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.lc.has("submit_only sp-a fixa") && !t.qfile("open").exists());
+}
