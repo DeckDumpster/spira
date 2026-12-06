@@ -333,6 +333,7 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
             Action::DiagnosePoison { .. } => Some(Subject::Poison),
             _ => None,
         };
+        let mut fallback = None;
         let action = match subject {
             Some(subject) if !shadow => match env.diagnosis(hold, &subject) {
                 Diagnosis::Started(session) => {
@@ -342,7 +343,7 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
                 Diagnosis::Pending => continue,
                 Diagnosis::Answered(answer) => Action::Execute { subject, answer },
                 Diagnosis::Missing(no_verdict) if env.fallback_allowed() => {
-                    report.fallbacks.push((key.clone(), no_verdict.clone()));
+                    fallback = Some(no_verdict.clone());
                     match candidate {
                         Action::TripBreaker { exits, window_secs, .. } => Action::TripBreaker { exits, window_secs, no_verdict: Some(no_verdict) },
                         _ => Action::DiagnosePoison { no_verdict: Some(no_verdict) },
@@ -362,6 +363,9 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
             match env.act(hold, &action) {
                 Ok(()) => {
                     state.acted.insert(key.clone(), now);
+                    if let Some(no_verdict) = fallback {
+                        report.fallbacks.push((key.clone(), no_verdict));
+                    }
                     Outcome::Done
                 }
                 Err(e) => Outcome::Failed(e),
