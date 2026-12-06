@@ -412,6 +412,7 @@ pub const EXPORT_KEYS: &[&str] = &[
     "COCKPIT_CLIPBOARD",
     "COCKPIT_CWD",
     "COCKPIT_DB",
+    "COCKPIT_MAIL",
     "COCKPIT_MOUSE",
     "COCKPIT_RIGHT_PCT",
     "SPIRA_ALERT_GLOB",
@@ -951,7 +952,11 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
         hand_step("SPIRA_CZAR_UNCLAIMED_MINS", registry, resolve_colon("SPIRA_CZAR_UNCLAIMED_MINS", &toml_map, ok_str!("10")))?
     );
 
-    // 23-24. Cockpit client idle.
+    // 23-24. Cockpit mail pane.
+    set!(
+        "COCKPIT_MAIL",
+        hand_step("COCKPIT_MAIL", registry, resolve_eq("COCKPIT_MAIL", &toml_map, ok_str!("aerc")))?
+    );
     set!(
         "COCKPIT_CLIENT_IDLE_SECS",
         hand_step("COCKPIT_CLIENT_IDLE_SECS", registry, resolve_colon("COCKPIT_CLIENT_IDLE_SECS", &toml_map, ok_str!("21600")))?
