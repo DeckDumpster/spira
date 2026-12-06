@@ -71,8 +71,9 @@ fn made_by_harness(o: &Object) -> bool {
 /// The items `text` names by an identifying field: an absolute `<run>/worktree/<bead>` path or `.gate.<repo>.<repo>-<bead>` tree, each a whole path segment. An id elsewhere attributes nothing.
 fn items_of_session(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for (at, _) in text.match_indices("/worktree/") {
-        let rest = &text[at + "/worktree/".len()..];
+    let marker = format!("{}worktree{}", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
+    for (at, _) in text.match_indices(&marker) {
+        let rest = &text[at + marker.len()..];
         let segment = rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).next().unwrap_or_default();
         let id = if segment.starts_with(".gate.") { beads_named(segment).pop() } else { testenv::reap::worktree_id(segment).map(str::to_string) };
         if let Some(id) = id.filter(|i| !found.contains(i)) {
