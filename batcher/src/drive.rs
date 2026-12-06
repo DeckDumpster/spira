@@ -10643,6 +10643,21 @@ pub(crate) mod tests {
         assert_eq!(land_ids(end), vec!["m1"]);
     }
 
+    #[test_id(tr6kw1v)]
+    #[test]
+    fn an_integration_tests_red_a_returned_unit_tests_failure_names_a_member_for_ejects_it_before_probing() {
+        let mut f = Fake::new(|_, _| false);
+        f.filter = Some(Box::new(|tree| (tree.len() >= 2).then(|| integration_red(FLIP_UNIT))));
+        f.prior = Some(integration_red(FLIP_UNIT));
+        let mut ops = Ops {
+            attributed_returns: vec![unit_tests_said(crate::mender::Outcome::Returned, &["m2"])],
+            ..Ops::default()
+        };
+        let end = attribute_round(&mut f, &mut ops, &corpus(3), two(), Budget { slots: 6, maxpar: 2 }).unwrap();
+        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["unit-tests".to_string()])]);
+        assert_eq!(land_ids(end), vec!["m1"]);
+    }
+
     #[test_id(tb4yd8p)]
     #[test]
     fn an_integration_tests_red_the_unit_tests_mender_is_unsure_of_stays_blocked() {
