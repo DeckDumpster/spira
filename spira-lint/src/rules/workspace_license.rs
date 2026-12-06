@@ -14,12 +14,12 @@ const SPDX: &str = "Apache-2.0";
 const HINT: &str = "give the crate `license.workspace = true` (the root [workspace.package] sets \
 Apache-2.0), and keep the unmodified Apache License 2.0 text in LICENSE and a NOTICE at the root";
 
-const LICENSE_MARKS: &[&str] = &[
-    "Apache License Version 2.0, January 2004",
-    "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
-    "Grant of Patent License",
-    "END OF TERMS AND CONDITIONS",
-];
+/// FNV-1a over the licence text with whitespace collapsed; any edit to a clause changes it.
+const LICENSE_FNV: u64 = 0x8142395774dbd300;
+
+fn fnv(text: &str) -> u64 {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
 
 fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
     text.parse().map_err(|e| LintError::Refused(format!("{path}: {e}")))
@@ -77,9 +77,8 @@ impl Rule for WorkspaceLicense {
         if tree.entry("LICENSE").is_none() {
             out.push(finding("LICENSE", "the root LICENSE is missing".into()));
         } else {
-            let text = tree.read_text("LICENSE").split_whitespace().collect::<Vec<_>>().join(" ");
-            if let Some(mark) = LICENSE_MARKS.iter().find(|m| !text.contains(*m)) {
-                out.push(finding("LICENSE", format!("LICENSE is not the Apache License 2.0 text: it lacks {mark:?}")));
+            if fnv(&tree.read_text("LICENSE")) != LICENSE_FNV {
+                out.push(finding("LICENSE", "LICENSE is not the unmodified Apache License 2.0 text".into()));
             }
         }
         if tree.entry("NOTICE").is_none() {
@@ -108,9 +107,7 @@ mod tests {
     const NOTICE: &str = "Spira\nCopyright Someone\n";
 
     fn apache() -> String {
-        let mut s = String::from("   Apache License\n   Version 2.0, January 2004\n\nTERMS AND CONDITIONS FOR USE,\n REPRODUCTION, AND DISTRIBUTION\n\n3. Grant of Patent License. x\n\nEND OF TERMS AND CONDITIONS\n");
-        s.push('\n');
-        s
+        include_str!("../../../LICENSE").to_string()
     }
 
     fn run(tag: &str, root: &str, a: &str, b: &str, extra: &[(&str, &str)]) -> Result<Vec<String>, LintError> {
@@ -162,7 +159,10 @@ mod tests {
         let none = run("wslic-nolic", ROOT_INHERIT, INHERITS, INHERITS, &[("NOTICE", NOTICE)]).unwrap();
         assert!(none.len() == 1 && none[0].contains("LICENSE is missing"), "{none:?}");
         let foreign = run("wslic-mit-text", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", "MIT License\n"), ("NOTICE", NOTICE)]).unwrap();
-        assert!(foreign.len() == 1 && foreign[0].contains("not the Apache License 2.0 text"), "{foreign:?}");
+        assert!(foreign.len() == 1 && foreign[0].contains("not the unmodified Apache License 2.0 text"), "{foreign:?}");
+        let altered = lic.replace("Grant of Patent License", "Grant of Some Rights");
+        let edited = run("wslic-edited", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", altered.as_str()), ("NOTICE", NOTICE)]).unwrap();
+        assert!(edited.len() == 1 && edited[0].contains("unmodified"), "{edited:?}");
         let nonotice = run("wslic-nonotice", ROOT_INHERIT, INHERITS, INHERITS, &[("LICENSE", lic.as_str())]).unwrap();
         assert!(nonotice.len() == 1 && nonotice[0].contains("NOTICE is missing"), "{nonotice:?}");
     }
