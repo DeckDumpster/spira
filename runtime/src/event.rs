@@ -447,6 +447,8 @@ pub struct Wake {
     pub min_gap_ms: u64,
     /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.
     pub period_ms: Option<u64>,
+    /// A task that keeps its event wakes and also runs when no tick of any cause has run for this long.
+    pub backstop_ms: Option<u64>,
     pub delivery: Delivery,
     /// The keys under `reads` that moved since the task's previous tick are delivered with its run, as `Ctx::delivered` entries.
     pub keys: bool,

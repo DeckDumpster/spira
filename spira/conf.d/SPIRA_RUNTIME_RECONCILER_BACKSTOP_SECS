@@ -1,0 +1,7 @@
+TYPE=u64
+GROUP=runtime
+DOC=How long the reconciler may go without a pass before it looks anyway.
+SCHEMA=How long the reconciler may go without a pass before it looks anyway (unit: seconds; integer; default 900). Must be a positive integer.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS:=900}"
+SPIRA_CONF_DEFAULT_EOF
