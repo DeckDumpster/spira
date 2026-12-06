@@ -664,5 +664,5 @@ fn a_store_commit_staging_a_revlog_file_for_the_shipper_starts_no_commit_the_idl
     let turns = quiet.journal.inner.commits().len();
     quiet.run_feeding_the_store(HOUR_MS);
     let without = quiet.spent_since(turns, &quiet.asked.take());
-    assert!(with_box.turns <= without.turns + without.turns / 10, "shipping the revlog made {} commits in an idle hour, against {} without it", with_box.turns, without.turns);
+    assert!(with_box.turns <= without.turns + 2, "shipping the revlog made {} commits in an idle hour, against {} without it", with_box.turns, without.turns);
 }
