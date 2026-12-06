@@ -969,6 +969,22 @@ impl World for Real {
         let (agent, model, run) = (cfg("SPIRA_AGENT")?, cfg("SPIRA_GATE_JUDGE_MODEL")?, cfg("SPIRA_RUN")?);
         crate::judge::ask(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
     }
+    fn judge_flip(&self, ask: &crate::ports::FlipAsk) -> Result<crate::ports::FlipJudged, String> {
+        let cfg = |k: &str| spira_config::process::cfg(k);
+        let (agent, model, run) = (cfg("SPIRA_AGENT")?, cfg("SPIRA_GATE_JUDGE_MODEL")?, cfg("SPIRA_RUN")?);
+        crate::judge::ask_flip(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
+    }
+    fn diff_text(&self, repo: &Path, base: &str, rev: &str) -> Result<String, String> {
+        let o = self.git(repo).args(["diff", "--no-color", base, rev]).counted().output().map_err(|e| format!("git: {e}"))?;
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).into_owned());
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+    fn registry_history(&self, test: &str) -> Result<String, String> {
+        let bin = spira_config::release_env::tool("test-registry")?;
+        crate::flip::registry_history(&bin, &self.home, test)
+    }
     fn registry_disable(&self, test: &str, bead: &str, reason: &str) -> Result<crate::flip::DisabledRow, String> {
         let bin = spira_config::release_env::tool("test-registry")?;
         crate::flip::registry_disable(&bin, &self.home, test, bead, reason, "gate")

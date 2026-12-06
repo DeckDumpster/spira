@@ -128,6 +128,49 @@ pub struct Judged {
     pub evidence: String,
 }
 
+/// What the gate judge rules on a test that failed and then passed on a rerun of the same tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipCall {
+    /// The nondeterminism is the test's own.
+    Test,
+    /// The host caused it; the result stands.
+    Host,
+    /// The branch's change introduced it.
+    Branch,
+}
+
+impl FlipCall {
+    pub fn parse(word: &str) -> Option<FlipCall> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "test" => Some(FlipCall::Test),
+            "host" => Some(FlipCall::Host),
+            "branch" => Some(FlipCall::Branch),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlipJudged {
+    pub call: FlipCall,
+    pub evidence: String,
+}
+
+/// What the gate judge is handed for one flipped test: both runs, the diff under judgement, the
+/// test's registry history, and `rerun`, which runs the gate's failing tests on a side's tree.
+pub struct FlipAsk<'a> {
+    pub bead: &'a str,
+    pub tip: &'a str,
+    pub repo: &'a Path,
+    pub test: &'a str,
+    pub first_output: &'a str,
+    pub rerun_output: &'a str,
+    pub diff: &'a str,
+    pub history: &'a str,
+    pub deadline_secs: u64,
+    pub rerun: &'a dyn Fn(Side) -> String,
+}
+
 /// Another item that showed one of the failing tests on a diff sharing no file with the branch's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherRed {
@@ -268,6 +311,19 @@ pub trait World {
     /// answered outside `branch`, `base`, `flaky`).
     fn gate_judge(&self, _ask: &JudgeAsk) -> Result<Judged, String> {
         Err("no gate judge in this world".into())
+    }
+    /// Asks the gate judge to rule on a test that failed then passed on a rerun; Err is no verdict
+    /// (unavailable, missed its deadline, or answered outside `test`, `host`, `branch`).
+    fn judge_flip(&self, _ask: &FlipAsk) -> Result<FlipJudged, String> {
+        Err("no gate judge in this world".into())
+    }
+    /// The branch's diff against `base`, as text.
+    fn diff_text(&self, _repo: &Path, _base: &str, _rev: &str) -> Result<String, String> {
+        Err("no diff in this world".into())
+    }
+    /// `test-registry history` of `test`: its past rows and their fix beads.
+    fn registry_history(&self, _test: &str) -> Result<String, String> {
+        Err("no test registry in this world".into())
     }
     /// Files the fix bead for a test that flipped in this gate and returns its id.
     fn file_flip_fix(&self, _repo: &str, _test: &str, _title: &str, _body: &str) -> Result<String, String> {

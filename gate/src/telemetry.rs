@@ -418,7 +418,6 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
     for entry in r.reruns.split(',').filter(|e| !e.is_empty()) {
         let result = match entry.rsplit_once('/').map(|(_, second)| second) {
             Some("green") if entry.ends_with(":timeout/green") => "slow-kill",
-            Some("stall") => "host-stall",
             Some("green") => "flip",
             Some("unrun") => "unproven",
             Some("held") => "held",
@@ -631,8 +630,8 @@ mod tests {
     fn a_slow_kill_cleared_by_its_rerun_is_counted_as_a_gate_fault_not_a_flip() {
         let one = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/green".into(), ..Default::default() });
         assert!(one.contains("slow-kill") && !one.contains("flip"), "{one}");
-        let many = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/stall,m::t0bbbbb:timeout/stall".into(), ..Default::default() });
-        assert!(many.contains("host-stall") && !many.contains("flip"), "{many}");
+        let many = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/green,m::t0bbbbb:timeout/green".into(), ..Default::default() });
+        assert!(many.contains("slow-kill") && !many.contains("flip"), "{many}");
     }
 
     #[test_id(tx32x6r)]

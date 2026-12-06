@@ -97,6 +97,19 @@ pub fn registry_disable_via(run: Runner, bin: &str, home: &Path, test: &str, bea
     parse_disabled_row(&said).map_err(|e| format!("{bin} disable: {e}"))
 }
 
+/// `test-registry history` of `test`: its past rows and their fix beads.
+pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, String> {
+    let out = Bounded::output(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+        .args(["history", "--test", test])
+        .env(crate::real::HOME_ENV, home)
+        .stdin(Stdio::null()))
+        .map_err(|e| format!("{bin} history: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{bin} history --test {test} exited {}: {}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The row in `test-registry disable --json`'s stdout.
 pub fn parse_disabled_row(said: &str) -> Result<DisabledRow, String> {
     let v: serde_json::Value = serde_json::from_str(said).map_err(|e| format!("unparsed output: {e}"))?;

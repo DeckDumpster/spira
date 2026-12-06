@@ -4,7 +4,7 @@ use crate::compose::Changed;
 use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
 use crate::fencecache;
 use crate::key;
-use crate::ports::{Call, Conflict, Ctx, JudgeAsk, Judged, Merge, Side, World};
+use crate::ports::{Call, Conflict, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, Side, World};
 use rebase_stale::merge_into::{FileProof, Outcome, Resolved};
 use rebase_stale::resolve::ConflictFile;
 use spira_config::GateMode;
@@ -24,6 +24,17 @@ type KeptLogs = (Vec<String>, Vec<(String, Vec<u8>)>);
 type Recorded = (String, String, Vec<String>, String);
 /// (bead, others' (bead, digest, paths), deadline, (side, answer) of each rerun called) of one judge ask.
 type JudgeSeen = (String, Vec<(String, String, Vec<String>)>, u64, Vec<(Side, String)>);
+
+/// What the gate judge was handed for one flipped test, and the answers of the reruns it called.
+struct FlipSeen {
+    test: String,
+    first_output: String,
+    rerun_output: String,
+    diff: String,
+    history: String,
+    deadline_secs: u64,
+    reruns: Vec<(Side, String)>,
+}
 
 struct Fake {
     ctx: RefCell<Result<Ctx, String>>,
@@ -77,6 +88,12 @@ struct Fake {
     judge: RefCell<Result<Judged, String>>,
     /// Each ask the judge got: (bead, others' (bead, digest, paths), deadline, reruns it called with their answers).
     judge_asks: RefCell<Vec<JudgeSeen>>,
+    /// What the judge answers for a test the rerun cleared; the default is no verdict.
+    flip_judge: RefCell<Result<FlipJudged, String>>,
+    flip_asks: RefCell<Vec<FlipSeen>>,
+    /// Rulings by test name, ahead of `flip_judge`.
+    flip_judge_for: RefCell<Vec<(String, Result<FlipJudged, String>)>>,
+    judge_calls_on_flip: RefCell<Vec<Side>>,
     /// The rerun calls the judge makes when asked.
     judge_calls: RefCell<Vec<Side>>,
     /// (repo, test, title, body) of each fix bead filed for a flip the gate proved.
@@ -339,6 +356,10 @@ impl Fake {
             flip_answer: RefCell::new(Ok(())),
             judge: RefCell::new(Err("the judge is not scripted".into())),
             judge_asks: RefCell::new(Vec::new()),
+            flip_judge: RefCell::new(Err("the judge is not scripted".into())),
+            flip_asks: RefCell::new(Vec::new()),
+            flip_judge_for: RefCell::new(Vec::new()),
+            judge_calls_on_flip: RefCell::new(Vec::new()),
             judge_calls: RefCell::new(Vec::new()),
             prior_since: RefCell::new(Vec::new()),
             gate_starts: RefCell::new(Vec::new()),
@@ -772,6 +793,26 @@ impl World for Fake {
         let others = ask.others.iter().map(|o| (o.bead.clone(), o.digest.clone(), o.paths.clone())).collect();
         self.judge_asks.borrow_mut().push((ask.bead.into(), others, ask.deadline_secs, reruns));
         self.judge.borrow().clone()
+    }
+    fn judge_flip(&self, ask: &FlipAsk) -> Result<FlipJudged, String> {
+        let reruns = self.judge_calls_on_flip.borrow().iter().map(|side| (*side, (ask.rerun)(*side))).collect();
+        self.flip_asks.borrow_mut().push(FlipSeen {
+            test: ask.test.into(),
+            first_output: ask.first_output.into(),
+            rerun_output: ask.rerun_output.into(),
+            diff: ask.diff.into(),
+            history: ask.history.into(),
+            deadline_secs: ask.deadline_secs,
+            reruns,
+        });
+        let own = self.flip_judge_for.borrow().iter().find(|(t, _)| t == ask.test).map(|(_, r)| r.clone());
+        own.unwrap_or_else(|| self.flip_judge.borrow().clone())
+    }
+    fn diff_text(&self, _: &Path, base: &str, rev: &str) -> Result<String, String> {
+        Ok(format!("diff {base}..{rev}\n+race"))
+    }
+    fn registry_history(&self, test: &str) -> Result<String, String> {
+        Ok(format!("{test}: disabled by sp-old, cleared"))
     }
     fn file_base_red(&self, repo: &str, test: &str, title: &str, body: &str) -> Result<(), String> {
         self.flips.borrow_mut().push((repo.into(), test.into()));
@@ -3233,10 +3274,15 @@ const RERUN_LIBTEST_RED: &str = "test x::t0aaaaa ... FAILED\nerror: test failed,
 
 fn rerun_fake(first: &str, again: Option<&str>) -> Fake {
     let f = flip_fake_with(first, Ok(vec![]));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     if let Some(o) = again {
         f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (if o.contains("PASS [") { 0 } else { 100 }, o.into()));
     }
     f
+}
+
+fn flip_ruling(call: FlipCall) -> Result<FlipJudged, String> {
+    Ok(FlipJudged { call, evidence: format!("ran it ten times on the base: {call:?}") })
 }
 
 fn rerun_cmds(f: &Fake) -> Vec<String> {
@@ -3245,8 +3291,9 @@ fn rerun_cmds(f: &Fake) -> Vec<String> {
 
 #[test_id(tfkt6ej)]
 #[test]
-fn a_test_red_once_and_green_on_a_rerun_of_the_same_tree_is_disabled_and_the_item_passes() {
+fn a_test_red_once_and_green_on_a_rerun_judged_the_tests_own_is_disabled_and_the_item_passes() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), PASS);
     assert_eq!(f.fix_beads.borrow().len(), 1);
     let rows = f.registry_rows.borrow().clone();
@@ -3258,6 +3305,76 @@ fn a_test_red_once_and_green_on_a_rerun_of_the_same_tree_is_disabled_and_the_ite
     let (title, body) = (f.fix_beads.borrow()[0].2.clone(), f.fix_beads.borrow()[0].3.clone());
     assert!(title.starts_with("spira: t::t0aaaaa flipped in the gate of sp-a and was disabled"), "{title}");
     assert!(body.contains("law-a-flipping-test-is-disabled-by-a-registry-row") && body.contains("FAIL [") && body.contains("PASS ["), "{body}");
+    assert!(body.contains("ran it ten times on the base"), "{body}");
+}
+
+#[test_id(tvtrr0n)]
+#[test]
+fn a_test_red_once_and_green_on_a_rerun_with_no_verdict_is_the_branchs_red_and_writes_nothing() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = Err("the judge missed its 45s deadline".into());
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(verdict_message(&f).contains("gave no verdict on t::t0aaaaa (the judge missed its 45s deadline)"), "{}", verdict_message(&f));
+    assert_eq!(certified(&f, "pass"), 0);
+}
+
+#[test_id(td4eel1)]
+#[test]
+fn a_test_red_once_and_green_on_a_rerun_judged_the_branchs_is_branch_red_with_the_evidence() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Branch);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(verdict_message(&f).contains("ruled t::t0aaaaa, red, then green on a rerun of the same tree, the branch's: ran it ten times on the base: Branch"), "{}", verdict_message(&f));
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+}
+
+#[test_id(tsvs9if)]
+#[test]
+fn a_judged_branch_flip_stays_the_branchs_red_though_the_base_fences_are_red_too() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Branch);
+    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(verdict_message(&f).contains("charged to this branch without a base comparison"), "{}", verdict_message(&f));
+}
+
+#[test_id(t7ob2w7)]
+#[test]
+fn a_test_red_once_and_green_on_a_rerun_judged_the_hosts_passes_with_the_evidence_and_no_row() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa") && verdict_message(&f).contains("ran it ten times on the base: Host"), "{}", verdict_message(&f));
+}
+
+#[test_id(tzmvgm8)]
+#[test]
+fn the_flip_judge_is_handed_both_outputs_the_diff_the_history_and_both_reruns() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
+    f.run();
+    let asks = f.flip_asks.borrow();
+    assert_eq!(asks.len(), 1);
+    let a = &asks[0];
+    assert_eq!((a.test.as_str(), a.deadline_secs), ("t::t0aaaaa", 45));
+    assert!(a.first_output.contains("FAIL [") && a.rerun_output.contains("PASS ["), "{} / {}", a.first_output, a.rerun_output);
+    assert!(a.diff.contains("+race"), "{}", a.diff);
+    assert!(a.history.contains("test:t0aaaaa: disabled by sp-old"), "{}", a.history);
+    assert_eq!(a.reruns.iter().map(|r| r.0).collect::<Vec<_>>(), [Side::Base, Side::Branch]);
+    assert!(a.reruns.iter().all(|r| r.1.starts_with("exit ")), "{:?}", a.reruns);
+    assert_eq!(f.checkouts.borrow().last().map(String::as_str), Some(MERGE_SHA), "{:?}", f.checkouts.borrow());
+}
+
+#[test_id(t2r0b55)]
+#[test]
+fn a_flip_with_no_test_id_is_never_put_to_the_judge() {
+    let f = rerun_fake("        FAIL [   0.010s] (1/1) bin/t t::noid_a\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped", Some("        PASS [   0.010s] (1/1) bin/t t::noid_a\n"));
+    assert_eq!(f.run(), FAIL);
+    assert!(f.flip_asks.borrow().is_empty());
 }
 
 /// What fences that passed print into the same output as the unit tests.
@@ -3278,6 +3395,7 @@ fn a_passing_fences_note_does_not_stop_the_rerun_of_a_red_test() {
 #[test]
 fn a_libtest_integration_red_is_rerun_on_its_own_target_exactly() {
     let f = rerun_fake(RERUN_LIBTEST_RED, Some("test x::t0aaaaa ... ok\ntest result: ok. 1 passed"));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     assert_eq!(f.run(), PASS);
     let cmds = rerun_cmds(&f);
     assert_eq!(cmds.len(), 1, "{cmds:?}");
@@ -3311,23 +3429,42 @@ fn a_test_that_times_out_twice_is_red_twice_under_the_same_nextest_config() {
 
 #[test_id(t3t9txf)]
 #[test]
-fn a_slow_timeout_kill_cleared_by_its_rerun_is_a_gate_fault_and_never_reaches_file_flip_fix() {
+fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_row() {
     let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(f.stderr().contains("gate: slow-kill — t::t0aaaaa"), "{}", f.stderr());
+    assert!(verdict_message(&f).contains("the gate judge ruled the host caused t::t0aaaaa, killed at the slow timeout, then green") && verdict_message(&f).contains("Host"), "{}", verdict_message(&f));
     assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/green"), "{}", meter(&f));
+}
+
+#[test_id(tsvl2b8)]
+#[test]
+fn a_slow_timeout_kill_cleared_by_its_rerun_with_no_verdict_or_judged_the_branchs_is_branch_red() {
+    for ruling in [Err("no agent".to_string()), flip_ruling(FlipCall::Branch)] {
+        let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+        *f.flip_judge.borrow_mut() = ruling;
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+        assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    }
 }
 
 #[test_id(t7qmerp)]
 #[test]
-fn several_slow_timeout_kills_in_one_run_are_a_host_stall_that_disables_nothing() {
-    let f = rerun_fake(&many_reds("TIMEOUT", 4), Some(&many_reds("PASS", 4)));
+fn several_slow_timeout_kills_in_one_run_are_each_judged_and_a_host_ruling_disables_nothing() {
+    let f = rerun_fake(&many_reds("TIMEOUT", 3), Some(&many_reds("PASS", 3)));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
-    assert!(f.stderr().contains("gate: host stall — t::t000001 t::t000002 t::t000003 t::t000004 "), "{}", f.stderr());
+    assert_eq!(f.flip_asks.borrow().len(), 3);
     assert!(!f.stderr().contains("held back"), "{}", f.stderr());
-    assert!(meter(&f).contains("t::t000004:timeout/stall"), "{}", meter(&f));
+    for ruling in [Err("no agent".to_string()), flip_ruling(FlipCall::Branch)] {
+        let f = rerun_fake(&many_reds("TIMEOUT", 3), Some(&many_reds("PASS", 3)));
+        *f.flip_judge.borrow_mut() = ruling;
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        assert!(f.registry_rows.borrow().is_empty());
+    }
 }
 
 #[test_id(tklnfq1)]
@@ -3336,6 +3473,8 @@ fn a_slow_kill_beside_an_assertion_flip_disables_only_the_flip() {
     let first = "     TIMEOUT [  10.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n     Summary [  10.010s] 2 tests run: 0 passed, 2 failed, 0 skipped\n";
     let again = "        PASS [   0.010s] (1/2) bin/t t::t0aaaaa\n        PASS [   0.010s] (2/2) bin/t t::t0bbbbb\n";
     let f = rerun_fake(first, Some(again));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
+    *f.flip_judge_for.borrow_mut() = vec![("t::t0aaaaa".into(), flip_ruling(FlipCall::Host))];
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
     assert_eq!(rows, ["test:t0bbbbb"]);
