@@ -963,6 +963,7 @@ mod tests {
         let row = bd.incidents.only();
         assert_eq!((row.payload.reference.as_str(), row.payload.unit.as_str()), ("incident:spira-incident-test.service", "spira-incident-test.service"));
         assert!(row.payload.labels.split(',').any(|l| l == "alarm"), "{}", row.payload.labels);
+        assert_eq!(row.payload.clear, Some(Clear::By(crate::clear::UNIT_DETECTOR.into())), "the settle pass reads this unit's own later run");
     }
 
     #[test_id(t0yrwqi)]

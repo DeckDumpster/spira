@@ -33,9 +33,8 @@ pub fn detector_of(unit: &str, facts: Result<runtime::units::UnitFacts, String>)
 pub fn unit_clearing(unit: &str, facts: Result<runtime::units::UnitFacts, String>, filed_at_ms: u64) -> Result<Option<String>, String> {
     use runtime::units::{Exit, UnitState};
     let f = facts?;
-    let ended = matches!(f.state, UnitState::Inactive | UnitState::Active);
     Ok(match (f.exit, f.since_ms) {
-        (Some(Exit::Code(0)), Some(at)) if ended && at > filed_at_ms => Some(format!("{unit}'s latest run ended in success at {}", crate::run::iso_now_public((at / 1000) as i64))),
+        (Some(Exit::Code(0)), Some(at)) if f.state == UnitState::Inactive && at > filed_at_ms => Some(format!("{unit}'s latest run ended in success at {}", crate::run::iso_now_public((at / 1000) as i64))),
         _ => None,
     })
 }
@@ -237,10 +236,42 @@ mod tests {
         assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(1)), Some(filed - 5)), filed), Ok(None), "inactive with no run since the filing");
         assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(0)), Some(filed - 5)), filed), Ok(None), "a success from before the filing");
         assert_eq!(unit_clearing("u.service", facts(UnitState::Failed, Some(Exit::Code(0)), Some(filed + 5)), filed), Ok(None));
+        assert_eq!(unit_clearing("u.service", facts(UnitState::Active, Some(Exit::Code(0)), Some(filed + 5)), filed), Ok(None), "a restarted unit still running has not ended a run");
         assert_eq!(unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(1)), Some(filed + 5)), filed), Ok(None), "a later run that failed");
         let cleared = unit_clearing("u.service", facts(UnitState::Inactive, Some(Exit::Code(0)), Some(filed + 5_000)), filed).unwrap().unwrap();
         assert!(cleared.starts_with("u.service's latest run ended in success at "), "{cleared}");
         assert!(unit_clearing("u.service", Err("bus down".into()), filed).is_err(), "no facts is no clear");
+    }
+
+    #[test_id(tc4wcjc)]
+    #[test]
+    fn a_labelled_unit_incident_is_read_through_the_unit_port_and_an_unlabelled_one_is_not() {
+        use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
+        let units = std::sync::Arc::new(ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+        units.install("u.service", UnitFacts { state: UnitState::Inactive, main_pid: None, exit: Some(Exit::Code(0)), since_ms: Some(9_000) });
+        struct Shared(std::sync::Arc<ScriptedUnits>);
+        impl runtime::units::Units for Shared {
+            fn start(&self, s: &runtime::units::UnitSpec) -> runtime::Result<runtime::units::UnitHandle> {
+                self.0.start(s)
+            }
+            fn stop(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
+                self.0.stop(h)
+            }
+            fn restart(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
+                self.0.restart(h)
+            }
+            fn facts(&self, h: &runtime::units::UnitHandle) -> runtime::Result<UnitFacts> {
+                self.0.facts(h)
+            }
+        }
+        let bd = RealBd { lc: None };
+        let s = RealSettler { units: Ok(Box::new(Shared(units))), ..settler(&bd) };
+        let labelled = |label: String| Candidate { id: "sp-i".into(), external_ref: Some("incident:u.service".into()), labels: vec!["incident".into(), label], fixes: vec![], filed_at: Some(5) };
+        let unit = spira_store::incident::Clear::By(crate::intake::UNIT_DETECTOR.into());
+        assert!(s.clearing(&labelled(unit.label())).unwrap().is_some_and(|r| r.contains("u.service")));
+        assert_eq!(s.clearing(&labelled(spira_store::incident::Clear::NoClear.label())), Ok(None));
+        let filed_after = Candidate { filed_at: Some(10), ..labelled(unit.label()) };
+        assert_eq!(s.clearing(&filed_after), Ok(None), "the run ended before the filing");
     }
 
     fn settler<'a>(bd: &'a RealBd) -> RealSettler<'a> {
