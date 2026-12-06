@@ -300,6 +300,7 @@ fn a_crate_relative_token_names_no_members_file() {
 #[test]
 fn a_token_carrying_the_crate_directory_names_the_members_file() {
     let members = vec![m("sp-a", &["spira-runtime/src/lib.rs"])];
+    // not a path: red output text
     for evidence in ["spira-runtime/src/lib.rs:7", "/w/spira-runtime/src/lib.rs:7"] {
         assert_eq!(
             attribute(&[red("t", evidence, &[])], &members),
