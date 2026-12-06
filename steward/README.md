@@ -14,6 +14,13 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
 | Known departures | names an item id, or reads `accepted, because ...` |
 
+`steward look <repo> <branch> <screen>...` captures the named screens of `spira/<id>`'s tip through
+`testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`.
+A screen is a Surfaces entry's label; the page captured is the entry's backticked URL path (a span starting
+with `/`). Exit 1: the product did not start or a capture is missing (its last output lines are printed and
+nothing is recorded); 2: could not tell; 3: refused (not an item branch, no brief, no `[shots]`, a screen the
+brief does not name, listing the named ones).
+
 `steward rule <repo> --ask <ask-id> --brief-file <path>` commits a new brief on the operator's recorded
 answer. It exits 3 and changes nothing when the ask is not answered, was closed by anyone but the
 operator (`SPIRA_OPERATOR_ACTOR`, read from the ask record), the brief fails the check against the landing

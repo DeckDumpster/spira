@@ -9,6 +9,7 @@ pub mod brief;
 pub mod cli;
 pub mod git;
 pub mod live;
+pub mod look;
 pub mod real;
 pub mod rule;
 pub mod scan;

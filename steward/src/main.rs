@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward rule <repo> --ask <ask-id> --brief-file <path>`.
+//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --brief-file <path>`.
 
 use steward::{brief, cli, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward rule <repo> --ask <ask-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
@@ -51,11 +51,50 @@ fn rule_verb(args: &[String]) -> i32 {
     }
 }
 
+fn look_verb(args: &[String]) -> i32 {
+    let [repo, branch, screens @ ..] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    let env = |k: &str| std::env::var(k).ok();
+    let run = match testenv::settings::Settings::load(&testenv::settings::Source { env: &env }, testenv::batch::now_epoch()) {
+        Ok(s) => s.run,
+        Err(e) => {
+            eprintln!("steward look: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    let Some(harness) = testenv::run::Harness::locate(&env).map(|h| h.root) else {
+        eprintln!("steward look: cannot find the harness (SPIRA_TESTENV_HARNESS)");
+        return rule::CANNOT_TELL;
+    };
+    let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &harness);
+    let Some(dir) = registry.root(repo).map(std::path::PathBuf::from) else {
+        eprintln!("steward look: {repo} is not in the repo registry");
+        return rule::CANNOT_TELL;
+    };
+    let rt = match (std::env::current_exe(), testenv::worktree::scratch_root_declared()) {
+        (Ok(exe), Ok(scratch_root)) => testenv::runtime::Podman { exe, harness: harness.clone(), scratch_root },
+        _ => {
+            eprintln!("steward look: cannot find the container runtime");
+            return rule::CANNOT_TELL;
+        }
+    };
+    let out = steward::look::look(&dir, &run, branch, screens, &rt, &harness);
+    if out.code == 0 {
+        println!("{}", out.text);
+    } else {
+        eprintln!("{}", out.text);
+    }
+    out.code
+}
+
 fn main() {
     spira_otel::metrics::process::begin_with("steward", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("brief-check") => brief_check(&args[1..]),
+        Some("look") => look_verb(&args[1..]),
         Some("rule") => rule_verb(&args[1..]),
         Some("machinery") => cli::run(&args[1..]),
         _ => {

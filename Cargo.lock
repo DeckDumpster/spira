@@ -2694,6 +2694,7 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
+ "testenv",
  "testkit",
 ]
 
