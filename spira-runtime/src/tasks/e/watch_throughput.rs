@@ -5,7 +5,7 @@
 //! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall files one express P0 incident
 //! (hourly landings, the repo's rounds, the last landing) for the ops lane to root-cause and
 //! repair; once the filing succeeded the stall is held on its topic. The episode is cleared by the
-//! next landing; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
+//! next landing; a bead parked IN_DELIVERY as `delivered-certifies-nothing` is deliberate and never waiting; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
 //!
 //! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
 //! batcher's refusal) that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency

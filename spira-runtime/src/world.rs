@@ -1496,7 +1496,7 @@ impl World {
         let mut states = prerequisite_states(&live);
         let blocked = crate::watchers::dependency::store_blocks(&live);
         // No batcher cuts a held bead; it stays in `states` as a held prerequisite.
-        let mut waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING" && strings(&r["holds"]).is_empty() && !awaits_rework(r)).collect();
+        let mut waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING" && strings(&r["holds"]).is_empty() && !awaits_rework(r) && !parked_provisional(r)).collect();
         let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
         if !idle.is_empty() {
             match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
@@ -2059,6 +2059,11 @@ fn hold_released_at(history: &str) -> Result<Option<u64>, String> {
 /// A row sent back to its builder (REWORK) or whose delivery has exited awaits rework, not landing.
 fn awaits_rework(r: &Value) -> bool {
     r["state"] == "REWORK" || r["delivery"] == "EXITED"
+}
+
+/// A provisional round member parked behind an unlanded or unapproved prerequisite: deliberate, not a stall.
+fn parked_provisional(r: &Value) -> bool {
+    r["reason"] == lifecycle::bead::DELIVERED_CERTIFIES_NOTHING
 }
 
 fn as_u64(v: &Value) -> Option<u64> {

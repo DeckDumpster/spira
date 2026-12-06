@@ -1034,6 +1034,18 @@ fn a_bead_whose_delivery_exited_is_not_waiting_to_land_but_a_submitted_one_besid
     assert_eq!(snap.landings[0].beads, ["sp-live"]);
 }
 
+#[test_id(t9x3rou)]
+#[test]
+fn a_bead_delivered_certifying_nothing_is_not_waiting_to_land_but_a_submitted_one_beside_it_is() {
+    let mut parked = submitted("sp-parked", 9_000, "[]");
+    parked["state"] = "IN_DELIVERY".into();
+    parked["reason"] = "delivered-certifies-nothing".into();
+    let (snap, _) = snapshot_of_rows("throughput-parked", vec![parked.clone(), submitted("sp-live", 7_200, "[]")], &[]);
+    assert_eq!(snap.landings[0].beads, ["sp-live"]);
+    let (alone, _) = snapshot_of_rows("throughput-parked-alone", vec![parked], &[]);
+    assert!(filings(&alone).is_empty(), "{:?}", filings(&alone));
+}
+
 #[test_id(t2iwibw)]
 #[test]
 fn a_lone_bead_in_rework_files_nothing() {
