@@ -31,6 +31,10 @@ pub struct Config {
     pub labels: Option<String>,
     pub exclude_labels: Option<String>,
     pub strand_grace: i64,
+    /// Seconds a diagnosing session has to give its verdict on a stranded item.
+    pub diagnosis_deadline_secs: u64,
+    /// Whether the plain alert may stand in for a verdict that did not come.
+    pub diagnosis_fallback: bool,
     pub systemctl: String,
     pub call: String,
     pub capacity_pause: Option<PathBuf>,
@@ -112,6 +116,8 @@ impl Config {
             labels: None,
             exclude_labels: None,
             strand_grace: 900,
+            diagnosis_deadline_secs: 600,
+            diagnosis_fallback: true,
             systemctl: "systemctl".into(),
             call: "systemd-run".into(),
             capacity_pause: None,
@@ -189,6 +195,8 @@ impl Config {
             labels: src.env("SPIRA_LABELS").filter(|v| !v.is_empty()),
             exclude_labels: src.env("SPIRA_EXCLUDE_LABELS").filter(|v| !v.is_empty()),
             strand_grace: cfg_parse("SPIRA_STRAND_GRACE")?,
+            diagnosis_deadline_secs: cfg_parse("SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
+            diagnosis_fallback: cfg("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
             systemctl: str_env("SPIRA_SYSTEMCTL", "systemctl"),
             call: str_env("SPIRA_CALL", "systemd-run"),
             capacity_pause: path("SPIRA_CAPACITY_PAUSE"),

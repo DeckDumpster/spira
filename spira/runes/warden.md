@@ -16,8 +16,8 @@ You are on branch `{{BRANCH}}` in `{{REPO}}`. You read; you do not write code.
 
 ## A held item
 
-A bead whose body says an item is held by its no-progress breaker or its poison names a `spec:`
-case, not a sweep. The hold sweep called you to say what stopped the item; a count could not.
+A bead whose body says an item is held by its no-progress breaker or its poison, or is stranded, names a `spec:`
+case, not a sweep. The hold sweep or the strand check called you to say what stopped the item; a count could not.
 Skip the remit above. `work mender hold read <spec>` prints each failed claim's note and holder, the path of the item's
 session log, and the item's lifecycle history. Each claim's segment of that log begins at a line
 naming its holder; read the segments (Read, Grep), then answer once with the diagnosis on stdin:

@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use crate::Mail;
 use reconciler_engine::holds::{Action, AskMail, Diagnosis, Env, Exit, Hold, Kind, NoVerdict, Subject};
 use serde_json::Value;
-use spira_config::hold_diagnosis::{self as diagnosis, Answer, Case, Claim};
+use spira_config::hold_diagnosis::{self as diagnosis, Answer, Case};
+pub use spira_store::history::{claims_of, history_lines, NO_PROGRESS_ACTOR};
+use spira_store::history::{epoch, field, text};
 
 /// Mailboxes a question can be delivered to: an out-of-class ask is rerouted to the Concierge.
 const ASK_MAILBOXES: [&str; 2] = ["operator", "concierge"];
 const HISTORY_TAIL: usize = 8;
-const HISTORY_LINES: usize = 60;
 const BREAKER_DEFAULT: &str = "drop or split the bead; it cannot progress with unchanged inputs";
 
 /// A bead the sweep files: the diagnosing session's call, an incident, or a request to a persona.
@@ -47,22 +48,6 @@ pub struct Live<'a> {
     pub fallback: bool,
     /// The labels that call the diagnosing persona to a bead.
     pub call_labels: String,
-}
-
-fn field<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
-    v.get(k).filter(|x| !x.is_null())
-}
-
-fn text(v: &Value, k: &str) -> Option<String> {
-    match field(v, k)? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn epoch(v: &Value, k: &str) -> Option<u64> {
-    text(v, k)?.trim().parse::<f64>().ok().filter(|f| *f >= 0.0).map(|f| f as u64)
 }
 
 pub fn bead_ids(list_json: &str) -> Result<Vec<String>, String> {
@@ -110,9 +95,6 @@ pub fn live_hold_from_history(history_json: &str, kind: Kind) -> Result<Option<H
     }
     Ok(live)
 }
-
-/// Who places the snooze that ends a session which moved nothing.
-const NO_PROGRESS_ACTOR: &str = "dwarf";
 
 /// The claims on a bead that ended in a no-progress snooze since its last Submit or answer,
 /// oldest first. A session the machinery could not judge leaves no snooze, so it is not here.
@@ -239,72 +221,6 @@ fn history_tail(history_json: &str) -> String {
         ));
     }
     out
-}
-
-fn applied_events(history_json: &str) -> Result<Vec<Value>, String> {
-    let v: Value = serde_json::from_str(history_json.trim()).map_err(|e| format!("spira-lc history: not JSON: {e}"))?;
-    let events = v.as_array().ok_or("spira-lc history: not a JSON array")?;
-    Ok(events.iter().filter(|e| !text(e, "applied").is_some_and(|a| a == "0" || a == "false")).cloned().collect())
-}
-
-fn evidence_text(e: &Value) -> String {
-    match field(e, "evidence") {
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-        None => String::new(),
-    }
-}
-
-/// The claims since the item's last Submit or answer, each with the note it ended on and its holder. A breaker counts the claims that ended in a no-progress
-/// snooze; a poison counts every attempt.
-pub fn claims_of(history_json: &str, breaker: bool) -> Result<Vec<Claim>, String> {
-    let (mut claims, mut open): (Vec<Claim>, Option<Claim>) = (Vec::new(), None);
-    for e in applied_events(history_json)? {
-        let name = text(&e, "event").unwrap_or_default();
-        let body = match field(&e, "evidence") {
-            Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
-            Some(other) => other.clone(),
-            None => Value::Null,
-        }
-        .get(&name)
-        .cloned()
-        .unwrap_or(Value::Null);
-        match name.as_str() {
-            "Submit" | "Reply" | "AskWithdrawn" => {
-                claims.clear();
-                open = None;
-            }
-            "Claim" => {
-                if let Some(c) = open.take().filter(|_| !breaker) {
-                    claims.push(c);
-                }
-                open = Some(Claim { ended_at: epoch(&e, "at").unwrap_or(0), note: "(no note recorded)".into(), holder: text(&body, "holder").unwrap_or_else(|| "(unrecorded)".into()) });
-            }
-            "Hold" if text(&e, "actor").is_some_and(|a| a == NO_PROGRESS_ACTOR) => {
-                let detail = text(&body, "detail").unwrap_or_default();
-                let no_progress = spira_store::lc_state::snooze_until(&detail).is_some() && !spira_store::lc_state::is_checkpoint(&detail);
-                if let Some(mut c) = open.take().filter(|_| no_progress || !breaker) {
-                    c.ended_at = epoch(&e, "at").unwrap_or(c.ended_at);
-                    c.note = detail;
-                    claims.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(c) = open.filter(|_| !breaker) {
-        claims.push(c);
-    }
-    Ok(claims)
-}
-
-fn history_lines(history_json: &str) -> String {
-    let Ok(events) = applied_events(history_json) else { return "(history unreadable)\n".into() };
-    let start = events.len().saturating_sub(HISTORY_LINES);
-    events[start..]
-        .iter()
-        .map(|e| format!("  #{} at {} {} {}->{} actor={} {}\n", text(e, "seq").unwrap_or_default(), text(e, "at").unwrap_or_default(), text(e, "event").unwrap_or_default(), text(e, "from_state").unwrap_or_default(), text(e, "to_state").unwrap_or_default(), text(e, "actor").unwrap_or_default(), evidence_text(e)))
-        .collect()
 }
 
 fn first_line(s: &str) -> &str {
