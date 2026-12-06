@@ -702,12 +702,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     let gate = BeadEventKind::GatePass { tip: TIP.into(), gate_key: "k".into() };
     s.apply("sp-l", &ev(BeadState::Submitted, 1, gate, now - 4_000), &req("g")).unwrap();
     s.apply("sp-l", &ev(BeadState::Certified, 2, BeadEventKind::Deliver, now - 3_000), &req("d")).unwrap();
-    for n in 0..2_000 {
-        let r = s.record("sp-a").unwrap().unwrap().value.row;
-        let kind = if r.express { BeadEventKind::Unexpress } else { BeadEventKind::Express };
-        let out = s.apply("sp-a", &ev(BeadState::Ready, r.version, kind, now - 2_000), &req(&format!("t-{n}"))).unwrap();
-        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
-    }
+    long_log(&s, 1, 4 * CHUNK_REVS as u32, now - 2_000);
     let landed = BeadEventKind::Delivered { merge_sha: TIP.into(), proof: "p".into() };
     let out = s.apply("sp-l", &ev(BeadState::InDelivery, 3, landed, now - 10), &req("land")).unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
@@ -715,7 +710,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     counter.store(0, Ordering::SeqCst);
     assert_eq!(call(&s, &["audits", "--newest"]), serde_json::json!({ "newest_at": now - 10 }));
     let read = counter.load(Ordering::SeqCst);
-    assert!(read as u64 <= 2 * CHUNK_REVS, "--newest read {read} keys of a 2,000-audit log");
+    assert!(read as u64 <= 2 * CHUNK_REVS, "--newest read {read} keys of a 400-audit log");
     assert_eq!(call(&s, &["audits", "--newest", "--window", "5"]), serde_json::json!({ "newest_at": null }), "the window narrows the floor");
     assert_eq!(call(&s, &["audits", "--newest", "--to-state", "DROPPED"]), serde_json::json!({ "newest_at": null }), "no audit moved into that state, and the walk went on past the newest chunk");
     for bad in [&["audits", "--to-state", "LANDED"][..], &["audits", "--window", "5"], &["audits", "--newest", "--window", "x"]] {
@@ -726,7 +721,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
 }
 
 /// Extends `sp-a`'s log to `to` revisions; every audit lies inside `--newest`'s default window.
-fn long_log(s: &Store<MemBackend>, from: u32, to: u32, at: i64) {
+fn long_log<B: Backend>(s: &Store<B>, from: u32, to: u32, at: i64) {
     if from == 0 {
         create(s, "sp-a");
     }
