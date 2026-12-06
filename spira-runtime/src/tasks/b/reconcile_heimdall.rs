@@ -531,6 +531,16 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
 
 super::hosted!(ReconcileHeimdall, extra = { const RETRY_REFUSED: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
+/// A firing alarm is retained on `alarm/<key>`.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
+        let alarms: heimdall::alarm::Alarms = [("probe".to_string(), heimdall::alarm::Raised { since: 1, text: "probe".into(), clearing: false })].into();
+        hosted.run(ALARMS, &serde_json::to_string(&alarms).map_err(|e| e.to_string())?).map(|_| ())
+    };
+    vec![Declared { delivers: Delivery::Topic { family: "alarm/<key>", sample: "alarm/probe" }, drive }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

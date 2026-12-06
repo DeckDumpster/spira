@@ -269,3 +269,18 @@ pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
     base.keys = base.keys || !s.reconciler_rows.reads().is_empty();
     base
 }
+
+/// A backstop pass is pushed to the metrics endpoint as `spira_reconciler_passes`.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| {
+        let pass = |at: u64| {
+            let input = PassIn { at, tick: true, ..PassIn::default() };
+            hosted.run(crate::watchers::reconciler_rows::PASS, &serde_json::to_string(&input).map_err(|e| e.to_string())?).map(|_| ())
+        };
+        pass(hosted.clock.now_ms())?;
+        (drive.advance_ms)(drive.settings.reconciler_table.backstop_ms + 1_000);
+        pass(hosted.clock.now_ms())
+    };
+    vec![Declared { delivers: Delivery::Metric("spira_reconciler_passes"), drive }]
+}
