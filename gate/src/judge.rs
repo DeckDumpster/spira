@@ -165,12 +165,12 @@ mod tests {
     #[test_id(tnawepq)]
     #[test]
     fn the_judge_may_write_only_its_own_two_request_files() {
-        let a = argv("m", Path::new("/scratch/d"));
+        let a = argv("m", Path::new("scratch/d"));
         let at = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1].clone());
         assert_eq!(at("--system-prompt").as_deref(), Some(PROMPT));
         assert_eq!(
             at("--allowedTools").as_deref(),
-            Some("Read,Grep,Glob,Bash(touch /scratch/d/rerun-base),Bash(touch /scratch/d/rerun-branch),Bash(cat /scratch/d/rerun-base.out),Bash(cat /scratch/d/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
+            Some("Read,Grep,Glob,Bash(touch scratch/d/rerun-base),Bash(touch scratch/d/rerun-branch),Bash(cat scratch/d/rerun-base.out),Bash(cat scratch/d/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
         );
         assert!(!a.iter().any(|x| x.contains("Edit") || x.contains("Write") || x == "--dangerously-skip-permissions"));
     }
