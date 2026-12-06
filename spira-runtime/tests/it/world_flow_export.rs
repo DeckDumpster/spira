@@ -322,3 +322,31 @@ fn waiting_work_the_dwell_answer_does_not_list_counts_under_the_dash_repo() {
     let repos = snap.velocity.unwrap();
     assert_eq!(repos.iter().map(|r| (r.repo.as_str(), r.landed, r.waiting)).collect::<Vec<_>>(), [("-", 0, 1), ("spira", 1, 0)]);
 }
+
+#[test_id(tkvwg3a)]
+#[test]
+fn two_passes_at_one_backlog_count_leave_one_sample_and_one_moment_to_look_again() {
+    let dir = testkit::TempDir::new("world-flow-backlog-still");
+    let sock = dir.path().join("lc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let dwell = dwell_answer(&[], true).to_string();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["event-seq", "--head"] => Ok(r#"{"seq":7}"#.into()),
+            ["dwell", ..] => Ok(dwell.clone()),
+            ["list", "--live"] => Ok(r#"[{"bead_id":"sp-u1","state":"CERTIFIED","holds":[]}]"#.into()),
+            ["plan", "items", ..] => Ok(r#"{"items":[{"id":"sp-u1","issue_type":"task","labels":[]}]}"#.into()),
+            _ => Err(RuntimeError::new("the double has no such verb")),
+        })
+    });
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(run.join("tsd")).unwrap();
+    std::fs::write(run.join("tsd/.bead-stage-checkpoint-lifecycle.json"), r#"{"last_seq":7}"#).unwrap();
+    let w = World { lc_socket: sock, run_dir: run.clone(), ..World::default() };
+    let at = |now: u64| snapshot_at(&w, &INCIDENT_PARAMS.replace("1700000000", &now.to_string()));
+    let (first, second) = (at(NOW), at(NOW + 5));
+    assert_eq!(first.backlog, Ok(1), "the pass counted the backlog");
+    let family = std::fs::read_to_string(run.join("tsd/backlog.jsonl")).unwrap();
+    assert_eq!(family.lines().count(), 1, "a second pass at the same count writes no sample:\n{family}");
+    assert_eq!((first.slides_at, second.slides_at), (Some(NOW + 1800), Some(NOW + 1800)), "the one sample leaves the half-hour window once");
+}

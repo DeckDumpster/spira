@@ -1180,7 +1180,7 @@ impl World {
         let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p, &mut stamps));
         let backlog = live.and_then(|rows| self.flow_backlog(rows));
         if let Ok(count) = &backlog {
-            let _ = flow::append_backlog_sample_in_process(&self.run_dir, p.now, *count);
+            let _ = flow::record_backlog_in_process(&self.run_dir, p.now, *count, (p.baseline_hours * 1800.0) as u64);
         }
         let endpoint = self.metrics_endpoint.as_deref();
         let stage = flow::stage_rows(endpoint).map(|rows| Stage {
@@ -1198,7 +1198,7 @@ impl World {
         let (window, baseline_window) = (hours(p.window_hours), hours(p.baseline_hours));
         let slid = |cuts: &[u64], at: Vec<u64>| crate::watchers::reconciler_flow::next_slide(p.now, cuts, at);
         let stage_stamps = flow::stage_rows(endpoint).map(|rows| rows.iter().filter_map(tsd::query::ts_of).collect()).unwrap_or_default();
-        let backlog_stamps = (tsd::query::Source { reader: None, root: &self.run_dir }).rows("backlog", p.now.saturating_sub(baseline_window)).map(|rows| rows.iter().filter_map(tsd::query::ts_of).collect()).unwrap_or_default();
+        let backlog_stamps = flow::backlog_change_stamps(&self.run_dir, p.now.saturating_sub(baseline_window)).unwrap_or_default();
         let slides_at = [
             slid(&[window, window + baseline_window, baseline_window, hours(p.rework_window_hours)], [stage_stamps, backlog_stamps, stamps].concat()),
             slid(&[sentinel_window], flow::sentinel_stamps(endpoint, p.now, sentinel_window)),

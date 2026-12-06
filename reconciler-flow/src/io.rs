@@ -307,17 +307,60 @@ pub fn append_backlog_sample(write: bool, root: &Path, count: u64) {
     }
 }
 
-/// [`backlog_baseline`] read in-process: the mean of the `count` field over the window, `0.0`
-/// when the family has no file or no row in it.
-pub fn backlog_baseline_in_process(root: &Path, now: u64, baseline_hours: f64) -> Result<f64, String> {
-    let since = cutoff(now, baseline_hours).max(0.0) as u64;
-    let rows = match (tsd::query::Source { reader: None, root }).rows("backlog", since) {
+/// The `backlog` family as (stamp, count), oldest first; no file is no samples.
+fn backlog_series(root: &Path) -> Result<Vec<(u64, f64)>, String> {
+    let rows = match (tsd::query::Source { reader: None, root }).rows("backlog", 0) {
         Ok(rows) => rows,
-        Err(f) if f.code == tsd::query::ERR_NO_FAMILY => return Ok(0.0),
+        Err(f) if f.code == tsd::query::ERR_NO_FAMILY => return Ok(vec![]),
         Err(f) => return Err(f.message),
     };
-    let counts: Vec<f64> = rows.iter().filter_map(|r| tsd::query::num(r, "count")).collect();
-    Ok(if counts.is_empty() { 0.0 } else { counts.iter().sum::<f64>() / counts.len() as f64 })
+    let mut series: Vec<(u64, f64)> = rows.iter().filter_map(|r| Some((tsd::query::ts_of(r)?, tsd::query::num(r, "count")?))).collect();
+    series.sort_by_key(|(at, _)| *at);
+    Ok(series)
+}
+
+/// [`backlog_baseline`] read in-process: the mean backlog over the window, each sample weighted by
+/// how long it held. A sample holds until the next one, and the last holds until `now`; the sample
+/// in force when the window opened counts from the window's start. `0.0` when there is no sample
+/// at or before `now`.
+pub fn backlog_baseline_in_process(root: &Path, now: u64, baseline_hours: f64) -> Result<f64, String> {
+    let opens = cutoff(now, baseline_hours).max(0.0) as u64;
+    let series: Vec<(u64, f64)> = backlog_series(root)?.into_iter().filter(|(at, _)| *at <= now).collect();
+    let Some(latest) = series.last().map(|(_, count)| *count) else { return Ok(0.0) };
+    let (mut held, mut area, mut span) = (None::<(u64, f64)>, 0.0, 0u64);
+    for (at, count) in series {
+        let at = at.max(opens);
+        if let Some((since, was)) = held {
+            area += was * (at - since) as f64;
+            span += at - since;
+        }
+        held = Some((at, count));
+    }
+    if let Some((since, was)) = held {
+        area += was * (now - since) as f64;
+        span += now - since;
+    }
+    Ok(if span == 0 { latest } else { area / span as f64 })
+}
+
+/// Records the backlog count when it differs from the last sample, or when that sample is
+/// `keep_secs` old or older, so a count that holds still is kept in the family without a sample
+/// a pass. Whether a sample was written.
+pub fn record_backlog_in_process(root: &Path, now: u64, count: u64, keep_secs: u64) -> Result<bool, String> {
+    let last = backlog_series(root)?.into_iter().rfind(|(at, _)| *at <= now);
+    if last.is_some_and(|(at, was)| was == count as f64 && now - at < keep_secs) {
+        return Ok(false);
+    }
+    append_backlog_sample_in_process(root, now, count).map(|()| true)
+}
+
+/// The stamps from `since` on at which the backlog count changed: the first sample, and each one
+/// that differs from the sample before it. A sample that repeats the count before it changes no
+/// reading when it leaves a window.
+pub fn backlog_change_stamps(root: &Path, since: u64) -> Result<Vec<u64>, String> {
+    let series = backlog_series(root)?;
+    let changed = |i: usize| i == 0 || series[i - 1].1 != series[i].1;
+    Ok((0..series.len()).filter(|i| changed(*i) && series[*i].0 >= since).map(|i| series[i].0).collect())
 }
 
 /// [`append_backlog_sample`] through the library `tsd-write` itself calls, stamped `now`.
@@ -585,7 +628,62 @@ mod backlog_sample_tests {
         append_backlog_sample_in_process(t.path(), 1_000_060, 4).unwrap();
         let text = std::fs::read_to_string(tsd::family_path(t.path(), "backlog")).unwrap();
         assert_eq!(text.lines().count(), 2, "{text}");
-        assert_eq!(backlog_baseline_in_process(t.path(), 1_000_100, 1.0).unwrap(), 8.0);
+        assert_eq!(backlog_baseline_in_process(t.path(), 1_000_100, 1.0).unwrap(), 8.8, "12 held 60 s and 4 held 40 s");
+    }
+
+    fn family(samples: &[(u64, u64)]) -> testkit::TempDir {
+        let t = testkit::TempDir::new("flow-backlog-series");
+        for (at, count) in samples {
+            append_backlog_sample_in_process(t.path(), *at, *count).unwrap();
+        }
+        t
+    }
+
+    const DAY: u64 = 86_400;
+
+    #[test_id(tpzowey)]
+    #[test]
+    fn a_count_that_holds_still_is_recorded_once_and_again_only_when_the_sample_is_old() {
+        let t = family(&[]);
+        let wrote: Vec<bool> = (0..1_000u64).map(|i| record_backlog_in_process(t.path(), DAY + i * 5, 33, DAY / 2).unwrap()).collect();
+        assert_eq!(wrote.iter().filter(|w| **w).count(), 1, "a thousand passes five seconds apart at one count");
+        assert!(wrote[0]);
+        assert!(record_backlog_in_process(t.path(), DAY + 5_001, 34, DAY / 2).unwrap(), "a changed count is recorded");
+        assert!(!record_backlog_in_process(t.path(), DAY + 5_002, 34, DAY / 2).unwrap());
+        assert!(record_backlog_in_process(t.path(), DAY + 5_001 + DAY / 2, 34, DAY / 2).unwrap(), "a sample half a window old is renewed");
+    }
+
+    #[test_id(t1vdgjt)]
+    #[test]
+    fn the_baseline_is_the_same_whether_a_still_count_was_sampled_once_or_every_five_seconds() {
+        let sparse = family(&[(DAY, 10), (DAY + 3_600, 40)]);
+        let mut every: Vec<(u64, u64)> = (0..720).map(|i| (DAY + i * 5, 10)).collect();
+        every.extend((0..720).map(|i| (DAY + 3_600 + i * 5, 40)));
+        let dense = family(&every);
+        let now = DAY + 7_200;
+        let read = |t: &testkit::TempDir| backlog_baseline_in_process(t.path(), now, 24.0).unwrap();
+        assert_eq!(read(&sparse), 25.0, "10 for an hour and 40 for an hour");
+        assert_eq!(read(&dense), read(&sparse));
+    }
+
+    #[test_id(tksk1ru)]
+    #[test]
+    fn a_count_set_before_the_window_opened_and_unchanged_since_is_the_baseline() {
+        let t = family(&[(DAY, 33)]);
+        assert_eq!(backlog_baseline_in_process(t.path(), DAY * 4, 24.0).unwrap(), 33.0, "one sample three days old still holds");
+        let t = family(&[(DAY, 10), (DAY * 4 - 21_600, 50)]);
+        assert_eq!(backlog_baseline_in_process(t.path(), DAY * 4, 24.0).unwrap(), 20.0, "10 for eighteen hours of the window and 50 for six");
+        assert_eq!(backlog_baseline_in_process(family(&[]).path(), DAY, 24.0).unwrap(), 0.0, "no sample is no baseline");
+        assert_eq!(backlog_baseline_in_process(family(&[(DAY, 7)]).path(), DAY, 24.0).unwrap(), 7.0, "a sample taken this instant");
+    }
+
+    #[test_id(tsw7ee6)]
+    #[test]
+    fn only_a_sample_that_changed_the_count_is_a_moment_to_look_again() {
+        let t = family(&[(100, 5), (105, 5), (110, 5), (115, 9), (120, 9), (125, 5)]);
+        assert_eq!(backlog_change_stamps(t.path(), 0).unwrap(), [100, 115, 125]);
+        assert_eq!(backlog_change_stamps(t.path(), 112).unwrap(), [115, 125]);
+        assert!(backlog_change_stamps(family(&[]).path(), 0).unwrap().is_empty());
     }
 }
 
