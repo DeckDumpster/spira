@@ -1279,17 +1279,32 @@ pub mod edge {
         json(&snap)
     }
 
+    /// `act`, which moves `refname` of `repo` to `new`, said on `ref/` once it has: a push says
+    /// the remote-tracking ref it updates.
+    pub fn moving(e: &Effects, repo: &str, dir: &Path, refname: &str, new: &str, act: impl FnOnce() -> Result<String, String>) -> Result<(), String> {
+        let old = spira_config::git_refs::sha_of(dir, refname);
+        act()?;
+        e.refs.moved(repo, refname, old.as_deref(), new);
+        Ok(())
+    }
+
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
-    pub fn push(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let reg = registry()?;
         let dir = root(&reg, &s.repo)?;
         let landref = spira_config::repos::landref(&reg, &s.repo).ok_or_else(|| format!("{}: no land ref", s.repo))?;
         match spira_config::repos::ref_remote(&landref, Some(&s.repo)) {
-            Some(remote) => git(&dir, &["push", &remote, &format!("{}:refs/heads/{}", s.head, spira_config::repos::ref_branch(&landref))], Duration::from_secs(55))?,
+            Some(remote) => {
+                let branch = spira_config::repos::ref_branch(&landref);
+                moving(e, &s.repo, &dir, &format!("refs/remotes/{remote}/{branch}"), &s.head, || {
+                    git(&dir, &["push", &remote, &format!("{}:refs/heads/{branch}", s.head)], Duration::from_secs(55))
+                })?
+            }
             None => {
                 git(&dir, &["merge-base", "--is-ancestor", &landref, &s.head], Duration::from_secs(10)).map_err(|_| format!("{landref} is not an ancestor of {} — non-fast-forward, refused", s.head))?;
-                git(&dir, &["update-ref", &format!("refs/heads/{landref}"), &s.head], Duration::from_secs(10))?
+                let refname = format!("refs/heads/{landref}");
+                moving(e, &s.repo, &dir, &refname, &s.head, || git(&dir, &["update-ref", &refname, &s.head], Duration::from_secs(10)))?
             }
         };
         Ok("{}".into())

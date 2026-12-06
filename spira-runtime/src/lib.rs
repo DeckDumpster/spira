@@ -263,6 +263,8 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
+    /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
+    pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.

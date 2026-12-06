@@ -922,7 +922,7 @@ pub mod edge {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::super::queue_step::edge::{forge, forge_call, git, queue_kv, registry, root};
+    use super::super::queue_step::edge::{forge, forge_call, git, moving, queue_kv, registry, root};
     use super::{Created, Pr, Pub, PublishRec, Repo, Snapshot};
     use crate::{Effects, EffectSpec};
 
@@ -1036,21 +1036,23 @@ pub mod edge {
     }
 
     /// The head pushed to a fresh `spira/publish/<stamp>` branch; answers the branch.
-    pub fn push_branch(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_branch(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, _) = target(&reg, &p.repo)?;
         let branch = format!("spira/publish/{}", spira_config::vtime::now_epoch());
-        git(&root(&reg, &p.repo)?, &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)], Duration::from_secs(55))?;
+        let dir = root(&reg, &p.repo)?;
+        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{branch}"), &p.head, || git(&dir, &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)], Duration::from_secs(55)))?;
         json(&Pub { branch, ..p })
     }
 
     /// `publish_mode = push`: the forge branch fast-forwarded to the head (`:224-245`).
-    pub fn push_forge(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_forge(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, branch) = target(&reg, &p.repo)?;
-        git(&root(&reg, &p.repo)?, &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)], Duration::from_secs(55))?;
+        let dir = root(&reg, &p.repo)?;
+        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{branch}"), &p.head, || git(&dir, &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)], Duration::from_secs(55)))?;
         Ok("{}".into())
     }
 
@@ -1304,7 +1306,7 @@ pub mod edge {
         if ci != "green" {
             return waits(format!("PR {pr} CI is {ci}"));
         }
-        git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55)).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
+        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55))).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
         let closed = forge_call(&dir, "pr-close", &[&pr], None)?;
         for f in ["publish", "publish-red-streak", "publish-fault-retries"] {
             let _ = std::fs::remove_file(qdir.join(f));
@@ -1368,5 +1370,70 @@ mod due_tests {
         let at = |name: &str, ms| (name.to_string(), RepoCarry { look_at_ms: ms, ..RepoCarry::default() });
         let carry = Carry { repos: [at("a", 10), at("b", 500), at("c", 900)].into() };
         assert_eq!(next_due(&carry, 100), Some(500));
+    }
+}
+
+#[cfg(all(test, feature = "integration"))]
+mod ref_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use runtime::ports::{SeededRng, VirtualClock};
+
+    use super::edge::push_forge;
+    use crate::tasks::a::queue_step::{self, Step};
+    use crate::{EffectSpec, Effects};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path) -> String {
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    fn effects(socket: &Path) -> Effects {
+        let socket = socket.to_path_buf();
+        let refs = spira_pub::refs::RefBus::with(move || {
+            let mut options = spira_pub::Options::new(&socket, Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
+            options.connect_deadline = std::time::Duration::from_secs(3600);
+            spira_pub::Publisher::with("ref-moves", options)
+        });
+        Effects { refs, ..Effects::default() }
+    }
+
+    #[test_id(tklt7w1)]
+    #[test]
+    fn a_publish_push_and_a_local_fast_forward_each_publish_the_ref_they_moved_retained() {
+        let broker = testkit::broker::Broker::up();
+        let tree = testkit::TempDir::new("publish-ref");
+        let (forge, repo) = (tree.path().join("forge.git"), tree.path().join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(tree.path(), &["init", "-q", "--bare", "forge.git"]);
+        git(&repo, &["init", "-q", "-b", "local/main"]);
+        let first = commit(&repo);
+        git(&repo, &["remote", "add", "origin", forge.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "local/main:refs/heads/main"]);
+        git(&repo, &["checkout", "-q", "-b", "round"]);
+        let second = commit(&repo);
+        let map = tree.path().join("repos.map");
+        std::fs::write(&map, format!("planted|{}|queue.local|local/main||\n", repo.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(tree.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "planted")]);
+        let _env = testkit::env(&[("SPIRA_REPO_MAP", map.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_REPO", Some("")), ("SPIRA_HOME_REPO", Some("planted"))]);
+
+        let fx = effects(broker.socket());
+        let input = serde_json::json!({"repo": "planted", "head": second}).to_string();
+        push_forge(&fx, "k", &EffectSpec::keyed("publish.push_forge", "k", input, 1)).unwrap();
+        let step = serde_json::to_string(&Step { repo: "planted".into(), head: second.clone(), ..Step::default() }).unwrap();
+        queue_step::edge::push(&fx, "k", &EffectSpec::keyed("queue.push", "k", step, 1)).unwrap();
+        drop(fx);
+
+        for refname in ["refs/remotes/origin/main", "refs/heads/local/main"] {
+            let held: Vec<serde_json::Value> = broker.retained(&format!("ref/planted/{refname}")).iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
+            assert_eq!(held, [serde_json::json!({"repo": "planted", "ref": refname, "old": first, "new": second})], "{refname}");
+        }
     }
 }
