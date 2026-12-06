@@ -5782,7 +5782,9 @@ fn abandon_with(
 
 /// The abandon causes of a round that ended with no member red: its members are admitted again at
 /// the same tip, not barred by the round's last red.
-pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = ["attribution-not-converging", "round-flip-limit"];
+pub const ATTRIBUTION_NOT_CONVERGING: &str = "attribution-not-converging";
+pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
+pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ATTRIBUTION_NOT_CONVERGING, ROUND_FLIP_LIMIT];
 
 const ABANDON_CONSIDERED_ENV: &str = "QUEUE_ABANDON_CONSIDERED";
 

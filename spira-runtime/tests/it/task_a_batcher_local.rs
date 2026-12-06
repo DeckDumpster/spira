@@ -304,8 +304,8 @@ fn a_flip_limit_outcome_abandons_the_round_with_cause_round_flip_limit_naming_th
     let abandon: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("no abandon: {names:?}")).input).unwrap();
     assert_eq!(abandon.bead, ROUND_FLIP_LIMIT);
     assert!(["test:t0facta", "test:t0factb", "test:t0factc"].iter().all(|t| abandon.why.contains(t)), "{}", abandon.why);
+    assert_eq!(ROUND_FLIP_LIMIT, "round-flip-limit");
     assert!(queue::ops::round::UNCHARGED_ABANDON_CAUSES.contains(&ROUND_FLIP_LIMIT));
-    assert!(queue::ops::round::UNCHARGED_ABANDON_CAUSES.contains(&ATTRIBUTION_NOT_CONVERGING));
 }
 
 /// A leg whose reruns faulted is not a red: no abandon, no pause, and the page says so.

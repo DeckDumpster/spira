@@ -1275,8 +1275,8 @@ pub const LEG_MISSING_OBSERVES: u32 = 2;
 /// Cause word on the `.result` line of a round abandoned for want of a driver.
 pub const NO_DRIVER: &str = "no-driver";
 /// Cause word on the `.result` line of a round whose attribution reached its probe ceiling without naming a member.
-pub const ATTRIBUTION_NOT_CONVERGING: &str = "attribution-not-converging";
-pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
+pub const ATTRIBUTION_NOT_CONVERGING: &str = queue::ops::round::ATTRIBUTION_NOT_CONVERGING;
+pub const ROUND_FLIP_LIMIT: &str = queue::ops::round::ROUND_FLIP_LIMIT;
 /// How many times a round whose VM was lost under its certify is certified again before the
 /// loss is the host's to look at (pace Infra): a lost VM says nothing about the members.
 pub const LOST_VM_RECERTIFIES: u32 = 2;

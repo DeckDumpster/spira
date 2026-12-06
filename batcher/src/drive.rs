@@ -1266,6 +1266,7 @@ impl Probes {
 
     /// Takes a probe already run elsewhere as had, uncharged.
     fn seed(&mut self, key: ProbeKey, got: Probed) {
+        self.tally(got.verdict, key.1.len());
         if got.verdict == Some(false) {
             let ids = key.1.clone();
             if self.smallest_red.as_ref().is_none_or(|r| ids.len() < r.len()) {
