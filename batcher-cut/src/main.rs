@@ -414,6 +414,28 @@ impl LiveOps<'_> {
         Ok(drive::Mended { next: decision.next, unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
     }
 
+    /// The mender of `red` on the batch's current pass, opened when the pass did not open it,
+    /// waited on to its deadline: what it returned, or why it said nothing.
+    fn wait_on_mender(&mut self, batch: &str, red: &str, serve: &mut dyn FnMut()) -> Result<drive::MenderSays, String> {
+        let pass = batch_pass(self.env, batch)?;
+        self.mend_pass.set(pass);
+        let mut lc = endpass::LcMenders { env: self.env, batch, pass, serve: Some(serve) };
+        if !endpass::Menders::rows(&mut lc)?.iter().any(|r| r.suite == red) {
+            io::round_failed(self.env, self.repo, batch, red)?;
+            if !endpass::Menders::rows(&mut lc)?.iter().any(|r| r.suite == red) {
+                return Err(format!("no mender row of {red} was opened"));
+            }
+        }
+        let failures = endpass::wait(&mut lc, mend_deadline()?)?;
+        let Some(f) = failures.into_iter().find(|f| f.suite == red) else {
+            return Err(format!("no mender outcome of {red}"));
+        };
+        Ok(match (f.outcome, f.members.is_empty()) {
+            (batcher::mender::Outcome::Returned, false) => drive::MenderSays::Returned { members: f.members, diagnosis: f.diagnosis },
+            (outcome, _) => drive::MenderSays::Silent { why: format!("its mender said {outcome:?}: {}", f.diagnosis) },
+        })
+    }
+
     fn read_returns(&self, batch: &str) -> Result<Vec<batcher::mender::Failure>, String> {
         let (pass, returned) = returned_from_listing(&io::lcq(self.env, &["mending", "list", "--batch", batch])?)?;
         if let Some(pass) = pass {
@@ -907,6 +929,15 @@ impl drive::RoundOps for LiveOps<'_> {
             eprintln!("batcher {}: reading the mending rows of {batch}: {e}", self.repo.name);
             vec![]
         })
+    }
+
+    fn await_mender(&mut self, red: &str, _members: &[Member], serve: &mut dyn FnMut()) -> drive::MenderSays {
+        let silent = |why: String| drive::MenderSays::Silent { why };
+        let Some(batch) = self.batch else { return silent("the round has no batch".into()) };
+        match self.wait_on_mender(batch, red, serve) {
+            Ok(says) => says,
+            Err(e) => silent(e),
+        }
     }
 
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
