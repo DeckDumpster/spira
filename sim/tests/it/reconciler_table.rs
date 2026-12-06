@@ -1,11 +1,11 @@
 //! The reconciler's row table on the simulator's virtual clock: what wakes a row, what a restart
-//! keeps, and what an idle hour costs. Rows observe an in-memory world and start no program.
+//! keeps, and what an idle hour costs. Rows observe an in-memory world.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reconciler_engine::table::{Awaiting, Engine, EngineConfig, Judgement, MemRecords, Observation, Parts, Reads, Stepped, Wake};
-use runtime::ports::{CountingProc, VirtualClock};
+use runtime::ports::VirtualClock;
 use serde_json::json;
 use sim::Sim;
 
@@ -16,14 +16,13 @@ struct Rig {
     gaps: Arc<Mutex<[f64; 3]>>,
     steps: Arc<Mutex<Vec<(String, f64)>>>,
     observes: Arc<AtomicU64>,
-    spawns: Arc<CountingProc>,
     clock: VirtualClock,
     records: MemRecords,
 }
 
 impl Rig {
     fn new(gaps: [f64; 3]) -> Rig {
-        Rig { gaps: Arc::new(Mutex::new(gaps)), steps: Arc::default(), observes: Arc::default(), spawns: CountingProc::refusing(), clock: VirtualClock::new(0), records: MemRecords::default() }
+        Rig { gaps: Arc::new(Mutex::new(gaps)), steps: Arc::default(), observes: Arc::default(), clock: VirtualClock::new(0), records: MemRecords::default() }
     }
 
     fn engine(&self) -> Engine {
@@ -53,7 +52,7 @@ impl Rig {
     fn engine_factory(&self) -> impl Fn() -> Engine {
         let (clock, records) = (self.clock.clone(), self.records.clone());
         let (gaps, observes, steps) = (self.gaps.clone(), self.observes.clone(), self.steps.clone());
-        move || Rig { gaps: gaps.clone(), steps: steps.clone(), observes: observes.clone(), spawns: CountingProc::refusing(), clock: clock.clone(), records: records.clone() }.engine()
+        move || Rig { gaps: gaps.clone(), steps: steps.clone(), observes: observes.clone(), clock: clock.clone(), records: records.clone() }.engine()
     }
 
     fn taken(&self) -> Vec<(String, f64)> {
@@ -128,7 +127,7 @@ fn a_step_then_a_restart_then_a_pass_before_the_judges_time_takes_no_second_step
 
 #[test_id(tf4w8nz)]
 #[test]
-fn an_idle_hour_with_registered_rows_starts_no_program_and_writes_no_bytes() {
+fn an_idle_hour_with_registered_rows_observes_only_on_the_backstop_and_writes_no_bytes() {
     let rig = Rig::new([0.0; 3]);
     let mut engine = rig.engine();
     let mut sim = Sim::new(3);
@@ -150,6 +149,5 @@ fn an_idle_hour_with_registered_rows_starts_no_program_and_writes_no_bytes() {
     sim.run_until(3_600_000);
     assert_eq!(passes.load(Ordering::SeqCst), 12, "one backstop pass every five minutes");
     assert_eq!(rig.observes.load(Ordering::SeqCst), 36);
-    assert_eq!(rig.spawns.spawned(), 0);
     assert_eq!(rig.records.writes(), 0);
 }

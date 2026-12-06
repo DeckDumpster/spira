@@ -320,3 +320,55 @@ fn the_three_keys_are_read_with_no_fallback_and_refuse_zero() {
         assert!(EngineConfig::from_lookup(&zero).unwrap_err().contains(key));
     }
 }
+
+#[test_id(t64aszh)]
+#[test]
+fn a_gap_that_reads_zero_before_the_judges_time_deletes_its_record_at_once() {
+    let w = World::new();
+    let mut e = w.with_rows(3, &["r"]);
+    w.set("r", 8.0);
+    e.wake(&Wake::Backstop);
+    assert_eq!(w.records.keys(), [format!("{RECORD_PREFIX}r")]);
+    w.set("r", 0.0);
+    w.clock.advance_to(HORIZON / 2);
+    assert_eq!(e.wake(&Wake::Backstop).satisfied, ["r"]);
+    assert!(w.records.keys().is_empty());
+    assert!(e.record_of("r").is_none());
+}
+
+struct EmptyResource;
+
+impl Row for EmptyResource {
+    fn name(&self) -> &str {
+        "typed"
+    }
+    fn desired(&self) -> Option<serde_json::Value> {
+        Some(json!(0))
+    }
+    fn observe(&self) -> Observation {
+        Observation::Known(json!(0))
+    }
+    fn gap(&self, _: &serde_json::Value, _: &serde_json::Value) -> f64 {
+        0.0
+    }
+    fn resource(&self) -> String {
+        String::new()
+    }
+    fn step(&mut self, _: f64) -> Stepped {
+        Stepped { label: "s".into(), expected_gap: 0.0, horizon_ms: 1 }
+    }
+    fn judge(&self, _: &Awaiting, _: f64) -> Judgement {
+        Judgement::Effective
+    }
+    fn reads(&self) -> Reads {
+        Reads { prefixes: vec!["typed/".into()], ..Reads::default() }
+    }
+}
+
+#[test_id(tyzijnj)]
+#[test]
+fn a_typed_row_that_names_no_resource_is_refused_as_missing_its_step() {
+    let w = World::new();
+    let err = w.engine(3).register(Box::new(EmptyResource)).unwrap_err();
+    assert_eq!(err, RegisterError::MissingPart { row: "typed".into(), part: Part::Step });
+}

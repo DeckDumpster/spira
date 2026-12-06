@@ -149,10 +149,6 @@ impl Engine {
     fn look(&mut self, i: usize, now: u64, report: &mut PassReport) -> Option<(f64, u64)> {
         let entry = &mut self.rows[i];
         let name = entry.row.name().to_string();
-        if entry.record.as_ref().and_then(|r| r.awaiting.as_ref()).is_some_and(|a| now < a.by_ms) {
-            report.deferred.push(name);
-            return None;
-        }
         let gap = match entry.row.desired().zip(match entry.row.observe() {
             Observation::Known(v) => Some(v),
             Observation::Unknown(_) => None,
@@ -178,6 +174,10 @@ impl Engine {
             entry.unsaved = true;
             Record::seen(now)
         });
+        if record.awaiting.as_ref().is_some_and(|a| now < a.by_ms) {
+            report.deferred.push(name);
+            return None;
+        }
         if let Some(awaiting) = record.awaiting.take() {
             let verdict = entry.row.judge(&awaiting, gap);
             match verdict {
