@@ -418,6 +418,7 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
     for entry in r.reruns.split(',').filter(|e| !e.is_empty()) {
         let result = match entry.rsplit_once('/').map(|(_, second)| second) {
             Some("host") => "host",
+            Some("load") => "load",
             Some("branch") => "judged-branch",
             Some("green") => "flip",
             Some("unrun") => "unproven",
@@ -631,6 +632,8 @@ mod tests {
     fn a_cleared_test_the_judge_ruled_the_hosts_or_the_branchs_is_not_counted_as_a_flip() {
         let host = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/host".into(), ..Default::default() });
         assert!(host.contains("host") && !host.contains("flip"), "{host}");
+        let load = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/load".into(), ..Default::default() });
+        assert!(load.contains("load") && !load.contains("flip") && !load.contains("red-twice"), "{load}");
         let branch = pushed(GateRun { repo: "r".into(), status: "FAIL".into(), reruns: "m::t0aaaaa:red/branch".into(), ..Default::default() });
         assert!(branch.contains("judged-branch") && !branch.contains("flip"), "{branch}");
     }

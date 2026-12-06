@@ -3270,6 +3270,9 @@ fn other_nextest_red(bead: &str, tip: &str, file: &str) -> (String, String) {
 const RERUN_RED: &str = "        FAIL [   0.010s] (1/1) bin/t t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
 const RERUN_TIMEOUT: &str = "     TIMEOUT [  60.010s] (1/1) bin/t t::t0aaaaa\n     Summary [  60.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
 const RERUN_GREEN: &str = "        PASS [   0.010s] (1/1) bin/t t::t0aaaaa\n     Summary [   0.010s] 1 test run: 1 passed, 0 failed, 0 skipped";
+const RERUN_GREEN_SLOW: &str = "        PASS [  45.000s] (1/1) bin/t t::t0aaaaa\n     Summary [  45.000s] 1 test run: 1 passed, 0 failed, 0 skipped";
+const FIRST_SLOW_THEN_TIMEOUT: &str = "        SLOW [> 5.000s] (1/1) bin/t t::t0aaaaa\n     TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n     Summary [  10.005s] 1 test run: 0 passed, 1 timed out, 0 skipped\n     TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa";
+const RERUN_GREEN_FAST: &str = "        PASS [   0.231s] (1/1) bin/t t::t0aaaaa\n     Summary [   0.231s] 1 test run: 1 passed, 0 failed, 0 skipped";
 const RERUN_LIBTEST_RED: &str = "test x::t0aaaaa ... FAILED\nerror: test failed, to rerun pass `-p sim --test git_idle`\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
 
 fn rerun_fake(first: &str, again: Option<&str>) -> Fake {
@@ -3431,7 +3434,7 @@ fn a_test_that_times_out_twice_is_red_twice_under_the_same_nextest_config() {
 #[test_id(t3t9txf)]
 #[test]
 fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_row() {
-    let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+    let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN_SLOW));
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
@@ -3439,11 +3442,31 @@ fn a_slow_timeout_kill_cleared_by_its_rerun_and_judged_the_hosts_passes_with_no_
     assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/host"), "{}", meter(&f));
 }
 
+#[test_id(tbb6jfd)]
+#[test]
+fn a_deadline_kill_whose_rerun_passes_in_a_sliver_of_the_deadline_is_the_hosts_load_and_disables_nothing() {
+    let f = rerun_fake(FIRST_SLOW_THEN_TIMEOUT, Some(RERUN_GREEN_FAST));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty(), "{:?}", f.fix_beads.borrow());
+    assert!(f.flip_asks.borrow().is_empty());
+    assert!(verdict_message(&f).contains("gate: load — t::t0aaaaa was killed at the 10.005s deadline and its rerun of the same tree passed in 0.231s"), "{}", verdict_message(&f));
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/load"), "{}", meter(&f));
+}
+
+#[test_id(tcg4150)]
+#[test]
+fn a_flip_bead_quotes_the_first_runs_terminal_status_not_its_slow_progress_line() {
+    let f = rerun_fake(FIRST_SLOW_THEN_TIMEOUT, Some(RERUN_GREEN_SLOW));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let body = f.fix_beads.borrow()[0].3.clone();
+    assert!(body.contains("First run: TIMEOUT [  10.005s] (1/1) bin/t t::t0aaaaa\n"), "{body}");
+}
+
 #[test_id(tsvl2b8)]
 #[test]
 fn a_slow_timeout_kill_cleared_by_its_rerun_with_no_verdict_or_judged_the_branchs_is_branch_red() {
     for ruling in [Err("no agent".to_string()), flip_ruling(FlipCall::Branch)] {
-        let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+        let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN_SLOW));
         *f.flip_judge.borrow_mut() = ruling;
         assert_eq!(f.run(), FAIL, "{}", f.stderr());
         assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());

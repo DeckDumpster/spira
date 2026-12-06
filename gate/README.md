@@ -346,6 +346,9 @@ declared tiers instead. Each red unit is then judged against the base on that un
   fix bead; `host` writes neither and the verdict carries the evidence; `branch`, no verdict, or more than
   three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch. A test with no
   test id is not put to the judge.
+- A test killed at the slow timeout whose rerun passes in under a tenth of the time it was killed at is
+  the gate host's load, not the test's: no judge, no row, no bead, and the verdict says so (`/load` in
+  the meter's reruns). A flip bead's `First run:` line is the test's terminal status, never `SLOW`.
 - The base trial could not run or could not judge (a definition that does not read, tools that cannot be
   attributed, a timeout): `NO_VERDICT reason=base-untestable`, with the tail of the base side's output. A red
   is never charged to the branch on a base that did not look.
