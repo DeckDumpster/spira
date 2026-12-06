@@ -34,7 +34,7 @@ const NOT_RUN: &[(&str, &str)] = &[
 
 /// Acts that are not run, by the effects that share a reason. `ACT_INPUTS` names the acts that are.
 const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
-    (&["reconciler-flow.mail"], "sends mail, and the rig builds no mail environment"),
+    (&["flow.watch.mail"], "sends mail, and the rig builds no mail environment"),
     (&["reconciler.pass", "hold-sweep.record"], "needs the reconciler host, which the rig does not build"),
     (&["sentinel-call.unit_start", "sentinel-call.preempt", "sentinel-call.preempt_log", "sentinel-call.metric", "sentinel-call.hold_lift"], "starts and stops units and reads the rune roster, which the rig does not build"),
     (&["sentinel-pass.lc_hold", "sentinel-pass.lc_unhold", "sentinel-pass.lc_close", "sentinel-pass.content_label", "sentinel-pass.recompute_blocked", "sentinel-pass.stop_holder", "sentinel-pass.watchtower", "sentinel-pass.strand", "sentinel-pass.pilgrimage_close", "sentinel-pass.ask", "sentinel-pass.incident_event", "sentinel-pass.reflect", "sentinel-pass.phase_metric"], "acts through units, mail, release binaries or composed verbs the door does not serve"),
@@ -42,8 +42,8 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["batcher.local.fetch", "batcher.local.assemble", "batcher.local.round_open", "batcher.local.corpus", "batcher.local.stage", "batcher.local.stage_test", "batcher.local.note_left_out", "batcher.local.eject", "batcher.local.eject_red", "batcher.local.withdraw", "batcher.local.rebase_stale", "batcher.local.certify", "batcher.local.lc_certify", "batcher.local.land", "batcher.local.abandon", "batcher.local.promote", "batcher.local.redrive", "batcher.local.file", "batcher.local.supersede_reds", "batcher.local.clear_landed", "batcher.local.pause", "batcher.local.pause_ask", "batcher.local.pause_alarm", "batcher.local.pause_clear", "batcher.local.keep_certify_output", "batcher.local.stop_scopes", "batcher.local.image_build", "batcher.local.image_clean", "batcher.local.image_rework", "batcher.forge.arm", "batcher.forge.fetch", "batcher.forge.assemble", "batcher.forge.withdraw", "batcher.forge.shots", "batcher.forge.batch_open", "batcher.forge.file", "batcher.forge.verdict_write", "batcher.forge.note_left_out"], "launches tsd-write, a release binary, which a unit test does not"),
     (&["queue.step.push", "queue.step.land", "queue.step.close_bead", "queue.step.pr_close", "queue.step.cancel_runs", "queue.step.rerun", "queue.step.judgement", "queue.step.eject", "queue.step.reconcile", "queue.step.sweep", "queue.step.file_bug", "queue.step.notify", "queue.step.record", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.settle", "publish.start_ci", "landing.fetch", "landing.deliver_pr_merged", "landing.deliver_by_content", "landing.reopen", "landing.event", "landing.note", "landing.bump_requeue", "landing.ask", "landing.rebase", "landing.confine", "landing.force_push", "landing.pr_create", "landing.pr_automerge"], "pushes, merges or asks GitHub through the forge"),
     (&["queue.step.pr_topic", "publish.pr_topic"], "publishes a pull-request topic to the bus, which the rig does not host"),
-    (&["reconcile.content.skew_check"], "calls a verb the door does not serve"),
-    (&["reconcile.heimdall.raise", "reconcile.heimdall.clear", "reconcile.heimdall.refresh", "reconcile.heimdall.fallback", "reconcile.heimdall.alarms"], "writes the broker alarm table, which the rig does not host"),
+    (&["content.close.skew_check"], "calls a verb the door does not serve"),
+    (&["heimdall.watch.raise", "heimdall.watch.clear", "heimdall.watch.refresh", "heimdall.watch.fallback", "heimdall.watch.alarms"], "writes the broker alarm table, which the rig does not host"),
     (&["asks.verify.check"], "runs a shell predicate and closes through a composed verb the door does not serve"),
     (&["incident.settle.note", "incident.settle.label", "incident.settle.log"], "closes and notes through bd and verbs the door does not serve"),
     (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt"], "pages or mails through hosts the rig does not build"),
@@ -62,7 +62,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("bead-sweep.observe", "composed verb", "reads the content store, which the door does not hold"),
     ("asks.verify.observe", "composed verb", "reads the content store, which the door does not hold"),
     ("asks.moot.observe", "composed verb", "reads the content store, which the door does not hold"),
-    ("reconcile.content.observe", "composed verb", "its second pass reads the content store, which the door does not hold"),
+    ("content.close.observe", "composed verb", "its second pass reads the content store, which the door does not hold"),
     ("hold-sweep.observe", "no reconciler configured", "needs the reconciler's host, which the rig does not build"),
     ("sift.observe", "spira_landref", "reads each repository's land ref, and the fixture holds no repository"),
     ("batcher.local.observe", "tsd-write", "launches a release binary, which a unit test does not"),
@@ -76,7 +76,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("sentinel-pass.stop_doomed", "no longer working stacked", "the seeded bead is not stacked on a known-red prerequisite"),
     ("readiness-dependents.run", "SPIRA_LC_STORE_PATH is unset", "publishes through the control store's file, which the door does not hold"),
     ("sentinel-pass.landing_start", "cannot resolve landing-pass", "launches a release binary, which a unit test does not"),
-    ("reconcile.content.close", "composed verb", "its reconcile-content verb is composed, which the door does not serve"),
+    ("content.close.close", "composed verb", "its reconcile-content verb is composed, which the door does not serve"),
     ("asks.moot.withdraw", "composed verb", "its withdraw-ask verb is composed, which the door does not serve"),
     ("watch.throughput.close", "cannot resolve spira-lc", "closes through the incident library, which launches spira-lc"),
     ("watch.refusals.file", "cannot resolve spira-lc", "files through the incident library, which launches spira-lc"),
@@ -88,7 +88,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("incident.settle.close", "composed verb", "its close verb is composed, which the door does not serve"),
     ("asks.verify.withdraw", "cannot resolve spira-lc", "its withdraw-ask verb launches spira-lc, a release binary"),
     ("sentinel-pass.content_note", "not served by the memory door", "its work verb is not served by the door"),
-    ("reconcile.section.publish", "no run directory", "writes to a run directory the door does not hold"),
+    ("lifecycle.section.publish", "no run directory", "writes to a run directory the door does not hold"),
     ("watch.sop_lint.file_incident", "cannot resolve spira-lc", "files through the incident library, which launches spira-lc"),
 ];
 
@@ -103,7 +103,7 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
     ("sentinel-pass.stop_doomed", |b| serde_json::json!({"id": b[1], "label": b[0], "cause": "0123456789abcdef0123456789abcdef01234567"})),
     ("sentinel-pass.lc_fact", |b| serde_json::json!({"id": b[1], "kind": "reclaimed", "cause": "stale-lease"})),
     ("asks.moot.withdraw", |b| serde_json::json!({"ask": "ask-1", "works": [b[1]]})),
-    ("reconcile.content.close", |b| serde_json::json!({"id": b[2], "reason": "r", "why": "w"})),
+    ("content.close.close", |b| serde_json::json!({"id": b[2], "reason": "r", "why": "w"})),
     ("watch.throughput.close", |b| serde_json::json!({"reference": b[2], "evidence": "moot: e"})),
     ("watch.throughput.file", |b| serde_json::json!({"repo": "spira", "last_landing": 1, "title": b[2], "body": "b", "line": "l"})),
     ("watch.refusals.file", |b| serde_json::json!({"key": b[2], "title": b[2], "body": "b"})),
@@ -121,8 +121,8 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
     "deploy.verdict", "asks", "design-asks", "readiness-dependents", "reconciler", "hold-sweep",
-    "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content",
-    "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
+    "sentinel-call", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "lifecycle.section", "content.close",
+    "heimdall.watch", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.sop_lint", "watch.runtime", "watch.tower", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
     "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s", "watch.off_box",
 ];

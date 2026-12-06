@@ -520,7 +520,7 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     let w = an_idle_hour_with_the_box_writing();
     let causes = w.causes(HOUR_MS);
     let by = |task: &str, cause: &str| causes.get(&(task.to_string(), match cause { "store" => "store", "file" => "file", "sweep" => "sweep", _ => unreachable!() })).copied().unwrap_or(0);
-    for task in ["reconcile.heimdall", "sentinel-pass", "sentinel-call", "batcher.local"] {
+    for task in ["heimdall.watch", "sentinel-pass", "sentinel-call", "batcher.local"] {
         let woken: Vec<String> = ["store", "file", "sweep"].iter().filter(|c| by(task, c) > 0).map(|c| format!("{task} {c} x{}", by(task, c))).collect();
         assert_eq!(woken, Vec::<String>::new(), "a rewrite that carried nothing new started a run");
     }

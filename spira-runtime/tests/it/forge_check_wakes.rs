@@ -195,7 +195,7 @@ fn a_file_change_five_seconds_after_a_run_still_waits_out_the_gap() {
 /// instants a day may visit are at most one per period of each, plus the hourly sweeps.
 const PERIODS_MS: &[(&str, u64)] = &[
     ("reconciler", 600_000),
-    ("reconciler-flow", 600_000),
+    ("flow.watch", 600_000),
     ("heartbeat", 7_000),
     ("watch.unit_usage", 60_000),
     ("watch.dwarf_usage", 60_000),

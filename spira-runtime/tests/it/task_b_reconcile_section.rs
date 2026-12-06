@@ -1,4 +1,4 @@
-//! T1–T6 for `reconcile.section`, from the Acceptance section of
+//! T1–T6 for `lifecycle.section`, from the Acceptance section of
 //! `wiki/projects/spira/designs/tasks/reconcile-section.md`. Red until the task is ported.
 
 use spira_runtime::tasks::b::kit::{testing as t, Input};
@@ -38,7 +38,7 @@ fn t3_idle_to_published_is_recorded_once_and_reads_back() {
     let (next, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap(true)), MIN).unwrap();
     assert_eq!(next.phase, Phase::Published);
     assert!(acts.is_empty(), "a publish answer asks for nothing more: {acts:?}");
-    let refused = task::decide(&h.cfg, &Carry::default(), &Input::Outcome { effect: "reconcile.section.bogus".into(), ok: true, body: String::new() }, MIN).unwrap_err();
+    let refused = task::decide(&h.cfg, &Carry::default(), &Input::Outcome { effect: "lifecycle.section.bogus".into(), ok: true, body: String::new() }, MIN).unwrap_err();
     assert!(refused.contains("idle"), "an outcome the task never asked for is refused naming the state: {refused}");
     let rig = t::rig::<H>(1, SET, &json(&snap(true)));
     t::assert_ported(&rig, task::STREAM);

@@ -176,7 +176,7 @@ itself has died, `{{SPIRA_HOME}}/../bin/rebuild` recovers it and `rebuild probe`
 touching anything.
 
 **His answer arrives as mail, not as something you go read off a bead.** A reply to an
-escalation is delivered by `mail sendmail` and closes its tracking bead on the next `mail.reconcile` pass (within a minute); the pane's own close or
+escalation is delivered by `mail sendmail` and closes its tracking bead on the next `mail.answers` pass (within a minute); the pane's own close or
 comment on a decision mails the concierge the same way. Both land in this session's mailbox
 and `spira-mail-deliver` wakes you — there is nothing to attach a Monitor to, and no bead list
 to re-scan for what he said.
@@ -185,7 +185,7 @@ to re-scan for what he said.
 verdict lifts the hold (`spira-lc reply`). A dwarf's
 operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your
 reply to that mail (`In-Reply-To`, through `mail sendmail`) notes the answer on the bead and
-lifts the hold on the next `mail.reconcile` pass (within a minute), not at send time.
+lifts the hold on the next `mail.answers` pass (within a minute), not at send time.
 `mail sendmail`'s line names the bead; a hold still showing before that pass is not a lost
 reply, so do not lift it by hand. `resolve` on an ask bead is the question closed without an
 answer: it withdraws the hold.

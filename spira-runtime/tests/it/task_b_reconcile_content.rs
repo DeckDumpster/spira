@@ -1,4 +1,4 @@
-//! T1–T6 for `reconcile.content`, from the Acceptance section of
+//! T1–T6 for `content.close`, from the Acceptance section of
 //! `wiki/projects/spira/designs/tasks/reconcile-content.md`. Red until the task is ported.
 
 use std::collections::BTreeMap;
@@ -254,7 +254,7 @@ fn a_close_lost_at_a_restart_leaves_the_bead_open_for_the_next_observe_to_close(
     rig.run_until_idle().unwrap();
     let carried = t::recorded::<H>(&rig).unwrap();
     assert_eq!(carried.beads.get("sp-a"), Some(&Phase::Open), "{carried:?}");
-    assert!(!rig.wide_set("reconcile.content.refused"), "a lost close is not refused");
+    assert!(!rig.wide_set("content.close.refused"), "a lost close is not refused");
     rig.tick(task::STREAM, tick()).unwrap();
     assert_eq!(rig.requested().iter().filter(|q| q.name == task::CLOSE).count(), 2, "{:?}", rig.requested());
 }

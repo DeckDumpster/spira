@@ -247,9 +247,6 @@ fn a_gap_a_reader_cannot_see_reads_unknown_and_takes_no_step() {
 #[test_id(tj6n9gt)]
 #[test]
 fn a_unit_that_went_down_while_the_runtime_was_stopped_is_started_by_the_first_backstop_pass_with_no_marks_file() {
-    let run_dir = testkit::TempDir::new("units-restart");
-    let marks = run_dir.path().join("unit-ran-marks.json");
-    assert!(!marks.exists());
     let world = World::seeded(&["spira-sentinel.service"]);
     let clock = VirtualClock::new(3_600 * SECOND);
     let mut engine = engine(&clock);

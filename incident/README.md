@@ -49,8 +49,7 @@ fields on `intake::Env`:
 | `SPIRA_INCIDENT_DELIVERS` | Which `delivers:` label an incident-lane bead gets: `note` asks for `delivers:note:<ledger>`, where the ledger is `SPIRA_SOP_LEDGER` (default `<run>/sop/applied.jsonl`); unset or `action` gives `delivers:action`. |
 
 Config keys: `SPIRA_DB`, `SPIRA_RUN`, `SPIRA_INCIDENT_LABEL`, `SPIRA_INCIDENT_DRAIN_BATCH`,
-`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`,
-`SPIRA_RECONCILER_DEADMAN_SECS`, `SPIRA_RECONCILER_HEARTBEAT_URL`.
+`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`.
 
 Scheduler tasks that call the library: `incident.file` (on changes under `incidents/`), `incident.settle`,
 `incident.alarms` and `incident.probe`.

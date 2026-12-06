@@ -23,13 +23,13 @@ use sentinel::plan::TaskLimit;
 
 use super::answers_observe;
 
-pub const STREAM: &str = "watch.reconciler-flow";
-pub const TICK: EventKindTag = "reconciler-flow.tick";
-pub const STATE: EventKindTag = "reconciler-flow.state";
-pub const OBSERVE: &str = "reconciler-flow.observe";
-pub const MAIL: &str = "reconciler-flow.mail";
-pub const STATUS: &str = "reconciler-flow.status";
-pub const NAME: &str = "reconciler-flow";
+pub const STREAM: &str = "watch.flow.watch";
+pub const TICK: EventKindTag = "flow.watch.tick";
+pub const STATE: EventKindTag = "flow.watch.state";
+pub const OBSERVE: &str = "flow.watch.observe";
+pub const MAIL: &str = "flow.watch.mail";
+pub const STATUS: &str = "flow.watch.status";
+pub const NAME: &str = "flow.watch";
 
 const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "alerted", drop: &[] }];
 
@@ -335,7 +335,7 @@ impl ReconcilerFlow {
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("reconciler-flow/boot", STREAM, EventKind::new(TICK, ""))
+        ("flow.watch/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn params(&self, now: u64) -> Params {

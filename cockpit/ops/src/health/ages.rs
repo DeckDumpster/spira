@@ -9,7 +9,7 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
-pub const LOOP_PULSE: [(&str, &str); 3] = [("SP_SENTINEL_AGE", "sentinel-pass"), ("SP_OPS_AGE", "persona.ops"), ("SP_HEIMDALL_AGE", "reconcile.heimdall")];
+pub const LOOP_PULSE: [(&str, &str); 3] = [("SP_SENTINEL_AGE", "sentinel-pass"), ("SP_OPS_AGE", "persona.ops"), ("SP_HEIMDALL_AGE", "heimdall.watch")];
 
 /// `content` (a `cockpit.env` body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
 /// reply; a task the reply does not time, or no reply, is `?`.

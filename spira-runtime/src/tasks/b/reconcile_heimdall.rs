@@ -1,4 +1,4 @@
-//! # reconcile.heimdall — contract
+//! # heimdall.watch — contract
 //!
 //! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/reconcile-heimdall.md`;
 //! its Acceptance section is the test file `tests/it/task_b_reconcile_heimdall.rs`.
@@ -15,7 +15,7 @@
 //!
 //! ## Observe
 //!
-//! `reconcile.heimdall.observe` is a Probe. Its snapshot is [`Snapshot`], each field from the component that owns it:
+//! `heimdall.watch.observe` is a Probe. Its snapshot is [`Snapshot`], each field from the component that owns it:
 //!
 //! | Field | Source |
 //! |---|---|
@@ -37,22 +37,22 @@
 //!
 //! With the gate rows unread, `heimdall::streak::hold` keeps a raised streak firing. The raised keys are the listed rows, or, with the list unread too, those the carry holds raised.
 //!
-//! **Carry** is [`Carry`]: per-key counters ([`KeyState`]), the alarms and the broker outage. It is the journaled `reconcile.heimdall.state` Emit, written only when it changes.
+//! **Carry** is [`Carry`]: per-key counters ([`KeyState`]), the alarms and the broker outage. It is the journaled `heimdall.watch.state` Emit, written only when it changes.
 //!
 //! ## Act
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `reconcile.heimdall.raise` → `condition set <key> --type Alert --status True --owner heimdall` | store | 10 s | `heimdall/<key>/raise/<flaps>`, because the store counts flaps | any write while `db_reachable=false` |
-//! | `reconcile.heimdall.clear` → `condition clear <key>` | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success) |
-//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows` whose row's flaps exceed the `row_flaps` recorded at its raise: that raise landed and the row was closed by hand since |
-//! | `reconcile.heimdall.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
+//! | `heimdall.watch.raise` → `condition set <key> --type Alert --status True --owner heimdall` | store | 10 s | `heimdall/<key>/raise/<flaps>`, because the store counts flaps | any write while `db_reachable=false` |
+//! | `heimdall.watch.clear` → `condition clear <key>` | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success) |
+//! | `heimdall.watch.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows` whose row's flaps exceed the `row_flaps` recorded at its raise: that raise landed and the row was closed by hand since |
+//! | `heimdall.watch.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
 //!
 //! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`): the store stays reachable, `conditions_unread` is set, and a raise or refresh that comes due is held for the next pass whose list answers.
 //!
-//! | `reconcile.heimdall.alarms` → retained `alarm/<key>` on the broker, as `heimdall` (`heimdall::alarm`); a memory-only probe, sent on each tick that is not refused while an alarm or an undelivered clear is carried, and republished when its publisher reconnects | host | 10 s | `heimdall/alarms/<now>` | nothing: an unreachable broker is logged and is not the effect's failure |
+//! | `heimdall.watch.alarms` → retained `alarm/<key>` on the broker, as `heimdall` (`heimdall::alarm`); a memory-only probe, sent on each tick that is not refused while an alarm or an undelivered clear is carried, and republished when its publisher reconnects | host | 10 s | `heimdall/alarms/<now>` | nothing: an unreachable broker is logged and is not the effect's failure |
 //!
-//! | `reconcile.heimdall.broker` → `condition set|clear broker-down` and the one operator mail of an outage (`heimdall::broker`), neither through the broker; a memory-only probe, sent while something is owed | host | 30 s | `heimdall/broker/<now>` | nothing: what did not get through is owed again by the next pass |
+//! | `heimdall.watch.broker` → `condition set|clear broker-down` and the one operator mail of an outage (`heimdall::broker`), neither through the broker; a memory-only probe, sent while something is owed | host | 30 s | `heimdall/broker/<now>` | nothing: what did not get through is owed again by the next pass |
 //!
 //! The observe makes one connect to the broker. The outage is carried: the second failed pass running raises and mails, whether or not the store is reachable, and the first pass that connects clears.
 //!
@@ -84,18 +84,18 @@ use serde::{Deserialize, Serialize};
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 pub use heimdall::hosted::Still;
 
-pub const NAME: &str = "reconcile.heimdall";
-pub const STREAM: &str = "task.reconcile.heimdall";
-pub const TICK: EventKindTag = "reconcile.heimdall.tick";
-pub const STATE: EventKindTag = "reconcile.heimdall.state";
+pub const NAME: &str = "heimdall.watch";
+pub const STREAM: &str = "task.heimdall.watch";
+pub const TICK: EventKindTag = "heimdall.watch.tick";
+pub const STATE: EventKindTag = "heimdall.watch.state";
 
-pub const OBSERVE: &str = "reconcile.heimdall.observe";
-pub const RAISE: &str = "reconcile.heimdall.raise";
-pub const CLEAR: &str = "reconcile.heimdall.clear";
-pub const REFRESH: &str = "reconcile.heimdall.refresh";
-pub const FALLBACK: &str = "reconcile.heimdall.fallback";
-pub const ALARMS: &str = "reconcile.heimdall.alarms";
-pub const BROKER: &str = "reconcile.heimdall.broker";
+pub const OBSERVE: &str = "heimdall.watch.observe";
+pub const RAISE: &str = "heimdall.watch.raise";
+pub const CLEAR: &str = "heimdall.watch.clear";
+pub const REFRESH: &str = "heimdall.watch.refresh";
+pub const FALLBACK: &str = "heimdall.watch.fallback";
+pub const ALARMS: &str = "heimdall.watch.alarms";
+pub const BROKER: &str = "heimdall.watch.broker";
 pub const EFFECTS: &[&str] = &[OBSERVE, RAISE, CLEAR, REFRESH, FALLBACK, ALARMS, BROKER];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS";

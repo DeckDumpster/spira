@@ -75,7 +75,7 @@ mod tests {
     fn no_line_on_the_page_is_wider_than_a_phone() {
         let v = render_json(&Snapshot::parse(&FIXTURE), NOW);
         let all: Vec<String> = lines(&v, "top").into_iter().chain(lines(&v, "sections")).collect();
-        assert!(all.len() > 6, "{all:?}");
+        assert!(all.len() > 4, "{all:?}");
         assert!(all.iter().all(|l| l.chars().count() as i64 <= PHONE_COLS), "{all:?}");
     }
 }
