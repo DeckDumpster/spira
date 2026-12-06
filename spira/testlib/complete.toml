@@ -147,6 +147,7 @@ runtime_overrides_secs = 60
 runtime_readiness_dependents_secs = 5
 runtime_view_secs = 3
 runtime_reconciler_flow_secs = 1800
+runtime_reconciler_backstop_secs = 600
 batcher_orphan_redrive_secs = 600
 batcher_pause_lift_secs = 900
 batcher_round_slack_secs = 700

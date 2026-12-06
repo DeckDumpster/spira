@@ -63,7 +63,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME, ..Default::default() }
+    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME, ..Default::default() }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has

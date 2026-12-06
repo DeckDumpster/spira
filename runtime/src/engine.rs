@@ -537,7 +537,13 @@ impl Ticking {
     }
 
     fn pending_at(&self) -> Option<u64> {
-        self.signal_at.into_iter().chain(self.due_at).min()
+        self.signal_at.into_iter().chain(self.due_at).chain(self.backstop_at()).min()
+    }
+
+    /// When the backstop pass falls due: one backstop period after the last tick of any cause.
+    fn backstop_at(&self) -> Option<u64> {
+        self.stream.as_ref()?;
+        self.wake.backstop_ms.map(|b| self.last_tick_at.saturating_add(b))
     }
 }
 
@@ -1258,7 +1264,7 @@ impl Engine {
 
     pub fn next_timer_at(&self) -> Option<u64> {
         let deadline = self.running_deadlines().map(|(d, _)| d).min();
-        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(self.ticking.values().filter(|t| t.stream.is_some()).flat_map(|t| t.signal_at.into_iter().chain(t.due_at)));
+        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(self.ticking.values().filter(|t| t.stream.is_some()).flat_map(|t| t.signal_at.into_iter().chain(t.due_at).chain(t.backstop_at())));
         let timer = self.timers.values().map(|r| r.at).chain(wakes).min();
         match (self.scheduler.next_at().into_iter().chain(timer).min(), deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1760,6 +1766,17 @@ impl Engine {
                     let armed = self.ticking.get_mut(name).and_then(|t| t.signal_cause.take());
                     let cause = if signal.is_some() { armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, "")) } else { RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str()) };
                     self.wake_tick(name, wake, at, cause);
+                    woken.insert(name.clone());
+                    fired += 1;
+                }
+            }
+            for name in &names {
+                let t = &self.ticking[name];
+                if !woken.contains(name) && t.backstop_at().is_some_and(|a| a <= now) {
+                    self.wake_tick(name, Wake::Timer, now, RunCause::new(CauseKind::Backstop, ""));
+                    if let Some(t) = self.ticking.get_mut(name) {
+                        t.last_tick_at = now;
+                    }
                     woken.insert(name.clone());
                     fired += 1;
                 }

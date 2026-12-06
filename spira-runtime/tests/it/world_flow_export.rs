@@ -339,3 +339,32 @@ fn two_passes_at_one_backlog_count_leave_one_sample() {
     let family = std::fs::read_to_string(run.join("tsd/backlog.jsonl")).unwrap();
     assert_eq!(family.lines().count(), 1, "a second pass at the same count writes no sample:\n{family}");
 }
+
+#[test_id(t3odays)]
+#[test]
+fn passes_a_backstop_apart_on_an_unmoved_world_start_no_exporter_and_leave_one_sample() {
+    let dir = testkit::TempDir::new("world-flow-backstop");
+    let sock = dir.path().join("lc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let dwell = dwell_answer(&[], true).to_string();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["event-seq", "--head"] => Ok(r#"{"seq":7}"#.into()),
+            ["dwell", ..] => Ok(dwell.clone()),
+            ["list", "--live"] => Ok(r#"[{"bead_id":"sp-u1","state":"CERTIFIED","holds":[]}]"#.into()),
+            ["plan", "items", ..] => Ok(r#"{"items":[{"id":"sp-u1","issue_type":"task","labels":[]}]}"#.into()),
+            _ => Err(RuntimeError::new("the double has no such verb")),
+        })
+    });
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(run.join("tsd")).unwrap();
+    std::fs::write(run.join("tsd/.bead-stage-checkpoint-lifecycle.json"), r#"{"last_seq":7}"#).unwrap();
+    let w = World { lc_socket: sock, run_dir: run.clone(), export_bin: dir.path().join("never-run").display().to_string(), ..World::default() };
+    let backstop = spira_runtime::settings::fixture().reconciler_backstop_secs;
+    for pass in 0..3 {
+        let snap = snapshot_at(&w, &INCIDENT_PARAMS.replace("1700000000", &(NOW + pass * backstop).to_string()));
+        assert!(!format!("{:?}", snap.export).contains("never-run"), "pass {pass} started the exporter though the checkpoint was at the head: {:?}", snap.export);
+    }
+    let family = std::fs::read_to_string(run.join("tsd/backlog.jsonl")).unwrap();
+    assert_eq!(family.lines().count(), 1, "{family}");
+}
