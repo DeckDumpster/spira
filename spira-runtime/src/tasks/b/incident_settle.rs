@@ -531,8 +531,12 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
     let done = || serde_json::to_string(&j).map_err(|e| e.to_string());
     match spec.name.as_str() {
         CLOSE => {
-            let cleared: &[&str] = if j.cleared { &["--cleared"] } else { &[] };
-            let r = super::lc(e).call_stdin(&[&["close", j.id.as_str(), "--reason-file", "-", "--actor", "incident"], cleared].concat(), &j.text).map_err(|why| format!("{}: {why}", j.id))?;
+            let r = if j.cleared {
+                super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-", "--actor", "incident", "--cleared"], &j.text)
+            } else {
+                super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-", "--actor", "incident"], &j.text)
+            };
+            let r = r.map_err(|why| format!("{}: {why}", j.id))?;
             if r.code != 0 {
                 return Err(format!("{}: close exited {}: {}", j.id, r.code, r.why()));
             }
