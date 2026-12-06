@@ -347,7 +347,6 @@ fn an_unset_or_dead_socket_is_unreachable_and_the_answer_stays_code_only() {
 #[test_id(takl7g9)]
 #[test]
 fn a_subscribers_saved_set_names_a_reader_of_a_fixture_topic() {
-    let ws = workspace();
     let subs = TempDir::new("steward-subs");
     put(subs.path(), "concierge.subs", r#"{"next":3,"subs":[{"id":"s1","filter":"base/#"},{"id":"s2","at_ms":5}]}"#);
     put(subs.path(), "concierge.sock", "not a set");
