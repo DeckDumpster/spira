@@ -18,7 +18,7 @@ const BACKSTOP: u64 = 300 * SECOND;
 const JUDGE_AFTER: u64 = 120 * SECOND;
 const EVENT_AT: u64 = 10 * SECOND;
 const UNIT: &str = "spira-sentinel.service";
-const WATCHED_FILE: &str = "/run/spira/release/current";
+const WATCHED_FILE: &str = "release/current";
 
 #[derive(Clone, Copy, Debug)]
 enum Class {
