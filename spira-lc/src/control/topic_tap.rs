@@ -3,7 +3,7 @@
 //! subscription is handed every live publish with its retain flag cleared. It publishes only the
 //! clearing of a retained `publisher/<name>` record whose name no family has as a resident.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use ports::{Rng, SeededRng};
 use rumqttc::v5::mqttbytes::v5::{Filter, Packet, Publish, RetainForwardRule, SubscribeReasonCode};
 use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::{Client, ConnectionError, Event, MqttOptions, RecvTimeoutError};
-use rumqttc::Transport;
+use rumqttc::{Outgoing, Transport};
 use serde::{Deserialize, Serialize};
 use spira_pub::link::{nothing_listening, sleep_until_readable, wait_out_refusal};
 use spira_pub::{topics, SocketWatch, CONNECT_DEADLINE, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
@@ -32,6 +32,9 @@ const PRESENCE: &str = "publisher";
 const NAMES: usize = 16;
 /// Rows one txn writes, leaving room for the request and events keys.
 const CHUNK: usize = limits::MAX_TXN_OPS - 2;
+/// Clears sent and not yet acknowledged; the client's request queue holds 8, and the subscribe
+/// is one of them.
+const IN_FLIGHT: usize = 4;
 /// A bypassing producer's payload has no cap of its own; the broker withholds a larger one.
 const MAX_PACKET: u32 = 16 << 20;
 
@@ -98,6 +101,8 @@ struct Registry {
     changed: BTreeSet<String>,
     /// The stored rows are in `rows`. Nothing is written before, or a row would lose its past.
     loaded: bool,
+    /// Names whose clear this session has queued and the broker has not acknowledged.
+    clearing: BTreeSet<String>,
 }
 
 impl Registry {
@@ -176,19 +181,30 @@ impl Registry {
         }
     }
 
-    /// The retained `publisher/<name>` records of names gone for a while and resident of no
-    /// family, which nothing else will ever clear. What the broker still holds is heard again at a reconnect.
-    fn take_clears(&mut self) -> Vec<String> {
+    /// Up to `room` retained `publisher/<name>` records of names gone for a while and resident of
+    /// no family, not already being cleared, which nothing else will ever clear. A name stays in
+    /// `presence`, with its hold, until the broker acknowledges its clear.
+    fn take_clears(&mut self, room: usize) -> Vec<String> {
         if !self.loaded {
             return Vec::new();
         }
         let resident: BTreeSet<&String> = self.rows.values().flat_map(|r| r.resident.iter()).collect();
         let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= FLUSH);
-        let clears: Vec<String> = self.presence.iter().filter(|(n, p)| !p.up && held(p) && !resident.contains(n)).map(|(n, _)| n.clone()).collect();
-        for name in &clears {
-            self.presence.remove(name);
-        }
+        let clears: Vec<String> = self
+            .presence
+            .iter()
+            .filter(|(n, p)| !p.up && held(p) && !resident.contains(n) && !self.clearing.contains(*n))
+            .map(|(n, _)| n.clone())
+            .take(room)
+            .collect();
+        self.clearing.extend(clears.iter().cloned());
         clears.iter().map(|n| format!("publisher/{n}")).collect()
+    }
+
+    /// The broker acknowledged the clear of `publisher/<name>`.
+    fn cleared(&mut self, name: &str) {
+        self.clearing.remove(name);
+        self.presence.remove(name);
     }
 
     fn load(&mut self, stored: Vec<TopicRecord>, now_ms: u64) {
@@ -304,9 +320,9 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, socket: Path
     spawn(
         "lc-topic-tap",
         Box::new(move || {
-            let (heard_by, due_by) = (registry.clone(), registry.clone());
+            let heard_by = registry.clone();
             let heard_now = clocked.clone();
-            listen(&socket, &client_id, |p| {
+            listen(&socket, &client_id, &registry, |p| {
                 let user = p.properties.as_ref().map_or(&[][..], |p| &p.user_properties);
                 let property = |name: &str| user.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
                 let topic = String::from_utf8_lossy(&p.topic);
@@ -316,7 +332,7 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, socket: Path
                 if let Some(name) = topic.strip_prefix(PRESENCE).and_then(|n| n.strip_prefix('/')).filter(|n| !n.contains('/')) {
                     registry.heard_presence(name, &p.payload, heard_now.contract().wall_ms());
                 }
-            }, move || lock(&due_by).take_clears())
+            })
         }),
     )
 }
@@ -331,7 +347,7 @@ struct Ended {
 
 /// Holds a subscription for as long as there is a broker, waiting for the next one to make its
 /// socket in between.
-fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish), mut due: impl FnMut() -> Vec<String>) {
+fn listen(socket: &Path, client_id: &str, registry: &Mutex<Registry>, mut heard: impl FnMut(&Publish)) {
     let mut watch = SocketWatch::new(socket);
     // Whether the broker's socket has just appeared, so a refusal is a not-yet.
     let mut announced = false;
@@ -341,7 +357,7 @@ fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish), mut d
         let armed = watch.arm();
         watch.drain();
         let attempt = |_| {
-            let ended = session(socket, client_id, &mut heard, &mut due);
+            let ended = session(socket, client_id, registry, &mut heard);
             if ended.refused { Err(ended) } else { Ok(ended) }
         };
         let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
@@ -361,7 +377,7 @@ fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish), mut d
 }
 
 /// One connection, from the attempt to its end.
-fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish), due: &mut impl FnMut() -> Vec<String>) -> Ended {
+fn session(socket: &Path, client_id: &str, registry: &Mutex<Registry>, heard: &mut impl FnMut(&Publish)) -> Ended {
     let unmade = |why: String, refused: bool| Ended { why, connected: false, refused };
     let Some(path) = socket.to_str() else { return unmade(format!("socket path {} is not UTF-8", socket.display()), false) };
     let mut options = MqttOptions::new(client_id, path, 0);
@@ -388,14 +404,26 @@ fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish), due
     if let Err(e) = client.try_subscribe_many([everything, presence]) {
         return unmade(format!("cannot subscribe: {e}"), false);
     }
+    lock(registry).clearing.clear();
+    // Topics queued and not yet given a packet id, then the ids awaiting an acknowledgement.
+    let mut queued: VecDeque<String> = VecDeque::new();
+    let mut unacked: BTreeMap<u16, String> = BTreeMap::new();
     loop {
-        for topic in due() {
-            say(&format!("topic tap: cleared {topic}"));
-            if let Err(e) = client.try_publish(topic, QoS::AtLeastOnce, true, Vec::<u8>::new()) {
+        let room = IN_FLIGHT.saturating_sub(queued.len() + unacked.len());
+        for topic in lock(registry).take_clears(room) {
+            if let Err(e) = client.try_publish(topic.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new()) {
                 return ended(format!("cannot clear a retained record: {e}"));
             }
+            queued.push_back(topic);
         }
         match connection.recv_timeout(FLUSH) {
+            Ok(Ok(Event::Outgoing(Outgoing::Publish(id)))) => unacked.extend(queued.pop_front().map(|t| (id, t))),
+            Ok(Ok(Event::Incoming(Packet::PubAck(ack)))) => {
+                if let Some(topic) = unacked.remove(&ack.pkid) {
+                    say(&format!("topic tap: cleared {topic}"));
+                    lock(registry).cleared(topic.strip_prefix("publisher/").unwrap_or(&topic));
+                }
+            }
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => heard(&p),
             Ok(Ok(Event::Incoming(Packet::SubAck(ack)))) => {
                 if !ack.return_codes.iter().all(|c| matches!(c, SubscribeReasonCode::Success(_))) {
