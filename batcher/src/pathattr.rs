@@ -116,13 +116,24 @@ pub fn named_paths(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn names(token: &str, path: &str) -> bool {
-    if path == token || path.ends_with(&format!("/{token}")) || token.ends_with(&format!("/{path}"))
-    {
+/// Whether `token` identifies the workspace file `path`. A suffix that starts inside a crate
+/// (`src/lib.rs`) is every crate's file, and a scratch crate's too, so it identifies none.
+pub fn names(token: &str, path: &str) -> bool {
+    if path == token || token.ends_with(&format!("/{path}")) {
         return true;
     }
-    let base = path.rsplit('/').next().unwrap_or(path);
-    !token.contains('/') && token == base && !GENERIC.contains(&token)
+    if !token.contains('/') {
+        let base = path.rsplit('/').next().unwrap_or(path);
+        return token == base && !GENERIC.contains(&token);
+    }
+    path.strip_suffix(token)
+        .and_then(|head| head.strip_suffix('/'))
+        .is_some_and(|head| {
+            !head
+                .split('/')
+                .chain(token.split('/').take(1))
+                .any(|part| CRATE_SUBDIRS.contains(&part))
+        })
 }
 
 /// The paths among `paths` that `evidence` names, as the attributor matches them.

@@ -280,3 +280,34 @@ fn attribute_named_leaves_a_crate_only_or_own_glob_red_ambiguous_where_attribute
         Verdict::Eject(_)
     ));
 }
+
+#[test_id(tmuig7r)]
+#[test]
+fn a_crate_relative_token_names_no_members_file() {
+    let members = vec![m("sp-a", &["spira-runtime/src/lib.rs"])];
+    for evidence in ["panicked at src/lib.rs:7", "error in lib.rs:7", "./src/lib.rs:7"] {
+        match attribute(&[red("t", evidence, &[])], &members) {
+            Verdict::Ambiguous(rows) => assert!(rows[0].candidates.is_empty(), "{evidence}: {rows:?}"),
+            v => panic!("{evidence}: {v:?}"),
+        }
+        assert!(named_among(evidence, &members[0].paths).is_empty(), "{evidence}");
+    }
+    let deeper = vec!["sim/tests/it/rounds.rs".to_string()];
+    assert!(named_among("tests/it/rounds.rs:1 it/rounds.rs:1", &deeper).is_empty());
+}
+
+#[test_id(tst1kms)]
+#[test]
+fn a_token_carrying_the_crate_directory_names_the_members_file() {
+    let members = vec![m("sp-a", &["spira-runtime/src/lib.rs"])];
+    for evidence in ["spira-runtime/src/lib.rs:7", "/w/spira-runtime/src/lib.rs:7"] {
+        assert_eq!(
+            attribute(&[red("t", evidence, &[])], &members),
+            Verdict::Eject(vec![("sp-a".into(), "t: names spira-runtime/src/lib.rs".into())]),
+            "{evidence}"
+        );
+        assert_eq!(named_among(evidence, &members[0].paths), [&members[0].paths[0]], "{evidence}");
+    }
+    let nested = vec!["tools/sandbox/src/run.rs".to_string()];
+    assert_eq!(named_among("sandbox/src/run.rs:1", &nested), [&nested[0]]);
+}
