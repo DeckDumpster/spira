@@ -395,16 +395,23 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     broker.restart_clean();
     let retired = ["publisher/pr-notify", "publisher/publish", "publisher/queue.step"];
     let held = |broker: &Broker| broker.retained("publisher/+").into_iter().map(|(t, _)| t).filter(|t| retired.contains(&t.as_str())).count();
-    assert_eq!(held(&broker), 3, "the gone records persist");
+    assert_eq!(held(&broker), 3, "the gone records persist across a clean restart");
 
     let heard_at_connect: Vec<(String, String)> = broker.retained("publisher/+");
+    let mut clears = Subscriber::to(broker.socket(), &["publisher/+"]);
     let _source = pr_source(&broker);
     let server = Server::start(&home, &broker, PINNED_NOW + 100);
     let families = ["pr/+/+", "pr/spira/+", "pr/deckdumpster/+"];
     let rows = server.listed(|r| families.iter().all(|f| residents(r, f) == json!(["spira-runtime"])));
     assert_eq!(families.map(|f| residents(&rows, f)), [json!(["spira-runtime"]), json!(["spira-runtime"]), json!(["spira-runtime"])]);
-    server.wait_said("cleared publisher/", 3);
-    assert_eq!(held(&broker), 0);
+    let mut cleared = std::collections::BTreeSet::new();
+    while cleared.len() < retired.len() {
+        let got = clears.recv();
+        if got.payload.is_empty() && retired.contains(&got.topic.as_str()) {
+            cleared.insert(got.topic);
+        }
+    }
+    assert_eq!(held(&broker), 0, "the broker still holds a cleared record; the server said:\n{}", server.said_so_far());
 
     use spira_sub::core::{Core, Mode, Saved, TopicRow};
     let record: Vec<TopicRow> = rows.iter().filter(|r| r["family"].as_str().is_some_and(|f| f.starts_with("pr/"))).map(|r| serde_json::from_value(r.clone()).unwrap()).collect();
