@@ -88,7 +88,7 @@ fn declared_timeout_falls_back_when_source_unreadable() {
 #[test_id(t53u4ug)]
 #[test]
 fn retry_ok_is_flaky() {
-    assert_eq!(classify_retry(Some("ok")), (RetryClass::Flaky, "red-green (flake)"));
+    assert_eq!(classify_retry(Some("ok")), (RetryClass::Flaky, "red-green"));
 }
 
 #[test_id(thtwadn)]

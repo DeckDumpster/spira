@@ -88,7 +88,7 @@ pub enum RetryClass {
 /// `red`/`timeout` → red-red, anything else (including "no retry ran at all") → uncertain.
 pub fn classify_retry(retry_status: Option<&str>) -> (RetryClass, &'static str) {
     match retry_status {
-        Some("ok") => (RetryClass::Flaky, "red-green (flake)"),
+        Some("ok") => (RetryClass::Flaky, "red-green"),
         Some("red") | Some("timeout") => (RetryClass::RedRed, "red-red"),
         _ => (RetryClass::Uncertain, "red"),
     }

@@ -465,7 +465,7 @@ mod diagnostics_tests {
             .suite("test-silent.sh", "red", 137, None, Some("red"));
         assert_eq!(diagnose(&w), 0);
         let out = w.printed.borrow().clone();
-        assert!(out.contains("::group::test-flaky.sh  red-green (flake)  rc=1"), "{out}");
+        assert!(out.contains("::group::test-flaky.sh  red-green  rc=1"), "{out}");
         assert!(out.contains("--- FAIL lines ---\n  FAIL  the thing broke\n"), "{out}");
         assert!(out.contains("--- last 2 lines ---\nt2\nt3\n"), "{out}");
         assert!(out.contains("::error file=spira/test-flaky.sh::FAIL  the thing broke"), "{out}");
@@ -474,7 +474,7 @@ mod diagnostics_tests {
         assert!(out.contains("::error file=spira/test-silent.sh::"), "{out}");
         assert!(!out.contains("test-green.sh"), "a passing suite is not diagnosed: {out}");
         let summary = w.summary.borrow().clone();
-        assert!(summary.contains("| test-flaky.sh | 3s (rc=1) | red-green (flake) |"), "{summary}");
+        assert!(summary.contains("| test-flaky.sh | 3s (rc=1) | red-green |"), "{summary}");
         assert!(summary.contains("| test-silent.sh | 3s (rc=137) | red-red |"), "{summary}");
         assert!(!summary.contains("test-green.sh"), "the summary lists reds only: {summary}");
 
