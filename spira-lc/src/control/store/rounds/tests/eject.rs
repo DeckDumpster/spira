@@ -22,7 +22,7 @@ fn eject_member_of_a_round_whose_pass_is_running_refuses_with_its_exit_and_chang
     let Planned::Ran(Ran::Refused { refusal: lifecycle::Refusal::PassRunning { exit, .. }, .. }) = p else {
         panic!("a running pass refuses the eject");
     };
-    assert!(exit.contains("round abandon") && exit.contains("hold"), "{exit}");
+    assert!(exit.contains("round abandon") && exit.contains("--red"), "{exit}");
     let (_, after) = r.s.batch("b-1").unwrap().unwrap();
     assert_eq!(after.value.row, before.value.row);
     assert_eq!(r.state("sp-a"), BeadState::InDelivery);
