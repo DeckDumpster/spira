@@ -321,12 +321,12 @@ impl Live<'_> {
     }
 
     fn repo_of(&self, bead: &str) -> Result<String, String> {
-        let row: Value = serde_json::from_str(self.lc(&["show", bead])?.trim()).map_err(|e| format!("spira-lc show {bead}: not JSON: {e}"))?;
+        let row: Value = serde_json::from_str(self.lc(&["show", bead])?.trim()).map_err(|e| format!("spira-lc show {bead}: not JSON: {e}"))?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         text(&row, "repo").filter(|r| !r.is_empty()).ok_or_else(|| format!("spira-lc show {bead}: the row names no repo"))
     }
 
     fn start(&self, hold: &Hold, subject: &Subject, path: &Path, id: &str, trigger: &str) -> Result<String, String> {
-        let history = self.lc(&["history", &hold.bead, "--machine", "bead"])?;
+        let history = self.lc(&["history", &hold.bead, "--machine", "bead"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         let repo = self.repo_of(&hold.bead)?;
         let deadline = self.now + self.deadline_secs;
         let case = Case {
@@ -876,7 +876,7 @@ mod tests {
         }
 
         fn poison() -> Rig {
-            let events = vec![
+            let events = [
                 ev(1, "Claim", "dwarf", T0, "{}"),
                 ev(2, "Hold", "sentinel", T0 + 100, r#"{"kind":"Poison","cause":"attempts-exhausted","detail":"3 attempts"}"#),
             ];
