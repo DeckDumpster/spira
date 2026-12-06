@@ -3701,6 +3701,28 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
     assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
 }
 
+#[test_id(th0ujl3)]
+#[test]
+fn the_calls_panel_counts_cached_calls_and_the_no_cause_alarm_excuses_only_forge_and_timer_runs() {
+    let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
+    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+    let outcome_filters = |expr: &str| -> Vec<String> { expr.match_indices("outcome").map(|(i, _)| expr[i..].chars().take_while(|c| *c != '}').collect()).collect() };
+    assert_eq!(outcome_filters("spira_gh_api_calls{outcome=~\"fresh|failed\"}"), ["outcome=~\"fresh|failed\""], "the matcher finds an outcome filter");
+    let panel = board["panels"].as_array().unwrap().iter().find(|p| p["title"] == "GitHub API calls per hour by forge task").expect("the calls panel");
+    let exprs: Vec<&str> = panel["targets"].as_array().unwrap().iter().filter_map(|t| t["expr"].as_str()).collect();
+    assert!(exprs.iter().any(|e| e.contains("spira_gh_api_calls")));
+    for e in &exprs {
+        for f in outcome_filters(e) {
+            assert!(f.contains("cached") && !f.contains("!="), "the panel drops cached calls: {f}");
+        }
+    }
+    let rule = text.split("      - uid: ").find(|r| r.starts_with("spira-forge-calls-without-a-cause")).expect("the rule");
+    let expr = rule.lines().find(|l| l.contains("expr:")).unwrap();
+    let (_, subtracted) = expr.split_once(" unless ").expect("the rule subtracts runs");
+    assert!(subtracted.contains("spira_runtime_task_runs_total") && subtracted.contains("cause=~\"forge|timer\""), "{subtracted}");
+    assert!(!subtracted.contains("cause!~"), "{subtracted}");
+}
+
 #[test_id(ttrryri)]
 #[test]
 fn the_reconciler_row_has_one_panel_per_measure_each_reading_a_series_the_engine_pushes() {

@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: sum by (task) (label_replace(sum_over_time(spira_gh_api_calls{caller=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish|deploy.verdict"}[1h]), "task", "$1", "caller", "(.*)")) unless on (task) sum by (task) (sum_over_time(spira_runtime_task_runs_total{task=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish|deploy.verdict",cause!~"period|timer"}[1h]))
+              expr: sum by (task) (label_replace(sum_over_time(spira_gh_api_calls{caller=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish|deploy.verdict"}[1h]), "task", "$1", "caller", "(.*)")) unless on (task) sum by (task) (sum_over_time(spira_runtime_task_runs_total{task=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish|deploy.verdict",cause=~"forge|timer"}[1h]))
           - refId: C
             datasourceUid: __expr__
             model:
