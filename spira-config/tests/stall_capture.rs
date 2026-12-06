@@ -94,3 +94,31 @@ fn a_backtrace_is_printed_line_by_line_and_capped() {
     assert!(text.contains("stall-capture: backtrace: #1 frame_1\n") && text.contains("stall-capture: backtrace: #80 frame_80\n"), "{text}");
     assert!(!text.contains("frame_81") && text.contains("stall-capture: backtrace: 20 more lines not shown"), "{text}");
 }
+
+#[test_id(tw51vqh)]
+#[test]
+fn a_sigterm_kill_takes_the_tests_descendants_with_it() {
+    let empty = testkit::TempDir::new("stall-capture-descendants");
+    let mut child = wrapper(empty.path().as_os_str())
+        .args([system_paths::BIN_SH, "-c", "sleep 600 & echo gc $! >&2; read line"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    let grandchild: u32 = line.trim().strip_prefix("gc ").and_then(|p| p.parse().ok()).expect(&line);
+    let _stdin = child.stdin.take().unwrap();
+    term(&child);
+    child.wait().unwrap();
+    let text = rest(err);
+    let stat = format!("{}/{grandchild}/stat", system_paths::PROC);
+    let gone = || std::fs::read_to_string(&stat).map(|s| s.contains(") Z ")).unwrap_or(true);
+    let mut spins = 0u32;
+    while !gone() && spins < 5_000_000 {
+        std::thread::yield_now();
+        spins += 1;
+    }
+    assert!(gone(), "the test's background child outlived the kill: {text}");
+}

@@ -106,7 +106,7 @@ const EXCERPT_CAP: usize = 300;
 const SHELL_CONTEXT: usize = 2;
 const TEST_BLOCK_CAP: usize = 20;
 /// A timed-out test's block holds its stall capture, which runs longer than a panic.
-const TIMEOUT_BLOCK_CAP: usize = 120;
+const TIMEOUT_BLOCK_CAP: usize = 200;
 pub const NO_FAILURE_FOUND: &str =
     "(no failure lines matched; the last 80 lines of the output follow)";
 
@@ -222,6 +222,26 @@ mod tests {
 
     fn files() -> Vec<(String, Vec<u8>)> {
         vec![("trial.out".into(), b"red \xff\n".to_vec()), ("sift.txt".into(), b"why".to_vec())]
+    }
+
+    #[test_id(td0q2gq)]
+    #[test]
+    fn a_timeout_block_keeps_a_stall_capture_at_its_largest() {
+        let mut log = String::from("        TIMEOUT [   2.0s] (1/1) fx t::sleeper\n");
+        for i in 0..64 {
+            log.push_str(&format!("                stall-capture: wchan: thread {i} t: pipe_read\n"));
+        }
+        log.push_str("                stall-capture: wchan: 4 more threads not shown\n");
+        for i in 0..20 {
+            log.push_str(&format!("                stall-capture: io: line {i}\n"));
+        }
+        for i in 0..80 {
+            log.push_str(&format!("                stall-capture: backtrace: frame {i}\n"));
+        }
+        log.push_str("                stall-capture: backtrace: 9 more lines not shown\n");
+        log.push_str("\n  Cancelling due to test failure\n");
+        let excerpt = failure_excerpt(&log);
+        assert!(excerpt.contains("backtrace: 9 more lines not shown"), "{excerpt}");
     }
 
     #[test_id(td8dzs0)]

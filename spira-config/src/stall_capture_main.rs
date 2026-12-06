@@ -16,6 +16,9 @@ const BACKTRACE_WAIT: Duration = Duration::from_secs(2);
 const MAX_THREADS: usize = 64;
 const MAX_BACKTRACE_LINES: usize = 80;
 const BACKTRACE_PROGRAM: &str = "eu-stack";
+// prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY): Yama otherwise refuses eu-stack a non-descendant tracee
+const PR_SET_PTRACER: libc::c_int = 0x5961_6d61;
+const PR_SET_PTRACER_ANY: libc::c_ulong = -1i64 as libc::c_ulong;
 const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
 fn say(out: &mut impl Write, line: &str) {
@@ -231,7 +234,7 @@ fn main() -> ExitCode {
                 0,
                 0,
             );
-            libc::prctl(0x5961_6d61, -1i64 as libc::c_ulong, 0, 0, 0);
+            libc::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
             Ok(())
         });
