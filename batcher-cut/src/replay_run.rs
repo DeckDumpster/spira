@@ -279,8 +279,13 @@ impl RoundOps for ReplayOps {
         let mut done = self.done.borrow_mut();
         if !done.ejected.contains(&member.id) {
             done.ejected.push(member.id.clone());
+            done.head = format!("without-{}", done.ejected.join("+"));
         }
         Ok(())
+    }
+    fn eject_returned(&mut self, member: &Member, filters: &[String], why: &str) -> Result<(), String> {
+        self.done.borrow_mut().evidence.push((member.id.clone(), why.to_string()));
+        self.eject(member, filters, true)
     }
     fn eject_on(&mut self, member: &Member, filter: &str, line: &str, _: &[String], owner: bool) -> Result<(), String> {
         self.done.borrow_mut().evidence.push((member.id.clone(), line.to_string()));
@@ -315,6 +320,9 @@ impl RoundOps for ReplayOps {
     fn record(&mut self, _: u32, _: &batcher::attrib::Decision) {}
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {
         self.returned.clone()
+    }
+    fn await_mender(&mut self, red: &str, _: &[Member], _: &mut dyn FnMut()) -> batcher::drive::MenderSays {
+        crate::endpass::says_of(self.returned.clone(), red).unwrap_or_else(|why| batcher::drive::MenderSays::Silent { why })
     }
 }
 

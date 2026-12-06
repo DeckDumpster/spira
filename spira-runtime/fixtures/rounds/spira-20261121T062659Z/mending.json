@@ -1,0 +1,13 @@
+[
+ {
+  "pass": 1,
+  "suite": "integration-tests",
+  "state": "RETURNED",
+  "deadline": 1795316829,
+  "returned": [
+   "sp-rntiti"
+  ],
+  "ask_open": false,
+  "diagnosis": "sp-rntiti breaks the failing assertion."
+ }
+]
