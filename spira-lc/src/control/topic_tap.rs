@@ -1,16 +1,17 @@
 //! The topic tap: a subscription to `#` on the broker that keeps one record per topic family ever
 //! published, since the broker lists none and forgets chatter. It speaks MQTT 5 because a 3.1.1
-//! subscription is handed every live publish with its retain flag cleared. It publishes nothing.
+//! subscription is handed every live publish with its retain flag cleared. It publishes only the
+//! clearing of a retained `publisher/<name>` record whose name no family has as a resident.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ports::{Rng, SeededRng};
 use rumqttc::v5::mqttbytes::v5::{Filter, Packet, Publish, RetainForwardRule, SubscribeReasonCode};
 use rumqttc::v5::mqttbytes::QoS;
-use rumqttc::v5::{Client, ConnectionError, Event, MqttOptions};
+use rumqttc::v5::{Client, ConnectionError, Event, MqttOptions, RecvTimeoutError};
 use rumqttc::Transport;
 use serde::{Deserialize, Serialize};
 use spira_pub::link::{nothing_listening, sleep_until_readable, wait_out_refusal};
@@ -25,6 +26,8 @@ use crate::control::keys;
 const FLUSH: Duration = Duration::from_secs(5);
 /// How far a family's stored `last_seen` may trail while nothing else about it changes.
 const LAST_SEEN_RESOLUTION: Duration = Duration::from_secs(60 * 60);
+/// The first level of every publisher's presence topic, `publisher/<name>`.
+const PRESENCE: &str = "publisher";
 /// Publisher names kept per family, of each kind.
 const NAMES: usize = 16;
 /// Rows one txn writes, leaving room for the request and events keys.
@@ -75,8 +78,19 @@ impl TopicRecord {
     }
 }
 
+/// What the broker last said of one publisher name.
+#[derive(Default)]
+struct Presence {
+    up: bool,
+    /// When it was first heard gone since it was last up.
+    gone_since: Option<Instant>,
+    /// The families an up record announced, as filters.
+    families: Vec<String>,
+}
+
 #[derive(Default)]
 struct Registry {
+    presence: BTreeMap<String, Presence>,
     rows: BTreeMap<String, TopicRecord>,
     /// Each family's record as it was read from the store, or last taken to be written.
     written: BTreeMap<String, TopicRecord>,
@@ -89,6 +103,7 @@ struct Registry {
 impl Registry {
     fn saw(&mut self, topic: &str, retained: bool, publisher: Option<&str>, resident: bool, now_ms: u64) {
         let family = topics::family(topic);
+        let announced = self.announced(&family);
         let row = self.rows.entry(family.clone()).or_insert_with(|| TopicRecord {
             family: family.clone(),
             retained,
@@ -102,13 +117,81 @@ impl Registry {
         row.retained = retained;
         row.last_seen = row.last_seen.max(now_ms);
         keep(&mut row.publishers, publisher);
-        keep(&mut row.resident, publisher.filter(|_| resident));
-        if self.written.get(&family).is_none_or(|written| row.outdates(written)) {
-            self.changed.insert(family);
+        keep(&mut row.resident, publisher.filter(|p| resident && (announced.is_empty() || announced.contains(*p))));
+        self.settle(&family, &announced);
+    }
+
+    /// The up publishers that announced a filter meeting `family`.
+    fn announced(&self, family: &str) -> BTreeSet<String> {
+        let meets = |p: &Presence| p.up && p.families.iter().any(|f| topics::filter_meets_family(f, family));
+        self.presence.iter().filter(|(_, p)| meets(p)).map(|(n, _)| n.clone()).collect()
+    }
+
+    /// A family with an announcing publisher is resident to the announcers alone: a name an
+    /// earlier release left is superseded.
+    fn settle(&mut self, family: &str, announced: &BTreeSet<String>) {
+        let Some(row) = self.rows.get_mut(family) else { return };
+        if !announced.is_empty() {
+            row.resident = announced.iter().take(NAMES).cloned().collect();
+        }
+        if self.written.get(family).is_none_or(|written| row.outdates(written)) {
+            self.changed.insert(family.to_string());
         }
     }
 
-    fn load(&mut self, stored: Vec<TopicRecord>) {
+    /// Applies what the broker holds of `publisher/<name>`; an empty payload is a clearing.
+    fn heard_presence(&mut self, name: &str, payload: &[u8], now_ms: u64) {
+        let value: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
+        if value.is_null() {
+            self.presence.remove(name);
+        } else {
+            let families = value["families"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default();
+            let up = value["state"] == "up";
+            let gone_since = if up { None } else { self.presence.get(name).and_then(|p| p.gone_since).or_else(|| Some(Instant::now())) };
+            self.presence.insert(name.to_string(), Presence { up, gone_since, families });
+        }
+        self.reconcile(now_ms);
+    }
+
+    fn reconcile(&mut self, now_ms: u64) {
+        if !self.loaded {
+            return;
+        }
+        let wanted: BTreeSet<String> =
+            self.presence.values().filter(|p| p.up).flat_map(|p| p.families.iter()).filter(|f| topics::family(f) == **f).cloned().collect();
+        for family in wanted {
+            self.rows.entry(family.clone()).or_insert_with(|| TopicRecord {
+                family,
+                retained: true,
+                mixed: false,
+                first_seen: now_ms,
+                last_seen: now_ms,
+                publishers: BTreeSet::new(),
+                resident: BTreeSet::new(),
+            });
+        }
+        for family in self.rows.keys().cloned().collect::<Vec<_>>() {
+            let announced = self.announced(&family);
+            self.settle(&family, &announced);
+        }
+    }
+
+    /// The retained `publisher/<name>` records of names gone for a while and resident of no
+    /// family, which nothing else will ever clear. What the broker still holds is heard again at a reconnect.
+    fn take_clears(&mut self) -> Vec<String> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        let resident: BTreeSet<&String> = self.rows.values().flat_map(|r| r.resident.iter()).collect();
+        let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= FLUSH);
+        let clears: Vec<String> = self.presence.iter().filter(|(n, p)| !p.up && held(p) && !resident.contains(n)).map(|(n, _)| n.clone()).collect();
+        for name in &clears {
+            self.presence.remove(name);
+        }
+        clears.iter().map(|n| format!("publisher/{n}")).collect()
+    }
+
+    fn load(&mut self, stored: Vec<TopicRecord>, now_ms: u64) {
         for old in stored {
             let row = match self.rows.remove(&old.family) {
                 Some(seen) => {
@@ -124,6 +207,7 @@ impl Registry {
             self.written.insert(old.family.clone(), old);
         }
         self.loaded = true;
+        self.reconcile(now_ms);
     }
 
     fn take_changed(&mut self) -> Vec<TopicRecord> {
@@ -147,7 +231,7 @@ fn flush<B: Backend>(registry: &Mutex<Registry>, contract: &Contract<B>, writer:
             .into_iter()
             .map(|i| serde_json::from_value(i.value.data).map_err(|e| format!("the record is unread: {}: {e}", i.key)))
             .collect::<Result<_, String>>()?;
-        lock(registry).load(stored);
+        lock(registry).load(stored, contract.wall_ms());
     }
     let changed = lock(registry).take_changed();
     for (n, chunk) in changed.chunks(CHUNK).enumerate() {
@@ -220,13 +304,19 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, socket: Path
     spawn(
         "lc-topic-tap",
         Box::new(move || {
+            let (heard_by, due_by) = (registry.clone(), registry.clone());
+            let heard_now = clocked.clone();
             listen(&socket, &client_id, |p| {
                 let user = p.properties.as_ref().map_or(&[][..], |p| &p.user_properties);
                 let property = |name: &str| user.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
                 let topic = String::from_utf8_lossy(&p.topic);
                 let now = clocked.contract().wall_ms();
-                lock(&registry).saw(&topic, p.retain, property(PUBLISHER_PROPERTY), property(RESIDENT_PROPERTY) == Some("true"), now);
-            })
+                let mut registry = lock(&heard_by);
+                registry.saw(&topic, p.retain, property(PUBLISHER_PROPERTY), property(RESIDENT_PROPERTY) == Some("true"), now);
+                if let Some(name) = topic.strip_prefix(PRESENCE).and_then(|n| n.strip_prefix('/')).filter(|n| !n.contains('/')) {
+                    registry.heard_presence(name, &p.payload, heard_now.contract().wall_ms());
+                }
+            }, move || lock(&due_by).take_clears())
         }),
     )
 }
@@ -241,7 +331,7 @@ struct Ended {
 
 /// Holds a subscription for as long as there is a broker, waiting for the next one to make its
 /// socket in between.
-fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish)) {
+fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish), mut due: impl FnMut() -> Vec<String>) {
     let mut watch = SocketWatch::new(socket);
     // Whether the broker's socket has just appeared, so a refusal is a not-yet.
     let mut announced = false;
@@ -251,7 +341,7 @@ fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish)) {
         let armed = watch.arm();
         watch.drain();
         let attempt = |_| {
-            let ended = session(socket, client_id, &mut heard);
+            let ended = session(socket, client_id, &mut heard, &mut due);
             if ended.refused { Err(ended) } else { Ok(ended) }
         };
         let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
@@ -271,7 +361,7 @@ fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish)) {
 }
 
 /// One connection, from the attempt to its end.
-fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish)) -> Ended {
+fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish), due: &mut impl FnMut() -> Vec<String>) -> Ended {
     let unmade = |why: String, refused: bool| Ended { why, connected: false, refused };
     let Some(path) = socket.to_str() else { return unmade(format!("socket path {} is not UTF-8", socket.display()), false) };
     let mut options = MqttOptions::new(client_id, path, 0);
@@ -291,12 +381,21 @@ fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish)) -> 
     everything.preserve_retain = true;
     // A value the broker replays at subscribe is not a publish.
     everything.retain_forward_rule = RetainForwardRule::Never;
+    let mut presence = Filter::new(format!("{}/+", PRESENCE), QoS::AtMostOnce);
+    presence.preserve_retain = true;
+    presence.retain_forward_rule = RetainForwardRule::OnEverySubscribe;
     let ended = |why: String| Ended { why, connected: true, refused: false };
-    if let Err(e) = client.try_subscribe_many([everything]) {
+    if let Err(e) = client.try_subscribe_many([everything, presence]) {
         return unmade(format!("cannot subscribe: {e}"), false);
     }
     loop {
-        match connection.recv() {
+        for topic in due() {
+            say(&format!("topic tap: cleared {topic}"));
+            if let Err(e) = client.try_publish(topic, QoS::AtLeastOnce, true, Vec::<u8>::new()) {
+                return ended(format!("cannot clear a retained record: {e}"));
+            }
+        }
+        match connection.recv_timeout(FLUSH) {
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => heard(&p),
             Ok(Ok(Event::Incoming(Packet::SubAck(ack)))) => {
                 if !ack.return_codes.iter().all(|c| matches!(c, SubscribeReasonCode::Success(_))) {
@@ -306,7 +405,8 @@ fn session(socket: &Path, client_id: &str, heard: &mut impl FnMut(&Publish)) -> 
             }
             Ok(Ok(_)) => {}
             Ok(Err(e)) => return ended(e.to_string()),
-            Err(_) => return ended("the client closed".to_string()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return ended("the client closed".to_string()),
         }
     }
 }
