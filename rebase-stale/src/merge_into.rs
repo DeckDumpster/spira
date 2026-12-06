@@ -223,6 +223,7 @@ pub fn move_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn repo_with(tmp: &testkit::TempDir, base: &str, member: &str, onto: &str, file: &str) -> (Git, String, String) {
         let dir = tmp.path().to_path_buf();
@@ -325,5 +326,95 @@ mod tests {
         let err = move_branch(&g, &run, "sp-x", &certified, &onto, &working).unwrap_err();
         assert!(err.starts_with("held:"), "{err}");
         assert_eq!(g.rev("spira/sp-x").unwrap(), certified);
+    }
+
+    fn leftover_on(tmp: &testkit::TempDir, g: &Git, at: &str) -> (PathBuf, PathBuf) {
+        let run = tmp.path().join("run");
+        let wt = run.join("worktree").join("sp-x");
+        std::fs::create_dir_all(&run).unwrap();
+        assert!(g.run(["worktree".as_ref(), "add".as_ref(), "-q".as_ref(), "-b".as_ref(), "spira/sp-x".as_ref(), wt.as_os_str(), at.as_ref()]).ok);
+        (run, wt)
+    }
+
+    /// Commits `text` onto `spira/sp-x` from a detached worktree, leaving the member's worktree behind.
+    fn commit_elsewhere(g: &Git, tmp: &testkit::TempDir, name: &str, text: &str) -> String {
+        let tip = g.rev("spira/sp-x").unwrap();
+        let dir = tmp.path().join(name);
+        assert!(g.run(["worktree".as_ref(), "add".as_ref(), "-q".as_ref(), "--detach".as_ref(), dir.as_os_str(), tip.as_ref()]).ok);
+        let e = Git::new(&dir, "t", "t@example.invalid");
+        std::fs::write(dir.join("f.txt"), text).unwrap();
+        assert!(e.run(["commit", "-q", "-a", "-m", "judged"]).ok);
+        let c = e.rev("HEAD").unwrap();
+        assert!(g.run(["update-ref", "refs/heads/spira/sp-x", &c, &tip]).ok);
+        c
+    }
+
+    #[test_id(tsf5gm8)]
+    #[test]
+    fn a_leftover_behind_a_commit_made_elsewhere_is_brought_to_the_tip_by_a_same_head_move() {
+        let tmp = testkit::TempDir::new("merge-into-behind");
+        let (g, certified, _onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(&tmp, &g, &certified);
+        let new = commit_elsewhere(&g, &tmp, "e1", "a\nm\nfixed\n");
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        move_branch(&g, &run, "sp-x", &new, &new, &known).unwrap();
+        let w = Git::new(&wt, "t", "t@example.invalid");
+        assert_eq!(w.porcelain().unwrap(), "");
+        assert_eq!(w.rev("HEAD").unwrap(), new);
+        assert_eq!(std::fs::read_to_string(wt.join("f.txt")).unwrap(), "a\nm\nfixed\n");
+    }
+
+    #[test_id(tm0972j)]
+    #[test]
+    fn a_leftover_behind_the_judged_tip_follows_a_real_move_to_a_later_commit() {
+        let tmp = testkit::TempDir::new("merge-into-behind-move");
+        let (g, certified, _onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(&tmp, &g, &certified);
+        let judged = commit_elsewhere(&g, &tmp, "e1", "a\nm\nfixed\n");
+        let later = commit_elsewhere(&g, &tmp, "e2", "a\nm\nfixed\nmore\n");
+        assert!(g.run(["update-ref", "refs/heads/spira/sp-x", &judged, &later]).ok);
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        move_branch(&g, &run, "sp-x", &judged, &later, &known).unwrap();
+        let w = Git::new(&wt, "t", "t@example.invalid");
+        assert_eq!(w.porcelain().unwrap(), "");
+        assert_eq!(w.rev("HEAD").unwrap(), later);
+    }
+
+    #[test_id(tbbh9q5)]
+    #[test]
+    fn a_leftover_with_an_edit_no_commit_carries_stays_dirty_and_unchanged() {
+        let tmp = testkit::TempDir::new("merge-into-edit");
+        let (g, certified, onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(&tmp, &g, &certified);
+        std::fs::write(wt.join("f.txt"), "precious\n").unwrap();
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        let err = move_branch(&g, &run, "sp-x", &certified, &onto, &known).unwrap_err();
+        assert!(err.contains("it has uncommitted changes"), "{err}");
+        assert_eq!(std::fs::read_to_string(wt.join("f.txt")).unwrap(), "precious\n");
+    }
+
+    #[test_id(tf3adap)]
+    #[test]
+    fn a_leftover_holding_an_untracked_file_stays_dirty() {
+        let tmp = testkit::TempDir::new("merge-into-untracked");
+        let (g, certified, onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(&tmp, &g, &certified);
+        std::fs::write(wt.join("new.txt"), "mine\n").unwrap();
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        let err = move_branch(&g, &run, "sp-x", &certified, &onto, &known).unwrap_err();
+        assert!(err.contains("it has uncommitted changes"), "{err}");
+        assert!(wt.join("new.txt").exists());
+    }
+
+    #[test_id(tvs3ani)]
+    #[test]
+    fn the_holder_of_a_worktree_behind_its_branch_is_a_leftover_not_dirty() {
+        let tmp = testkit::TempDir::new("merge-into-classify");
+        let (g, certified, _onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, _wt) = leftover_on(&tmp, &g, &certified);
+        commit_elsewhere(&g, &tmp, "e1", "a\nm\nfixed\n");
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        let h = classify_with(&g, "spira/sp-x", "sp-x", &run, &known);
+        assert!(matches!(h, Holder::Leftover { .. }), "{h:?}");
     }
 }
