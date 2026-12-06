@@ -97,6 +97,19 @@ pub fn registry_disable_via(run: Runner, bin: &str, home: &Path, test: &str, bea
     parse_disabled_row(&said).map_err(|e| format!("{bin} disable: {e}"))
 }
 
+/// `test-registry history` of `test`: its past rows and their fix beads.
+pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, String> {
+    let out = Bounded::output(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+        .args(["history", "--test", test])
+        .env(crate::real::HOME_ENV, home)
+        .stdin(Stdio::null()))
+        .map_err(|e| format!("{bin} history: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{bin} history --test {test} exited {}: {}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The row in `test-registry disable --json`'s stdout.
 pub fn parse_disabled_row(said: &str) -> Result<DisabledRow, String> {
     let v: serde_json::Value = serde_json::from_str(said).map_err(|e| format!("unparsed output: {e}"))?;
@@ -138,5 +151,17 @@ mod tests {
         testkit::write_exe(&tool, "#!/bin/sh\necho busy\nexit 3\n");
         let e = registry_disable(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa", "sp-fix", "r", "gate").unwrap_err();
         assert!(e.contains("exited 3") && e.contains("busy"), "{e}");
+    }
+
+    #[test_id(te8ihyp)]
+    #[test]
+    fn the_history_of_a_test_is_what_the_registry_prints_for_it() {
+        let dir = testkit::TempDir::new("gate-flip-history");
+        let tool = dir.path().join("test-registry");
+        testkit::write_exe(&tool, "#!/bin/sh\necho \"$1 $2 $3: disabled by sp-old\"\n");
+        let said = registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap();
+        assert_eq!(said.trim(), "history --test test:t0aaaaa: disabled by sp-old");
+        testkit::write_exe(&tool, "#!/bin/sh\nexit 3\n");
+        assert!(registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap_err().contains("exited 3"));
     }
 }

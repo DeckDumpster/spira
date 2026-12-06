@@ -340,6 +340,12 @@ declared tiers instead. Each red unit is then judged against the base on that un
   verdict, is `FAIL reason=branch-red`; `base` passes and files a base-red incident for at most three of
   the tests; `flaky` passes and disables at most three of them by registry row and fix bead. The
   verdict carries the judge's evidence.
+- A test red (or killed at the slow timeout) that passes on the gate's rerun of the same tree is put to the
+  gate judge (`spira/runes/gate-flip-judge.md`, same deadline), handed both runs, the branch's diff, the
+  test's registry history and reruns on the branch and base trees. `test` disables it by registry row and
+  fix bead; `host` writes neither and the verdict carries the evidence; `branch`, no verdict, or more than
+  three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch. A test with no
+  test id is not put to the judge.
 - The base trial could not run or could not judge (a definition that does not read, tools that cannot be
   attributed, a timeout): `NO_VERDICT reason=base-untestable`, with the tail of the base side's output. A red
   is never charged to the branch on a base that did not look.
