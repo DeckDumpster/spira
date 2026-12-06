@@ -2687,6 +2687,7 @@ version = "1.0.0"
 dependencies = [
  "serde_json",
  "spira-config",
+ "spira-otel",
  "spira-store",
  "spira-test-id",
  "testkit",

@@ -52,6 +52,7 @@ fn rule_verb(args: &[String]) -> i32 {
 }
 
 fn main() {
+    spira_otel::metrics::process::begin_with("steward", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("brief-check") => brief_check(&args[1..]),
@@ -61,5 +62,6 @@ fn main() {
             rule::CANNOT_TELL
         }
     };
+    spira_otel::metrics::process::finish(code);
     std::process::exit(code)
 }
