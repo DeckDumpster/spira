@@ -1134,7 +1134,7 @@ impl World {
     }
 
     /// Each repository's landings from the lifecycle's own landing record, with the unheld work waiting on it.
-    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params, stamps: &mut Vec<u64>) -> Result<Vec<RepoVelocity>, String> {
+    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<Vec<RepoVelocity>, String> {
         use ::reconciler_flow::io as flow;
         let baseline_s = (p.baseline_hours * 3600.0) as u64;
         let window_s = (p.window_hours * 3600.0) as u64;
@@ -1151,7 +1151,6 @@ impl World {
         for (repo, landings) in answer["landed_after"].as_object().into_iter().flatten() {
             for at in landings.as_array().into_iter().flatten().filter_map(|l| l["at"].as_u64()) {
                 if at >= baseline_start && at <= p.now {
-                    stamps.push(at);
                     entry(&mut repos, repo).landed_baseline += 1;
                     if at >= window_start {
                         entry(&mut repos, repo).landed += 1;
@@ -1176,8 +1175,7 @@ impl World {
         let (velocity_floor, dwell_limit) = flow::flow_floors(&self.desired_dir);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
         let live = self.flow_live();
-        let mut stamps: Vec<u64> = Vec::new();
-        let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p, &mut stamps));
+        let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p));
         let backlog = live.and_then(|rows| self.flow_backlog(rows));
         if let Ok(count) = &backlog {
             let _ = flow::record_backlog_in_process(&self.run_dir, p.now, *count, (p.baseline_hours * 1800.0) as u64);
@@ -1194,19 +1192,7 @@ impl World {
         let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel_window = (p.sentinel_timer_secs * 3).max(3600);
         let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window);
-        let hours = |h: f64| (h * 3600.0) as u64;
-        let (window, baseline_window) = (hours(p.window_hours), hours(p.baseline_hours));
-        let slid = |cuts: &[u64], at: Vec<u64>| crate::watchers::reconciler_flow::next_slide(p.now, cuts, at);
-        let stage_stamps = flow::stage_rows(endpoint).map(|rows| rows.iter().filter_map(tsd::query::ts_of).collect()).unwrap_or_default();
-        let backlog_stamps = flow::backlog_change_stamps(&self.run_dir, p.now.saturating_sub(baseline_window)).unwrap_or_default();
-        let slides_at = [
-            slid(&[window, window + baseline_window, baseline_window, hours(p.rework_window_hours)], [stage_stamps, backlog_stamps, stamps].concat()),
-            slid(&[sentinel_window], flow::sentinel_stamps(endpoint, p.now, sentinel_window)),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel, slides_at }).map_err(|e| e.to_string())
+        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel }).map_err(|e| e.to_string())
     }
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.

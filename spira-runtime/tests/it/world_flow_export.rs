@@ -287,16 +287,6 @@ fn a_window_holding_landings_across_a_runtime_restart_counts_them_and_raises_not
     assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
 }
 
-#[test_id(tirswnx)]
-#[test]
-fn the_snapshot_names_the_instant_the_first_landing_leaves_the_window() {
-    let dir = testkit::TempDir::new("world-flow-slides");
-    let snap = snapshot_at(&world_answering_dwell(&dir, "w", dwell_answer(&[NOW - 1500, NOW - 80_000], true)), INCIDENT_PARAMS);
-    assert_eq!(snap.slides_at, Some(NOW + 300), "the half-hour window drops the landing 1500 s old in 300 s");
-    let none = snapshot_at(&world_answering_dwell(&dir, "n", dwell_answer(&[], true)), INCIDENT_PARAMS);
-    assert_eq!(none.slides_at, None, "no sample, nothing for time alone to move");
-}
-
 #[test_id(tw3h5r4)]
 #[test]
 fn a_landing_index_that_does_not_reach_the_window_reads_unobservable_and_mails_no_gap() {
@@ -325,7 +315,7 @@ fn waiting_work_the_dwell_answer_does_not_list_counts_under_the_dash_repo() {
 
 #[test_id(tkvwg3a)]
 #[test]
-fn two_passes_at_one_backlog_count_leave_one_sample_and_one_moment_to_look_again() {
+fn two_passes_at_one_backlog_count_leave_one_sample() {
     let dir = testkit::TempDir::new("world-flow-backlog-still");
     let sock = dir.path().join("lc.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -344,9 +334,8 @@ fn two_passes_at_one_backlog_count_leave_one_sample_and_one_moment_to_look_again
     std::fs::write(run.join("tsd/.bead-stage-checkpoint-lifecycle.json"), r#"{"last_seq":7}"#).unwrap();
     let w = World { lc_socket: sock, run_dir: run.clone(), ..World::default() };
     let at = |now: u64| snapshot_at(&w, &INCIDENT_PARAMS.replace("1700000000", &now.to_string()));
-    let (first, second) = (at(NOW), at(NOW + 5));
+    let (first, _) = (at(NOW), at(NOW + 5));
     assert_eq!(first.backlog, Ok(1), "the pass counted the backlog");
     let family = std::fs::read_to_string(run.join("tsd/backlog.jsonl")).unwrap();
     assert_eq!(family.lines().count(), 1, "a second pass at the same count writes no sample:\n{family}");
-    assert_eq!((first.slides_at, second.slides_at), (Some(NOW + 1800), Some(NOW + 1800)), "the one sample leaves the half-hour window once");
 }
