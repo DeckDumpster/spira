@@ -106,9 +106,15 @@ pub fn act(effect: &str, topics: &Topics) -> Act {
 /// connected for the life of the process.
 pub const SOURCE: &str = "spira-runtime";
 
-/// The families this process is resident for, announced by every publisher that takes `SOURCE`
-/// (they share one presence record, so each must say the same).
-pub const FAMILIES: &[&str] = &["pr/+/+"];
+const FAMILIES: &[&str] = &["pr/+/+"];
+
+/// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
+/// must announce the same families.
+pub fn source_publisher() -> Result<Publisher, spira_pub::PubError> {
+    let publisher = Publisher::new(SOURCE)?;
+    publisher.resident_for(FAMILIES);
+    Ok(publisher)
+}
 
 /// The publisher of every task's pr/# topics: the topics each task holds open are what a
 /// reconnect says again.
@@ -119,7 +125,6 @@ pub struct PrTopics {
 
 impl PrTopics {
     pub fn new(publisher: Publisher) -> PrTopics {
-        publisher.resident_for(FAMILIES);
         let topics = ResidentTopics::new(publisher);
         topics.connect();
         PrTopics { topics, open: Mutex::new(BTreeMap::new()) }
@@ -164,7 +169,7 @@ impl PrPublishers {
 
     fn get(&self) -> Option<Arc<PrTopics>> {
         let mut held = self.source.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only by effects on the pool
-        let build = || Publisher::new(SOURCE).inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
+        let build = || source_publisher().inspect_err(|e| eprintln!("{SOURCE}: nothing will be published: {e}")).ok().map(|p| Arc::new(PrTopics::new(p)));
         held.get_or_insert_with(build).clone()
     }
 

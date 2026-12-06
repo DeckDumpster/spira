@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ports::{Rng, SeededRng};
 use rumqttc::v5::mqttbytes::v5::{Filter, Packet, Publish, RetainForwardRule, SubscribeReasonCode};
@@ -82,6 +82,8 @@ impl TopicRecord {
 #[derive(Default)]
 struct Presence {
     up: bool,
+    /// When it was first heard gone since it was last up.
+    gone_since: Option<Instant>,
     /// The families an up record announced, as filters.
     families: Vec<String>,
 }
@@ -144,7 +146,9 @@ impl Registry {
             self.presence.remove(name);
         } else {
             let families = value["families"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default();
-            self.presence.insert(name.to_string(), Presence { up: value["state"] == "up", families });
+            let up = value["state"] == "up";
+            let gone_since = if up { None } else { self.presence.get(name).and_then(|p| p.gone_since).or_else(|| Some(Instant::now())) };
+            self.presence.insert(name.to_string(), Presence { up, gone_since, families });
         }
         self.reconcile(now_ms);
     }
@@ -172,14 +176,15 @@ impl Registry {
         }
     }
 
-    /// The retained `publisher/<name>` records of names gone and resident of no family, which
-    /// nothing else will ever clear. What the broker still holds is heard again at a reconnect.
+    /// The retained `publisher/<name>` records of names gone for a while and resident of no
+    /// family, which nothing else will ever clear. What the broker still holds is heard again at a reconnect.
     fn take_clears(&mut self) -> Vec<String> {
         if !self.loaded {
             return Vec::new();
         }
         let resident: BTreeSet<&String> = self.rows.values().flat_map(|r| r.resident.iter()).collect();
-        let clears: Vec<String> = self.presence.iter().filter(|(n, p)| !p.up && !resident.contains(n)).map(|(n, _)| n.clone()).collect();
+        let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= FLUSH);
+        let clears: Vec<String> = self.presence.iter().filter(|(n, p)| !p.up && held(p) && !resident.contains(n)).map(|(n, _)| n.clone()).collect();
         for name in &clears {
             self.presence.remove(name);
         }

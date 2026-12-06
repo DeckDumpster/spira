@@ -330,11 +330,7 @@ impl Effects {
     }
 
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
-        let build = || {
-            let publisher = spira_pub::Publisher::new(pr_topics::SOURCE).inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok()?;
-            publisher.resident_for(pr_topics::FAMILIES);
-            Some(watch_topics::WatchTopics::new(publisher))
-        };
+        let build = || pr_topics::source_publisher().inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
         self.watch_topics.get_or_init(build).as_ref()
     }
 

@@ -397,6 +397,7 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     let held = |broker: &Broker| broker.retained("publisher/+").into_iter().map(|(t, _)| t).filter(|t| retired.contains(&t.as_str())).count();
     assert_eq!(held(&broker), 3, "the gone records persist");
 
+    let heard_at_connect: Vec<(String, String)> = broker.retained("publisher/+");
     let _source = pr_source(&broker);
     let server = Server::start(&home, &broker, PINNED_NOW + 100);
     let families = ["pr/+/+", "pr/spira/+", "pr/deckdumpster/+"];
@@ -404,4 +405,35 @@ fn an_upgrade_drops_retired_residents_and_clears_their_retained_gone_records() {
     assert_eq!(families.map(|f| residents(&rows, f)), [json!(["spira-runtime"]), json!(["spira-runtime"]), json!(["spira-runtime"])]);
     server.wait_said("cleared publisher/", 3);
     assert_eq!(held(&broker), 0);
+
+    use spira_sub::core::{Core, Mode, Saved, TopicRow};
+    let record: Vec<TopicRow> = rows.iter().filter(|r| r["family"].as_str().is_some_and(|f| f.starts_with("pr/"))).map(|r| serde_json::from_value(r.clone()).unwrap()).collect();
+    let clock = VirtualClock::new(1_000_000);
+    let mut core = Core::new(Arc::new(clock.clone()), Saved::default(), Duration::from_secs(60));
+    core.set_topics(record);
+    core.add("pr/#", "", false, Mode::Spending).unwrap();
+    let hear = |core: &mut Core, topic: &str, payload: &Value| core.message(topic, payload.to_string().as_bytes(), true, Mode::Spending);
+    for (topic, payload) in &heard_at_connect {
+        hear(&mut core, topic, &serde_json::from_str(payload).unwrap());
+    }
+    hear(&mut core, "publisher/spira-runtime", &json!({"state": "up", "since_ms": 1}));
+    clock.advance(60_000);
+    let told = core.flush_due(Mode::Spending);
+    assert!(told.lines.is_empty(), "{:?}", told.lines);
+    let listing = core.list("pr", true, 1, spira_sub::protocol::ReadingState::Reading);
+    for retired_name in ["pr-notify", "queue.step"] {
+        assert!(!listing.contains(retired_name), "{listing}");
+    }
+    assert!(listing.matches("spira-runtime up").count() >= 3, "{listing}");
+
+    hear(&mut core, "publisher/spira-runtime", &json!({"state": "gone"}));
+    hear(&mut core, "publisher/spira-runtime", &json!({"state": "up", "since_ms": 2}));
+    clock.advance(60_000);
+    assert!(core.flush_due(Mode::Spending).lines.is_empty(), "back inside the grace");
+    hear(&mut core, "publisher/spira-runtime", &json!({"state": "gone"}));
+    clock.advance(60_000);
+    let told = core.flush_due(Mode::Spending);
+    assert_eq!(told.lines.iter().filter(|l| l.contains("publisher/spira-runtime state=gone — blinds")).count(), 1, "{:?}", told.lines);
+    clock.advance(60_000);
+    assert!(core.flush_due(Mode::Spending).lines.is_empty(), "told once");
 }
