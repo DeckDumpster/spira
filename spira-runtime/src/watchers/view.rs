@@ -59,6 +59,13 @@ pub struct Carry {
 
 /// The dismissal files as they should now read; `rewrite` is false when only the absence marks
 /// change.
+impl Carry {
+    /// Whether the task looks again after its interval: a review is open, or a dismissal is ageing. Otherwise the daemon's files wake it.
+    pub fn polls(&self) -> bool {
+        self.want.as_deref() == Some(HUNK) || !self.absent.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forget {
     pub rewrite: bool,
@@ -135,10 +142,13 @@ impl Handler for View {
             ctx.event().set("view.hunk_error", why.as_str());
         }
         let stored = carried::<Carry>(view, &ev.stream, STATE);
+        if snap.live.is_none() {
+            return stored.polls().then(|| Command::Due { at: ev.at + self.interval_ms }).into_iter().collect();
+        }
         let seen = Carry { want: stored.want.clone().filter(|_| !snap.seed), ..stored.clone() };
         let decision = self.decide(&seen, snap.live.as_deref(), &snap.dismissed, ev.at / 1000);
         let mut cmds = vec![];
-        if decision.carry.want.as_deref() == Some(HUNK) || !decision.carry.absent.is_empty() || snap.live.is_none() {
+        if decision.carry.polls() {
             cmds.push(Command::Due { at: ev.at + self.interval_ms });
         }
         if decision.carry != stored {
@@ -206,6 +216,16 @@ mod tests {
         let carry = Carry { want: Some(BRAIN.into()), absent: BTreeMap::from([("a".to_string(), T0 - DAY - 1)]) };
         let d = cfg().decide(&carry, None, &dismissed(&["a"]), T0);
         assert_eq!((d.carry, d.flip, d.forget), (carry, None, None));
+    }
+
+    #[test_id(tj90dqx)]
+    #[test]
+    fn a_hunk_that_did_not_answer_is_asked_again_only_while_a_review_or_a_dismissal_is_open() {
+        let asked = |carry: &Carry| cfg().decide(carry, None, &dismissed(&[]), T0).carry.polls();
+        assert!(!asked(&Carry::default()), "no review was open: the daemon's own files wake the task");
+        assert!(!asked(&after(BRAIN)));
+        assert!(asked(&after(HUNK)), "an open review must still be seen to end");
+        assert!(asked(&Carry { want: Some(BRAIN.into()), absent: BTreeMap::from([("a".to_string(), T0)]) }), "a dismissal is still ageing");
     }
 
     #[test_id(t4hqo2r)]
