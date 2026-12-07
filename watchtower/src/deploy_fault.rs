@@ -44,9 +44,10 @@ fn last_attempt(stamp: &str, head: &str) -> Option<i64> {
 }
 
 /// What an attempt runs against, as one digest: the same digest would fail the same way.
-fn attempt_identity(cfg: &Cfg, spec: &str, verb: &str, head: &str) -> String {
+/// `runs` is the binary the attempt executes, which for an activation is the head's own.
+fn attempt_identity(cfg: &Cfg, spec: &str, runs: &str, head: &str) -> String {
     let digest = |path: &str| std::fs::read(path).map_or_else(|e| e.kind().to_string(), |b| sha256_hex(&b));
-    let mut inputs = format!("{verb} {head}\n{}\n", digest(&cfg.release_bin));
+    let mut inputs = format!("{head}\n{}\n{runs} {}\n", digest(&cfg.release_bin), digest(runs));
     for layer in spec.split(':').filter(|p| !p.is_empty()) {
         inputs.push_str(&format!("{layer} {}\n", digest(layer)));
     }
@@ -60,8 +61,9 @@ fn failed_under<'a>(stamp: &'a str, head: &str, identity: &str) -> Option<&'a st
     (lines.next() == Some(identity)).then(|| lines.next().unwrap_or(""))
 }
 
-fn refused(cfg: &Cfg, spec: &str, failure: &str) -> String {
-    format!("{failure}. The retry is refused until an input changes: the release binary {} or the configuration {spec}", cfg.release_bin)
+fn refused(cfg: &Cfg, spec: &str, runs: &str, failure: &str) -> String {
+    let own = if runs == cfg.release_bin { String::new() } else { format!(" or {runs}") };
+    format!("{failure}. The retry is refused until an input changes: the release binary {}{own}, or the configuration {spec}", cfg.release_bin)
 }
 
 fn retry_build(cfg: &Cfg, head: &str) -> Retry {
@@ -200,12 +202,14 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
         let last = last_attempt(&stamped, head);
         let built = cfg.releases.as_deref().filter(|r| r.join(head).join("bin/release").is_file());
         let spec = spira_config::process::spec().unwrap_or_default();
-        let identity = attempt_identity(cfg, &spec, if built.is_some() { "activate" } else { "build" }, head);
+        let runs = built.map_or_else(|| cfg.release_bin.clone(), |r| r.join(head).join("bin/release").display().to_string());
+        let identity = attempt_identity(cfg, &spec, &runs, head);
+        let mut newly_failed = false;
         let status = release_status(cfg, head);
         let retried = if let Some(how) = status.as_ref().ok().and_then(|(current, _)| superseded(cfg, current, head)) {
             Retry::Activated(how)
         } else if let Some(failure) = failed_under(&stamped, head, &identity) {
-            Retry::Not(refused(cfg, &spec, failure))
+            Retry::Not(refused(cfg, &spec, &runs, failure))
         } else if retry_due(last, now, cfg.retry_secs) {
             let _ = std::fs::write(&stamp, format!("{head} {now}"));
             let tried = match built {
@@ -215,7 +219,8 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             match tried {
                 Retry::Failed(failure) => {
                     let _ = std::fs::write(&stamp, format!("{head} {now}\n{identity}\n{failure}"));
-                    Retry::Not(refused(cfg, &spec, &failure))
+                    newly_failed = true;
+                    Retry::Not(refused(cfg, &spec, &runs, &failure))
                 }
                 other => other,
             }
@@ -236,11 +241,17 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             marker.display(),
             cfg.repo
         );
+        let reference = format!("incident:deploy-fault:{name}:{head}");
         let f = Finding::new(db, home_repo, &fault_title(&name, head, why), &body)
             .priority(1)
-            .reference(format!("incident:deploy-fault:{name}:{head}"))
+            .reference(reference.clone())
             .cause("deploy-fault");
-        standing.push(format!("incident:deploy-fault:{name}:{head}"));
+        // The intake drops the body of a reference it already holds, so a new failure ends the
+        // held alarm and is filed afresh.
+        if newly_failed {
+            incident::clear_ended(run_dir, |r| r == reference);
+        }
+        standing.push(reference);
         incident::alarm(&f);
         log(&format!("watchtower: deploy-fault-check: {name} {head} — {retried}"));
     }
@@ -359,7 +370,7 @@ mod tests {
             std::fs::write(&layer, "[spira]\n").unwrap();
             let env = testkit::env(&[("SPIRA_TOML", layer.to_str())]);
             let bin = t.path().join("release");
-            testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[]}}'; exit 0; fi\necho \"$*\" >> {}\necho 'release: refused; nothing changed' >&2\nexit 1\n", t.path().join("calls").display()));
+            testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[{{\"sha\":\"{head}\",\"state\":\"accepted\"}}]}}'; exit 0; fi\necho \"$*\" >> {}\necho 'release: refused; nothing changed' >&2\nexit 1\n", t.path().join("calls").display()));
             std::fs::write(t.path().join("queue/spira/deploy-fault"), format!("{head} release build exited 1\n")).unwrap();
             let cfg = Cfg { release_bin: bin.display().to_string(), repo: repo.display().to_string(), retry_secs: 1800, build_timeout_secs: 5, releases: Some(t.path().join("releases")) };
             NotBuilt { t, cfg, head, _env: env }
@@ -369,8 +380,21 @@ mod tests {
             run(now, &self.t.path().join("queue"), &self.t.path().join("run"), "db", "spira", &self.cfg);
         }
 
+        fn ran(&self, verb: &str) -> usize {
+            std::fs::read_to_string(self.t.path().join("calls")).unwrap_or_default().lines().filter(|l| l.starts_with(verb)).count()
+        }
+
         fn builds(&self) -> usize {
-            std::fs::read_to_string(self.t.path().join("calls")).unwrap_or_default().lines().filter(|l| l.starts_with("build ")).count()
+            self.ran("build ")
+        }
+
+        /// Gives the head an accepted release whose `activate` fails.
+        fn build_release(&self) -> String {
+            let bin = format!("releases/{}/bin", self.head);
+            std::fs::create_dir_all(self.t.path().join(&bin)).unwrap();
+            let bin = format!("{bin}/release");
+            testkit::write_exe(self.t.path().join(&bin), &format!("#!/bin/sh\necho \"$*\" >> {}\nexit 1\n", self.t.path().join("calls").display()));
+            bin
         }
 
         fn last_alarm(&self) -> String {
@@ -435,5 +459,32 @@ mod tests {
         assert_eq!(f.builds(), 1, "not before the retry interval");
         f.pass(1000 + 1800);
         assert_eq!(f.builds(), 2);
+    }
+
+    #[test_id(teac6ip)]
+    #[test]
+    fn a_failed_activation_is_refused_until_the_heads_own_binary_changes() {
+        let f = NotBuilt::new(false);
+        let bin = f.build_release();
+        f.pass(1000);
+        f.pass(1000 + 1800);
+        assert_eq!(f.ran("activate "), 1);
+        assert!(f.last_alarm().contains("retry is refused") && f.last_alarm().contains(&bin), "{}", f.last_alarm());
+        f.append(&bin, "# rebuilt\n");
+        f.pass(1000 + 3600);
+        assert_eq!(f.ran("activate "), 2);
+    }
+
+    #[test_id(tmqkv22)]
+    #[test]
+    fn a_new_failure_ends_the_held_alarm_once_so_the_intake_files_its_text() {
+        use crate::incident::recorder::Call;
+        let f = NotBuilt::new(false);
+        let reference = format!("incident:deploy-fault:spira:{}", f.head);
+        std::fs::write(f.t.path().join("run/incident-alarms.tsv"), format!("{reference}\t1\t1\tt\n")).unwrap();
+        f.pass(1000);
+        f.pass(1000 + 1800);
+        let calls = crate::incident::recorder::calls();
+        assert!(matches!(&calls[..], [Call::Cleared(r), Call::Raised(_), Call::Raised(_)] if *r == reference), "{calls:?}");
     }
 }
