@@ -599,8 +599,6 @@ mod held_slots_tests {
         slots_samples_in_process(t.path(), now, cadence_s).map(|(prev, current)| (prev.live, current.live))
     }
 
-    /// A pass lands one cadence plus its probe time after the last, so a row is only known to
-    /// have held once a second cadence has gone by with no newer one.
     #[test_id(ti9afwh)]
     #[test]
     fn the_newest_slots_row_names_when_it_will_have_stood_for_both_samples() {
@@ -611,6 +609,8 @@ mod held_slots_tests {
         assert_eq!(slots_settle_at(t.path(), AT + 120, 60), None);
     }
 
+    /// A pass lands one cadence plus its probe time after the last, so a row is only known to
+    /// have held once a second cadence has gone by with no newer one.
     #[test_id(t0whrux)]
     #[test]
     fn a_row_is_both_samples_only_once_it_has_stood_past_the_next_pass() {

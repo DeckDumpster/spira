@@ -366,10 +366,8 @@ impl Handler for ReconcilerFlow {
             return vec![];
         }
         if ev.kind.tag != EFFECT_SUCCEEDED {
-            // The lost look spent its deadline: a gap still unmailed has no other cause to bring it back.
-            let carry: Carry = super::carried(view, &ev.stream, STATE);
-            let waiting = carry.state.keys().any(|key| !carry.alerted.contains_key(key));
-            return waiting.then(|| Command::Due { at: ev.at.saturating_add(self.look_gap_ms) }).into_iter().collect();
+            // The lost look spent whatever deadline asked for it, and a quiet system gives no other cause.
+            return vec![Command::Due { at: ev.at.saturating_add(self.look_gap_ms) }];
         }
         let Ok(snap) = serde_json::from_str::<FlowSnapshot>(&ev.kind.body) else {
             return vec![];

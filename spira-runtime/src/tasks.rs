@@ -1544,6 +1544,7 @@ mod tests {
             e if e == skuld_drafts::OBSERVE => r#"{"through":1,"requests":[]}"#.into(),
             e if e == f::intake_gh_closeout::OBSERVE => r#"{"halted":false,"pending":{"Ok":0},"rev":""}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
+            e if e == reconciler_flow::OBSERVE => serde_json::to_string(&reconciler_flow::FlowSnapshot::halted(1)).unwrap(),
             e if e == wake_audit::READS => "[]".into(),
             e if e == reconciler_rows::PASS => serde_json::to_string(&crate::row_host::PassOut::default()).unwrap(),
             e if e == standing::hold_sweep::OBSERVE || e == standing::suspension_reminders::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),

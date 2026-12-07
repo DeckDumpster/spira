@@ -167,3 +167,15 @@ fn a_look_lost_while_a_gap_waits_out_its_grace_is_taken_again_and_the_gap_mailed
     assert_eq!(looks[2] - looks[1], backstop_ms(), "{looks:?}");
     assert_eq!(world.times(flow::MAIL), vec![looks[2]], "{looks:?}");
 }
+
+#[test_id(tft82za)]
+#[test]
+fn a_lost_look_at_the_instant_a_reading_ages_is_taken_again_before_any_gap_is_known() {
+    let gap_from = NOW + 20 * backstop_ms() + 1_000;
+    let world = drive_world(World { gap_from, failing_observe: 2, ..World::quiet() }, vec![], gap_from + 4 * backstop_ms());
+    let looks = world.times(flow::OBSERVE);
+    let retried = gap_from + backstop_ms();
+    let mailed = retried + FIXTURE_SECS * 1000;
+    assert_eq!(world.times(flow::MAIL), vec![mailed], "looks {looks:?}");
+    assert_eq!(looks[1..], [gap_from, retried, mailed], "{looks:?}");
+}
