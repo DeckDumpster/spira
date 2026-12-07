@@ -71,7 +71,7 @@
 //!   - `git` (`real.rs:118`)
 //!   - `spira-lc show` / `list` (`real.rs:146,214`)
 //!   - `bead.sh file` / `label add` (`real.rs:162`)
-//! - Keys pinned: `SPIRA_METRICS_ENDPOINT` (`main.rs:56`), `--persona` (default `builder`, `main.rs:21`), `--max-files` (10).
+//! - Keys pinned: `--persona` (default `builder`, `main.rs:21`), `--max-files` (10).
 //!
 //! The catalogue row matches the code: curl, git, spira-lc, bead.sh.
 //!

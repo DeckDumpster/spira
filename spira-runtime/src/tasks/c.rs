@@ -161,8 +161,8 @@ pub static TASKS: &[Task] = &[
         effects: sweep_archive::EFFECTS,
         runners: &[
             (sweep_archive::OBSERVE, |_, _, _| sweep_archive::observe(&archive_paths()?)),
-            (sweep_archive::STORE, |e, _, s| sweep_archive::store(&archive_paths()?, &runtime::ports::SysProc, &s.input, sweep_archive::metrics_edge(e))),
-            (sweep_archive::INDEX, |e, _, _| sweep_archive::index(&archive_paths()?, sweep_archive::metrics_edge(e))),
+            (sweep_archive::STORE, |e, _, s| sweep_archive::run_store(e, &archive_paths()?, &runtime::ports::SysProc, &s.input)),
+            (sweep_archive::INDEX, |e, _, _| sweep_archive::run_index(e, &archive_paths()?)),
             (sweep_archive::RECLAIM, |_, _, s| sweep_archive::reclaim(&archive_paths()?, &s.input)),
         ],
         keys: &[sweep_archive::KEYS],

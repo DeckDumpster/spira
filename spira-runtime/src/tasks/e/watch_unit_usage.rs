@@ -188,27 +188,28 @@ fn thread_cpu_ns() -> u64 {
     runtime::ports::thread_cpu_us().unwrap_or(0) * 1_000
 }
 
-fn exporter(e: &crate::Effects) -> MetricsSink {
-    MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime")
+/// `rows` into `tracker`, and its totals to the metrics endpoint `e` was composed with.
+fn export(e: &crate::Effects, tracker: &mut Tracker, rows: &[UnitCounters]) -> Result<String, String> {
+    let sink = MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime");
+    push(tracker, rows, &sink, SystemTime::now())
 }
 
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     vec![Declared { delivers: Delivery::Metric(SAMPLE_CPU_SECONDS), drive: |hosted, _| {
         let row = UnitCounters { class: "composition".into(), unit: "composition".into(), cgroup: "composition".into(), cpu_usec: 0, io: vec![], pids_current: 1, pids_peak: 1 };
-        push(&mut Tracker::default(), &[row], &exporter(&hosted.effects), SystemTime::now()).map(|_| ())
+        export(&hosted.effects, &mut Tracker::default(), &[row]).map(|_| ())
     } }]
 }
 
 /// `watch.unit_usage.sample`: the live host's units, pushed to the configured store. The
 /// thread's cost of this sample, the push included, is added to the totals the next one pushes.
 pub fn run_sample(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
-    let sink = exporter(e);
     let before = thread_cpu_ns();
     let rows = usage::units(&usage::Roots::live(&e.world.run_dir));
     let mut guard = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
     let tracker = guard.get_or_insert_with(Tracker::default);
-    let pushed = push(tracker, &rows, &sink, SystemTime::now());
+    let pushed = export(e, tracker, &rows);
     tracker.add_own_cpu_ns(thread_cpu_ns().saturating_sub(before));
     pushed
 }

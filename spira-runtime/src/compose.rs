@@ -116,8 +116,13 @@ impl Hosted {
     pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
         let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
         let units = (self.units.completions(), runtime::unit_catch_up::CatchUp::new(self.units.units(), crate::tasks::declared_units(settings), Arc::new(marks)));
-        let forge = crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone(), counts: self.forge_counts.clone() };
+        let forge = self.forge_admit(settings, repos);
         crate::sources::real(cfg, units, self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
+    }
+
+    /// What the `forge.changed` source admits, and where it counts it.
+    pub fn forge_admit(&self, settings: &Settings, repos: std::collections::BTreeSet<String>) -> crate::sources::forge_hook::Admit {
+        crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone(), counts: self.forge_counts.clone() }
     }
 
     /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.

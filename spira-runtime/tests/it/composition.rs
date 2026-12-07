@@ -103,7 +103,7 @@ impl Doubles {
                 Delivery::Topic { sample, .. } => !self.broker.retained(sample).is_empty(),
                 Delivery::Unit(call) => self.units.calls().iter().any(|c| c == call),
                 Delivery::Mail { mailbox } => any_file(&self.dir.path().join("mail").join(mailbox), &|_| true),
-                Delivery::Alert { mailbox, subject } => any_file(&self.dir.path().join("mail").join(mailbox), &|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(subject))),
+                Delivery::Alert { mailbox, subject } => any_file(&self.dir.path().join("mail").join(mailbox), &|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(subject) && !t.contains("X-Spira-Delivery: fallback"))),
                 Delivery::Row { family, mark } => self.metrics.samples(0).iter().any(|s| (s.name == tsd::store::VALUE || s.name == tsd::store::ROW) && s.label("tsd_family") == Some(family) && s.labels.iter().any(|(_, v)| v == mark)),
                 Delivery::Store { read, holds, .. } => LcClient::socket(self.dir.path().join("lc.sock")).call(read).is_ok_and(|r| r.code == 0 && r.out.contains(holds)),
                 Delivery::Mark => self.marks.set.load(SeqCst) > 0 && self.marks.cleared.load(SeqCst) > 0,

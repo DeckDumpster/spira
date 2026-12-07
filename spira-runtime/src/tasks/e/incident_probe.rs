@@ -153,12 +153,11 @@ pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
     if s.mailbox != MAILBOX {
         return Err(format!("{SEND}: refused: mailbox {} is not {MAILBOX}", s.mailbox));
     }
-    let config = Config::pinned()?;
     let env = e.base_mail.as_deref().ok_or("no mail environment configured")?.clone();
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
     let primary = incident::alarms_pass::MailPrimary { env, bd };
     let host = incident::intake::hostname();
-    match incident::alarms_pass::probe_primary(&primary, &runtime::ports::WallClock, std::path::Path::new(&config.run), &host, &s.mailbox) {
+    match incident::alarms_pass::probe_primary(&primary, &runtime::ports::WallClock, &e.world.run_dir, &host, &s.mailbox) {
         Ok(id) => Ok(format!("probe delivered as {id}")),
         Err(e) => Err(format!("probe FAILED: {e}")),
     }
