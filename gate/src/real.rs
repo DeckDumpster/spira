@@ -938,11 +938,11 @@ impl World for Real {
             .stderr(Stdio::null())
             .counted().status();
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String {
+    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
         // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
         // touched nothing when it is off.
         spira_config::bounded::bounded("spira-lc")
-            .args(["certify", bead, tip, outcome, detail, "gate", step, message])
+            .args(["certify", bead, tip, outcome, detail, "gate", step, message, deny])
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::null())

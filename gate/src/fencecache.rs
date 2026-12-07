@@ -4,7 +4,6 @@
 //! on T that matches (the branch's trial or the base's). `<verdicts>/fences/<repo>/<tree>`;
 //! all but the tree and repo are checked on every read, and anything unparseable is a miss.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use spira_config::unit_tier::DenyList;
@@ -34,7 +33,7 @@ fn cmd_id(cmd: &str) -> String {
 
 /// Names the owned ids rather than the bead, so items that own no row share entries.
 pub fn deny_id(list: &DenyList, bead: &str) -> String {
-    let own: BTreeSet<&str> = list.test_rows().into_iter().filter(|(_, _, owner)| *owner == bead).map(|(_, id, _)| id).collect();
+    let own = list.owned_by(bead);
     let own = if own.is_empty() { "-".to_string() } else { Vec::from_iter(own).join(",") };
     format!("{} own={own}", crate::key::sha256_hex(list.render().as_bytes()))
 }

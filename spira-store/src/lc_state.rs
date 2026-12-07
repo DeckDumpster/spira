@@ -84,6 +84,10 @@ pub struct Row {
     pub ask_since: Option<i64>,
     /// Claims made with persona `builder`.
     pub builder_claims: Option<u32>,
+    /// The tip the row's current work was submitted at.
+    pub tip: Option<String>,
+    /// The deny list a REWORK row's gate red at `tip` was judged under.
+    pub red_deny: Option<String>,
 }
 
 impl Row {
@@ -203,6 +207,8 @@ pub fn row_of(r: &Value) -> Result<Row, String> {
         since: scalar(r.get("since")).and_then(|x| x.trim().parse().ok()),
         ask_since: scalar(r.get("ask_since")).and_then(|x| x.trim().parse().ok()),
         builder_claims: scalar(r.get("builder_claims")).and_then(|x| x.trim().parse().ok()),
+        tip: scalar(r.get("tip")).filter(|x| !x.is_empty()),
+        red_deny: scalar(r.get("red_deny")).filter(|x| !x.is_empty()),
         bead_id: id,
     })
 }

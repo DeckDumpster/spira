@@ -19,8 +19,13 @@ name = "git_walk"
 path = "tests/git_walk.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "publish"
+path = "tests/publish.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["runtime/integration", "spira-lint/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["runtime/integration", "spira-lint/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
 runtime = { path = "../runtime" }
 rusqlite = { version = "0.37", features = ["backup", "bundled", "hooks"] }
@@ -29,6 +34,7 @@ sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
 spira-lint = { path = "../spira-lint" }
 spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

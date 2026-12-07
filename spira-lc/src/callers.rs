@@ -273,9 +273,9 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
         "deliver" => deliver(args, m),
         "certify" => {
             if !need(3) {
-                return usage("certify <bead-id> <tip> <pass|red|infra|nothing> [detail] [actor] [step] [message]");
+                return usage("certify <bead-id> <tip> <pass|red|infra|nothing|rejudged|rejudge-red> [detail] [actor] [step] [message] [deny]");
             }
-            let red_at = RedAt { step: a(5), message: a(6) };
+            let red_at = RedAt { step: a(5), message: a(6), deny: a(7) };
             certify(m, &a(0), &a(1), &a(2), &a(3), &actor_or(args.get(4), "lifecycle-cert"), &red_at)
         }
         "resubmit" => {
@@ -748,6 +748,7 @@ fn reach_submitted(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, deta
 struct RedAt {
     step: String,
     message: String,
+    deny: String,
 }
 
 impl RedAt {
@@ -757,7 +758,28 @@ impl RedAt {
     }
 }
 
+/// The verdict of a re-judge of a REWORK row's red tip: the machine alone decides whether the
+/// row still waits for one, so a row claimed meanwhile records nothing.
+fn rejudge(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, detail: &str, actor: &str, red_at: &RedAt) -> Answer {
+    let Some((state, version, _)) = state_version(m, id) else {
+        return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
+    };
+    let kind = match outcome {
+        "rejudged" => BeadEventKind::Rejudged { tip: tip.into() },
+        _ => BeadEventKind::RejudgeRed { tip: tip.into(), reason: gate_red_reason(detail), step: RedAt::bounded(&red_at.step), message: RedAt::bounded(&red_at.message), deny: RedAt::bounded(&red_at.deny) },
+    };
+    if event(m, "bead", id, &state, &version, actor, &serde_json::to_string(&kind).unwrap_or_default()).0 == 0 {
+        return Answer::cert(APPLIED, "applied", format!("{outcome} tip={tip}"));
+    }
+    let mut a = Answer::cert(REFUSED, "refused", format!("{outcome} tip={tip}"));
+    a.stderr = format!("spira-lc certify: {id} is {state}; {outcome} of {tip} refused — nothing recorded\n");
+    a
+}
+
 fn certify(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, detail: &str, actor: &str, red_at: &RedAt) -> Answer {
+    if matches!(outcome, "rejudged" | "rejudge-red") {
+        return rejudge(m, id, tip, outcome, detail, actor, red_at);
+    }
     let Some((state, version)) = reach_submitted(m, id, tip, outcome, detail, actor) else {
         return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
     };
@@ -797,7 +819,7 @@ fn certify(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, detail: &str
     }
     let kind = match outcome {
         "pass" => BeadEventKind::GatePass { tip: tip.into(), gate_key: detail.into() },
-        "red" => BeadEventKind::GateRed { tip: tip.into(), reason: gate_red_reason(detail), step: RedAt::bounded(&red_at.step), message: RedAt::bounded(&red_at.message) },
+        "red" => BeadEventKind::GateRed { tip: tip.into(), reason: gate_red_reason(detail), step: RedAt::bounded(&red_at.step), message: RedAt::bounded(&red_at.message), deny: RedAt::bounded(&red_at.deny) },
         "infra" => BeadEventKind::GateInfra { tip: tip.into() },
         "nothing" => BeadEventKind::GateNothing { tip: tip.into() },
         other => return Answer::cert(CANNOT_TELL, "cannot-tell", format!("unknown outcome {other}")),
@@ -1005,7 +1027,7 @@ fn reopen(m: &mut dyn Machine, id: &str, cause: &str, actor: &str, v: &Value) ->
         "READY" | "REWORK" => return Answer::code(APPLIED),
         "WORKING" => send(m, &state, &version, BeadEventKind::Release).0,
         "SUBMITTED" => {
-            let kind = BeadEventKind::GateRed { tip: bead_field(v, "tip"), reason: gate_red_reason(cause), step: None, message: None };
+            let kind = BeadEventKind::GateRed { tip: bead_field(v, "tip"), reason: gate_red_reason(cause), step: None, message: None, deny: None };
             send(m, &state, &version, kind).0
         }
         "IN_DELIVERY" => {

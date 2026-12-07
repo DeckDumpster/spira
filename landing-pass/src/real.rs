@@ -665,6 +665,7 @@ impl RealBeads {
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
+            r.red = lc.get(&r.id).and_then(|x| Some(crate::model::JudgedRed { tip: x.tip.clone()?, deny: x.red_deny.clone()? }));
         }
         Ok(())
     }
@@ -1256,6 +1257,9 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn deny_list(&self) -> Result<String, String> {
+        spira_config::unit_tier::registry_deny_list(unix_now())
+    }
     fn pressure(&self) -> String {
         pressure_in(Path::new(system_paths::PROC_PRESSURE))
     }
@@ -1615,6 +1619,18 @@ mod store_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, "SUBMITTED");
         assert_eq!(*s.seen.lock().unwrap(), vec!["content show sp-a --json", "show sp-a"]);
+    }
+
+    #[test_id(t7rep2w)]
+    #[test]
+    fn the_stores_tip_and_deny_list_of_a_red_are_the_beads_red() {
+        let (_, c) = store(|a| match a.join(" ").as_str() {
+            "content show sp-a --json" => (0, "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into()),
+            "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"REWORK\",\"tip\":\"t1\",\"red_deny\":\"d1\"}}".into()),
+            _ => (1, String::new()),
+        });
+        let rows = beads(&c).show(&["sp-a".into()]).unwrap();
+        assert_eq!(rows[0].red, Some(crate::model::JudgedRed { tip: "t1".into(), deny: "d1".into() }));
     }
 
     #[test_id(tys9soo)]

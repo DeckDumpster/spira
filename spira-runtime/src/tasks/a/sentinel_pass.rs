@@ -314,6 +314,10 @@ pub struct Snapshot {
     pub beads: Option<Vec<Bead>>,
     pub ready_raw: Vec<String>,
     pub rows: Option<Vec<Row>>,
+    /// REWORK items whose gate red was judged under a deny list no longer in force.
+    pub rejudge: Vec<String>,
+    /// When the next deny-list row lapses, unix ms, while a REWORK red could be overturned by it.
+    pub deny_expiry_ms: Option<u64>,
     pub plan_ready: Option<u32>,
     pub live: Vec<String>,
     pub holder_alive: BTreeMap<String, bool>,
@@ -679,7 +683,38 @@ pub fn land_escalation(age_secs: u64, log_tail: &str) -> Write {
 
 /// Unreadable rows count as landable work: a leg that finds nothing is cheap, a skipped one is not.
 fn landable_work(snap: &Snapshot) -> bool {
-    snap.rows.as_ref().is_none_or(|rows| rows.iter().any(|r| matches!(r.state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY")))
+    !snap.rejudge.is_empty() || snap.rows.as_ref().is_none_or(|rows| rows.iter().any(|r| matches!(r.state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY")))
+}
+
+/// From `spira-lc list` rows and the deny list in force: the items to judge again, and the next
+/// time a row lapsing could add one. An item the landing pass would leave alone (held, or its
+/// branch off the red's tip) is not counted: it would start the pass with nothing to do.
+pub fn rejudge_view(listed: &str, at_tip: impl Fn(&str, &str) -> bool, deny: impl FnOnce(u64) -> Result<String, String>, now_secs: u64) -> (Vec<String>, Option<u64>) {
+    let raw: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
+    let held = |r: &sentinel::model::LcRow| {
+        let expired = r.reason.as_deref().is_some_and(|w| spira_store::lc_state::wait_expired(w, now_secs as i64));
+        r.holds.iter().filter(|h| !(expired && *h == "wait")).any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) != Some("manual"))
+    };
+    let rows = sentinel::model::parse_lc_rows(listed).unwrap_or_default();
+    let reds: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.state == "REWORK" && !held(r) && r.tip.as_deref().is_some_and(|t| at_tip(&r.bead_id, t)))
+        .filter_map(|r| Some((r.bead_id.as_str(), raw.iter().find(|v| v["bead_id"] == r.bead_id.as_str())?["red_deny"].as_str().filter(|d| !d.is_empty())?)))
+        .collect();
+    if reds.is_empty() {
+        return (vec![], None);
+    }
+    let read = deny(now_secs).and_then(|text| spira_config::unit_tier::DenyList::parse(&text).map(|list| (text, list)));
+    match read {
+        Ok((text, list)) => (
+            reds.into_iter().filter(|(id, red)| list.judged_id(id) != *red).map(|(id, _)| id.to_string()).collect(),
+            spira_config::unit_tier::next_expiry(&text, now_secs).map(|until| until * 1000),
+        ),
+        Err(e) => {
+            eprintln!("{NAME}: cannot read the deny list: {e}");
+            (vec![], None)
+        }
+    }
 }
 
 /// CHECK 6's second trigger: landable work, no leg running and none completed within `SPIRA_LAND_STALE`.
@@ -875,6 +910,7 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
             _ => now + (snap.land_stale_secs + 1).saturating_sub(age) * 1000,
         });
     }
+    at.extend(snap.deny_expiry_ms);
     at.extend(next.inference_last_ms.map(|last| last + snap.inference_every_secs * 1000));
     let report = spira_config::stack_conflict::REPORT_AGE.as_secs();
     at.extend(snap.conflict_markers.values().filter(|(_, age)| *age < report).map(|(_, age)| now + (report - age) * 1000));
@@ -972,6 +1008,11 @@ fn read_land_log_tail(run: &std::path::Path) -> String {
 }
 
 /// Whether `refs/heads/spira/<child>` is in `root`: the ref files when they say, else git; asked again only when a ref of `root` moves.
+fn branch_tip(root: &std::path::Path, id: &str) -> Option<String> {
+    let name = format!("refs/heads/spira/{id}");
+    git_refs::sha_of(root, &name).or_else(|| super::gate_worker::git_out(root, &["rev-parse", "--verify", "--quiet", &name], 10).ok().filter(|(code, _, _)| *code == Some(0)).map(|(_, out, _)| out.trim().to_string()))
+}
+
 fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
     let name = format!("refs/heads/spira/{child}");
     let ask = || Ok(git_refs::sha_of(root, &name).is_some() || super::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10).is_ok_and(|(code, _, _)| code == Some(0)));
@@ -1076,7 +1117,10 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     snap.skew = std::env::var(spira_config::RELEASE_ENV).ok().filter(|r| !r.is_empty()).and_then(|r| spira_config::release_skew::skew(std::path::Path::new(&r))).map(|s| s.describe());
     let home = spira_config::resolve::locate_home_for_process().ok();
     let reg = home.as_ref().map(|h| held_registry(&run, "sentinel-pass", std::env::vars().chain(req.pinned.clone()).collect(), h));
-    let mut rows = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok().and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
+    let listed = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok();
+    let at_tip = |id: &str, tip: &str| reg.as_ref().is_some_and(|reg| reg.names().into_iter().filter_map(|n| reg.root(&n)).any(|root| branch_tip(std::path::Path::new(&root), id).as_deref() == Some(tip)));
+    (snap.rejudge, snap.deny_expiry_ms) = rejudge_view(listed.as_deref().unwrap_or_default(), at_tip, spira_config::unit_tier::registry_deny_list, snap.now_ms / 1000);
+    let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);
     snap.beads = content.as_ref().map(|v| {
@@ -1677,6 +1721,54 @@ mod tests {
         let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
         let (_, acts) = decide(&back, &later(starved(4)));
         assert!(of(&acts, INCIDENT_EVENT).is_empty() && of(&acts, RECOMPUTE_BLOCKED).is_empty(), "{acts:?}");
+    }
+
+    mod rejudge {
+        use super::super::{decide, next_due, rejudge_view, Carry, Snapshot, LANDING_START};
+
+        const LIST: &str = "# test-registry deny-list at=100 rows=1\ndisabled\ttest:t0bbbbb\tsp-other\t5000\n";
+
+        fn judged(list: &str, id: &str) -> String {
+            spira_config::unit_tier::DenyList::parse(list).unwrap().judged_id(id)
+        }
+
+        fn rows(state: &str, red: &str) -> String {
+            serde_json::json!([{ "bead_id": "sp-a", "state": state, "red_deny": red, "tip": "t1", "holds": "[]" }]).to_string()
+        }
+
+        fn view(listed: &str, list: &str) -> (Vec<String>, Option<u64>) {
+            rejudge_view(listed, |_, tip| tip == "t1", |_| Ok(list.into()), 100)
+        }
+
+        #[test_id(t52x69r)]
+        #[test]
+        fn a_rework_red_judged_under_another_list_is_due_and_a_row_lapsing_is_waited_for() {
+            assert_eq!(view(&rows("REWORK", "someoldlist0"), LIST), (vec!["sp-a".to_string()], Some(5_000_000)));
+            assert_eq!(view(&rows("REWORK", &judged(LIST, "sp-a")), LIST), (vec![], Some(5_000_000)), "the list in force is the one it was judged under");
+        }
+
+        #[test_id(thgv8cg)]
+        #[test]
+        fn the_list_is_not_read_when_no_item_could_be_judged_again() {
+            let due = rows("REWORK", "someoldlist0");
+            let held = due.replace("\"[]\"", "\"[\\\"ask\\\"]\"");
+            let moved = due.replace("\"t1\"", "\"t0\"");
+            assert!(held != due && moved != due);
+            for listed in [rows("WORKING", "someoldlist0"), rows("REWORK", ""), held, moved, "[]".into()] {
+                let seen = rejudge_view(&listed, |_, tip| tip == "t1", |_| panic!("read for {listed}"), 100);
+                assert_eq!(seen, (vec![], None));
+            }
+        }
+
+        #[test_id(tvanmpc)]
+        #[test]
+        fn a_pending_re_judge_starts_the_landing_leg_and_the_next_expiry_is_armed() {
+            let quiet = Snapshot { world_running: true, rows: Some(vec![]), now_ms: 100_000, reclaim_grace_secs: 600, ..Snapshot::default() };
+            let starts = |s: &Snapshot| decide(&Carry::default(), s).1.iter().any(|a| a.effect == LANDING_START);
+            assert!(!starts(&quiet));
+            assert!(starts(&Snapshot { rejudge: vec!["sp-a".into()], ..quiet.clone() }));
+            assert_eq!(next_due(&Snapshot { deny_expiry_ms: Some(5_000_000), ..quiet }, &Carry::default()), Some(5_000_000));
+        }
     }
 
     mod due {

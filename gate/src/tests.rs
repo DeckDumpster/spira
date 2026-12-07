@@ -96,6 +96,7 @@ struct Fake {
     judge_calls_on_flip: RefCell<Vec<Side>>,
     /// The rerun calls the judge makes when asked.
     judge_calls: RefCell<Vec<Side>>,
+    lc_denies: RefCell<Vec<String>>,
     /// (repo, test, title, body) of each fix bead filed for a flip the gate proved.
     fix_beads: RefCell<Vec<(String, String, String, String)>>,
     /// (test, bead, reason) of each registry row written for such a flip.
@@ -348,6 +349,7 @@ impl Fake {
             kept_logs: RefCell::new(Vec::new()),
             prior_failures: RefCell::new(Ok(Vec::new())),
             flips: RefCell::new(Vec::new()),
+            lc_denies: RefCell::new(Vec::new()),
             fix_beads: RefCell::new(Vec::new()),
             registry_rows: RefCell::new(Vec::new()),
             fix_refused: RefCell::new(None),
@@ -841,7 +843,8 @@ impl World for Fake {
     fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) {
         self.kept_logs.borrow_mut().push((beads.iter().map(|b| b.to_string()).collect(), files.to_vec()));
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String {
+    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
+        self.lc_denies.borrow_mut().push(deny.to_string());
         self.lc.borrow_mut().push(
             [bead, tip, outcome, detail, step, message]
                 .iter()
@@ -1884,6 +1887,40 @@ fn a_red_recorded_before_the_deny_list_changed_is_not_replayed_after() {
     g.run();
     assert!(!g.ran.borrow().is_empty(), "a changed deny list is judged again");
     assert!(!g.appended.borrow()[0].contains("replayed"), "{}", g.appended.borrow()[0]);
+}
+
+#[test_id(t656a61)]
+#[test]
+fn a_red_recorded_before_a_row_was_repointed_to_the_gated_item_is_not_replayed_after() {
+    let list = |owner: &str| format!("disabled\ttest:t0pab00\t{owner}\t9999999999\n");
+    let f = Fake::new();
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    *f.deny.borrow_mut() = Ok(list("sp-other"));
+    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.run();
+    let (p, entry) = f.written.borrow().iter().find(|(p, _)| p.to_string_lossy().contains("verdicts/red/")).cloned().expect("a red record");
+    let g = Fake::new();
+    g.put_var("SPIRA_GATE_BEAD", "sp-a");
+    g.put_var("SPIRA_VERDICT_TTL", "86400");
+    *g.deny.borrow_mut() = Ok(list("sp-a"));
+    let entry = entry.lines().map(|l| if l.starts_with("at=") { "at=999999".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+    g.files.borrow_mut().insert(p, entry);
+    g.run();
+    assert!(!g.ran.borrow().is_empty(), "a row the item now owns changes what its tree is judged by");
+}
+
+#[test_id(tjheo9s)]
+#[test]
+fn a_red_gate_hands_the_lifecycle_the_deny_list_it_judged_under_and_prints_it() {
+    let list = "disabled\ttest:t0pab00\tsp-x\t9999999999\n";
+    let f = Fake::new();
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    *f.deny.borrow_mut() = Ok(list.to_string());
+    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    f.run();
+    let id = spira_config::unit_tier::DenyList::parse(list).unwrap().judged_id("sp-a");
+    assert!(f.stderr().contains(&format!("gate: deny judged {id}")), "{}", f.stderr());
+    assert_eq!(f.lc_denies.borrow().last(), Some(&id), "{:?}", f.lc.borrow());
 }
 
 #[test_id(t5a1ykw)]

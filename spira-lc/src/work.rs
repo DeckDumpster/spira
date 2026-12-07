@@ -3893,7 +3893,7 @@ mod tests {
             create(SIB_OWN, stack.iter().map(|(id, tip)| (id.to_string(), tip_of(*tip))).collect());
             for (id, state, tip) in siblings {
                 if *state == bead::BeadState::Rework {
-                    world.apply(id, BeadEventKind::GateRed { tip: tip_of(*tip), reason: lifecycle::reason::GateRedReason::SuitesFailed, step: None, message: None });
+                    world.apply(id, BeadEventKind::GateRed { tip: tip_of(*tip), reason: lifecycle::reason::GateRedReason::SuitesFailed, step: None, message: None, deny: None });
                 } else {
                     world.apply(id, BeadEventKind::Submit { tip: tip_of(*tip) });
                 }

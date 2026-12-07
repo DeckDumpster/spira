@@ -32,6 +32,9 @@ impl std::str::FromStr for Class {
     }
 }
 
+/// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
+pub const DENY_LIST: &str = "registry/denylist";
+
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";
 
