@@ -74,7 +74,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 /// this makes the write settled now, so a test comparing keys does not depend on its own speed.
 /// `.git` must be a directory.
 pub fn settle_git_refs(repo: &Path) {
-    for name in ["refs", "HEAD", "packed-refs"] {
+    for name in ["refs", "HEAD", "packed-refs", "worktrees"] {
         backdate_recent(&repo.join(".git").join(name));
     }
 }
@@ -135,6 +135,62 @@ pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouc
         }
     }
     IndexTouch { took_lock, rewrote_index: state() != before }
+}
+
+/// How often each file or directory at or under `roots` was opened while `read` ran, by this
+/// process or any it started. Counted through inotify, so an open of a missing file is none.
+pub fn opens_under(roots: &[PathBuf], read: impl FnOnce()) -> std::collections::BTreeMap<PathBuf, usize> {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    // SAFETY: the fd is checked, then owned by `events`.
+    let mut events = unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+        std::fs::File::from_raw_fd(fd)
+    };
+    let mut watched = std::collections::HashMap::new();
+    let mut dirs = roots.to_vec();
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("list {}: {e}", dir.display()));
+        dirs.extend(entries.map(|e| e.expect("an entry")).filter(|e| e.file_type().expect("its type").is_dir()).map(|e| e.path()));
+        watched.insert(dir, 0);
+    }
+    // Added after the listing above, so the walk that places the watches is not counted.
+    let watched: std::collections::HashMap<i32, PathBuf> = watched
+        .into_keys()
+        .map(|dir| {
+            let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("path");
+            // The close mask keeps two opens in a row from being merged into one event.
+            // SAFETY: `c` is NUL-terminated and outlives the call.
+            let wd = unsafe { libc::inotify_add_watch(events.as_raw_fd(), c.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE_NOWRITE) };
+            assert!(wd >= 0, "inotify_add_watch {}: {}", dir.display(), std::io::Error::last_os_error());
+            (wd, dir)
+        })
+        .collect();
+    read();
+    let mut opened = std::collections::BTreeMap::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match events.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return opened,
+            Err(e) => panic!("inotify read: {e}"),
+        };
+        let mut at = 0;
+        while at < n {
+            let field = |i: usize| u32::from_ne_bytes(buf[at + i..at + i + 4].try_into().expect("four bytes"));
+            let (wd, mask, len) = (field(0) as i32, field(4), field(12) as usize);
+            assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "inotify dropped events");
+            let name: Vec<u8> = buf[at + 16..at + 16 + len].iter().copied().take_while(|b| *b != 0).collect();
+            if mask & libc::IN_OPEN != 0 {
+                let dir = &watched[&wd];
+                let path = if name.is_empty() { dir.clone() } else { dir.join(std::ffi::OsString::from_vec(name)) };
+                *opened.entry(path).or_insert(0) += 1;
+            }
+            at += 16 + len;
+        }
+    }
 }
 
 /// A repo where `main` declares `f merge=union` and holds one side's edit of `f`, `b` holds

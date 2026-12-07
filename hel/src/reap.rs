@@ -211,8 +211,11 @@ static HELD_NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, He
 #[cfg(test)]
 static LISTINGS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, usize>>> = std::sync::Mutex::new(None);
 
+/// The names of the holder records directly under the run directory.
+pub const HOLDER_RECORDS: [&str; 3] = ["dwarf-*.pid", "hold-*.pid", "hold-*.unit"];
+
 fn is_holder_name(n: &str) -> bool {
-    (n.starts_with("dwarf-") && n.ends_with(".pid")) || (n.starts_with("hold-") && (n.ends_with(".pid") || n.ends_with(".unit")))
+    HOLDER_RECORDS.iter().filter_map(|p| p.split_once('*')).any(|(head, tail)| n.starts_with(head) && n.ends_with(tail))
 }
 
 /// The holder record names in `run` (`dwarf-*.pid`, `hold-*.pid`, `hold-*.unit`), listed again only

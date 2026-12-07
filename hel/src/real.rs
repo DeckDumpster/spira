@@ -294,13 +294,22 @@ impl World for Real {
         // spira_landref/spira_landrefs/ref_remote Op::Base bash seam.
         let reg = self.repo_registry();
         let root_s = p(root);
-        let (landref, local) = spira_config::repos::landrefs(&reg, &root_s)?;
-        let landrefs = match &local {
-            Some(l) => vec![landref.clone(), l.clone()],
-            None => vec![landref.clone()],
+        let read = || {
+            let (landref, local) = spira_config::repos::landrefs(&reg, &root_s)?;
+            let landrefs = match &local {
+                Some(l) => vec![landref.clone(), l.clone()],
+                None => vec![landref.clone()],
+            };
+            let remote = spira_config::repos::ref_remote(&landref, Some(&root_s));
+            Some(Base { landref, landrefs, remote })
         };
-        let remote = spira_config::repos::ref_remote(&landref, Some(&root_s));
-        Some(Base { landref, landrefs, remote })
+        // Held while its inputs stand: the declared base, the checkout's config and its refs.
+        let declared = reg.name_at(&root_s).and_then(|n| reg.base(&n));
+        let key = spira_config::git_refs::refs_digest(root).zip(spira_config::git_refs::config_stamp(root)).map(|(refs, config)| format!("{refs:x}|{config}|{declared:?}"));
+        match key {
+            Some(key) => spira_config::git_refs::held(root, "hel base", &key, || read().ok_or_else(String::new)).ok(),
+            None => read(),
+        }
     }
     fn prefetch(&self, ids: &[String]) -> Result<(), String> {
         if !self.status.is_empty() || ids.is_empty() {

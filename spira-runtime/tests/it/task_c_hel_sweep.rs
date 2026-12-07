@@ -740,3 +740,14 @@ fn a_branch_whose_row_holds_an_ask_is_not_sent_and_is_sent_once_the_hold_is_lift
         assert_eq!(names(&acts), [task::SEND], "ahead {ahead}");
     }
 }
+
+#[test_id(tfoa55a)]
+#[test]
+fn a_cut_observe_is_continued_by_the_walk_with_nothing_else_waking_it() {
+    let h = t::handler::<H>(SET);
+    let cut = |branches| Snapshot { branches, cut_at: "spira/sp-a".into(), repos: vec!["other".into()], ..keep() };
+    let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(cut(vec![])), NOW).unwrap();
+    assert_eq!(acts.iter().map(|a| (a.name.as_str(), a.input.as_str())).collect::<Vec<_>>(), [(task::OBSERVE, "spira")], "nothing to act on: the same repository is observed again: {c:?}");
+    let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(cut(vec![branch("sp-a", true)])), NOW).unwrap();
+    assert_eq!(c.walk.repos_left, ["spira", "other"], "its acts done, the walk returns to it first");
+}

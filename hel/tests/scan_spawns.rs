@@ -442,3 +442,50 @@ fn a_failed_forge_read_is_kept_with_gh_exit_and_stderr_and_not_asked_again_for_t
     assert_eq!(again.branches[0].pr_failure, Some(failure), "the failure is still on the record");
     assert_eq!(*w.forge_reads.borrow(), ["spira/sp-h1"], "a rescan with the same tip spawned no gh");
 }
+
+#[test_id(t9dbv5r)]
+#[test]
+fn a_held_base_is_resolved_again_when_the_declaration_the_config_or_a_ref_changes() {
+    let _env = testkit::env_read();
+    let t = testkit::TempDir::new("hel-held-base");
+    let root = t.path().join("r");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&root, &["branch", "other"]);
+    git(&root, &["update-ref", "refs/remotes/up/main", "HEAD"]);
+    let world = |declared: &str| {
+        let map = format!("r|{}|push|{declared}||\n", root.display());
+        let registry = spira_config::repos::Registry::new(Some(&map), &Default::default(), t.path());
+        hel::real::Real::minimal(t.path().to_path_buf(), t.path().to_path_buf(), None).with_registry(registry)
+    };
+    let base = |declared: &str| {
+        let b = world(declared).base(&root).expect("a base");
+        (b.landrefs, b.remote)
+    };
+    let held = |declared: &str| {
+        settle(&root.join(".git"));
+        base(declared)
+    };
+    let refs = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    assert_eq!(held("up/main"), (refs(&["up/main", "main"]), None));
+    assert_eq!(base("other"), (refs(&["other"]), None), "another declared base");
+
+    assert_eq!(held("up/main"), (refs(&["up/main", "main"]), None));
+    git(&root, &["remote", "add", "up", "nowhere"]);
+    assert_eq!(base("up/main"), (refs(&["up/main", "main"]), Some("up".into())), "a remote configured");
+
+    assert_eq!(held("up/main").0, refs(&["up/main", "main"]));
+    git(&root, &["checkout", "-q", "other"]);
+    git(&root, &["branch", "-q", "-D", "main"]);
+    assert_eq!(base("up/main").0, refs(&["up/main"]), "the local land branch gone");
+
+    git(&root, &["remote", "add", "origin", "nowhere"]);
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&root, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    assert_eq!(held("").0[0], "origin/main");
+    git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev"]);
+    assert_eq!(base("").0[0], "origin/dev", "the remote's default moved");
+}
