@@ -54,16 +54,16 @@ pub fn cargo_reruns(out: &str) -> Vec<String> {
 
 /// `failed_tests`: the `<name>` of each failing test, in order, unique: a cargo `test <name> ...
 /// FAILED` line, or a nextest `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>] (<k>/<n>) <binary>
-/// <name>` line, the status optionally followed by `+ LEAK`.
+/// <name>` line, the status optionally followed by `+ LEAK`; then each libtest block not so named.
+/// A line quoted in a test's own output names nothing.
 pub fn failed_tests(out: &str) -> Vec<String> {
-    let mut seen = Vec::new();
-    for l in out.lines() {
-        let l = l.trim();
-        let name = match l.strip_prefix("test ") {
-            Some(rest) => rest.strip_suffix(" ... FAILED"),
-            None => spira_config::unit_tier::nextest_red(l),
-        };
-        let Some(name) = name else { continue };
+    let (blocks, outside) = spira_config::ejection::libtest_blocks(out);
+    let named = outside.into_iter().filter_map(|l| match l.trim_end().strip_prefix("test ") {
+        Some(rest) => rest.strip_suffix(" ... FAILED"),
+        None => spira_config::unit_tier::nextest_red(l),
+    });
+    let mut seen: Vec<String> = Vec::new();
+    for name in named.chain(blocks.into_iter().map(|(name, _)| name)) {
         if !name.is_empty() && !name.contains(char::is_whitespace) && !seen.iter().any(|x| x == name) {
             seen.push(name.to_string());
         }
@@ -74,7 +74,7 @@ pub fn failed_tests(out: &str) -> Vec<String> {
 /// The package each of [`failed_tests`] belongs to: the one its nextest binary id opens with,
 /// or the one cargo's rerun line after a libtest failure names; `None` when neither says.
 pub fn failed_test_packages(out: &str) -> Vec<(String, Option<String>)> {
-    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
     failed_tests(out)
         .into_iter()
         .map(|test| {
@@ -96,7 +96,7 @@ pub fn failed_test_packages(out: &str) -> Vec<(String, Option<String>)> {
 /// The failing tests of `out` that nextest named, in order, unique.
 pub fn failed_nextest(out: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
-    for name in out.lines().filter_map(|l| spira_config::unit_tier::nextest_red(l.trim())) {
+    for name in out.lines().filter_map(spira_config::unit_tier::nextest_red) {
         if !seen.iter().any(|x| x == name) {
             seen.push(name.to_string());
         }
@@ -106,7 +106,7 @@ pub fn failed_nextest(out: &str) -> Vec<String> {
 
 /// The seconds on `test`'s nextest `<status> [ <secs>s]` line in `out`.
 pub fn nextest_secs(out: &str, status: &str, test: &str) -> Option<f64> {
-    out.lines().find_map(|l| {
+    out.lines().filter(|l| !spira_config::unit_tier::quoted(l)).find_map(|l| {
         let rest = l.trim().strip_prefix(status)?.strip_prefix(' ')?;
         let (time, after) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
         (after.split_whitespace().next_back() == Some(test)).then_some(())?;
@@ -116,17 +116,14 @@ pub fn nextest_secs(out: &str, status: &str, test: &str) -> Option<f64> {
 
 /// How `test` failed in `out`: `timeout` for a nextest `TIMEOUT` line, `red` otherwise.
 pub fn red_kind(out: &str, test: &str) -> &'static str {
-    let timed_out = out.lines().any(|l| {
-        let l = l.trim();
-        l.starts_with("TIMEOUT ") && spira_config::unit_tier::nextest_red(l) == Some(test)
-    });
+    let timed_out = out.lines().any(|l| l.trim_start().starts_with("TIMEOUT ") && spira_config::unit_tier::nextest_red(l) == Some(test));
     if timed_out { "timeout" } else { "red" }
 }
 
 /// Whether `out` shows `test` passing: a nextest `PASS [` line ending in its name, or a libtest
 /// `test <name> ... ok` line.
 pub fn passed_test(out: &str, test: &str) -> bool {
-    out.lines().any(|l| {
+    out.lines().filter(|l| !spira_config::unit_tier::quoted(l)).any(|l| {
         let l = l.trim();
         l.strip_prefix("test ").is_some_and(|r| r.strip_suffix(" ... ok") == Some(test))
             || (l.starts_with("PASS [") && l.split_whitespace().next_back() == Some(test))
@@ -531,6 +528,19 @@ mod tests {
         assert_eq!(cache_failure_line("sccache: error: failed to execute compile\n"), Some("sccache: error: failed to execute compile"));
         assert_eq!(cache_failure_line("error[E0308]\n"), None);
         assert_eq!(cache_failure_line("SCCACHE: Error: Failed to create temp dir\n"), Some("SCCACHE: Error: Failed to create temp dir"));
+    }
+
+    #[test_id(tx4c6ih)]
+    #[test]
+    fn a_run_quoted_in_a_failing_tests_output_names_no_test_and_changes_no_verdict_on_it() {
+        let nextest = "        FAIL [   0.010s] (1/1) bin/x t::outer\n  stderr ───\n         TIMEOUT [   2.000s] (1/1) tiny t::hangs\n            PASS [   0.100s] (1/1) tiny t::outer\n    test t::inner ... FAILED\n";
+        assert_eq!(failed_tests(nextest), ["t::outer"]);
+        assert_eq!(failed_nextest(nextest), ["t::outer"]);
+        assert_eq!(red_kind(nextest, "t::hangs"), "red");
+        assert_eq!(nextest_secs(nextest, "TIMEOUT", "t::hangs"), None);
+        assert!(!passed_test(nextest, "t::outer"));
+        let libtest = "---- t::outer stdout ----\ntest t::hangs ... FAILED\n\nfailures:\n    t::outer\n";
+        assert_eq!(failed_tests(libtest), ["t::outer"]);
     }
 
     #[test_id(tkkxi4j)]

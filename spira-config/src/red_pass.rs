@@ -79,7 +79,7 @@ fn block_in(text: &str, failed: &str) -> Option<String> {
             if inside {
                 break;
             }
-            inside = crate::unit_tier::nextest_red(line.trim()).is_some_and(|n| n == failed || id_of(n) == id_of(failed));
+            inside = crate::unit_tier::nextest_red(line).is_some_and(|n| n == failed || id_of(n) == id_of(failed));
         }
         if inside {
             block.push(line);
@@ -98,6 +98,14 @@ mod tests {
         fs::create_dir_all(d).unwrap();
         fs::write(d.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::bad::t0aaaaa"]}"#).unwrap();
         fs::write(d.join("unit-tests-failures.out"), format!("{BLOCK}        FAIL [   0.020s] ( 3/4) fx t::other::t1bbbbb\n    other{others}\n")).unwrap();
+    }
+
+    #[test_id(tfg0hee)]
+    #[test]
+    fn a_status_line_quoted_in_a_failing_tests_output_does_not_end_its_block() {
+        let text = format!("{BLOCK}         TIMEOUT [   2.000s] (1/1) tiny t::hangs\n    after the quote\n");
+        assert!(block_in(&text, "t::bad::t0aaaaa").unwrap().ends_with("after the quote"));
+        assert_eq!(block_in(&text, "t::hangs"), None);
     }
 
     #[test_id(tge78es)]
