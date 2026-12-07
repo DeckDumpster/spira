@@ -30,7 +30,12 @@ fn applies(path: &str) -> bool {
 type Hit = (usize, &'static str);
 
 fn matching(code: &[u8], open: usize) -> Option<usize> {
-    let (o, c) = (code[open], if code[open] == b'{' { b'}' } else { b')' });
+    let o = code[open];
+    let c = match o {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => b')',
+    };
     let mut depth = 0usize;
     for (i, b) in code.iter().enumerate().skip(open) {
         if *b == o {
@@ -41,6 +46,65 @@ fn matching(code: &[u8], open: usize) -> Option<usize> {
                 return Some(i);
             }
         }
+    }
+    None
+}
+
+/// Whether a `{` after `head` can only open a block that is an operand of the header it sits in.
+fn opens_an_operand(head: &[u8]) -> bool {
+    let head = head.trim_ascii_end();
+    let word = head.rsplit(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).next().unwrap_or_default();
+    head.last().is_none_or(|b| b"!&|=<>+-*/%^:".contains(b))
+        || matches!(word, b"in" | b"if" | b"match" | b"else" | b"unsafe" | b"async" | b"move" | b"const" | b"loop")
+}
+
+/// The `{` opening the body of the loop whose `keyword` ends at `from`, past every brace the
+/// header holds; `None` where the word heads no loop (`impl .. for`, `for<'a>`). `kept` has the
+/// literals `code` blanks, so a header ending in `"="` is not read as ending in an operator.
+fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<usize> {
+    if keyword == b"loop" {
+        let at = from + code[from..].iter().position(|b| !b.is_ascii_whitespace())?;
+        return (code[at] == b'{').then_some(at);
+    }
+    let word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut in_pattern = keyword == b"for";
+    // `if` and `match` in the header, each still owed the brace that follows its operand.
+    let mut owed = 0usize;
+    let mut i = from;
+    while i < code.len() {
+        match code[i] {
+            b'(' | b'[' => i = matching(code, i)?,
+            b'{' => {
+                let close = matching(code, i)?;
+                if in_pattern {
+                    let after = code[close + 1..].trim_ascii_start();
+                    if keyword == b"for" && !(after.starts_with(b"in") || after.starts_with(b"|")) {
+                        return None;
+                    }
+                } else if !opens_an_operand(&kept[from..i]) {
+                    if owed == 0 {
+                        return Some(i);
+                    }
+                    owed -= 1;
+                }
+                i = close;
+            }
+            b';' | b'}' | b')' | b']' => return None,
+            // The `=` of `..=` belongs to the pattern; the other one ends it.
+            b'=' if keyword == b"while" && code[i - 1] != b'.' => in_pattern = false,
+            b if word_byte(b) => {
+                let end = i + code[i..].iter().position(|b| !word_byte(*b)).unwrap_or(code.len() - i);
+                match &code[i..end] {
+                    b"in" => in_pattern = false,
+                    b"let" => in_pattern = true,
+                    b"if" | b"match" => owed += 1,
+                    _ => {}
+                }
+                i = end - 1;
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -79,7 +143,7 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let clock = re(&CLOCK, r"Instant::now\(\)|SystemTime::now\(\)|\.elapsed\(\)");
     let now = re(&NOW, r"Instant::now\(\)|SystemTime::now\(\)");
     let since = re(&SINCE, r"\b(?:saturating_|checked_)?duration_since\s*\(");
-    let looped = re(&LOOP, r"\b(?:while|loop|for)\b[^{;]*\{");
+    let looped = re(&LOOP, r"\b(?:while|loop|for)\b");
     let cmp = re(&CMP, r"[^-=<>]\s*(?:<=?|>=?)\s*[^=<>]");
     let bind = re(&BIND, r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]*)?=([^;]*);");
     let assert = re(&ASSERT, r"\bassert\w*!\s*\(");
@@ -87,6 +151,7 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let pause_call = re(&PAUSE_CALL, r"\btime::pause\s*\(\s*\)");
     let cl = rust::classify(src);
     let code = cl.code_only();
+    let kept = cl.without_comments();
     let in_test = |at: usize| whole || regions.iter().any(|(a, b)| *a <= at && at < *b);
     let structure = Shape::new(&cl);
     let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
@@ -105,8 +170,8 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let in_poll_loop = |at: usize| {
         let Some((_, open, close)) = enclosing_fn(&code, at) else { return false };
         looped.find_iter(&code[open..close]).any(|l| {
-            let brace = open + l.end() - 1;
-            brace < at && matching(&code, brace).is_some_and(|end| end > at)
+            loop_body(&code, &kept, l.as_bytes(), open + l.end())
+                .is_some_and(|brace| brace < at && matching(&code, brace).is_some_and(|end| end > at))
         })
     };
     let asserts = |at: usize| {
