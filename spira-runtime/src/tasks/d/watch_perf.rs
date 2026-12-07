@@ -82,7 +82,7 @@ pub const LOG: &str = "watch.perf.log";
 pub const SLOW_SAMPLE: &str = "watch.perf.slow_sample";
 pub const METRICS: &str = "watch.perf.metrics";
 pub const EFFECTS: &[&str] = &[OBSERVE, LOG, SLOW_SAMPLE, METRICS, WATCH_PUBLISH];
-pub const KEYS: &[&str] = &["SPIRA_READ_WATCH_BUDGET_MS", "SPIRA_READ_WATCH_INTERVAL", "SPIRA_READ_WATCH_REMIND", "SPIRA_METRICS_ENDPOINT", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &["SPIRA_READ_WATCH_BUDGET_MS", "SPIRA_READ_WATCH_INTERVAL", "SPIRA_READ_WATCH_REMIND", "SPIRA_RUN"];
 /// The row's topic name.
 pub const ROW: &str = "perf-watch";
 /// `OnUnitActiveSec=5min`.
@@ -95,7 +95,6 @@ pub struct Config {
     pub budget_ms: u64,
     pub interval_secs: u64,
     pub remind_secs: u64,
-    pub metrics_endpoint: String,
     pub run: String,
 }
 
@@ -105,7 +104,6 @@ impl Config {
             budget_ms: cfg_parse("SPIRA_READ_WATCH_BUDGET_MS")?,
             interval_secs: cfg_parse("SPIRA_READ_WATCH_INTERVAL")?,
             remind_secs: cfg_parse("SPIRA_READ_WATCH_REMIND")?,
-            metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT")?,
             run: cfg("SPIRA_RUN")?,
         })
     }
@@ -293,10 +291,16 @@ pub fn slow_sample(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<Str
 }
 
 /// `watch.perf.metrics`: every answered probe's time, pushed; a lost push is a gap.
-pub fn metrics(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn metrics(e: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let timings: Vec<Timing> = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
-    perf_watch::push_timings(&spira_config::process::metrics_sink("perf-watch"), &timings.iter().map(to_lib).collect::<Vec<_>>());
+    let sink = spira_otel::metrics::MetricsSink::new(e.world.metrics_endpoint.as_deref(), "perf-watch", std::time::Duration::from_millis(500));
+    perf_watch::push_timings(&sink, &timings.iter().map(to_lib).collect::<Vec<_>>());
     Ok(format!("{} probe(s)", timings.len()))
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric(perf_watch::PROBE_SECONDS), drive: |hosted, _| run_with(hosted, METRICS, &[Timing { name: "composition".into(), micros: 1, ..Timing::default() }]) }]
 }
 
 pub struct WatchPerf {
@@ -432,7 +436,7 @@ mod tests {
     #[test_id(tvmboo0)]
     #[test]
     fn decide_pages_a_timeout_on_the_second_pass_and_not_the_first() {
-        let cfg = Config { budget_ms: 500, interval_secs: 0, remind_secs: 1800, metrics_endpoint: String::new(), run: String::new() };
+        let cfg = Config { budget_ms: 500, interval_secs: 0, remind_secs: 1800, run: String::new() };
         let snap = Snapshot { timings: vec![Timing { name: "claim-check".into(), micros: 5_000_000, millis: 5000, error: Some("x".into()), timed_out_ms: Some(5000), ..Timing::default() }], callers: BTreeMap::new() };
         let (first, acts) = decide(&Carry::default(), &snap, 1_000_000, &cfg);
         assert!(acts.iter().all(|a| a.name != LOG), "{acts:?}");

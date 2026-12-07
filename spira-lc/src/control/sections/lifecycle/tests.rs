@@ -706,8 +706,35 @@ fn a_publish_times_each_of_its_steps_on_the_request_recorder() {
         assert_eq!(r.publish_from(&RunDir::new(tmp.path().to_path_buf()))["published"], true);
     }
     let timed: Vec<&str> = recorder.snapshot().phases.iter().map(|p| p.0).collect();
-    for step in ["section_read", "run_rows", "loop_transitions", "records_page", "section_publish"] {
-        assert!(timed.contains(&step), "{step} is not timed: {timed:?}");
+    let within_run_rows = ["run_rows_land", "run_rows_loop_stop", "run_rows_cert_pass", "run_rows_round_attribution", "run_rows_open", "run_rows_lock_wait", "run_rows_read", "run_rows_parse"];
+    for step in ["section_read", "run_rows", "loop_transitions", "records_page", "section_publish"].iter().chain(&within_run_rows) {
+        assert!(timed.contains(step), "{step} is not timed: {timed:?}");
+    }
+}
+
+#[test_id(tvufqqh)]
+#[test]
+fn a_read_held_up_inside_run_rows_names_its_family_and_step_as_open() {
+    let tmp = testkit::TempDir::new("lifecycle-stalled-rows");
+    let families = [("land", "run_rows_land"), ("loop-stop", "run_rows_loop_stop"), ("cert-pass", "run_rows_cert_pass"), ("round-attribution", "run_rows_round_attribution")];
+    for (family, phase) in families {
+        write_rows(tmp.path(), family, &[]);
+        let dir = RunDir::new(tmp.path().to_path_buf());
+        let recorder = std::sync::Arc::new(state_store::phases::Recorder::default());
+        std::thread::scope(|scope| {
+            let held = dir.cache.lock().unwrap();
+            let reader = scope.spawn(|| {
+                let _tracking = state_store::phases::track_scoped(recorder.clone());
+                dir.rows(family).map(|_| ())
+            });
+            while recorder.snapshot().open != Some("run_rows_lock_wait") && !reader.is_finished() {
+                std::thread::yield_now();
+            }
+            let open: Vec<&str> = recorder.snapshot().open_for.iter().map(|p| p.0).collect();
+            assert_eq!(open, ["run_rows", phase, "run_rows_lock_wait"]);
+            drop(held);
+            reader.join().unwrap().unwrap();
+        });
     }
 }
 

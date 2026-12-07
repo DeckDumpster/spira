@@ -240,8 +240,8 @@ pub static TASKS: &[Task] = &[
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, _| incident_alarms::observe_with(&lc(e), &e.world.run_dir, now_ms())),
-            (incident_alarms::PAGE, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
-            (incident_alarms::FLOOR_ASK, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
+            (incident_alarms::PAGE, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::over(e)?, &s.input)),
+            (incident_alarms::FLOOR_ASK, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::over(e)?, &s.input)),
             (incident_alarms::ATTEMPT, |e, _, s| incident_alarms::attempt(&e.world.run_dir, &s.input)),
             (incident_alarms::PUBLISH, |e, _, s| incident_alarms::publish(&lc(e), &s.input)),
         ],

@@ -265,6 +265,84 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
     assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
 }
 
+#[test_id(tcbf03f)]
+#[test]
+fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
+    let dir = testkit::TempDir::new("lc-serve-waited-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
+    let req = super::Request { argv: vec!["list-duties".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let mut called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    let began = called.began.lock().unwrap().expect("the work ran");
+    called.read_at = began - Duration::from_millis(1191);
+    super::count_answer(&called, Duration::from_millis(1193));
+    let got = std::fs::read_to_string(&log).unwrap();
+    assert!(got.trim_end().ends_with("\t1193\tREQUEST\twaited_ms=1191"), "{got}");
+}
+
+fn a_note(id: &str) -> super::Request {
+    super::Request { argv: ["content", "note", "sp-a", "x"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: Some(id.into()) }
+}
+
+#[test_id(t2weasf)]
+#[test]
+fn a_resend_waiting_on_its_in_flight_original_records_no_wait_before_work() {
+    let dir = testkit::TempDir::new("lc-serve-resend-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (started, started_rx) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let work: super::Work = Arc::new(move |_| {
+        started.send(()).unwrap();
+        release_rx.lock().unwrap().recv().unwrap();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let ledger = super::Ledger::new(Duration::from_secs(60));
+    let peer = || super::Peer { pid: None, uid: None };
+    let original = super::Door { ledger: ledger.clone(), work: Arc::clone(&work), deadlines: three_seconds(), task_reads: None };
+    let first = std::thread::spawn(move || {
+        let now = std::time::Instant::now();
+        super::call_request(a_note("r1"), peer(), &original, now, now);
+    });
+    started_rx.recv().unwrap();
+    let resend = super::Door { ledger, work, deadlines: super::super::Deadlines { default: Duration::from_millis(20), ..three_seconds() }, task_reads: None };
+    let now = std::time::Instant::now();
+    let called = super::call_request(a_note("r1"), peer(), &resend, now, now);
+    super::count_answer(&called, Duration::from_millis(1500));
+    release.send(()).unwrap();
+    first.join().unwrap();
+    let got = std::fs::read_to_string(&log).unwrap();
+    assert!(got.contains("REQUEST-CUT") && !got.contains("waited_ms="), "{got}");
+}
+
+#[test_id(t9coymp)]
+#[test]
+fn a_cut_whose_work_never_began_records_its_whole_time_as_waiting() {
+    let dir = testkit::TempDir::new("lc-serve-unbegun-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = release_rx.lock().unwrap().recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let deadlines = super::super::Deadlines { default: Duration::from_millis(20), ..three_seconds() };
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None };
+    let req = super::Request { argv: vec!["list-duties".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    *called.began.lock().unwrap() = None;
+    super::count_answer(&called, Duration::from_millis(1000));
+    drop(release);
+    let got = std::fs::read_to_string(&log).unwrap();
+    assert!(got.trim_end().ends_with("\t1000\tREQUEST-CUT\twaited_ms=1000"), "{got}");
+}
+
 #[test_id(tewhjup)]
 #[test]
 fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {

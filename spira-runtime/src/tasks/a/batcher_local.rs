@@ -236,6 +236,11 @@ pub const ACTS: &[(&str, u64)] = &[
 pub const EMITS: &[EventKindTag] = &[super::queue_step::PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Alert { mailbox: "operator", subject: "composition pause ask" }, drive: |hosted, _| crate::compose::run_with(hosted, PAUSE_ASK, &crate::tasks::b::incident_alarms::Send::ask("composition pause ask")) }]
+}
+
 pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, STOP_SCOPES, IMAGE_BUILD, IMAGE_CLEAN, IMAGE_REWORK];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -4427,7 +4432,7 @@ pub mod edge {
 
     /// Files the unattended-pause ask through the alarms delivery path, as the floor ask is filed.
     pub fn pause_ask(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let d = crate::tasks::b::incident_alarms::Delivery::configured(&crate::tasks::b::lc(e), &e.world.run_dir)?;
+        let d = crate::tasks::b::incident_alarms::Delivery::over(e)?;
         crate::tasks::b::incident_alarms::send(&d, &spec.input)
     }
 

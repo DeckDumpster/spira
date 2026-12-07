@@ -244,13 +244,14 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    /// The configured delivery: the process's mail environment, as `incident alarms-pass` built it.
-    pub fn configured(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path) -> Result<Delivery, String> {
-        let env = mail::env::Env::load()?;
+    /// Delivery through the edges `e` was composed with: its mail environment, store socket and run directory.
+    pub fn over(e: &crate::Effects) -> Result<Delivery, String> {
+        let env = e.base_mail.as_deref().ok_or("no mail environment configured")?.clone();
+        let (lc, run_dir) = (crate::tasks::b::lc(e), &e.world.run_dir);
         let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
         let fallback = incident::alarms_pass::MaildirFallback { mail_root: env.mail_root.clone(), mute: env.mute };
-        let cfg = incident::alarms_pass::Config { run_dir: run_dir.into(), host: incident::intake::hostname(), fallback: true };
-        Ok(Delivery { lc: reconciler_engine::lc::Socket(lc.clone()), primary: incident::alarms_pass::MailPrimary { env, bd }, fallback, cfg })
+        let cfg = incident::alarms_pass::Config { run_dir: run_dir.clone(), host: incident::intake::hostname(), fallback: true };
+        Ok(Delivery { lc: reconciler_engine::lc::Socket(lc), primary: incident::alarms_pass::MailPrimary { env, bd }, fallback, cfg })
     }
 
     fn with<R>(&self, f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> R {
@@ -262,6 +263,21 @@ impl Delivery {
 /// The observe runner over the process's run dir and socket.
 pub fn observe_with(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, now_ms: u64) -> Result<String, String> {
     observe(&Observed { lc, run_dir, now_ms })
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Alert { mailbox: "operator", subject: "composition page" }, drive: |hosted, _| crate::compose::run_with(hosted, PAGE, &Send::ask("composition page")) }]
+}
+
+impl Send {
+    /// An operator ask under `subject`, for a drive.
+    pub fn ask(subject: &str) -> Send {
+        let default = "Leave it.";
+        let body = format!("## Question\nIs this ask delivered?\n\n## Default\n{default}\n\n## Class basis\nWhether it is delivered is policy.\n");
+        let message = tsd::alarm::Message { mailbox: "operator".into(), subject: subject.into(), kind: "question".into(), class: Some("policy".into()), default: default.into(), body };
+        Send { reference: subject.into(), kind: "page".into(), message, binding: None }
+    }
 }
 
 /// The runner of [`PAGE`] and [`FLOOR_ASK`]: `deliver` (primary, then the fallback), which

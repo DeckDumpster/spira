@@ -125,8 +125,21 @@ pub fn push(samples: &[Sample], exporter: &dyn Exporter, at: SystemTime) -> Resu
 
 /// `watch.dwarf_usage.sample`: the live host, pushed to the configured store.
 pub fn run_sample(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
+    export(e, &usage::sample(&usage::Roots::live(&e.world.run_dir)))
+}
+
+/// `samples` to the metrics endpoint `e` was composed with.
+fn export(e: &crate::Effects, samples: &[Sample]) -> Result<String, String> {
     let sink = MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime");
-    push(&usage::sample(&usage::Roots::live(&e.world.run_dir)), &sink, SystemTime::now())
+    push(samples, &sink, SystemTime::now())
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric(CPU_SECONDS), drive: |hosted, _| {
+        let sample = Sample { unit: "composition".into(), ..Sample::default() };
+        export(&hosted.effects, &[sample]).map(|_| ())
+    } }]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

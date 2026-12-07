@@ -174,7 +174,7 @@ pub struct SignIn {
 
 /// The Claude config directory the rune's session signs in on. `None` when the key is unset; one
 /// listed directory is used as is; of several, [`crate::account_pick::pick`] takes the open one with
-/// the lowest recorded usage. The chosen directory must hold a sign-in, else an `Err` refusal: it
+/// the most capacity left per hour until its reset. The chosen directory must hold a sign-in, else an `Err` refusal: it
 /// never moves on to the next. Never read from the dwarf's own environment.
 pub fn sign_in_dir(rune: &str, spec: &str, run: &std::path::Path, default_pause: &std::path::Path, now: i64) -> Result<Option<SignIn>, String> {
     let dirs = crate::conf::persona_claude_config_dirs(rune, spec)?;

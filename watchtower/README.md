@@ -24,7 +24,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `dolt-drop` | A burst of dropped store client connections | Raises it. |
-| `slow-query` | New rows in the store's slow-query log | Raises it. |
+| `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
 | `drift` | Installed files that differ from the active release | Raises it. |
 | `session-leftover` | A podman container, volume or user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
 
