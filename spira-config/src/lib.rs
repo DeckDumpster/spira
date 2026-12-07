@@ -1078,9 +1078,9 @@ pub fn valid_id_prefix(p: &str) -> bool {
 /// goal epic's id (`${SPIRA_GOAL%%-*}`); with the goal retired nothing derives it. A
 /// document with no `[spira]` table, or an empty one, passes: it configures no installation.
 ///
-/// WHERE IT REFUSES: [`validate_strict`] — `spira-config validate`, which is what `doctor`
-/// and the release's `pre-activate` run against the config in force, so a release cannot
-/// be activated over a config without one. The typed READERS ([`validate`], [`load`]) do not
+/// WHERE IT REFUSES: [`validate_strict`], [`load_strict`] and the `spira-config validate` verb,
+/// which is what `doctor` and the release's `pre-activate` run against the config in force, so
+/// a release cannot be activated over a config without one. The typed READERS ([`validate`], [`load`]) do not
 /// refuse a whole document for it: a daemon that cannot parse its config falls back to
 /// defaults for every key, which is a far wider failure than the one key being absent.
 pub fn require_id_prefix(doc: &SpiraToml) -> Result<(), String> {
