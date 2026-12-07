@@ -111,7 +111,8 @@ program that parses `cockpit.env`.
    `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
    the pane's saved fold state.
 
-A reader always knows how old its data is: each file is written only when what it shows changes, and one
+A reader always knows how old its data is: each file is written only when what it shows changes (a heartbeat
+or a repeated rate-limit reading is written only before the copy on file would mislead), and one
 gone unwritten is as old as the scheduler says its writer is overdue. The pane says so after five minutes. A
 value that could not be read is shown as `?`, never as zero.
 
