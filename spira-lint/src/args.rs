@@ -27,7 +27,7 @@ pub fn parse_args(
     default_base: Option<String>,
 ) -> Result<Parsed, String> {
     let mut out = Args {
-        base: default_base,
+        base: default_base.clone(),
         ..Args::default()
     };
     let mut args = argv;
@@ -57,10 +57,11 @@ pub fn parse_args(
             _ => return Err(format!("spira-lint: unknown argument {a}\n{USAGE}")),
         }
     }
-    // A round of a release older than this refusal names no deny list, and only a round and
-    // `gate lint-run` (which names one) pass --findings. Refusing it would red every round. The
-    // orphan rule then reports `checked 0`, which the gate and `gate lint-run` read as a failure.
-    out.registry_waived = out.deny_list.is_none() && out.findings_file.is_some();
+    // Two callers in a release older than this refusal name no deny list, and refusing them reds
+    // every branch they judge: a round (--findings) and the fast tier (--diff on the base it also
+    // exports). The orphan rule then reports `checked 0`, which the gate reads as a failure.
+    let old_fast_tier = out.diff && default_base.is_some() && out.base == default_base;
+    out.registry_waived = out.deny_list.is_none() && (out.findings_file.is_some() || old_fast_tier);
     Ok(Parsed::Run(out))
 }
 
@@ -98,7 +99,7 @@ mod tests {
 
     #[test_id(tkkonvj)]
     #[test]
-    fn only_a_findings_run_that_names_no_deny_list_waives_the_registry() {
+    fn a_findings_run_waives_the_registry_only_when_it_names_no_deny_list() {
         let waived = |a: &[&str]| match parse_args(argv(a), None) {
             Ok(Parsed::Run(a)) => a.registry_waived,
             other => panic!("{other:?}"),
@@ -106,6 +107,20 @@ mod tests {
         assert!(waived(&["--findings", "f"]));
         assert!(!waived(&["--findings", "f", "--deny-list", "d"]));
         assert!(!waived(&["--diff", "b"]));
+    }
+
+    #[test_id(tgkqx8l)]
+    #[test]
+    fn the_fast_tier_of_a_release_older_than_the_refusal_waives_the_registry() {
+        let waived = |a: &[&str], env: Option<&str>| match parse_args(argv(a), env.map(String::from)) {
+            Ok(Parsed::Run(a)) => a.registry_waived,
+            other => panic!("{other:?}"),
+        };
+        assert!(waived(&["--diff", "b"], Some("b")));
+        assert!(!waived(&["--diff", "b"], Some("other")));
+        assert!(!waived(&["--diff", "b"], None), "a builder's reproduce line is refused");
+        assert!(!waived(&["--base", "b"], Some("b")));
+        assert!(!waived(&["--diff", "b", "--deny-list", "d"], Some("b")));
     }
 
     #[test_id(tsd5s6w)]

@@ -230,8 +230,9 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 - `scratch-fence` refuses only when nothing at all is tracked. Having no offending file is its normal clean
   result, not an empty scope.
 
-With no deny list `test-id-row-orphan` refuses (exit 3). The one exception is a run given `--findings` and no
-`--deny-list`, a round's call: the rule judges nothing and reports a count of zero.
+With no deny list `test-id-row-orphan` refuses (exit 3). Two calls an older release makes are excepted, and
+there the rule judges nothing and reports a count of zero: a run given `--findings` (a round's), and a `--diff`
+run on the same ref as `SPIRA_GATE_BASE` (the fast tier's).
 
 ## How it is tested
 
