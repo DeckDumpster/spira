@@ -172,17 +172,44 @@ struct Sized {
     _dir: testkit::TempDir,
 }
 
+/// Holds the first `events/` range read the thread `holder` makes after `skip` of them, until
+/// released.
+struct Held {
+    holder: std::thread::ThreadId,
+    skip: usize,
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 /// A backend that counts the `events/` and `history/` keys it hands out and every read call.
 struct Counting<B> {
     inner: B,
     events: std::sync::atomic::AtomicUsize,
     history: std::sync::atomic::AtomicUsize,
     calls: std::sync::atomic::AtomicUsize,
+    held: std::sync::Mutex<Option<Held>>,
+    /// Every `events/` key a range read handed out.
+    seen: std::sync::Mutex<Vec<String>>,
 }
 
 impl<B> Counting<B> {
     fn new(inner: B) -> Self {
-        Counting { inner, events: Default::default(), history: Default::default(), calls: Default::default() }
+        Counting { inner, events: Default::default(), history: Default::default(), calls: Default::default(), held: Default::default(), seen: Default::default() }
+    }
+    fn hold_here(&self, prefix: &str) {
+        let mut slot = self.held.lock().unwrap();
+        let Some(held) = slot.as_mut() else { return };
+        if prefix != state_store::EVENTS_PREFIX || std::thread::current().id() != held.holder {
+            return;
+        }
+        if held.skip > 0 {
+            held.skip -= 1;
+            return;
+        }
+        let held = slot.take().unwrap();
+        drop(slot);
+        held.entered.send(()).unwrap();
+        let _ = held.release.recv();
     }
     fn events_read(&self) -> usize {
         self.events.swap(0, std::sync::atomic::Ordering::SeqCst)
@@ -231,7 +258,11 @@ impl<B: state_store::Backend> state_store::Backend for Counting<B> {
     }
     fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.hold_here(prefix);
         let rows = self.inner.range(prefix, after, limit, at)?;
+        if prefix == state_store::EVENTS_PREFIX {
+            self.seen.lock().unwrap().extend(rows.iter().map(|(k, _)| k.clone()));
+        }
         self.handed_out(rows.iter().map(|(k, _)| k.as_str()));
         Ok(rows)
     }
@@ -799,4 +830,64 @@ fn prime_dwell_covers_the_window_in_bounded_calls_and_returns() {
 
     assert!(s.prime_dwell(|| now, 10 * 86_400 * 365, bound).unwrap() > 0, "a window past the log reads it to its start");
     assert_eq!(s.prime_dwell(|| now, 10 * 86_400 * 365, bound).unwrap(), 0, "an exhausted log returns at once");
+}
+
+/// Caps a wait that only a call stuck behind the held read can reach.
+const STUCK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `call` while the start-up read of a day on `z` is held after some of its window, then
+/// lets the read finish. The call's answer, and the lowest `events/` key the call itself read.
+fn while_the_start_up_read_is_held<T: Send>(z: &Sized, call: impl FnOnce(&Store<Counting<state_store_sqlite::SqliteBackend>>) -> T + Send) -> (T, Option<String>) {
+    let (s, now) = (&z.store, z.now);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let prime = scope.spawn(move || {
+            started.recv().unwrap();
+            s.prime_dwell(|| now, 86_400, s.dwell_chunk_revs as usize * 10).unwrap()
+        });
+        *s.contract().backend().held.lock().unwrap() = Some(Held { holder: prime.thread().id(), skip: 30, entered: entered_tx, release: released });
+        start.send(()).unwrap();
+        entered.recv_timeout(STUCK).expect("the start-up read reached the hold");
+        s.contract().backend().seen.lock().unwrap().clear();
+        let (answered_tx, answered) = std::sync::mpsc::channel();
+        scope.spawn(move || answered_tx.send(call(s)));
+        let answer = answered.recv_timeout(STUCK);
+        let lowest = s.contract().backend().seen.lock().unwrap().iter().min().cloned();
+        release.send(()).unwrap();
+        prime.join().unwrap();
+        (answer.expect("the call did not return while the start-up read was held"), lowest)
+    })
+}
+
+#[test_id(t0mn0fz)]
+#[test]
+fn dwell_answers_short_without_waiting_while_the_start_up_read_is_held() {
+    let z = sized(CHUNKED);
+    let now = z.now;
+    let head = z.store.contract().head().unwrap();
+    let ((code, out), lowest) = while_the_start_up_read_is_held(&z, |s| verbs::run(s, &["dwell".into(), "--window".into(), "86400".into(), "--now".into(), now.to_string()]));
+    assert_eq!(code, 0, "{out}");
+    let d: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(d["complete"], false, "{d}");
+    let horizon = d["horizon"].as_i64().unwrap();
+    assert!(horizon < now && horizon > now - 86_400, "the horizon it holds, part-way: {d}");
+    assert!(!d["last"].as_object().unwrap().is_empty(), "what the index already holds: {d}");
+    assert!(lowest.is_none_or(|k| k > state_store::events_key(head)), "the call read behind the index's low revision");
+    let after = z.store.dwell(now, 86_400, None).unwrap();
+    assert!(after.complete, "the released read finishes the window: {after:?}");
+    assert_eq!(after.last, z.last);
+}
+
+#[test_id(tfak3d2)]
+#[test]
+fn loop_transitions_answers_short_without_waiting_while_the_start_up_read_is_held() {
+    let z = sized(CHUNKED);
+    let now = z.now;
+    let head = z.store.contract().head().unwrap();
+    let (t, lowest) = while_the_start_up_read_is_held(&z, |s| s.loop_transitions(now, 86_400).unwrap());
+    assert!(!t.complete && t.horizon < now && t.horizon > now - 86_400, "{t:?}");
+    assert!(lowest.is_none_or(|k| k > state_store::events_key(head)), "the call read behind the index's low revision");
+    assert!(z.store.loop_transitions(now, 86_400).unwrap().complete);
 }
