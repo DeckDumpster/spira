@@ -3,6 +3,8 @@
 //! changes, SELECT on the rest, and EXECUTE for the Dolt commit procedure. A re-run re-issues the same statements and changes nothing.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use crate::admin_login::Dolt;
 use crate::admin_reader::{ensure_secret, literal_safe, plain};
@@ -111,17 +113,20 @@ pub(crate) fn missing_writes(grants: &[String], db: &str, present: &BTreeSet<Str
 
 /// The tables the code writes that the configured writer lacks grants on, read on the writer's
 /// own connection; `None` when no writer is configured. Reads only, from information_schema's privilege tables, which a user sees for itself where SHOW GRANTS needs `mysql` access.
-pub(crate) fn check_grants() -> Option<Result<Vec<String>, String>> {
-    let w = match crate::content_write::writer()? {
-        Ok(w) => w,
-        Err(e) => return Some(Err(e)),
+fn check_grants() -> Taken {
+    let w = match crate::content_write::writer() {
+        None => return Taken { verdict: None, unreached: false },
+        Some(Ok(w)) => w,
+        Some(Err(e)) => return Taken { verdict: Some(Err(e)), unreached: false },
     };
+    let unreached = std::cell::Cell::new(false);
+    let query = |sql: &str| w.conn.query(sql).inspect_err(|e| unreached.set(!e.server_answered())).map_err(|e| format!("{e:?}"));
     let schema = w.conn.database.trim_matches('`').to_string();
     let run = || -> Result<Vec<String>, String> {
-        let present = names(&w.conn.query(&format!("{TABLES_SQL}'{}'", crate::rows::escape(&schema))).map_err(|e| format!("{e:?}"))?);
+        let present = names(&query(&format!("{TABLES_SQL}'{}'", crate::rows::escape(&schema)))?);
         let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         let held = |sql: String, object: &dyn Fn(&serde_json::Value) -> String| -> Result<Vec<String>, String> {
-            let rows = w.conn.query(&sql).map_err(|e| format!("{e:?}"))?;
+            let rows = query(&sql)?;
             Ok(rows.iter().map(|r| format!("GRANT {} ON {} TO writer", text(r, "PRIVILEGE_TYPE"), object(r))).collect())
         };
         let lit = crate::rows::escape(&schema);
@@ -130,23 +135,88 @@ pub(crate) fn check_grants() -> Option<Result<Vec<String>, String>> {
         grants.extend(held("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES".to_string(), &|_| "*.*".to_string())?);
         missing_writes(&grants, &schema, &present)
     };
-    Some(run())
+    let verdict = Some(run());
+    Taken { verdict, unreached: unreached.get() }
 }
 
 type Verdict = Option<Result<Vec<String>, String>>;
 
-static CHECKED: std::sync::OnceLock<(u64, Verdict)> = std::sync::OnceLock::new();
-
-/// Runs the check and keeps its verdict, with the time it was taken, for `grants_json`.
-pub(crate) fn record_check() -> Verdict {
-    let verdict = check_grants();
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    CHECKED.get_or_init(|| (at, verdict)).1.clone()
+/// One check: its verdict, and whether it is an error only because the store did not answer.
+struct Taken {
+    verdict: Verdict,
+    unreached: bool,
 }
+
+/// The verdict the process holds. `owed` is set while it stands for a store that did not answer.
+struct Kept {
+    verdict: Mutex<Option<(u64, Verdict)>>,
+    owed: AtomicBool,
+}
+
+impl Kept {
+    const fn new() -> Self {
+        Kept { verdict: Mutex::new(None), owed: AtomicBool::new(false) }
+    }
+
+    fn keep(&self, at: u64, taken: Taken) {
+        *self.verdict.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, taken.verdict));
+        self.owed.store(taken.unreached, Ordering::SeqCst);
+    }
+
+    /// True for one caller per owed verdict: that caller takes it again.
+    fn claim(&self) -> bool {
+        self.owed.load(Ordering::Relaxed) && self.owed.swap(false, Ordering::SeqCst)
+    }
+}
+
+static KEPT: Kept = Kept::new();
+
+/// Runs the check, says on stderr what it found, and keeps the verdict for `grants_json`.
+/// Returns whether the store answered it. Starts no process and changes no grant.
+pub(crate) fn record_check() -> bool {
+    let taken = check_grants();
+    match &taken.verdict {
+        Some(Ok(missing)) if !missing.is_empty() => eprintln!("spira-lc serve: the content writer lacks write grants on {}: run spira-lc admin-provision-writer", missing.join(", ")),
+        Some(Err(e)) => eprintln!("spira-lc serve: cannot check the content writer's grants: {e}"),
+        _ => {}
+    }
+    let reached = !taken.unreached;
+    KEPT.keep(now(), taken);
+    reached
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A statement the content store answered: the cause that retakes a verdict it did not answer.
+pub(crate) fn content_answered() {
+    if KEPT.claim() {
+        crate::slow::spawn_background(crate::slow::threads::WRITER_GRANTS, retake);
+    }
+}
+
+fn retake() {
+    if record_check() {
+        eprintln!("spira-lc serve: the content store answers; writer grants checked again");
+        announce();
+    }
+}
+
+/// Tells the `writer-grants` row its answer changed. The verdict already stands, so a failure is only said.
+fn announce() {
+    let payload = serde_json::json!({ "at": now() });
+    let sent = spira_pub::Publisher::new("lc-writer-grants").and_then(|p| p.publish(spira_pub::Class::State, spira_pub::topics::WRITER_GRANTS, &payload).and_then(|()| p.flush(ANNOUNCE_FLUSH)));
+    if let Err(e) = sent {
+        eprintln!("spira-lc serve: publish failed ({}): {e}", spira_pub::topics::WRITER_GRANTS);
+    }
+}
+
+const ANNOUNCE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The kept verdict as the `writer-grants` verb answers it; no store read.
 pub(crate) fn grants_json() -> String {
-    answer(CHECKED.get())
+    answer(KEPT.verdict.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
 }
 
 fn answer(kept: Option<&(u64, Verdict)>) -> String {
@@ -236,6 +306,17 @@ mod tests {
             parse(Some(&(7, Some(Err("no route".into()))))),
             json!({"checked_at": 7, "writer": true, "missing": [], "error": "no route"})
         );
+    }
+
+    #[test_id(t07h2zx)]
+    #[test]
+    fn a_verdict_that_names_a_missing_grant_is_never_taken_again() {
+        let kept = Kept::new();
+        kept.keep(7, Taken { verdict: Some(Ok(vec!["dependencies".into()])), unreached: false });
+        assert!(!kept.claim(), "a verdict a reachable store answered stands");
+        kept.keep(8, Taken { verdict: Some(Err("refused".into())), unreached: true });
+        assert!(kept.claim(), "an unanswered one is owed again");
+        assert!(!kept.claim(), "and only one caller takes it");
     }
 
     struct Server {

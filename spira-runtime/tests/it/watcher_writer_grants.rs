@@ -13,7 +13,7 @@ fn registration() -> runtime::Registration {
 }
 
 fn answer(missing: &[&str], error: Option<&str>) -> Result<String, String> {
-    Ok(serde_json::to_string(&Snapshot { checked_at: Some(1), writer: true, missing: missing.iter().map(|t| t.to_string()).collect(), error: error.map(str::to_string) }).unwrap())
+    Ok(serde_json::to_string(&Snapshot { checked_at: Some(1), writer: true, missing: missing.iter().map(|t| t.to_string()).collect(), error: error.map(str::to_string), activating: false }).unwrap())
 }
 
 fn rig(first: Result<String, String>) -> (TaskRig, Answer) {

@@ -582,6 +582,7 @@ pub mod threads {
     pub const CONTENT_COMMITTER: &str = "content-committer";
     pub const SETTLE: &str = "settle";
     pub const SWEEP: &str = "sweep";
+    pub const WRITER_GRANTS: &str = "writer-grants";
 }
 
 /// Runs `body` on a new thread whose store calls are logged under `verb` and caller `lc-serve`.
@@ -1015,12 +1016,12 @@ mod tests {
         let d = testkit::TempDir::new("slow-bg");
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        for verb in [threads::PLAN_MIRROR, threads::CONTENT_COMMITTER, threads::SETTLE, threads::SWEEP] {
+        for verb in [threads::PLAN_MIRROR, threads::CONTENT_COMMITTER, threads::SETTLE, threads::SWEEP, threads::WRITER_GRANTS] {
             spawn_background(verb, || record(Duration::from_millis(5000), "SELECT 1")).join().unwrap();
         }
         let got = std::fs::read_to_string(&log).unwrap();
         let fields: Vec<(String, String)> = got.lines().map(|l| (l.split('\t').nth(1).unwrap().to_string(), l.split('\t').nth(2).unwrap().to_string())).collect();
-        let want: Vec<(String, String)> = ["plan-mirror", "content-committer", "settle", "sweep"].iter().map(|v| (v.to_string(), "lc-serve".to_string())).collect();
+        let want: Vec<(String, String)> = ["plan-mirror", "content-committer", "settle", "sweep", "writer-grants"].iter().map(|v| (v.to_string(), "lc-serve".to_string())).collect();
         assert_eq!(fields, want, "{got}");
     }
 
