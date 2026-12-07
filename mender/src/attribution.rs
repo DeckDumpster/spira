@@ -152,20 +152,24 @@ fn resolution(w: &dyn World, out: &mut String, spec: &Spec, members: &[Member]) 
 /// What each attribution rule finds in the failure's output and the members' diffs, recorded on the failure.
 pub fn attribution(w: &dyn World, spec_path: &str) -> Result<String, String> {
     let spec = verbs::load_spec(w, spec_path)?;
-    let members = verbs::members(w, &spec)?;
-    let ds = diffs(&members);
+    let mut out = report(w, &spec, &verbs::members(w, &spec)?);
+    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
+    out.push_str(&verbs::record(w, &spec, rec));
+    Ok(out)
+}
+
+pub(crate) fn report(w: &dyn World, spec: &Spec, members: &[Member]) -> String {
+    let ds = diffs(members);
     let mut out = format!("attribution {} pass {} {}: what each rule finds, as evidence and not a verdict; every match, in round order\n", spec.batch, spec.pass, spec.suite);
     compile(&mut out, &spec.output, &ds);
     paths_rule(&mut out, "Members changing the round image recipe", buildattr::recipe_touchers(&ds), |p| buildattr::RECIPE_PATHS.contains(&p));
     paths_rule(&mut out, "Members changing the code that runs the suites", buildattr::runner_touchers(&ds), |p| buildattr::RUNNER_PATHS.iter().any(|r| p.starts_with(r)));
-    config(w, &mut out, &spec, &members);
-    assertion(&mut out, &spec, &ds, &members);
+    config(w, &mut out, spec, members);
+    assertion(&mut out, spec, &ds, members);
     lint(&mut out, &spec.output, &ds);
-    suite(&mut out, &spec, &ds);
-    resolution(w, &mut out, &spec, &members);
-    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
-    out.push_str(&verbs::record(w, &spec, rec));
-    Ok(out)
+    suite(&mut out, spec, &ds);
+    resolution(w, &mut out, spec, members);
+    out
 }
 
 #[cfg(test)]

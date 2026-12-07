@@ -89,6 +89,8 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let ms = members(w, &spec)?;
     let hits = signature::scan(&output);
     let mut text = Pack { spec: &spec, output: &output, hits: &hits, members: &ms, diff_cap: DIFF_CAP }.render();
+    text.push_str(&format!("\n## Fast tool: paths\n\n{}\n", paths_report(&spec, &ms).0));
+    text.push_str(&format!("\n## Fast tool: attribution\n\n{}", crate::attribution::report(w, &spec, &ms)));
     text.push_str("\n## Whole bead of each member\n");
     for m in &ms {
         text.push_str(&format!("\n{}\n", bead(w, &m.bead)?));
@@ -168,7 +170,14 @@ pub(crate) fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
 /// Which members' changed paths the failure's own output names, and whether a match is only the failing test's own file or the panic location.
 pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
-    let matched = probe::match_members(&spec.output, &members(w, &spec)?);
+    let (mut out, answer) = paths_report(&spec, &members(w, &spec)?);
+    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new(), ..Default::default() }));
+    Ok(out)
+}
+
+/// What `paths` prints, and the one-line answer its call is recorded with.
+fn paths_report(spec: &Spec, members: &[Member]) -> (String, String) {
+    let matched = probe::match_members(&spec.output, members);
     let mut out = format!("paths {} pass {} {} names, per member:\n", spec.batch, spec.pass, spec.suite);
     let mut hit: Vec<&str> = Vec::new();
     for (bead, found) in &matched {
@@ -185,8 +194,7 @@ pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
         }
     }
     let answer = if hit.is_empty() { "no member matched".to_string() } else { format!("matched: {}", hit.join(", ")) };
-    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new(), ..Default::default() }));
-    Ok(out)
+    (out, answer)
 }
 
 fn earlier_probe(w: &dyn World, spec: &Spec, req: &ProbeRequest) -> Option<(ProbeAnswer, String)> {
@@ -701,6 +709,47 @@ mod tests {
         let mut w = Fake::new();
         w.lc_answers.insert("content show sp-a".into(), (2, "cannot tell".into()));
         assert!(pack(&w, "spec").unwrap_err().contains("refused"));
+    }
+
+    #[test_id(tb72xtp)]
+    #[test]
+    fn the_pack_of_a_test_failure_carries_what_paths_and_attribution_print_and_records_no_probe() {
+        let mut w = Fake::new();
+        let spec = serde_json::json!({
+            "batch": "r-9", "pass": 3, "suite": "build", "repo": "repo", "base": "main",
+            "output": "error[E0425]: cannot find value `gone` in this scope\n --> spira/lib.sh:3:1\n",
+            "members": [{"bead": "sp-a", "tip": "aaa"}, {"bead": "sp-b", "tip": "bbb"}],
+        });
+        w.files.insert("spec".into(), spec.to_string());
+        let text = pack(&w, "spec").unwrap();
+        assert!(rerun_records(&w).is_empty(), "reading the pack records nothing on the failure");
+        assert!(text.contains("sp-a:\n  spira/lib.sh"), "{text}");
+        assert!(text.contains("## Compiler errors") && text.contains("members touching spira/lib.sh: sp-a"), "{text}");
+        for printed in [paths(&w, "spec").unwrap(), crate::attribution::attribution(&w, "spec").unwrap()] {
+            assert!(text.contains(&printed), "{printed}\nnot in\n{text}");
+        }
+    }
+
+    #[test_id(t2yodgn)]
+    #[test]
+    fn a_merge_pack_carries_neither_fast_tool() {
+        let text = pack(&merge_world(), "spec").unwrap();
+        for absent in ["names, per member:", "what each rule finds", "## Compiler errors"] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+    }
+
+    #[test_id(to3itsi)]
+    #[test]
+    fn the_mender_rune_says_the_pack_carries_the_fast_tools_and_still_calls_rerun() {
+        let rune = include_str!("../../spira/runes/mender.md");
+        let from = rune.find("## The sequence").expect("a sequence");
+        let sequence = rune[from..from + rune[from..].find("## What you may ask for").expect("the next heading")].split_whitespace().collect::<Vec<_>>().join(" ");
+        for call in ["work mender paths", "work mender attribution"] {
+            assert!(!sequence.contains(call), "{call} is still a call: {sequence}");
+        }
+        assert!(sequence.contains("The pack carries the output of `paths` and `attribution`"), "{sequence}");
+        assert!(sequence.contains("work mender rerun <spec> --without"), "{sequence}");
     }
 
     #[test_id(tk80j1x)]
