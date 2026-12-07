@@ -55,6 +55,11 @@ pub struct Profile {
     pub home: PathBuf,
     /// The git directory the worktree's `.git` file names, read-only inside.
     pub gitdir: Option<PathBuf>,
+    /// Object stores the repository borrows ([`odb_alternates`]), read-only inside.
+    pub odb_alternates: Vec<PathBuf>,
+    /// A plain checkout's tree is remounted, so a relative alternate would name nothing inside:
+    /// this absolute rewrite is bound over the tree's alternates file.
+    pub alternates_overlay: Option<String>,
     /// Read-only paths under `home` the build needs back: the rustup toolchains, cargo's
     /// proxies, the pinned tool env.
     pub ro_under_home: Vec<PathBuf>,
@@ -107,12 +112,17 @@ impl Profile {
             .chain([system_paths::USR_LOCAL_BIN.into(), system_paths::USR_BIN.into(), system_paths::BIN.into()])
             .collect::<Vec<_>>()
             .join(":");
+        let odb_alternates = odb_alternates(tree);
+        let relative = alternate_entries(tree).iter().any(|l| Path::new(l).is_relative());
+        let alternates_overlay = (worktree_gitdir(tree).is_none() && relative).then(|| odb_alternates.iter().map(|p| format!("{}\n", p.display())).collect());
         Profile {
             tree: tree.to_path_buf(),
             caller_uid: spira_config::resolve::current_uid(),
             target: target.to_path_buf(),
             home: home.to_path_buf(),
             gitdir: worktree_gitdir(tree),
+            odb_alternates,
+            alternates_overlay,
             ro_under_home: ro.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             rw_under_home: rw.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             path,
@@ -195,12 +205,18 @@ impl Profile {
         if let Some(g) = &self.gitdir {
             a.extend(["--ro-bind".into(), s(g), s(g)]);
         }
+        for p in &self.odb_alternates {
+            a.extend(["--ro-bind".into(), s(p), s(p)]);
+        }
         // The tree at one path whatever the host's worktree is called (sp-a2thtg): a branch's target
         // is shared by every run of that branch, and the source paths cargo compiles in must still
         // name a real file when the next run's worktree lives somewhere else.
         a.extend(["--bind".into(), s(&self.tree), TREE_MOUNT.into()]);
         a.extend(["--bind".into(), s(&self.target), TARGET_MOUNT.into()]);
         a.extend(["--ro-bind-try".into(), s(&self.tree.join(CARGO_CONFIG_INSIDE)), format!("{TREE_MOUNT}/.cargo/config.toml")]);
+        if self.alternates_overlay.is_some() {
+            a.extend(["--ro-bind".into(), s(&self.alternates()), format!("{TREE_MOUNT}/.git/objects/info/alternates")]);
+        }
         if let Some(c) = &self.cache {
             a.extend(["--bind".into(), s(&c.dir), s(&c.dir)]);
         }
@@ -241,6 +257,18 @@ impl Profile {
         PathBuf::from(p)
     }
 
+    fn alternates(&self) -> PathBuf {
+        let mut p = self.target.clone().into_os_string();
+        p.push(".alternates");
+        PathBuf::from(p)
+    }
+
+    /// Writes [`Self::alternates_overlay`], when there is one, where [`Self::bwrap_args`] binds it from.
+    pub fn write_alternates(&self) -> Result<(), String> {
+        let Some(text) = &self.alternates_overlay else { return Ok(()) };
+        fs::write(self.alternates(), text).map_err(|e| format!("cannot write {}: {e}", self.alternates().display()))
+    }
+
     /// Writes [`GIT_IDENTITY`] where [`Self::gitconfig`] names it.
     pub fn write_gitconfig(&self) -> Result<(), String> {
         fs::write(self.gitconfig(), GIT_IDENTITY).map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
@@ -255,6 +283,25 @@ pub fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
     // `<repo>/.git/worktrees/<name>` → `<repo>/.git`, which the worktree's objects live in.
     let common = dir.parent().filter(|p| p.ends_with("worktrees")).and_then(Path::parent).map(Path::to_path_buf);
     Some(common.unwrap_or(dir))
+}
+
+fn alternates_file(tree: &Path) -> PathBuf {
+    let gitdir = worktree_gitdir(tree).map_or_else(|| tree.join(".git"), |g| tree.join(g));
+    gitdir.join("objects/info/alternates")
+}
+
+/// The object stores `tree`'s repository borrows (`git clone --reference`): without them git
+/// cannot read the tree's own HEAD. A relative entry resolves against `objects`, as git does; a
+/// missing one is returned as written, for [`run`] to refuse.
+pub fn odb_alternates(tree: &Path) -> Vec<PathBuf> {
+    let file = alternates_file(tree);
+    let Some(objects) = file.parent().and_then(Path::parent) else { return Vec::new() };
+    alternate_entries(tree).iter().map(|l| objects.join(l)).map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+}
+
+fn alternate_entries(tree: &Path) -> Vec<String> {
+    let text = fs::read_to_string(alternates_file(tree)).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
 }
 
 /// This branch's target under `root`, keyed as the container's volume is.
@@ -496,13 +543,22 @@ fn supervisor_command() -> Result<Command, String> {
 
 /// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`,
 /// which does not count what `compile` holds.
-/// Err: the sandbox could not be started at all (no bwrap, a refused namespace).
+/// Err: the sandbox could not be started at all (no bwrap, a refused namespace, a borrowed
+/// object store that is not there).
 pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>, compile: Option<&crate::unit::CompileTime>) -> Result<Ran, String> {
+    if let Some(missing) = profile.odb_alternates.iter().find(|p| !p.is_dir()) {
+        return Err(format!(
+            "{} names {}, which does not exist; repair that line, or restore the store and dissociate the clone (git repack -ad, then remove the alternates file)",
+            alternates_file(&profile.tree).display(),
+            missing.display()
+        ));
+    }
     fs::create_dir_all(&profile.target).map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
     if let Some(c) = &profile.cache {
         fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
     }
     profile.write_gitconfig()?;
+    profile.write_alternates()?;
     let log = fs::File::create(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -606,6 +662,8 @@ mod tests {
             target: "r/t/spira-unit-cargo-target-b".into(),
             home: "h/u".into(),
             gitdir: Some("h/u/repo/.git".into()),
+            odb_alternates: Vec::new(),
+            alternates_overlay: None,
             ro_under_home: vec!["h/u/.rustup".into()],
             rw_under_home: vec!["h/u/.cargo/registry".into()],
             path: "h/u/.cargo/bin:/usr/bin".into(),

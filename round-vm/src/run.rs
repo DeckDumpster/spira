@@ -843,6 +843,7 @@ unit_stream() {
             wrote_at = t; dirty = 0; writes++
         }
         BEGIN { wrote_at = -1 }
+        /^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { lines++; next }
         /^ *Summary \[/ { nx_done = 1 }
         nx_done { next }
         { lines++ }
@@ -877,20 +878,24 @@ test_phase_bound() {
     pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null
     return 0
 }
+# In each nextest reader, a "[" at column 18, 22, … is a log some test quoted (nextest's own is at 14).
 # "<STATUS> <test>" per red test of a nextest log, once each: the summary repeats them, so it is not read.
 nextest_reds() {
-    awk '/^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
+    awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
+         /^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
 }
 # "<STATUS> <binary> <test>" per red test of a nextest log, a timed-out test's stall-capture lines under its own.
 nextest_red_lines() {
-    awk '/^ *Summary \[/ { exit }
+    awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
+         /^ *Summary \[/ { exit }
          match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, head[n], substr($0, RLENGTH + 1); cap = ($1 == "TIMEOUT"); next }
          /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { cap = 0 }
          cap && /^ *stall-capture:/ { sub(/^ */, ""); print "    " $0 }' "$1"
 }
 # Each red test's block of a nextest log: its status line and the output nextest printed under it.
 nextest_fail_blocks() {
-    awk '/^ *Summary \[/ || /^-+$/ { exit }
+    awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { if (keep) print; next }
+         /^ *Summary \[/ || /^-+$/ { exit }
          /^ *(TRY [0-9]+ )?[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { keep = ($0 ~ /^ *(TRY [0-9]+ )?(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[/) }
          keep' "$1"
 }
@@ -4430,6 +4435,25 @@ mod tests {
             kept,
             "        FAIL [   0.010s] (2/4) fx t::bad\n  stdout \u{2500}\u{2500}\u{2500}\n    running 1 test\n  stderr \u{2500}\u{2500}\u{2500}\n    thread 't::bad' panicked at fx/src/t.rs:9:5:\n    assertion `left == right` failed\n     TIMEOUT [   4.002s] (4/4) fx t::sleeper\n  stdout \u{2500}\u{2500}\u{2500}\n    waiting on the lock\n"
         );
+    }
+
+    #[test_id(tvtzudy)]
+    #[test]
+    fn a_nextest_log_quoted_in_a_failing_tests_output_is_no_red_of_the_phase() {
+        let quoted = "    \u{2500}\u{2500}\u{2500}\n         TIMEOUT [   2.000s] (1/1) tiny t::hangs\n            FAIL [   0.010s] (1/1) tiny t::other\n         Summary [   2.000s] 1 test run: 0 passed, 1 timed out\n    after the quoted summary\n";
+        let log = format!("        FAIL [   0.010s] (1/2) fx t::bad\n  stderr \u{2500}\u{2500}\u{2500}\n{quoted}        FAIL [   0.010s] (2/2) fx t::late\n------------\n     Summary [   2.005s] 2 tests run: 0 passed, 2 failed\n");
+        let (out, json) = red_phase_files(&log, "");
+        assert!(out.contains("failures=2") && out.contains("test t::late ... FAILED"), "{out}");
+        assert!(!out.contains("test t::hangs") && !out.contains("TIMEOUT tiny"), "{out}");
+        assert!(json.contains(r#""failed":["t::bad","t::late"]"#), "{json}");
+        let kept = red_phase_failures(&log).unwrap();
+        assert!(kept.contains("after the quoted summary") && kept.contains("fx t::late"), "{kept}");
+        let d = TempDir::new();
+        std::fs::write(d.path().join("log"), &log).unwrap();
+        let script = format!("{}\nunit_stream 2 ~/prog < log", script_fn("unit_stream"));
+        let streamed = std::process::Command::new("bash").args(["-c", &script]).current_dir(d.path()).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+        let said = String::from_utf8_lossy(&streamed.stderr);
+        assert!(said.contains("t::late FAIL") && !said.contains("t::hangs") && !said.contains("t::other"), "{said}");
     }
 
     #[test_id(tu4pk74)]
