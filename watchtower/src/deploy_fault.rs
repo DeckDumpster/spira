@@ -10,7 +10,6 @@ use spira_config::bounded::Counted as _;
 use spira_config::input_hash::sha256_hex;
 use crate::incident::{self, Finding};
 use crate::log::log;
-use crate::process::{getenv, getenv_i64};
 use spira_config::repos::Registry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +23,13 @@ pub struct Cfg {
     /// `$SPIRA_RELEASES`: where an accepted release of the head is looked for. `None` when the
     /// box names none, and the retry only rebuilds.
     pub releases: Option<PathBuf>,
+}
+
+impl Cfg {
+    /// The configuration the sentinel runs with: the repo map is resolved in this process.
+    pub fn resolve(release_bin: String, retry_secs: i64, build_timeout_secs: u64, releases: Option<PathBuf>) -> Result<Cfg, String> {
+        Ok(Cfg { release_bin, repos: crate::seams::registry()?, retry_secs, build_timeout_secs, releases })
+    }
 }
 
 pub fn parse(marker: &str) -> Option<(&str, &str)> {
@@ -186,24 +192,6 @@ fn first_failure(why: &str) -> String {
 fn fault_title(repo: &str, head: &str, why: &str) -> String {
     let short: String = head.chars().take(12).collect();
     format!("LAND DEPLOY FAULT: {repo} release {short} not activated — {}", first_failure(why))
-}
-
-/// The check as the sentinel runs it: every input resolved in this process.
-pub fn check(now: i64, run_dir: &Path) -> Result<(), String> {
-    let reg = spira_config::process::cfg;
-    let release_bin = match getenv("SPIRA_RELEASE_BIN") {
-        Some(b) => b,
-        None => spira_config::release_env::tool("release")?,
-    };
-    let cfg = Cfg {
-        release_bin,
-        repos: crate::seams::registry()?,
-        retry_secs: getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800),
-        build_timeout_secs: getenv_i64("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64,
-        releases: reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from),
-    };
-    run(now, &PathBuf::from(reg("SPIRA_QUEUE_DIR")?), run_dir, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
-    Ok(())
 }
 
 pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
@@ -563,8 +551,7 @@ mod tests {
             let path = |p: &str| t.path().join(p).display().to_string();
             let map = t.path().join("fixture.repos");
             std::fs::write(&map, format!("{row} | {} | queue.local | local/main |  |\n", repo.display())).unwrap();
-            let (run_dir, queue, releases, map) = (path("run"), path("queue"), path("releases"), map.display().to_string());
-            let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir), ("SPIRA_QUEUE_DIR", &queue), ("SPIRA_RELEASES", &releases), ("SPIRA_REPO_MAP", &map), ("SPIRA_HOME_REPO", "spira")]);
+            let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "spira")]);
             let bin = t.path().join("release");
             testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[]}}'; exit 0; fi\necho \"$*\" >> {}\nexit 1\n", path("calls")));
             std::fs::write(t.path().join("queue/spira/deploy-fault"), format!("{head} release build exited 1\n")).unwrap();
@@ -574,7 +561,6 @@ mod tests {
                 ("SPIRA_TOML", toml.to_str()),
                 ("SPIRA_HOME", Some(&home)),
                 ("SPIRA_RELEASE", None),
-                ("SPIRA_RELEASE_BIN", bin.to_str()),
                 ("SPIRA_REPO", None),
                 ("SPIRA_REPO_MAP", None),
                 ("SPIRA_HOME_REPO", None),
@@ -583,7 +569,9 @@ mod tests {
         }
 
         fn pass(&self) {
-            spira_config::process::with_fresh(|| check(100_000, &self.t.path().join("run"))).unwrap().unwrap();
+            let at = |p: &str| self.t.path().join(p);
+            let cfg = spira_config::process::with_fresh(|| Cfg::resolve(at("release").display().to_string(), 1800, 5, Some(at("releases")))).unwrap().unwrap();
+            run(100_000, &at("queue"), &at("run"), "db", "spira", &cfg);
         }
 
         fn calls(&self) -> String {

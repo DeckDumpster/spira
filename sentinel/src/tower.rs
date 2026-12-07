@@ -263,7 +263,14 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
             let cfg = release_skew::Cfg { systemctl: getenv("SPIRA_SYSTEMCTL"), max_secs: getenv_i64("SPIRA_RELEASE_SKEW_MAX_SECS", 3600), dwarf_max_secs: getenv_i64("SPIRA_RELEASE_SKEW_DWARF_MAX_SECS", 14400) };
             release_skew::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
-        "deploy-fault-check" => deploy_fault::check(n, &run)?,
+        "deploy-fault-check" => {
+            let release_bin = match getenv("SPIRA_RELEASE_BIN") {
+                Some(b) => b,
+                None => spira_config::release_env::tool("release")?,
+            };
+            let cfg = deploy_fault::Cfg::resolve(release_bin, getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800), getenv_i64("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64, reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from))?;
+            deploy_fault::run(n, &PathBuf::from(reg("SPIRA_QUEUE_DIR")?), &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
+        }
         "sccache-wedge-check" => {
             let cfg = sccache_wedge::Cfg { stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
             sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()).sccache);
@@ -441,7 +448,7 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO", None), ("SPIRA_TC_REPO", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
         spira_config::process::with_fresh(|| {
             for check in ["throttle-check", "lock-holders-check"] {
-                assert_eq!(watch(check, t.path()).unwrap().refs, [checkout.clone()], "{check}");
+                assert_eq!(watch(check, t.path()).unwrap().refs, std::slice::from_ref(&checkout), "{check}");
             }
         })
         .unwrap();
