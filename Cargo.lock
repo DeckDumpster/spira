@@ -2233,6 +2233,7 @@ dependencies = [
  "spira-desired-state",
  "spira-lc",
  "spira-otel",
+ "spira-pub",
  "spira-runtime",
  "spira-store",
  "spira-test-id",

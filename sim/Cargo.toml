@@ -67,6 +67,7 @@ reconciler-engine = { path = "../reconciler-engine" }
 toml = "0.8"
 spira-test-id = { path = "../spira-test-id" }
 spira-runtime = { path = "../spira-runtime" }
+spira-pub = { path = "../spira-pub" }
 lifecycle = { path = "../lifecycle" }
 spira-store = { path = "../spira-store" }
 testkit = { path = "../testkit" }
