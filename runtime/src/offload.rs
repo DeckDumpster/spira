@@ -238,12 +238,17 @@ pub fn spilled_total(what: &str) -> u64 {
     SPILLED.lock().unwrap_or_else(|e| e.into_inner()).get(what).copied().unwrap_or(0)
 }
 
-static SPENT: Mutex<BTreeMap<&'static str, (u64, u64)>> = Mutex::new(BTreeMap::new());
+static SPENT: Mutex<BTreeMap<&'static str, (u64, u64, u64)>> = Mutex::new(BTreeMap::new());
 
 /// Read calls and thread CPU microseconds the pool's jobs submitted as `what` have used since
 /// this process started. Effect jobs meter themselves and are not counted here.
 pub fn pool_spent(what: &str) -> (u64, u64) {
-    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).copied().unwrap_or((0, 0))
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).map_or((0, 0), |e| (e.0, e.1))
+}
+
+/// Pool jobs submitted as `what` that have run since this process started, effects apart.
+pub fn pool_jobs(what: &str) -> u64 {
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).map_or(0, |e| e.2)
 }
 
 /// Every `what` that has spent anything on the pool.
@@ -260,8 +265,8 @@ fn run_metered<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
     let reads = reads.and_then(ports::read_calls_since).unwrap_or(0);
     let cpu = cpu.zip(ports::thread_cpu_us()).map_or(0, |(b, a)| a.saturating_sub(b));
     let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
-    let e = spent.entry(what).or_insert((0, 0));
-    *e = (e.0 + reads, e.1 + cpu);
+    let e = spent.entry(what).or_insert((0, 0, 0));
+    *e = (e.0 + reads, e.1 + cpu, e.2 + 1);
     out
 }
 

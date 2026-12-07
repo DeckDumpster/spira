@@ -170,7 +170,8 @@ pub const UNITS_STREAM: &str = "units";
 pub type StreamOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 enum Face {
-    /// A backend that reads the world: drained on its wake, or every `every` when it has none.
+    /// A backend that reads the world: drained on a wake that leaves something to
+    /// drain, or every `every` when it has none.
     Polled { every: Duration },
     /// The simulator's units: drained when the virtual clock reaches the next end.
     Scripted(Arc<ScriptedUnits>),
@@ -235,15 +236,19 @@ impl UnitRanSource {
             },
             None => (None, None),
         };
+        // The first drain, and each after a failed one, is made whatever the connection holds.
+        let mut healthy = false;
         loop {
-            let done = self.completions.clone();
-            let drained = on_pool("unit.ran", Arc::new(move || done.ended())).await;
-            let now = self.clock.now_ms();
-            let healthy = matches!(drained, Ok(Ok(_)));
-            let ends = drained.ok().and_then(|d| d.ok()).unwrap_or_default();
-            for (r, out) in ends {
-                if tx.send(self.submit_of(&r, &out, now)).await.is_err() {
-                    return;
+            if !(healthy && self.completions.settled()) {
+                let done = self.completions.clone();
+                let drained = on_pool("unit.ran", Arc::new(move || done.ended())).await;
+                let now = self.clock.now_ms();
+                healthy = matches!(drained, Ok(Ok(_)));
+                let ends = drained.ok().and_then(|d| d.ok()).unwrap_or_default();
+                for (r, out) in ends {
+                    if tx.send(self.submit_of(&r, &out, now)).await.is_err() {
+                        return;
+                    }
                 }
             }
             let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no wake on the source's own task

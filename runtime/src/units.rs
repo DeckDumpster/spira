@@ -526,6 +526,12 @@ pub trait UnitCompletions: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Takes in, without blocking, what the wake announced that ends no run and needs no call:
+    /// true when that leaves [`ended`](Self::ended) nothing to do. The source asks it on the loop.
+    fn settled(&self) -> bool {
+        false
+    }
+
     /// `ran` with each run's captured output; a backend that captures nothing reports none.
     fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
         Ok(self.ran()?.into_iter().map(|r| (r, RanOutput::default())).collect())
@@ -1808,6 +1814,7 @@ mod systemd {
     pub trait Bus: Send {
         fn call(&mut self, dest: &str, path: &str, iface: &str, member: &str, args: &[Arg]) -> std::result::Result<Vec<Val>, String>;
         fn next_signal(&mut self, timeout: Duration) -> std::result::Result<Option<Msg>, String>;
+        fn unread(&mut self, m: Msg);
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String>;
         fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>);
     }
@@ -1820,6 +1827,10 @@ mod systemd {
 
         fn next_signal(&mut self, timeout: Duration) -> std::result::Result<Option<Msg>, String> {
             Conn::next_signal(self, timeout)
+        }
+
+        fn unread(&mut self, m: Msg) {
+            Conn::unread(self, m)
         }
 
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
@@ -1844,6 +1855,8 @@ mod systemd {
         "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='UnitFilesChanged',path='/org/freedesktop/systemd1'",
         "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='Reloading',path='/org/freedesktop/systemd1'",
     ];
+    /// The most signals one [`UnitCompletions::settled`] takes in before it hands the rest to the pool.
+    const SETTLE_MAX: usize = 256;
     /// How many (unit, interface) reports are remembered; forgetting one costs one repeat read as a change.
     const SAID_CAP: usize = 4096;
 
@@ -1854,12 +1867,20 @@ mod systemd {
         name.ends_with(".service") || name.ends_with(".timer")
     }
 
-    /// Whether a PropertiesChanged signal says something its unit had not already said.
-    fn news(said: &mut Said, m: &Msg) -> bool {
-        let Some(path) = m.path.as_deref().filter(|p| unit_run::watch::unit_name(p).is_some_and(|n| service_or_timer(&n))) else { return false };
-        let Some(iface) = m.body.first().and_then(Val::as_str) else { return false };
-        let key = (path.to_string(), iface.to_string());
-        if said.get(&key).is_some_and(|last| last[..] == m.body[1..]) {
+    /// A PropertiesChanged signal's (object path, interface), as [`Said`] keys it.
+    fn said_key(m: &Msg) -> Option<(String, String)> {
+        Some((m.path.clone()?, m.body.first()?.as_str()?.to_string()))
+    }
+
+    /// Whether the signal says what its unit last said: loading any unit makes the manager say it again.
+    fn repeats(said: &Said, m: &Msg) -> bool {
+        said_key(m).is_some_and(|k| said.get(&k).is_some_and(|last| last[..] == m.body[1..]))
+    }
+
+    /// Records what the signal says; false when its unit had already said it.
+    fn heard(said: &mut Said, m: &Msg) -> bool {
+        let Some(key) = said_key(m) else { return false };
+        if repeats(said, m) {
             return false;
         }
         if said.len() >= SAID_CAP {
@@ -1867,6 +1888,11 @@ mod systemd {
         }
         said.insert(key, m.body[1..].to_vec());
         true
+    }
+
+    /// Whether a PropertiesChanged signal says something new of a service or timer.
+    fn news(said: &mut Said, m: &Msg) -> bool {
+        m.path.as_deref().and_then(unit_run::watch::unit_name).is_some_and(|n| service_or_timer(&n)) && heard(said, m)
     }
 
     pub struct SystemdUnits<B: Bus> {
@@ -2306,11 +2332,39 @@ mod systemd {
             Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
         }
 
+        /// A held lock, a failed read, or a signal that ends a run, starts one not yet read, or
+        /// needs a call: each is left for `ended`.
+        fn settled(&self) -> bool {
+            let (Ok(mut bus), Ok(mut t), Ok(said)) = (self.bus.try_lock(), self.tracker.try_lock(), self.said.try_lock()) else { return false };
+            for _ in 0..SETTLE_MAX {
+                let m = match bus.next_signal(Duration::ZERO) {
+                    Ok(Some(m)) => m,
+                    Ok(None) => return true,
+                    Err(_) => return false,
+                };
+                let needs_ended = match m.member.as_deref() {
+                    Some("NameOwnerChanged") => true,
+                    Some("JobRemoved") => self.job_end(&m).is_some(),
+                    _ => changed(&m).is_some_and(|(path, iface, props)| match t.apply(&path, &iface, &props, true) {
+                        Next::Nothing => false,
+                        Next::Snapshot(_) => !repeats(&said, &m),
+                        Next::Close(_) => true,
+                    }),
+                };
+                if needs_ended {
+                    bus.unread(m);
+                    return false;
+                }
+            }
+            false
+        }
+
         /// Every unit's end, a task's or an installed one's: a run closed by its properties, or a
         /// start job that ended without one.
         fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
             let mut bus = lock(&self.bus);
             let mut t = lock(&self.tracker);
+            let mut said = lock(&self.said);
             let mut out = Vec::new();
             while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
                 match m.member.as_deref() {
@@ -2330,8 +2384,13 @@ mod systemd {
                 let Some((path, iface, props)) = changed(&m) else { continue };
                 let close = match t.apply(&path, &iface, &props, true) {
                     Next::Nothing => continue,
+                    // Its properties were read when it first said this.
+                    Next::Snapshot(_) if !heard(&mut said, &m) => continue,
                     Next::Snapshot(_) => false,
-                    Next::Close(_) => true,
+                    Next::Close(_) => {
+                        said.retain(|(p, _), _| *p != path);
+                        true
+                    }
                 };
                 self.mark(&path, !close);
                 let unit = get_all(&mut *bus, &path, UNIT_IFACE);
@@ -3293,6 +3352,8 @@ mod tests {
             signals: Arc<Mutex<VecDeque<Msg>>>,
             wire: Arc<std::sync::OnceLock<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream)>>,
             on_pending: Arc<Mutex<Option<Callback>>>,
+            /// Told each time the held signals have all been taken.
+            emptied: Arc<tokio::sync::Notify>,
         }
 
         impl Fake {
@@ -3331,7 +3392,14 @@ mod tests {
                 })
             }
             fn next_signal(&mut self, _: Duration) -> std::result::Result<Option<Msg>, String> {
-                Ok(self.0.signals.lock().unwrap().pop_front())
+                let m = self.0.signals.lock().unwrap().pop_front();
+                if m.is_none() {
+                    self.0.emptied.notify_one();
+                }
+                Ok(m)
+            }
+            fn unread(&mut self, m: Msg) {
+                self.0.signals.lock().unwrap().push_front(m);
             }
             fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
                 let (bus_end, _) = self.0.wire.get_or_init(|| std::os::unix::net::UnixStream::pair().unwrap());
@@ -3688,6 +3756,83 @@ mod tests {
             assert_eq!(m.body[0].as_str(), Some("spira-run-czar_2dpass-r7.service"));
             assert_eq!(m.body[1].as_str(), Some("fail"));
             assert!(m.body[2].dict().iter().any(|(k, _)| k == "ExecStart"));
+        }
+
+        #[test_id(tqhnkjj)]
+        #[tokio::test]
+        async fn bus_signals_that_end_no_run_submit_no_pool_job_and_a_runs_end_submits_one_that_is_metered() {
+            use crate::sources::Source;
+            let f = Fake::default();
+            let dir = testkit::TempDir::new("unit-ran-quiet");
+            let u = Arc::new(f.units().with_capture_dir(Some(dir.path().into())));
+            let unit = u.run_scope(&ScopeSpec::new(spec("t", "k", &["bin/true"]))).unwrap().unit.name;
+            let path = unit_run::dbus::unit_object_path(&unit);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let source = crate::sources::UnitRanSource::polled("unit.ran", u, Arc::new(crate::ports::VirtualClock::new(0)), Duration::from_secs(3600));
+            let running = tokio::spawn(Box::new(source).run(tx));
+            f.emptied.notified().await;
+            let wake = f.on_pending.lock().unwrap().clone().expect("the source waits on the connection");
+            let deliver = |m: Msg| {
+                f.signal(m);
+                wake();
+            };
+            let live = || vec![("ActiveState".to_string(), Val::S("active".into())), ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])), ("InactiveExitTimestamp".to_string(), Val::U(5))];
+            deliver(changed(&path, live()));
+            f.emptied.notified().await;
+            deliver(changed(&path, live()));
+            f.emptied.notified().await;
+            let busy = crate::offload::pool_jobs("unit.ran");
+            for _ in 0..20 {
+                deliver(changed(&path, live()));
+                f.emptied.notified().await;
+                deliver(changed("/org/freedesktop/systemd1/unit/a_2emount", vec![("ActiveState".to_string(), Val::S("active".into()))]));
+                f.emptied.notified().await;
+                deliver(manager_signal("UnitNew"));
+                f.emptied.notified().await;
+                deliver(job_removed("a.service", "done"));
+                f.emptied.notified().await;
+            }
+            assert_eq!(crate::offload::pool_jobs("unit.ran"), busy, "jobs submitted for signals that end no run");
+            let subscribes = || f.calls().iter().filter(|c| c.starts_with("Subscribe ")).count();
+            let subscribed = subscribes();
+            deliver(manager_signal("NameOwnerChanged"));
+            f.emptied.notified().await;
+            deliver(manager_signal("UnitNew"));
+            f.emptied.notified().await;
+            assert_eq!((crate::offload::pool_jobs("unit.ran"), subscribes()), (busy + 1, subscribed + 1), "a new manager is subscribed to");
+            let spent = crate::offload::pool_spent("unit.ran").0;
+            deliver(changed(&path, vec![("ActiveState".to_string(), Val::S("inactive".into()))]));
+            let ran = rx.recv().await.expect("the run's end");
+            assert_eq!(UnitRan::from_event_kind(&ran.kind).unwrap().handle.name, unit);
+            assert_eq!(crate::offload::pool_jobs("unit.ran"), busy + 2);
+            assert!(crate::offload::pool_spent("unit.ran").0 > spent, "the job's reads of the run's capture files are on its totals");
+            drop(rx);
+            running.await.unwrap();
+        }
+
+        #[test_id(t6tzq1f)]
+        #[test]
+        fn a_scopes_start_is_read_once_however_often_it_is_announced_and_its_end_is_reported() {
+            let f = Fake::default();
+            let u = f.units();
+            let unit = "spira-run-t-k.scope";
+            let path = unit_run::dbus::unit_object_path(unit);
+            let live = || changed(&path, vec![("ActiveState".to_string(), Val::S("active".into())), ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])), ("InactiveExitTimestamp".to_string(), Val::U(5))]);
+            let reads = || f.calls().iter().filter(|c| c.starts_with("GetAll ")).count();
+            f.signal(live());
+            assert!(!u.settled(), "a start not yet read is left for the drain");
+            f.signal(live());
+            f.signal(live());
+            assert!(u.ended().unwrap().is_empty());
+            let once = reads();
+            assert!(once > 0, "the start is read");
+            assert_eq!(u.following().unwrap(), [unit]);
+            f.signal(live());
+            assert!(u.settled(), "a repeat needs no drain");
+            assert_eq!(reads(), once);
+            f.signal(changed(&path, vec![("ActiveState".to_string(), Val::S("inactive".into()))]));
+            assert!(!u.settled());
+            assert_eq!(u.ended().unwrap()[0].0.handle.name, unit);
         }
 
         #[test_id(tdza18l)]

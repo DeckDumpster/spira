@@ -505,6 +505,11 @@ impl Conn {
         }
     }
 
+    /// Puts a signal back, so the next [`next_signal`](Self::next_signal) answers it again.
+    pub fn unread(&mut self, m: Msg) {
+        self.pending.push_front(m);
+    }
+
     /// The next signal, waiting up to `timeout`; `None` when it passes with none.
     pub fn next_signal(&mut self, timeout: Duration) -> Result<Option<Msg>, String> {
         if let Some(m) = self.pending.pop_front() {
