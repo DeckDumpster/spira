@@ -2,10 +2,11 @@
 //! (`<head> <why>`) when the release deploy of a landing failed, and removes it on a
 //! successful activation. While it stands the landed fixes are not in force: alarm, and
 //! retry at most once per interval. A release of the head that was built and accepted is
-//! activated from its own `bin/release` (sp-6ugk85: an accepted release sat unactivated while
-//! this check only rebuilt it); one not built yet is rebuilt.
+//! activated from its own `bin/release`; one not built yet is rebuilt. A marker the release in
+//! force already contains is cleared, and a failed retry is not repeated on unchanged inputs.
 
 use spira_config::bounded::Counted as _;
+use spira_config::input_hash::sha256_hex;
 use crate::incident::{self, Finding};
 use crate::log::log;
 use std::path::{Path, PathBuf};
@@ -42,20 +43,41 @@ fn last_attempt(stamp: &str, head: &str) -> Option<i64> {
     }
 }
 
-fn retry_build(cfg: &Cfg, head: &str) -> String {
+/// What an attempt runs against, as one digest: the same digest would fail the same way.
+fn attempt_identity(cfg: &Cfg, spec: &str, verb: &str, head: &str) -> String {
+    let digest = |path: &str| std::fs::read(path).map_or_else(|e| e.kind().to_string(), |b| sha256_hex(&b));
+    let mut inputs = format!("{verb} {head}\n{}\n", digest(&cfg.release_bin));
+    for layer in spec.split(':').filter(|p| !p.is_empty()) {
+        inputs.push_str(&format!("{layer} {}\n", digest(layer)));
+    }
+    sha256_hex(inputs.as_bytes())
+}
+
+/// The failure the stamp holds for `head` under `identity`: its lines after `<head> <epoch>`.
+fn failed_under<'a>(stamp: &'a str, head: &str, identity: &str) -> Option<&'a str> {
+    last_attempt(stamp, head)?;
+    let mut lines = stamp.splitn(3, '\n').skip(1);
+    (lines.next() == Some(identity)).then(|| lines.next().unwrap_or(""))
+}
+
+fn refused(cfg: &Cfg, spec: &str, failure: &str) -> String {
+    format!("{failure}. The retry is refused until an input changes: the release binary {} or the configuration {spec}", cfg.release_bin)
+}
+
+fn retry_build(cfg: &Cfg, head: &str) -> Retry {
     let out = Command::new("timeout")
         .arg(cfg.build_timeout_secs.to_string())
         .arg(&cfg.release_bin)
         .args(["build", head, "--repo", &cfg.repo])
         .counted().output();
     match out {
-        Ok(o) if o.status.success() => format!("retry `release build {head}` succeeded"),
-        Ok(o) => format!(
+        Ok(o) if o.status.success() => Retry::Not(format!("retry `release build {head}` succeeded")),
+        Ok(o) => Retry::Failed(format!(
             "retry `release build {head}` failed ({}): {}",
             o.status,
             String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")
-        ),
-        Err(e) => format!("retry could not run {}: {e}", cfg.release_bin),
+        )),
+        Err(e) => Retry::Not(format!("retry could not run {}: {e}", cfg.release_bin)),
     }
 }
 
@@ -63,6 +85,8 @@ fn retry_build(cfg: &Cfg, head: &str) -> String {
 enum Retry {
     /// The head's release is active: the marker is obsolete.
     Activated(String),
+    /// A build or activation ran and failed: not repeated on the same inputs.
+    Failed(String),
     /// Anything else, as the alarm's "last attempt" text.
     Not(String),
 }
@@ -75,6 +99,14 @@ fn is_ancestor(repo: &str, a: &str, b: &str) -> Result<bool, String> {
         Some(1) => Ok(false),
         _ => Err(format!("git merge-base --is-ancestor {a} {b} in {repo:?}: {}", String::from_utf8_lossy(&o.stderr).trim())),
     }
+}
+
+/// How the release in force already carries `head`, when it does.
+fn superseded(cfg: &Cfg, current: &str, head: &str) -> Option<String> {
+    if current == head {
+        return Some(format!("{head} is already current"));
+    }
+    (!current.is_empty() && is_ancestor(&cfg.repo, head, current) == Ok(true)).then(|| format!("current {current} contains {head}; a later release is in force"))
 }
 
 /// What `release status --json` says: the release in force, and the head's machine state.
@@ -94,14 +126,11 @@ fn release_status(cfg: &Cfg, head: &str) -> Result<(String, String), String> {
 /// accepted (or published: an activation started and did not finish) and the head is newer
 /// than `current`: a hand activation of a later release does not clear the marker, and
 /// activating the head over it would roll back.
-fn retry_activate(cfg: &Cfg, releases: &Path, repo_dir: &Path, head: &str) -> Retry {
-    let (current, state) = match release_status(cfg, head) {
+fn retry_activate(cfg: &Cfg, releases: &Path, repo_dir: &Path, head: &str, status: Result<(String, String), String>) -> Retry {
+    let (current, state) = match status {
         Ok(s) => s,
         Err(e) => return Retry::Not(format!("not activated: {e}")),
     };
-    if current == head {
-        return Retry::Activated(format!("{head} is already current"));
-    }
     if !matches!(state.as_str(), "accepted" | "published") {
         return Retry::Not(format!("not activated: release {head} is {state}, not accepted"));
     }
@@ -124,7 +153,7 @@ fn retry_activate(cfg: &Cfg, releases: &Path, repo_dir: &Path, head: &str) -> Re
     let out = Command::new("timeout").arg(cfg.build_timeout_secs.to_string()).arg(&bin).args(["activate", head, "--repo", &cfg.repo]).counted().output();
     match out {
         Ok(o) if o.status.success() => Retry::Activated(format!("retry `release activate {head}` succeeded")),
-        Ok(o) => Retry::Not(format!("retry `release activate {head}` failed ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),
+        Ok(o) => Retry::Failed(format!("retry `release activate {head}` failed ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),
         Err(e) => Retry::Not(format!("retry could not run {}: {e}", bin.display())),
     }
 }
@@ -167,13 +196,28 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             continue;
         };
         let stamp = run_dir.join(format!("deploy-fault-retry.{name}"));
-        let last = std::fs::read_to_string(&stamp).ok().and_then(|s| last_attempt(&s, head));
+        let stamped = std::fs::read_to_string(&stamp).unwrap_or_default();
+        let last = last_attempt(&stamped, head);
         let built = cfg.releases.as_deref().filter(|r| r.join(head).join("bin/release").is_file());
-        let retried = if retry_due(last, now, cfg.retry_secs) {
+        let spec = spira_config::process::spec().unwrap_or_default();
+        let identity = attempt_identity(cfg, &spec, if built.is_some() { "activate" } else { "build" }, head);
+        let status = release_status(cfg, head);
+        let retried = if let Some(how) = status.as_ref().ok().and_then(|(current, _)| superseded(cfg, current, head)) {
+            Retry::Activated(how)
+        } else if let Some(failure) = failed_under(&stamped, head, &identity) {
+            Retry::Not(refused(cfg, &spec, failure))
+        } else if retry_due(last, now, cfg.retry_secs) {
             let _ = std::fs::write(&stamp, format!("{head} {now}"));
-            match built {
-                Some(releases) => retry_activate(cfg, releases, &e.path(), head),
-                None => Retry::Not(retry_build(cfg, head)),
+            let tried = match built {
+                Some(releases) => retry_activate(cfg, releases, &e.path(), head, status),
+                None => retry_build(cfg, head),
+            };
+            match tried {
+                Retry::Failed(failure) => {
+                    let _ = std::fs::write(&stamp, format!("{head} {now}\n{identity}\n{failure}"));
+                    Retry::Not(refused(cfg, &spec, &failure))
+                }
+                other => other,
             }
         } else {
             Retry::Not(format!("retry not yet due (last attempt {}s ago, every {}s)", now - last.unwrap_or(now), cfg.retry_secs))
@@ -185,10 +229,10 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
                 log(&format!("watchtower: deploy-fault-check: {name} {head} — {how}; marker cleared"));
                 continue;
             }
-            Retry::Not(t) => t,
+            Retry::Failed(t) | Retry::Not(t) => t,
         };
         let body = format!(
-            "{head} landed on {name} but its release was not activated: {why}\n\nCurrent is untouched, so the landed work is not in force. Last attempt: {retried}.\n\nThe marker {} clears when a release of a later landing activates, or when this check activates {head}'s accepted release; to retry by hand: `release build {head} --repo {}` then `release verify {head}` and `release activate {head}`.\n",
+            "{head} landed on {name} but its release was not activated: {why}\n\nCurrent is untouched, so the landed work is not in force. Last attempt: {retried}.\n\nThe marker {} clears when the release in force contains {head}, or when this check activates {head}'s accepted release; to retry by hand: `release build {head} --repo {}` then `release verify {head}` and `release activate {head}`.\n",
             marker.display(),
             cfg.repo
         );
@@ -291,5 +335,105 @@ mod tests {
         assert!(retry_due(None, 100, 1800));
         assert!(!retry_due(Some(100), 1899, 1800));
         assert!(retry_due(Some(100), 1900, 1800));
+    }
+
+    /// A fault on `head` with no built release, a `release` that answers `status` with `current`
+    /// and fails every build, recording it.
+    struct NotBuilt {
+        t: testkit::TempDir,
+        cfg: Cfg,
+        head: String,
+        _env: testkit::EnvGuard,
+    }
+
+    impl NotBuilt {
+        fn new(superseded: bool) -> Self {
+            crate::incident::recorder::start();
+            let t = testkit::TempDir::new("deploy-fault-not-built");
+            let (repo, old, new) = two_commits(t.path());
+            let (head, current) = if superseded { (old, new) } else { (new, old) };
+            for d in ["queue/spira", "run", "releases"] {
+                std::fs::create_dir_all(t.path().join(d)).unwrap();
+            }
+            let layer = t.path().join("config-layer");
+            std::fs::write(&layer, "[spira]\n").unwrap();
+            let env = testkit::env(&[("SPIRA_TOML", layer.to_str())]);
+            let bin = t.path().join("release");
+            testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[]}}'; exit 0; fi\necho \"$*\" >> {}\necho 'release: refused; nothing changed' >&2\nexit 1\n", t.path().join("calls").display()));
+            std::fs::write(t.path().join("queue/spira/deploy-fault"), format!("{head} release build exited 1\n")).unwrap();
+            let cfg = Cfg { release_bin: bin.display().to_string(), repo: repo.display().to_string(), retry_secs: 1800, build_timeout_secs: 5, releases: Some(t.path().join("releases")) };
+            NotBuilt { t, cfg, head, _env: env }
+        }
+
+        fn pass(&self, now: i64) {
+            run(now, &self.t.path().join("queue"), &self.t.path().join("run"), "db", "spira", &self.cfg);
+        }
+
+        fn builds(&self) -> usize {
+            std::fs::read_to_string(self.t.path().join("calls")).unwrap_or_default().lines().filter(|l| l.starts_with("build ")).count()
+        }
+
+        fn last_alarm(&self) -> String {
+            let calls = crate::incident::recorder::calls();
+            calls.iter().rev().find_map(|c| match c {
+                crate::incident::recorder::Call::Raised(f) => Some(f.body.clone()),
+                _ => None,
+            }).unwrap_or_default()
+        }
+
+        fn append(&self, file: &str, text: &str) {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new().append(true).open(self.t.path().join(file)).unwrap().write_all(text.as_bytes()).unwrap();
+        }
+    }
+
+    #[test_id(tfex8g7)]
+    #[test]
+    fn a_fault_the_release_in_force_contains_is_cleared_with_its_alarm_and_nothing_is_built() {
+        let f = NotBuilt::new(true);
+        let reference = format!("incident:deploy-fault:spira:{}", f.head);
+        std::fs::write(f.t.path().join("run/incident-alarms.tsv"), format!("{reference}\t1\t1\tt\n")).unwrap();
+        std::fs::write(f.t.path().join("run/deploy-fault-retry.spira"), format!("{} 990", f.head)).unwrap();
+        f.pass(1000);
+        assert_eq!(f.builds(), 0, "a superseded head is not built");
+        assert!(!f.t.path().join("queue/spira/deploy-fault").exists(), "the marker clears, even before a retry is due");
+        assert_eq!(crate::incident::recorder::calls(), [crate::incident::recorder::Call::Cleared(reference)]);
+    }
+
+    #[test_id(t0c2ckg)]
+    #[test]
+    fn a_failed_retry_is_refused_while_its_inputs_are_unchanged() {
+        let f = NotBuilt::new(false);
+        f.pass(1000);
+        assert_eq!(f.builds(), 1);
+        let first = f.last_alarm();
+        f.pass(1000 + 1800);
+        assert_eq!(f.builds(), 1, "the same build is not run again");
+        let second = f.last_alarm();
+        assert!(second.contains("retry is refused") && second.contains("release: refused; nothing changed"), "{second}");
+        assert!(second.contains(&f.cfg.release_bin) && second.contains("config-layer"), "it names what would change it: {second}");
+        assert_eq!(first, second, "the alarm the intake files at the failure already says so");
+    }
+
+    #[test_id(t5k11t1)]
+    #[test]
+    fn a_changed_release_binary_is_retried() {
+        let f = NotBuilt::new(false);
+        f.pass(1000);
+        f.append("release", "# another release\n");
+        f.pass(1000 + 1800);
+        assert_eq!(f.builds(), 2);
+    }
+
+    #[test_id(t3tu1cm)]
+    #[test]
+    fn a_changed_configuration_is_retried_once_the_interval_has_passed() {
+        let f = NotBuilt::new(false);
+        f.pass(1000);
+        f.append("config-layer", "task_modes = \"\"\n");
+        f.pass(1000 + 60);
+        assert_eq!(f.builds(), 1, "not before the retry interval");
+        f.pass(1000 + 1800);
+        assert_eq!(f.builds(), 2);
     }
 }
