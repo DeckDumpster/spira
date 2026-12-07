@@ -162,5 +162,7 @@ fn two_hours_of_a_working_dwarf_commit_only_what_changed() {
     assert_eq!(restored.carries, held.carries);
     let lost: Vec<_> = held.deadlines.iter().filter(|(key, at)| !restored.deadlines.get(*key).is_some_and(|r| r.abs_diff((**at).max(now)) <= MIN || r.abs_diff(**at) <= MIN)).map(|(key, at)| (key, at, restored.deadlines.get(key))).collect();
     assert!(lost.is_empty(), "deadlines a restart did not hand back, at {now}: {lost:?}");
+    let extra: Vec<_> = restored.deadlines.iter().filter(|(key, _)| !held.deadlines.contains_key(*key)).collect();
+    assert!(extra.is_empty(), "deadlines a restart handed back that the run did not hold, at {now}: {extra:?}");
     println!("{} turns in two working hours", working.len());
 }

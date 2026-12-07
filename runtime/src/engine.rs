@@ -1972,6 +1972,8 @@ impl Engine {
 
     /// A tick on a quarantined stream is re-armed for the next poison recheck, not dropped.
     fn park(&mut self, ev: &Event) {
+        // An outcome that is never offered still ends its request.
+        self.requester(ev);
         if let Some(mut row) = self.tick_of.remove(&ev.id) {
             row.at = self.clock.now_ms() + POISON_RECHECK_MS;
             self.timers.entry(row.id.clone()).or_insert(row);
@@ -2264,14 +2266,16 @@ impl Engine {
         }
         let (mut rows, mut moved_only) = (vec![], vec![]);
         for name in std::mem::take(&mut self.dirty_wake) {
-            let Some(row) = self.wake_row_of(&name) else { continue };
+            let Some(mut row) = self.wake_row_of(&name) else { continue };
             let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
             let saved = self.kept.get(&key).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
+            // A pass that took the due time has not had its say on re-arming it until it is answered: the
+            // saved one stands, and a restart before then fires it once.
+            if let Some(due) = saved.as_ref().and_then(|s| s.due_at).filter(|_| row.due_at.is_none() && self.requesters.values().any(|t| *t == name)) {
+                row.due_at = Some(due);
+                self.dirty_wake.insert(name.clone());
+            }
             match saved {
-                // The pass that took the due time has not had its say on re-arming it.
-                Some(saved) if saved.due_at.is_some() && row.due_at.is_none() && self.requesters.values().any(|t| *t == name) => {
-                    self.dirty_wake.insert(name);
-                }
                 Some(saved) if !saved.stalls_against(row.rev) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
                 _ => rows.push((key, row)),
             }
@@ -4591,46 +4595,67 @@ mod tests {
         assert_eq!(runs(&e, "a"), 0, "the halt's turn carried the revision the task ran at");
     }
 
-    /// Takes its due time away on each tick and arms it again `rearm` later, once its probe answers.
+    /// Takes its due time away on each tick and arms it again `rearm` later, once its probe answers;
+    /// a later tick also arms `timer`, and the `boom` event panics.
+    #[derive(Clone, Copy, Default)]
     struct Rearming {
         rearm: Option<u64>,
+        timer: Option<u64>,
     }
 
     impl Handler for Rearming {
         fn interests(&self) -> &[EventKindTag] {
-            &["a", EFFECT_SUCCEEDED]
+            &["a", "a.late", "boom", EFFECT_SUCCEEDED]
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            assert_ne!(ev.kind.tag, "boom", "the stream is quarantined");
             if ev.kind.tag == "a" {
                 let first = (ctx.now() == 0).then_some(Command::Due { at: 600_000 });
-                return first.into_iter().chain([Command::Probe(EffectSpec::probe("look", "", 1_000))]).collect();
+                let timer = self.timer.filter(|_| ctx.now() > 0).map(|at| Command::Timer { at, kind: EventKind::new("a.late", "") });
+                return first.into_iter().chain(timer).chain([Command::Probe(EffectSpec::probe("look", "", 60_000))]).collect();
             }
             self.rearm.filter(|_| ctx.now() > 0).map(|at| Command::Due { at }).into_iter().collect()
         }
     }
 
-    /// The wake rows committed by one change that wakes a task holding a due time at 600 s.
-    fn writes_of_a_woken_pass(rearm: Option<u64>) -> Vec<Option<u64>> {
+    fn answered(e: &mut Engine) {
+        e.run_until_idle().unwrap();
+        for p in e.pending_effects() {
+            e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
+        }
+        e.run_until_idle().unwrap();
+    }
+
+    fn rearming(handler: Rearming) -> Vec<Registration> {
+        vec![Registration::new("a", handler).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })]
+    }
+
+    /// A task holding a due time at 600 s, woken by a change at 10 s and left with its probe unanswered.
+    fn woken_mid_pass(handler: Rearming) -> (Engine, Arc<MemJournal>, VirtualClock, Arc<crate::changes::ScriptedChanges>, usize) {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let reg = Registration::new("a", Rearming { rearm }).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() });
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), rearming(handler), 1).unwrap().with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
-        let answer = |e: &mut Engine| {
-            e.run_until_idle().unwrap();
-            for p in e.pending_effects() {
-                e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
-            }
-            e.run_until_idle().unwrap();
-        };
-        answer(&mut e);
+        answered(&mut e);
         let committed = journal.commits().len();
         clock.advance(10_000);
         changes.set(2);
         changed_at(&mut e, "c2", 2, &["a/x"], false);
-        answer(&mut e);
+        e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 2, "the change ran the task");
-        journal.commits_from(committed).iter().flat_map(|t| &t.state).map(|r| serde_json::from_str::<WakeRow>(&r.value).unwrap().due_at).collect()
+        (e, journal, clock, changes, committed)
+    }
+
+    /// The due time of each wake row committed since the `from`th turn.
+    fn stored_dues(journal: &Arc<MemJournal>, from: usize) -> Vec<Option<u64>> {
+        journal.commits_from(from).iter().flat_map(|t| &t.state).filter(|r| r.skey == "wake/a").map(|r| serde_json::from_str::<WakeRow>(&r.value).unwrap().due_at).collect()
+    }
+
+    /// The wake rows committed by one woken pass, its probe answered.
+    fn writes_of_a_woken_pass(rearm: Option<u64>) -> Vec<Option<u64>> {
+        let (mut e, journal, _, _, committed) = woken_mid_pass(Rearming { rearm, timer: None });
+        answered(&mut e);
+        stored_dues(&journal, committed)
     }
 
     #[test_id(t92yun7)]
@@ -4643,6 +4668,33 @@ mod tests {
     #[test]
     fn a_pass_that_drops_the_due_time_it_took_commits_the_disarm_once() {
         assert_eq!(writes_of_a_woken_pass(None), [None]);
+    }
+
+    #[test_id(tps3yoa)]
+    #[test]
+    fn a_timer_armed_by_a_pass_is_stored_at_once_with_the_due_time_it_took_and_a_restart_fires_each_once() {
+        let (e, journal, clock, changes, committed) = woken_mid_pass(Rearming { rearm: None, timer: Some(900_000) });
+        assert_eq!(stored_dues(&journal, committed), [Some(600_000)]);
+        drop(e);
+        let mut e = restarted(&journal, rearming(Rearming::default()), &clock, &changes, &crate::wide::MemSink::new());
+        let held = e.restorable().deadlines;
+        assert_eq!(held.values().copied().collect::<Vec<_>>(), [900_000, 600_000], "the timer, then the due time: {held:?}");
+        for at in [600_000, 900_000, 1_200_000] {
+            clock.advance_to(at);
+            answered(&mut e);
+        }
+        assert_eq!(wake_runs(&e, "a", "timer"), 2);
+    }
+
+    #[test_id(tm96s35)]
+    #[test]
+    fn an_outcome_parked_on_a_quarantined_stream_still_lets_the_disarm_be_stored() {
+        let (mut e, journal, _, _, committed) = woken_mid_pass(Rearming::default());
+        e.submit("b", "a", EventKind::new("boom", "")).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(stored_dues(&journal, committed), Vec::<Option<u64>>::new(), "the probe is still out");
+        answered(&mut e);
+        assert_eq!(stored_dues(&journal, committed), [None]);
     }
 
     #[test_id(t4p29fx)]
