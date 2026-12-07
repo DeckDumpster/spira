@@ -1,6 +1,7 @@
-# spira.toml — the shipped example. `spira-config validate examples/spira.toml` (run as
-# this crate's own T0 check) must accept it: a schema that rejects its own worked example
-# has nobody left to trust it.
+# spira.toml — the shipped example. The library `spira_config::validate` (this crate's own
+# T0 check) must accept it: a schema that rejects its own worked example has nobody left to
+# trust it. It declares only some keys, so the `spira-config validate` verb, which requires
+# every one, refuses it.
 
 [spira]
 home_repo = "home"

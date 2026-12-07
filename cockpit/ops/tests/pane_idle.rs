@@ -5,7 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 use cockpit_ops::lcpane::{self, Clock, Terminal};
-use cockpit_ops::lcview::{document_path, Meta, Row, Snapshot};
+use cockpit_ops::lcview::{document_path, tails_path, Meta, Row, Snapshot, Tail};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
@@ -151,4 +151,16 @@ fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_cl
     pane(&mut swapped);
     let shown_at = swapped.drawn.iter().position(|(_, f)| f.contains("sp-new")).expect("a replaced document shows");
     assert!(swapped.drawn[shown_at - 1].1.contains("sp-old") && swapped.drawn.len() - shown_at <= 2, "on the next repaint, not a refresh interval later: {}", swapped.drawn.len() - shown_at);
+
+    let said = {
+        let tails = tails_path(&view_dir);
+        Box::new(move || {
+            let said = std::collections::HashMap::from([("sp-new".to_string(), Tail { lines: vec!["just said".into()], mtime: START })]);
+            std::fs::write(tails, serde_json::to_vec(&said).unwrap()).unwrap()
+        }) as Box<dyn FnOnce()>
+    };
+    let mut output = script(vec![Step::Idle(2), Step::Do(said), Step::Idle(2), Step::Key('q')]);
+    pane(&mut output);
+    let shown_at = output.drawn.iter().position(|(_, f)| f.contains("just said")).expect("new output shows with the document unmoved");
+    assert!(shown_at > 0 && output.drawn[shown_at].0 - output.drawn[0].0 < SECS as i64, "on the next repaint, not a refresh interval later: {shown_at}");
 }

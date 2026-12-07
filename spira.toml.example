@@ -1,7 +1,8 @@
 # spira.toml.example — copy to ~/.config/spira/spira.toml and edit; point $SPIRA_TOML at it.
 # $SPIRA_TOML is the one configuration source: conf.sh refuses when it is unset or missing.
 # This file is the only source for registry keys: an environment variable never overrides it.
-# `spira-config validate` warns about an unknown key, drops it, and still prints ok.
+# `spira-config validate` warns about an unknown key and drops it, and refuses a config that
+# lacks a required key, as this partial example does.
 # SPIRA_HOME and SPIRA_REPO are not settable here: where the harness is, is where conf.sh sits.
 
 [spira]

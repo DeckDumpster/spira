@@ -6,6 +6,8 @@
 //!                                       overwritten (spira_config::init)
 //!   spira-config validate [file]        exit 1 and name the TOML path on the first error;
 //!                                       also refuses a [spira] with no id_prefix (sp-k6m1m)
+//!                                       and, one line each, every key `resolve` would
+//!                                       refuse as not declared
 //!   spira-config get <dotted.path>      one value read out of the document
 //!   spira-config export --sh            `[spira]` as quoted KEY=value lines
 //!   spira-config resolve --sh [file]    env > toml > derived defaults, as KEY='value' lines
@@ -70,7 +72,7 @@ use spira_config::{edit_text, is_retired_path, remove_retired_text};
 use spira_config::locate::locate;
 use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
-use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
+use spira_config::resolve::{resolve, undeclared_refusals, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
     atomic_write_commit, atomic_write_start, backup_existing, export_sh, lock_config, ConfigLock,
     get_path, json_schema, load, set_path, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
@@ -200,17 +202,20 @@ fn cmd_retire(args: &[String]) -> ExitCode {
     }
 }
 
+/// A loaded config, its warnings, and the text when it came from stdin.
+type Input = (SpiraToml, Vec<String>, Option<String>);
+
 /// The config a command reads: `-` is a document on stdin; a named file, or with none the
-/// one `SPIRA_TOML` names, is loaded through [`spira_config::load_strict`]/[`load`] — layers
+/// one `SPIRA_TOML` names, is loaded through [`spira_config::load_with_warnings`] — layers
 /// and all, never read as one literal path.
-fn load_input(file: Option<&str>, strict: bool) -> Result<(SpiraToml, Vec<String>), String> {
+fn load_input(file: Option<&str>) -> Result<Input, String> {
     let path = match file {
         Some("-") => {
             let mut s = String::new();
             std::io::stdin()
                 .read_to_string(&mut s)
                 .map_err(|e| e.to_string())?;
-            return if strict { validate_strict(&s) } else { spira_config::validate_with_warnings(&s) };
+            return spira_config::validate_with_warnings(&s).map(|(d, w)| (d, w, Some(s)));
         }
         Some(f) => PathBuf::from(f),
         // FAIL CLOSED (sp-hconl): no file argument means the config SPIRA_TOML names, never
@@ -220,34 +225,43 @@ fn load_input(file: Option<&str>, strict: bool) -> Result<(SpiraToml, Vec<String
             outcome => return Err(describe_locate_failure(&outcome)),
         },
     };
-    if strict {
-        spira_config::load_strict(&path)
-    } else {
-        load(&path).map(|d| (d, Vec::new()))
-    }
+    spira_config::load_with_warnings(&path).map(|(d, w)| (d, w, None))
 }
 
 fn cmd_validate(file: Option<&str>) -> ExitCode {
-    // STRICT: the config in force must name its id prefix (sp-k6m1m). doctor and the
-    // release's pre-activate run this, so a release is never activated over one without it.
-    match load_input(file, true) {
-        Ok((_, warnings)) => {
-            for w in &warnings {
-                eprintln!("spira-config: warning: {w}");
-            }
-            println!("ok");
-            ExitCode::SUCCESS
-        }
+    let (doc, warnings, stdin) = match load_input(file) {
+        Ok(input) => input,
         Err(e) => {
             eprintln!("spira-config: {e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    for w in &warnings {
+        eprintln!("spira-config: warning: {w}");
     }
+    // STRICT: the config in force must name its id prefix (sp-k6m1m). doctor and the
+    // release's pre-activate run this, so a release is never activated over one without it.
+    let strict = match &stdin {
+        Some(text) => validate_strict(text).map(drop),
+        None => spira_config::require_id_prefix(&doc),
+    };
+    let missing = spira_config::registry::for_process()
+        .and_then(|r| undeclared_refusals(&doc, &r.keys))
+        .unwrap_or_else(|e| vec![e]);
+    let errors: Vec<String> = strict.err().into_iter().chain(missing).collect();
+    if errors.is_empty() {
+        println!("ok");
+        return ExitCode::SUCCESS;
+    }
+    for e in errors {
+        eprintln!("spira-config: {e}");
+    }
+    ExitCode::FAILURE
 }
 
 fn cmd_get(path: &str, file: Option<&str>) -> ExitCode {
-    let doc = match load_input(file, false) {
-        Ok((d, _)) => d,
+    let doc = match load_input(file) {
+        Ok((d, ..)) => d,
         Err(e) => {
             eprintln!("spira-config: {e}");
             return ExitCode::FAILURE;
@@ -304,8 +318,8 @@ fn cmd_get_running(key: &str) -> ExitCode {
 }
 
 fn cmd_export_sh(file: Option<&str>) -> ExitCode {
-    match load_input(file, false) {
-        Ok((doc, _)) => {
+    match load_input(file) {
+        Ok((doc, ..)) => {
             print!("{}", export_sh(&doc));
             ExitCode::SUCCESS
         }

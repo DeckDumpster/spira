@@ -251,10 +251,14 @@ pub fn parse_config_delta(text: &str) -> Result<(Vec<String>, Vec<String>), Stri
     Ok((added, removed))
 }
 
-/// [`load`] plus the warnings and [`require_id_prefix`] — the check `spira-config validate`
-/// runs (doctor, pre-activate) over the config in force, layers and all.
+/// [`load`] plus its warnings.
+pub fn load_with_warnings(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
+    load_layered(&path.to_string_lossy())
+}
+
+/// [`load_with_warnings`] plus [`require_id_prefix`], over the config in force, layers and all.
 pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
-    let (doc, warnings) = load_layered(&path.to_string_lossy())?;
+    let (doc, warnings) = load_with_warnings(path)?;
     require_id_prefix(&doc)?;
     Ok((doc, warnings))
 }
@@ -973,9 +977,8 @@ pub fn validate_with(text: &str, reg: &registry::Registry) -> Result<(SpiraToml,
     validate_value(root, reg)
 }
 
-/// [`validate_with_warnings`] plus [`require_id_prefix`] — the check `spira-config validate`
-/// runs (doctor, pre-activate): the document is well-formed AND names this installation's
-/// id prefix.
+/// [`validate_with_warnings`] plus [`require_id_prefix`] and the persona roster rules: the
+/// document is well-formed AND names this installation's id prefix. It may still be partial.
 pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     let (doc, warnings) = validate_with_warnings(text)?;
     require_id_prefix(&doc)?;
@@ -1075,9 +1078,9 @@ pub fn valid_id_prefix(p: &str) -> bool {
 /// goal epic's id (`${SPIRA_GOAL%%-*}`); with the goal retired nothing derives it. A
 /// document with no `[spira]` table, or an empty one, passes: it configures no installation.
 ///
-/// WHERE IT REFUSES: [`validate_strict`] — `spira-config validate`, which is what `doctor`
-/// and the release's `pre-activate` run against the config in force, so a release cannot
-/// be activated over a config without one. The typed READERS ([`validate`], [`load`]) do not
+/// WHERE IT REFUSES: [`validate_strict`], [`load_strict`] and the `spira-config validate` verb,
+/// which is what `doctor` and the release's `pre-activate` run against the config in force, so
+/// a release cannot be activated over a config without one. The typed READERS ([`validate`], [`load`]) do not
 /// refuse a whole document for it: a daemon that cannot parse its config falls back to
 /// defaults for every key, which is a far wider failure than the one key being absent.
 pub fn require_id_prefix(doc: &SpiraToml) -> Result<(), String> {

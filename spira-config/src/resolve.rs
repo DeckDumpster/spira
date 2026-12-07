@@ -52,7 +52,7 @@
 //! ambient PATH, not only `spira.toml`; the schema preflight writes a
 //! cache stamp) where `resolve()` is a pure function of its [`ResolveInput`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::{registry, SpiraToml};
@@ -554,7 +554,7 @@ fn resolve_colon(
         Some(v) if !(GENERATING.get() && v.is_empty()) => Ok(v),
         _ if GENERATING.get() => default(),
         Some(v) => Ok(v),
-        None => Err(undeclared(key)),
+        None => absent(key),
     }
 }
 
@@ -562,6 +562,29 @@ thread_local! {
     /// Set only while [`resolve_with_defaults`] runs: an undeclared key takes its registered
     /// default instead of refusing. Nothing that READS config ever sets it.
     static GENERATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set only while [`undeclared_refusals`] runs: refusals accumulate here instead of ending the walk.
+    static ABSENT: std::cell::RefCell<Option<BTreeSet<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn absent(key: &str) -> Result<String, String> {
+    ABSENT.with_borrow_mut(|seen| match seen {
+        Some(seen) => {
+            seen.insert(key.to_string());
+            Ok(String::new())
+        }
+        None => Err(undeclared(key)),
+    })
+}
+
+/// The refusal [`resolve`] would give for each key of `registry` that `doc` does not declare:
+/// all of them, where resolving stops at the first.
+pub fn undeclared_refusals(doc: &SpiraToml, registry: &BTreeMap<String, registry::RegistryKey>) -> Result<Vec<String>, String> {
+    let (env, nowhere) = (BTreeMap::new(), Path::new(""));
+    ABSENT.set(Some(BTreeSet::new()));
+    let walked = resolve_unchecked(ResolveInput { env: &env, home: nowhere, repo: nowhere, toml: Some(doc), conf_d: nowhere }, registry);
+    let seen = ABSENT.take().unwrap_or_default();
+    walked.map_err(|e| e.to_string())?;
+    Ok(seen.iter().filter(|k| registry.contains_key(*k)).map(|k| undeclared(k)).collect())
 }
 
 /// Every key, an undeclared one taking its registered default — for WRITING a fresh box's
@@ -583,7 +606,7 @@ fn resolve_eq(
     match seed(key, toml_map) {
         Some(v) => Ok(v),
         None if GENERATING.get() => default(),
-        None => Err(undeclared(key)),
+        None => absent(key),
     }
 }
 
