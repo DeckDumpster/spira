@@ -460,6 +460,12 @@ impl drive::RoundOps for LiveOps<'_> {
         self.eject_with(member, suites, &fails, owner, None, None)
     }
 
+    fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]) {
+        if let Err(e) = spira_config::proof::record_failing_tests(&self.env.run, &member.id, check, ids) {
+            eprintln!("batcher: failing tests of {} not recorded: {e}", member.id);
+        }
+    }
+
     fn eject_returned(&mut self, member: &Member, suites: &[String], why: &str) -> Result<(), String> {
         let fails: Vec<(String, String)> = suites
             .iter()
@@ -2491,6 +2497,48 @@ mod tests {
         let line = judge::attribute(&parse(&argv).unwrap(), &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
         assert!(line.contains("the runner had no network") && line.contains("the lint binary was stale"), "{line}");
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
+    }
+
+    #[test_id(t8br2j1)]
+    #[test]
+    fn a_ci_or_suite_red_of_a_followed_pass_is_asked_about_with_the_live_empty_suite_list() {
+        use batcher_cut::replay_run::{bare_members, Fixture, ReplayEdge};
+        for (result, row) in [("ci", "testenv"), ("test-a.sh", "test-a.sh")] {
+            let d = testkit::TempDir::new("batcher-cut-ci-red-asked");
+            let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
+            std::fs::create_dir(d.path().join("results")).unwrap();
+            put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+            put(&format!("results/{result}.result"), "red\n");
+            put("round.json", &format!(r#"{{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{{"id":"sp-a","tip":"t","changed":["a.rs"]}}],"red_suites":["{row}"],"place":null,"round_commit_paths":[]}}"#));
+            put("mending.json", &format!(r#"[{{"pass":1,"suite":"{row}","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}}]"#));
+            put("expect.json", r#"{"ejected":[],"survivors":["sp-a"]}"#);
+            let scratch = testkit::TempDir::new("batcher-cut-ci-red-asked-run");
+            let fx = Fixture::load(d.path(), scratch.path()).unwrap();
+            let pass = fx.results().display().to_string();
+            let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+            let mut edge = ReplayEdge::new(&fx);
+            let line = judge::attribute(&parse(&argv).unwrap(), &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
+            assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Faulted(_))), "{result}: {line}");
+            assert!(line.contains("the runner had no network"), "{result}: {line}");
+        }
+    }
+
+    #[test_id(tzwpgal)]
+    #[test]
+    fn the_live_round_keeps_a_returned_members_failing_tests_where_its_resubmit_reads_them() {
+        let conf_dir = testkit::TempDir::new("batcher-cut-failing-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("batcher-cut-failing");
+        let _port = Fake::install(|_| Some(Ok(String::new())));
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let o = parse(&["batcher", "attribute", "fx"].map(String::from)).unwrap();
+        let mut edge = LiveEdge { o: &o, env_: &env, repo: &repo, wt: d.path(), start_sha: "base".into(), round_branch: "b".into(), round: "1".into(), given: vec![] };
+        let deny = vm::DenySnapshot { text: String::new(), at: 0, lifted: vec![], claimed: vec![] };
+        let (_, mut ops) = judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
+        drive::RoundOps::record_failing(&mut ops, &judge::bare_member("sp-a", "t"), "unit-tests", &["test:t0aaaaa".to_string()]);
+        assert_eq!(spira_config::proof::failing_tests(d.path(), "sp-a", "unit-tests"), ["test:t0aaaaa"]);
     }
 
     #[test_id(tso04v3)]

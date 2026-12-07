@@ -515,7 +515,7 @@ pub fn prior_red_suites_in(dir: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".result").map(str::to_string))
-        .filter(|stem| io::result_status(dir, stem) == Some(false))
+        .filter(|stem| stem != CI_RESULT && io::result_status(dir, stem) == Some(false))
         .collect();
     reds.sort();
     reds
@@ -560,15 +560,18 @@ pub fn filter_reds_in(results: &Path) -> Vec<FilterRed> {
     reds
 }
 
-/// The reds of a followed pass. One that recorded none, no red suite and no build output ran the
-/// repository's own CI entry point: its red is `testenv`.
+/// The reds of a followed pass. The repository's own CI entry point leaves its verdict in
+/// `ci.result`; that red, or a pass recording none at all, is `testenv`.
 pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
-    let reds = filter_reds_in(results);
-    if reds.is_empty() && prior_red_suites_in(results).is_empty() && prior_build_output_in(results).is_none() {
-        return vec![FilterRed { name: REPO_TESTENV.to_string(), failed: vec![] }];
+    let mut reds = filter_reds_in(results);
+    let silent = reds.is_empty() && prior_red_suites_in(results).is_empty() && prior_build_output_in(results).is_none();
+    if silent || io::result_status(results, CI_RESULT) == Some(false) {
+        reds.push(FilterRed { name: REPO_TESTENV.to_string(), failed: vec![] });
     }
     reds
 }
+
+const CI_RESULT: &str = "ci";
 
 pub const REPO_TESTENV: &str = "testenv";
 

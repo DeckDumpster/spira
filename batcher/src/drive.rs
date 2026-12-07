@@ -163,6 +163,8 @@ pub trait RoundOps {
         self.eject_returned(member, &[], why)
     }
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String>;
+    /// Keeps the failing test ids of a returned member's red, which its resubmit is held to.
+    fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]);
     fn base_moved(&mut self, members: &[Member]) -> Result<Option<(String, Vec<Member>)>, String>;
     fn package_graph(&self) -> Option<PackageGraph> {
         None
@@ -500,9 +502,12 @@ pub fn is_test_phase(name: &str) -> bool {
 }
 
 /// The mending row a red is carried by: both test phases are one `unit-tests` failure.
+/// The check both test phases are asked about and proven by.
+const UNIT_CHECK: &str = "unit-tests";
+
 fn mender_row(red: &str) -> &str {
     if is_test_phase(red) {
-        "unit-tests"
+        UNIT_CHECK
     } else {
         red
     }
@@ -618,6 +623,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             None => ops.eject(m, &out[&m.id], false),
         }
         .map_err(refused)?;
+        let ids: Vec<String> = reds.iter().filter(|r| mender_row(&r.name) == UNIT_CHECK && out[&m.id].contains(&r.name)).flat_map(|r| r.tests.iter().flatten().cloned()).collect();
+        if returned.contains_key(&m.id) && !ids.is_empty() {
+            ops.record_failing(m, UNIT_CHECK, &ids);
+        }
     }
     let mut rest: Vec<Member> = members.iter().filter(|m| !out.contains_key(&m.id)).cloned().collect();
     if rest.is_empty() {
@@ -636,22 +645,25 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             unjudged.push(format!("cannot disable the flip {}: {e}", disabled.join(", ")));
         }
     }
-    if !unjudged.is_empty() {
-        return Ok(Err(held(ops, &rest, &unjudged.join("; "))));
-    }
+    let mut moved = !out.is_empty();
     if mended {
         let tips = ops.mended_tips(&rest)?;
         for m in &mut rest {
-            if let Some(tip) = tips.get(&m.id) {
+            if let Some(tip) = tips.get(&m.id).filter(|t| **t != m.tip) {
                 m.tip = tip.clone();
+                moved = true;
             }
         }
     }
-    if mended || !out.is_empty() {
+    // A held tree carries what was executed; one nothing moved keeps its head, and so stays held.
+    if moved || (mended && unjudged.is_empty()) {
         rest = ops.rebuild(&rest)?;
         if rest.is_empty() {
             return Ok(Err(RoundEnd::Emptied(format!("{names} red: round emptied rebuilding the tree"))));
         }
+    }
+    if !unjudged.is_empty() {
+        return Ok(Err(held(ops, &rest, &unjudged.join("; "))));
     }
     Ok(Ok(Judged { members: rest, disabled, secs }))
 }
@@ -743,7 +755,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         reds.push(Red::of(WORKSPACE_BUILD));
     } else {
         reds.extend(runner.prior_reds().iter().map(Red::filter));
-        reds.extend(runner.prior_red_suites().iter().filter(|s| corpus.contains(s)).map(|s| Red::suite(s)));
+        let suites = runner.prior_red_suites();
+        let named = suites.iter().filter(|s| (corpus.is_empty() || corpus.contains(s)) && !reds.iter().any(|r| r.name == **s));
+        let named: Vec<Red> = named.map(|s| Red::suite(s)).collect();
+        reds.extend(named);
     }
     if !reds.is_empty() {
         let already: Vec<crate::mender::Failure> = ops
@@ -1082,6 +1097,7 @@ mod tests {
         ejected: Vec<(Id, bool)>,
         unmerged: Vec<(Id, String)>,
         rebuilt: Vec<Vec<(Id, String)>>,
+        failing: Vec<(Id, String, Vec<String>)>,
         tips: BTreeMap<Id, String>,
         disabled: Vec<Vec<String>>,
         judged_before: Vec<Vec<String>>,
@@ -1124,6 +1140,9 @@ mod tests {
         fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
             self.rebuilt.push(survivors.iter().map(|m| (m.id.clone(), m.tip.clone())).collect());
             Ok(survivors.to_vec())
+        }
+        fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]) {
+            self.failing.push((member.id.clone(), check.to_string(), ids.to_vec()));
         }
         fn base_moved(&mut self, members: &[Member]) -> Result<Option<(String, Vec<Member>)>, String> {
             Ok(self.moves.clone().map(|sha| (sha, members.to_vec())))
@@ -1354,6 +1373,7 @@ mod tests {
         let mut ops = Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad"));
         let why = held_why(run(&mut f, &mut ops, three()));
         assert_eq!(ops.gone(), ["m2"]);
+        assert_eq!(ops.rebuilt.iter().map(|r| r.iter().map(|(id, _)| id.as_str()).collect()).collect::<Vec<Vec<_>>>(), [["m1", "m3"]], "the held tree no longer holds the returned member");
         assert!(why.contains("test-b.sh") && why.ends_with("members: m1,m3"), "{why}");
     }
 
@@ -1367,6 +1387,15 @@ mod tests {
         let end = run(&mut f, &mut ops, vec![m1, member("m2"), member("m3")]);
         assert_eq!(ops.ejected, [("m1".to_string(), false), ("m2".to_string(), true)]);
         assert_eq!(landed(&end), ["m3"]);
+    }
+
+    #[test_id(tg1i95t)]
+    #[test]
+    fn a_returned_member_is_held_to_the_failing_tests_of_the_red_it_was_returned_for() {
+        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
+        let mut ops = Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"));
+        run(&mut f, &mut ops, three());
+        assert_eq!(ops.failing, [("m2".to_string(), "unit-tests".to_string(), vec!["test:t0aaaaa".to_string()])]);
     }
 
     #[test_id(t0sohqf)]

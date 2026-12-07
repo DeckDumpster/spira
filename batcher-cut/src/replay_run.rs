@@ -188,6 +188,7 @@ impl RoundOps for ReplayOps {
         }
         Ok(())
     }
+    fn record_failing(&mut self, _: &Member, _: &str, _: &[String]) {}
     fn eject_returned(&mut self, member: &Member, filters: &[String], why: &str) -> Result<(), String> {
         self.done.borrow_mut().evidence.push((member.id.clone(), why.to_string()));
         self.eject(member, filters, true)
