@@ -119,8 +119,9 @@ fn dir_entries(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-fn repo_of_throttle() -> Option<String> {
-    getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"))
+/// The checkout the queue checks read refs in: the home repository's.
+fn queue_checkout() -> Result<String, String> {
+    watchtower::seams::mapped_checkout(&watchtower::seams::registry()?, &reg("SPIRA_HOME_REPO")?)
 }
 
 fn registered_roots() -> Vec<PathBuf> {
@@ -135,7 +136,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
     Ok(match check {
         "throttle-check" => {
             let stamp = getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from).unwrap_or_else(|| run.join("queue-throttled"));
-            let w = Watch { refs: repo_of_throttle().map(PathBuf::from).into_iter().collect(), ..w };
+            let w = Watch { refs: vec![PathBuf::from(queue_checkout()?)], ..w };
             w.files([stamp]).value(reg_i64("SPIRA_QUEUE_THROTTLE_DEPTH_AT")?).value(reg_i64("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?).value(stall_mins()?).value(reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?).value(getenv("SPIRA_TC_LAND_REF").unwrap_or_default()).due(stall_mins()? * 60)
         }
         "czar-outcome-check" => {
@@ -150,7 +151,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
         "lock-holders-check" => {
             let queue = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
             let locks = watchtower::lock_holders::lock_files(run, &queue);
-            let w = Watch { refs: repo_of_throttle().map(PathBuf::from).into_iter().collect(), ..w };
+            let w = Watch { refs: vec![PathBuf::from(queue_checkout()?)], ..w };
             w.files(locks).files(dir_entries(&queue)).value(stall_mins()?).due(stall_mins()? * 60)
         }
         "release-skew-check" => {
@@ -162,6 +163,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
             let mut files = dir_entries(&queue);
             files.extend(std::fs::read_dir(&queue).into_iter().flatten().flatten().map(|e| e.path().join("deploy-fault")));
             files.extend(reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from).into_iter().flat_map(|r| dir_entries(&r)));
+            files.push(PathBuf::from(reg("SPIRA_REPO_MAP")?));
             let retry = getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800);
             Watch::default().files(files).value(retry).value(getenv("SPIRA_RELEASE_BIN").unwrap_or_default()).due(retry)
         }
@@ -263,7 +265,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
                 Some(b) => b,
                 None => spira_config::release_env::tool("release")?,
             };
-            let cfg = deploy_fault::Cfg { release_bin, repo: getenv("SPIRA_REPO").unwrap_or_default(), retry_secs: getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800), build_timeout_secs: getenv_i64("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64, releases: reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from) };
+            let cfg = deploy_fault::Cfg::resolve(release_bin, getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800), getenv_i64("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64, reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from))?;
             deploy_fault::run(n, &PathBuf::from(reg("SPIRA_QUEUE_DIR")?), &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
         "sccache-wedge-check" => {
@@ -294,19 +296,19 @@ fn throttle_check(n: i64, run: &Path) -> Result<(), String> {
     let (db, home_repo) = (reg("SPIRA_DB")?, reg("SPIRA_HOME_REPO")?);
     let cfg = throttle::Cfg { depth_at: reg_i64("SPIRA_QUEUE_THROTTLE_DEPTH_AT")?, release_at: reg_i64("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?, stall_mins: reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS")? };
     let stamp = getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from).unwrap_or_else(|| run.join("queue-throttled"));
-    let repo = getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"));
-    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| repo.as_deref().and_then(git::spira_landref));
+    let repo = queue_checkout()?;
+    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| git::spira_landref(&repo));
     let override_off = reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")? == "off";
-    let ctx = throttle::Ctx { run, db: &db, home_repo: &home_repo, stamp: &stamp, override_off, repo: repo.as_deref(), land_ref: land_ref.as_deref() };
+    let ctx = throttle::Ctx { run, db: &db, home_repo: &home_repo, stamp: &stamp, override_off, repo: Some(&repo), land_ref: land_ref.as_deref() };
     throttle::run(n, &cfg, &ctx);
     Ok(())
 }
 
 fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
     let stall_mins = reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS")?;
-    let repo = getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"));
-    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| repo.as_deref().and_then(git::spira_landref));
-    let Some(depth) = throttle::compute_depth(repo.as_deref(), land_ref.as_deref()) else {
+    let repo = queue_checkout()?;
+    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| git::spira_landref(&repo));
+    let Some(depth) = throttle::compute_depth(Some(&repo), land_ref.as_deref()) else {
         return Ok("watchtower: lock-holders-check skipped — spira-lc is unreachable, depth unknown".into());
     };
     let since = throttle::minutes_since_last_landed(n);
@@ -427,5 +429,48 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[test_id(t5uffpg)]
+    #[test]
+    fn the_queue_checks_read_the_home_repositorys_mapped_checkout_with_no_repo_in_the_environment() {
+        let t = testkit::TempDir::new("tower-queue-checkout");
+        let (run_dir, checkout, map) = (t.path().display().to_string(), t.join("mapped"), t.join("fixture.repos"));
+        let home = spira_config::process::fixture_home().display().to_string();
+        let world = |row: &str| {
+            std::fs::write(&map, format!("{row} | {} | queue.local | local/main |  |\n", checkout.display())).unwrap();
+            spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir), ("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "harness")])
+        };
+        let toml = world("harness");
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
+        spira_config::process::with_fresh(|| {
+            for check in ["throttle-check", "lock-holders-check"] {
+                assert_eq!(watch(check, t.path()).unwrap().refs, std::slice::from_ref(&checkout), "{check}");
+            }
+        })
+        .unwrap();
+        world("elsewhere");
+        spira_config::process::with_fresh(|| {
+            for check in ["throttle-check", "lock-holders-check"] {
+                let refused = run(check, &Carry::default()).unwrap_err();
+                assert!(refused.contains("no checkout for repository \"harness\""), "{check}: {refused}");
+            }
+        })
+        .unwrap();
+    }
+
+    #[test_id(t0xq87v)]
+    #[test]
+    fn a_corrected_repo_map_row_ends_a_held_deploy_fault_answer() {
+        let t = testkit::TempDir::new("tower-deploy-fault-watch");
+        let (queue, map) = (t.join("queue"), t.join("fixture.repos"));
+        std::fs::write(&map, "").unwrap();
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_QUEUE_DIR", queue.to_str().unwrap()), ("SPIRA_REPO_MAP", map.to_str().unwrap())]);
+        let home = spira_config::process::fixture_home().display().to_string();
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO_MAP", None)]);
+        let w = spira_config::process::with_fresh(|| watch("deploy-fault-check", t.path())).unwrap().unwrap();
+        let before = w.files_key();
+        std::fs::write(&map, "spira | a | queue.local | local/main |  |\n").unwrap();
+        assert_ne!(w.files_key(), before);
     }
 }
