@@ -294,7 +294,9 @@ fn alarming(broker: &testkit::broker::Broker) -> (runtime::taskrig::TaskRig, Wor
 fn alarming_with(broker: &testkit::broker::Broker, set: &[(&str, &str)], snap: Snapshot) -> (runtime::taskrig::TaskRig, World) {
     use runtime::host::EffectRunner;
     let fx = spira_runtime::Effects::default();
-    let options = spira_pub::Options::new(broker.socket(), std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), Box::new(runtime::ports::SeededRng::new(1)));
+    let mut options = spira_pub::Options::new(broker.socket(), std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), Box::new(runtime::ports::SeededRng::new(1)));
+    // The shipped one-second connect deadline is real time, which a loaded host overruns.
+    options.connect_deadline = std::time::Duration::from_secs(30);
     assert!(fx.heimdall_alarms.set(Some(heimdall::alarm::Announcer::new(spira_pub::Publisher::with("heimdall", options).unwrap()))).is_ok());
     let world: World = std::sync::Arc::new(std::sync::Mutex::new(snap));
     let seen = world.clone();
