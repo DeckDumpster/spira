@@ -1223,6 +1223,20 @@ fn delta_git(delta: &str) -> FakeGit {
     FakeGit { validator: true, delta_for: Some((B.to_string(), delta.to_string())), ..Default::default() }
 }
 
+#[test_id(thscx9w)]
+#[test]
+fn a_staged_config_refusal_names_every_undeclared_key() {
+    let w = World::with_git(delta_git(""));
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nfor k in 1 2 3 4 5 6 7; do echo \"K$k is not declared\" >&2; done\nexit 1\n");
+    tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
+    let delta = config_delta::Delta::parse("[spira]\nother_secs = 1\n").unwrap();
+    let e = config_delta::prepare(&w.cfg, &rel, &delta, true).map(|_| ()).unwrap_err();
+    assert!((1..=7).all(|k| e.contains(&format!("K{k} is not declared"))), "{e}");
+}
+
 const DELTA_BOTH: &str = "removed = [\"spira.old_key\"]\n[spira]\nnew_key = 300\n";
 
 #[test_id(tln20ij)]

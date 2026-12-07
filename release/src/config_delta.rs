@@ -691,7 +691,6 @@ impl Txn {
         if !out.status.success() {
             return Err(self.refusal("cannot load the config with its declared changes applied", &out.stderr));
         }
-        // `validate` is green on a config missing a registered key; only `resolve` refuses it.
         // batch-job: the new binary's resolution of every key, bounded at 60 s by timeout(1).
         let mut cmd = Command::new("timeout");
         cmd.arg("60").arg(bin).args(["resolve", "--sh-all"]).env_clear().env("SPIRA_TOML", spec);
@@ -713,11 +712,12 @@ impl Txn {
 
     fn refusal(&self, what: &str, stderr: &[u8]) -> String {
         let err = String::from_utf8_lossy(stderr);
-        let tail: Vec<&str> = err.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+        let lines: Vec<&str> = err.lines().collect();
+        let kept: Vec<&str> = lines.iter().enumerate().filter(|(i, l)| i + 5 >= lines.len() || l.contains("is not declared")).map(|(_, l)| *l).collect();
         format!(
             "this release {what} ({}); nothing changed: {}",
             self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(":"),
-            tail.join(" | ")
+            kept.join(" | ")
         )
     }
 
