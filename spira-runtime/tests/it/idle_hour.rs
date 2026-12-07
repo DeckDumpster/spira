@@ -176,7 +176,7 @@ impl Churn {
 
     fn new() -> Churn {
         let run = fixture().world.run_dir;
-        let files = [(reconciler_engine::paths::pass_stamp(&run), 75_000), (run.join(watchdog::RESTARTS_FILE), 150_000)];
+        let files = [(run.join(watchdog::RESTARTS_FILE), 150_000)];
         Churn { files: files.into_iter().map(|(p, every)| (p, every, 0)).collect(), writes: 0 }
     }
 }
@@ -520,7 +520,7 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     let w = an_idle_hour_with_the_box_writing();
     let causes = w.causes(HOUR_MS);
     let by = |task: &str, cause: &str| causes.get(&(task.to_string(), match cause { "store" => "store", "file" => "file", "sweep" => "sweep", _ => unreachable!() })).copied().unwrap_or(0);
-    for task in ["reconcile.goodput", "reconcile.heimdall", "sentinel-pass", "sentinel-call", "batcher.local"] {
+    for task in ["heimdall.watch", "sentinel-pass", "sentinel-call", "batcher.local"] {
         let woken: Vec<String> = ["store", "file", "sweep"].iter().filter(|c| by(task, c) > 0).map(|c| format!("{task} {c} x{}", by(task, c))).collect();
         assert_eq!(woken, Vec::<String>::new(), "a rewrite that carried nothing new started a run");
     }
@@ -530,23 +530,9 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     assert_eq!(by(lc_ship::NAME, "file"), shipped, "lc.ship runs once for each revlog file, not again when the file is shipped away");
 }
 
-#[test_id(tj6f4zc)]
-#[test]
-fn a_host_write_whose_decision_field_changed_starts_a_reconcile_goodput_run() {
-    let mut w = World::boot(&[]);
-    w.run_feeding_the_store(SETTLE_MS);
-    let before = w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0);
-    w.submit_store(&[HOST_KEY], &[HOST_KEY]);
-    w.run_feeding_the_store(60_000);
-    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before, "an unmoved rewrite starts nothing");
-    w.submit_store(&[HOST_KEY], &[]);
-    w.run_feeding_the_store(60_000);
-    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before + 1);
-}
-
 #[test_id(tm3v9qe)]
 #[test]
-fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world_halted_still_starts_each_row_once() {
+fn an_idle_hour_of_watchdog_rewrites_starts_no_file_run_and_world_halted_still_starts_each_row_once() {
     let mut w = World::boot(&[]);
     w.run_feeding_the_store(SETTLE_MS);
     w.churn = Some(Churn::new());
@@ -556,7 +542,7 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     let file_runs = |w: &World, task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
     let woken: Vec<String> = rows.iter().filter(|t| file_runs(&w, t) > 0).map(|t| format!("{t} file x{}", file_runs(&w, t))).collect();
     assert_eq!(woken, Vec::<String>::new(), "a rewrite of a file no row decides from started a run");
-    assert!(w.churn.as_ref().unwrap().writes >= 65, "the hour is seen to rewrite the files");
+    assert!(w.churn.as_ref().unwrap().writes >= 20, "the hour is seen to rewrite the files");
 
     w.churn = None;
     let halted = fixture().world.run_dir.join("world.halted").to_string_lossy().into_owned();

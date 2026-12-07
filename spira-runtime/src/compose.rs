@@ -114,10 +114,8 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
 impl Hosted {
     /// The sources, not yet started: the unit manager the effects run on is the one `unit.ran` reads.
     pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
-        let marks = runtime::unit_catch_up::FileMemory(settings.unit_marks_path());
-        let units = (self.units.completions(), runtime::unit_catch_up::CatchUp::new(self.units.units(), crate::tasks::declared_units(settings), Arc::new(marks)));
         let forge = self.forge_admit(settings, repos);
-        crate::sources::real(cfg, units, self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
+        crate::sources::real(cfg, self.units.completions(), self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
     }
 
     /// What the `forge.changed` source admits, and where it counts it.
@@ -212,7 +210,7 @@ pub fn components() -> Vec<Component> {
         component("watch.transitions", crate::tasks::e::watch_transitions::declared()),
         component("sentinel.call", crate::tasks::a::sentinel_call::declared()),
         component("sentinel.pass", crate::tasks::a::sentinel_pass::declared()),
-        component("reconciler-flow status", crate::watchers::reconciler_flow::status_declared()),
+        component("flow.watch status", crate::watchers::reconciler_flow::status_declared()),
         component("duties", crate::tasks::f::duties::declared()),
         component("batcher.local pause ask", crate::tasks::a::batcher_local::declared()),
         component("incident.alarms", crate::tasks::b::incident_alarms::declared()),

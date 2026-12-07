@@ -60,8 +60,7 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
     let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), Duration::from_secs(1), Arc::new(std::time::Instant::now)));
     let store = Some((views, Arc::new(spira_runtime::store::ChangeTable::default()), "no-such-socket".into()));
     let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
-    let nothing = runtime::unit_catch_up::CatchUp::new(units.clone(), vec![], Arc::new(runtime::unit_catch_up::MemMemory::default()));
-    let sources = real(&cfg, (units, nothing), Arc::new(WallClock), store, Default::default(), Default::default(), Default::default()).unwrap();
+    let sources = real(&cfg, units, Arc::new(WallClock), store, Default::default(), Default::default(), Default::default()).unwrap();
     assert_eq!(sources.names().len(), 10, "all ten sources: {:?}", sources.names());
     let (tx, _rx) = mpsc::channel::<Submit>(8);
     let _running = sources.start(tx);

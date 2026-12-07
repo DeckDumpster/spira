@@ -34,7 +34,7 @@
 //! | `incident.probe.observe` | host | 5 s | (probe) | — |
 //! | `incident.probe.send` | store (mail through the bead store) | 30 s | `incident_probe/<tick event id>` — a redelivery of the same tick sends no second note | the fallback: runs `deliver(…, fallback=false)` only (`alarms_pass.rs:698`, `:219-221`); a mailbox other than the configured one |
 //!
-//! `send` = `incident::alarms_pass::probe(ports, cfg, "alarms-probe")` (`alarms_pass.rs:689-699`): mailbox `alarms-probe`, subject `alarms probe of the primary delivery path`, kind `note`, body `## Note\nThe alarms component's hourly probe: the primary path delivered this.\n`; it appends the attempt row (`:204-209`) and returns the message id. Its config is `alarms_config(env, false)` (`main.rs:677-688`): `SPIRA_RECONCILER_DEADMAN_SECS`, `SPIRA_RECONCILER_HEARTBEAT_URL`, the causal-map floor proposal — pinned once (S10), though the probe uses only `run_dir` and `host`.
+//! `send` = `incident::alarms_pass::probe(ports, cfg, "alarms-probe")` (`alarms_pass.rs:689-699`): mailbox `alarms-probe`, subject `alarms probe of the primary delivery path`, kind `note`, body `## Note\nThe alarms component's hourly probe: the primary path delivered this.\n`; it appends the attempt row (`:204-209`) and returns the message id. Its config is `alarms_config(env, false)` (`main.rs:677-688`), of which the probe uses only `run_dir` and `host`.
 //!
 //! No inbox line, today or after. The script's stdout (`main.rs:772-773`):
 //!
@@ -63,7 +63,7 @@
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
-use spira_config::process::{cfg, cfg_parse};
+use spira_config::process::cfg;
 
 use crate::tasks::d::pattern;
 
@@ -75,7 +75,7 @@ pub const SEND: &str = "incident.probe.send";
 pub const EFFECTS: &[&str] = &[OBSERVE, SEND];
 /// `alarms_config(env, false)` (`main.rs:677-688`), pinned once though the probe uses only
 /// `run_dir` and `host`.
-pub const KEYS: &[&str] = &["SPIRA_RECONCILER_DEADMAN_SECS", "SPIRA_RECONCILER_HEARTBEAT_URL", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &["SPIRA_RUN"];
 /// `--interval 3600`.
 pub const CADENCE_MS: u64 = 3_600_000;
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
@@ -86,14 +86,12 @@ pub const BODY: &str = "## Note\nThe alarms component's hourly probe: the primar
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub deadman_secs: u64,
-    pub heartbeat_url: String,
     pub run: String,
 }
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { deadman_secs: cfg_parse("SPIRA_RECONCILER_DEADMAN_SECS")?, heartbeat_url: cfg("SPIRA_RECONCILER_HEARTBEAT_URL")?, run: cfg("SPIRA_RUN")? })
+        Ok(Config { run: cfg("SPIRA_RUN")? })
     }
 }
 

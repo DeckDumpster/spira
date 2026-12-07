@@ -165,7 +165,7 @@ Rows outside the six that make a GitHub read from the clock. `reconciler` declar
 
 | Task | Period | `why` | GitHub reads | Event |
 |---|---|---|---|---|
-| `reconciler` | `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` (default 300 s), `Duty::Backstop`; its event wakes stand; `SPIRA_RUNTIME_RECONCILER_SECS` is its minimum gap | "finds what a lost or unpublished event hid, including free disk and untagged images" | `stranded_runners`: `actions/runs?per_page=50`, `actions/runs/{id}/jobs`, `actions/runners` for the repo and the org | runs and jobs: `workflow_run`, `workflow_job` (queued). Runner online/offline: none, and a stranded job is by definition one no event follows. |
+| `reconciler` | `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` (default 300 s), `Duty::Backstop`; its event wakes stand | "finds what a lost or unpublished event hid, including free disk and untagged images" | `stranded_runners`: `actions/runs?per_page=50`, `actions/runs/{id}/jobs`, `actions/runners` for the repo and the org | runs and jobs: `workflow_run`, `workflow_job` (queued). Runner online/offline: none, and a stranded job is by definition one no event follows. |
 | `watch.skew` | none declared; `CADENCE_MS` (1 h) | none (it has no `Period`) | `gh release list` through `skew::real` | `release`: published, created, deleted, edited |
 | `intake.gh_closeout` | none declared; cadence `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`; it also wakes on `gh-closeout/` | none | `gh issue view <n> --json state`, then `gh issue comment` and `gh issue close` | `issues`: closed, reopened |
 

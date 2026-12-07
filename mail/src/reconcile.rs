@@ -1,4 +1,4 @@
-//! `reconcile`: what the scheduler's `mail.reconcile` task reads and writes to bring the bead
+//! `reconcile`: what the scheduler's `mail.answers` task reads and writes to bring the bead
 //! store in line with the replies already delivered. `sendmail` only delivers; [`pending`]
 //! reads each recent reply (a message with `In-Reply-To`) against the mail it answers, and
 //! the task decides the corrective steps that reply implies. Every step is recorded per

@@ -19,12 +19,12 @@ fn a_test_killed_at_the_gates_slow_timeout_carries_what_it_was_blocked_on() {
     }
     testkit::stall::install_wrapper(dir, "debug");
     std::fs::create_dir_all(dir.join("target")).unwrap();
-    std::fs::write(dir.join(gate::compose::NEXTEST_CONFIG), spira_config::unit_tier::nextest_config((1, 2), (60, 2), &Default::default(), "debug")).unwrap();
+    std::fs::write(dir.join(gate::compose::NEXTEST_CONFIG), spira_config::unit_tier::nextest_config(testkit::stall::SLOW_TIMEOUT, (60, 2), &Default::default(), "debug")).unwrap();
 
     let targets = gate::compose::Targets { lib: true, bin: false, test: false };
     let [build, test] = gate::compose::unit_commands(&["tiny".to_string()], targets, 2, &Default::default());
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
-    let script = format!("{} && echo built >&2; {}", build.1, test.1.replace("tools/test-sandbox/runner", runner.to_str().unwrap()));
+    let script = format!("{} && {} && echo built >&2; {}", testkit::stall::outwait_a_slow_capture(gate::compose::NEXTEST_CONFIG), build.1, test.1.replace("tools/test-sandbox/runner", runner.to_str().unwrap()));
     let out = Command::new("bash")
         .args(["-c", &script])
         .current_dir(dir)
@@ -38,5 +38,5 @@ fn a_test_killed_at_the_gates_slow_timeout_carries_what_it_was_blocked_on() {
         .unwrap();
     let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(100), "a timed-out test is a red run: {log}");
-    testkit::stall::assert_capture(&log, "t::hangs", 3.0);
+    testkit::stall::assert_capture(&log, "t::hangs");
 }

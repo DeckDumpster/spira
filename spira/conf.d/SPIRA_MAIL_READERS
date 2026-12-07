@@ -3,7 +3,7 @@ GROUP=mail
 DOC=THE CONCIERGE READS ITS MAIL FROM THE mail/concierge/# TOPICS, NOT A KEYSTROKE. Its
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # THE CONCIERGE READS ITS MAIL FROM THE mail/concierge/# TOPICS, NOT A KEYSTROKE. Its
-    # mailbox is registered so mail.reconcile publishes what is unread there; the empty wake
+    # mailbox is registered so mail.answers publishes what is unread there; the empty wake
     # command means mail.wake runs nothing for it, so a burst of mail can never land
     # mid-keystroke in the operator's own half-written message. An operator who wants a
     # wake command for another mailbox sets SPIRA_MAIL_READERS themselves; this default

@@ -1179,7 +1179,7 @@ impl World {
 
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
         use ::reconciler_flow::io as flow;
-        let p: Params = serde_json::from_str(input).map_err(|e| format!("reconciler-flow params unparsed: {e}"))?;
+        let p: Params = serde_json::from_str(input).map_err(|e| format!("flow.watch params unparsed: {e}"))?;
         if self.run_dir.join("world.halted").exists() {
             return serde_json::to_string(&FlowSnapshot::halted(p.now)).map_err(|e| e.to_string());
         }
@@ -1209,7 +1209,7 @@ impl World {
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.
     pub fn flow_status(&self, input: &str) -> Result<String, String> {
-        let s: Statuses = serde_json::from_str(input).map_err(|e| format!("reconciler-flow statuses unparsed: {e}"))?;
+        let s: Statuses = serde_json::from_str(input).map_err(|e| format!("flow.watch statuses unparsed: {e}"))?;
         let store = tsd::store::Pusher::new(self.metrics_endpoint.clone());
         for row in &s.rows {
             reconciler_engine::io::push(&store, reconciler_engine::io::STATUS_FAMILY, &s.ts, row);

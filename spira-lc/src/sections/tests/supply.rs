@@ -3,11 +3,7 @@
 //! 10-31 replay fixture's lifecycle transitions.
 
 use groomer::section::{self, Reading, Transition};
-use reconciler_engine::assemble::{assemble, Snapshot};
-use reconciler_engine::causal_map::CausalMap;
-use reconciler_engine::goodput_pass::Lc;
-use reconciler_engine::rank::rank;
-use reconciler_engine::select::{select, Inputs};
+use reconciler_engine::lc::Lc;
 use spira_desired_state::sections::supply as kind;
 use spira_desired_state::section::parse_rfc3339;
 
@@ -106,7 +102,7 @@ fn a_return_to_ready_is_no_filing_and_a_drop_after_ready_leaves_it_unlandable() 
 
 #[test_id(tc8y40w)]
 #[test]
-fn a_day_with_no_filing_publishes_a_share_of_zero_so_its_distance_is_defined() {
+fn a_day_with_no_filing_publishes_a_share_of_zero() {
     let r = at_midnight();
     let reading = publish(&r, &[]).unwrap();
     assert_eq!((reading.filed, reading.landable, reading.dropped_share), (0, 0, 0.0));
@@ -114,20 +110,12 @@ fn a_day_with_no_filing_publishes_a_share_of_zero_so_its_distance_is_defined() {
 
 #[test_id(tqxgzb3)]
 #[test]
-fn the_publisher_declares_no_action_and_the_selector_records_the_section_as_a_term() {
+fn the_publisher_declares_no_action() {
     let r = at_midnight();
     spec_for_supply(&r);
     publish(&r, &fixture_transitions()).unwrap();
     assert_eq!(published(&r)["actions"].as_array().map_or(0, Vec::len), 0);
 
-    let (_, snap) = r.call(&["section", "snapshot"], None);
-    let a = assemble(&Snapshot::parse(&snap).unwrap(), r.clock.now_ms());
-    let gaps = rank(&a, &CausalMap::seed().unwrap()).gaps;
-    let gap = gaps.iter().find(|g| g.section == "Supply/supply").expect("the section ranks");
-    assert!(gap.open && gap.weight > 0.0, "{gap:?}");
-    let plan = select(&Inputs { assembled: &a, gaps: &gaps, shadow: &[], halted: false, now_ms: r.clock.now_ms(), token: "" });
-    assert_eq!(plan.terms, ["Supply/supply"]);
-    assert!(plan.steps.is_empty() && plan.would_step.is_empty());
 }
 
 #[test_id(tdlt1bd)]
@@ -137,13 +125,13 @@ fn the_section_turns_stale_when_the_publisher_stops_for_longer_than_its_max_age(
     publish(&r, &fixture_transitions()).unwrap();
     let cannot_see = |r: &Rig<MemBackend>| {
         let (_, snap) = r.call(&["section", "snapshot"], None);
-        let a = assemble(&Snapshot::parse(&snap).unwrap(), r.clock.now_ms());
-        rank(&a, &CausalMap::seed().unwrap()).gaps.iter().find(|g| g.section == "Supply/supply").and_then(|g| g.cannot_see())
+        let entry = snap["sections"].as_array().unwrap().iter().find(|e| e["section"]["kind"] == "Supply" && e["section"]["metadata"]["name"] == "supply").unwrap().clone();
+        entry["freshness"].to_string().contains("Stale").then(|| entry["freshness"].to_string())
     };
     r.clock.advance(23 * HOUR);
     assert_eq!(cannot_see(&r), None, "inside its max_age of four intervals");
     r.clock.advance(2 * HOUR);
-    assert!(cannot_see(&r).is_some_and(|m| m.starts_with("cannot see Supply/supply")));
+    assert!(cannot_see(&r).is_some(), "past its max_age the section reads stale");
     publish(&r, &fixture_transitions()).unwrap();
     assert_eq!(cannot_see(&r), None, "the next publish makes it fresh");
 }

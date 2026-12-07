@@ -64,6 +64,8 @@ struct Entry {
     row: Box<dyn Row>,
     record: Option<Record>,
     unsaved: bool,
+    /// Since when the reading has gone unanswered, and whether that was handed on.
+    unreadable: Option<(u64, bool)>,
 }
 
 pub struct Engine {
@@ -103,7 +105,7 @@ impl Engine {
             return Err(RegisterError::SameResource { resource: row.resource(), rows: [other.row.name().to_string(), row.name().to_string()] });
         }
         let record = self.store.load().into_iter().find(|(n, _)| n == row.name()).map(|(_, r)| r);
-        self.rows.push(Entry { row, record, unsaved: false });
+        self.rows.push(Entry { row, record, unsaved: false, unreadable: None });
         Ok(())
     }
 
@@ -197,12 +199,26 @@ impl Engine {
     fn look(&mut self, i: usize, now: u64, report: &mut PassReport) -> Option<(f64, u64)> {
         let entry = &mut self.rows[i];
         let name = entry.row.name().to_string();
-        let gap = match entry.row.desired().zip(match entry.row.observe() {
-            Observation::Known(v) => Some(v),
-            Observation::Unknown(_) => None,
-        }) {
-            Some((d, o)) => Some(entry.row.gap(&d, &o)).filter(|g| g.is_finite() && *g >= 0.0),
-            None => None,
+        let desired = entry.row.desired();
+        let observed = entry.row.observe();
+        if let Observation::Unreadable(why) = &observed {
+            let (since, raised) = entry.unreadable.get_or_insert((now, false));
+            if !*raised && now.saturating_sub(*since) >= self.cfg.grace_ms {
+                match self.incidents.raise(&reference_of(&name), &handoff::unreadable_title(&name), &handoff::unreadable_body(&name, &entry.row.resource(), *since, now, why)) {
+                    Ok(()) => {
+                        *raised = true;
+                        report.handed_off.push(name.clone());
+                    }
+                    Err(e) => report.handoff_errors.push(format!("{name}: {e}")),
+                }
+            }
+        }
+        let gap = match (desired, observed) {
+            (Some(d), Observation::Known(o)) => {
+                entry.unreadable = None;
+                Some(entry.row.gap(&d, &o)).filter(|g| g.is_finite() && *g >= 0.0)
+            }
+            _ => None,
         };
         let Some(gap) = gap else {
             report.unknown.push(name);

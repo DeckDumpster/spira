@@ -2,11 +2,7 @@
 //! backend through the verbs the deployed publisher calls, on the rig's virtual clock, over the
 //! 10-31 replay fixture's `cert-pass` rows.
 
-use reconciler_engine::assemble::{assemble, Snapshot};
-use reconciler_engine::causal_map::CausalMap;
-use reconciler_engine::goodput_pass::Lc;
-use reconciler_engine::rank::rank;
-use reconciler_engine::select::{select, Inputs};
+use reconciler_engine::lc::Lc;
 use round_vm::section::{self, Reading};
 use spira_desired_state::sections::vm_pool as kind;
 use spira_desired_state::store::format_rfc3339;
@@ -89,7 +85,7 @@ fn a_vm_lost_pass_counts_as_infra_incomplete_and_a_row_that_is_no_pass_counts_as
 
 #[test_id(tg91i5h)]
 #[test]
-fn an_hour_with_no_pass_publishes_a_share_of_zero_so_its_distance_is_defined() {
+fn an_hour_with_no_pass_publishes_a_share_of_zero() {
     let r = at_five();
     let reading = publish(&r, &[]).unwrap();
     assert_eq!((reading.passes, reading.infra_incomplete_share, reading.over_cap_share), (0, 0.0, 0.0));
@@ -97,20 +93,12 @@ fn an_hour_with_no_pass_publishes_a_share_of_zero_so_its_distance_is_defined() {
 
 #[test_id(tj8c099)]
 #[test]
-fn the_publisher_declares_no_action_and_the_selector_records_the_section_as_a_term() {
+fn the_publisher_declares_no_action() {
     let r = at_five();
     spec_for_pool(&r);
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(published(&r)["actions"].as_array().map_or(0, Vec::len), 0);
 
-    let (_, snap) = r.call(&["section", "snapshot"], None);
-    let a = assemble(&Snapshot::parse(&snap).unwrap(), r.clock.now_ms());
-    let gaps = rank(&a, &CausalMap::seed().unwrap()).gaps;
-    let gap = gaps.iter().find(|g| g.section == "VmPool/pool").expect("the section ranks");
-    assert!(gap.open && gap.weight > 0.0, "{gap:?}");
-    let plan = select(&Inputs { assembled: &a, gaps: &gaps, shadow: &[], halted: false, now_ms: r.clock.now_ms(), token: "" });
-    assert_eq!(plan.terms, ["VmPool/pool"]);
-    assert!(plan.steps.is_empty() && plan.would_step.is_empty());
 }
 
 #[test_id(tgyspmb)]
@@ -120,13 +108,13 @@ fn the_section_turns_stale_when_the_publisher_stops_for_longer_than_its_max_age(
     publish(&r, &fixture_rows()).unwrap();
     let cannot_see = |r: &Rig<MemBackend>| {
         let (_, snap) = r.call(&["section", "snapshot"], None);
-        let a = assemble(&Snapshot::parse(&snap).unwrap(), r.clock.now_ms());
-        rank(&a, &CausalMap::seed().unwrap()).gaps.iter().find(|g| g.section == "VmPool/pool").and_then(|g| g.cannot_see())
+        let entry = snap["sections"].as_array().unwrap().iter().find(|e| e["section"]["kind"] == "VmPool" && e["section"]["metadata"]["name"] == "pool").unwrap().clone();
+        entry["freshness"].to_string().contains("Stale").then(|| entry["freshness"].to_string())
     };
     r.clock.advance(29 * MIN);
     assert_eq!(cannot_see(&r), None, "inside its 30m max_age");
     r.clock.advance(2 * MIN);
-    assert!(cannot_see(&r).is_some_and(|m| m.starts_with("cannot see VmPool/pool")));
+    assert!(cannot_see(&r).is_some(), "past its max_age the section reads stale");
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(cannot_see(&r), None, "the next publish makes it fresh");
 }

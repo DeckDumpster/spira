@@ -7,7 +7,7 @@ use std::sync::Arc;
 use reconciler_engine::table::Parts;
 
 use super::duties::{duty_row, hold_lift_row, Duty};
-use crate::{Act, Check, Config};
+use crate::{Check, Config};
 
 /// Where a row finds the world each time it looks: a configuration read afresh, and the
 /// repositories whose queued-job deadline has fallen due.
@@ -40,13 +40,19 @@ impl World {
             }
             Duty::JunkRow => crate::observe_junk_rows(&cfg),
             Duty::Disk => crate::observe_disk(&cfg),
+            Duty::Cockpit => vec![crate::observe_cockpit(&cfg)],
+            Duty::Release => vec![crate::observe_release(&cfg)],
+            Duty::UntaggedImages => crate::observe_untagged_images(&cfg),
+            Duty::QueueLockAge => crate::observe_queue_lock_age(&cfg),
+            Duty::EpicEdges => crate::observe_epic_edges(&cfg),
+            Duty::MainHealth => crate::observe_main_health(&cfg),
         })
     }
 
     fn remedy(&self, check: &Check) {
         let Ok(cfg) = self.acting() else { return };
-        let steps = check.remedy.steps().into_iter().map(|(program, args)| (program.to_string(), args.into_iter().map(String::from).collect())).collect();
-        crate::perform(&cfg, &mut Default::default(), vec![Act::Remedy { key: check.key.clone(), steps, note: check.remedy.note() }]);
+        let steps: Vec<(String, Vec<String>)> = check.remedy.steps().into_iter().map(|(program, args)| (program.to_string(), args.into_iter().map(String::from).collect())).collect();
+        crate::perform_remedy(&cfg, &steps);
     }
 }
 

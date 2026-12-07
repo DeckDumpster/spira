@@ -3,26 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-pub fn state(run: &Path) -> PathBuf {
-    run.join("reconciler-state.json")
-}
-
-pub fn pass_stamp(run: &Path) -> PathBuf {
-    run.join("reconciler-pass.stamp")
-}
-
-pub fn effect_state(run: &Path) -> PathBuf {
-    run.join("reconciler-effects.json")
-}
-
-pub fn alerted(run: &Path) -> PathBuf {
-    run.join("reconciler-alerted.json")
-}
-
-pub fn reminders(run: &Path) -> PathBuf {
-    run.join("reconciler-reminders.json")
-}
-
 pub fn main_health_tree(run: &Path) -> PathBuf {
     run.join("main-health-tree")
 }
