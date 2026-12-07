@@ -352,6 +352,64 @@ mod tests {
         assert_eq!(got, Vec::<String>::new());
     }
 
+    const POLL: &str = "\n        // clock-safe: polls the log the child writes\n        std::thread::sleep(D);\n    ";
+
+    #[test_id(t4cirtm)]
+    #[test]
+    fn a_poll_sleep_is_admitted_however_the_conditions_closure_is_wrapped() {
+        for header in [
+            "while !lines().any(|l| l == 1 && l == 2)",
+            "while !lines().any(|l| {\n        l == 1 && l == 2\n    })",
+        ] {
+            assert_eq!(one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}")), Vec::<String>::new(), "{header}");
+        }
+    }
+
+    #[test_id(t1rfmlc)]
+    #[test]
+    fn a_braced_closure_in_the_condition_is_not_the_loop_body() {
+        let after = one("#[test]\nfn t() {\n    while !any(|l| { l }) { step(); }\n    std::thread::sleep(D); // clock-safe: polls\n}");
+        assert_eq!(after, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+        let inside = one("#[test]\nfn t() {\n    while !any(|l| {\n        std::thread::sleep(D); // clock-safe: polls\n        l\n    }) { step(); }\n}");
+        assert_eq!(inside, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+    }
+
+    #[test_id(tczp6kw)]
+    #[test]
+    fn a_loop_body_follows_whatever_braces_and_brackets_its_header_holds() {
+        for header in [
+            "loop",
+            "'wait: loop",
+            "while { step(); !done() }",
+            "while !unsafe { done() }",
+            "while ready && { done() }",
+            "while match state() { S::A { .. } => true, _ => false }",
+            "while if a { b() } else if c { d() } else { e() }",
+            "while let S { n } = next()",
+            "while let 0..=9 = next()",
+            "while a() && let Some(S { n }) = next()",
+            "while read() != \"=\"",
+            "while peek() != '|'",
+            "for S { n } in all()",
+            "for n in [a(), b()].map(|x| { x })",
+            "for n in { all() }",
+            "for n in 0..",
+        ] {
+            let inside = one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}"));
+            assert_eq!(inside, Vec::<String>::new(), "{header}");
+            let after = one(&format!("#[test]\nfn t() {{\n    {header} {{ step(); }}\n    if x {{{POLL}}}\n}}"));
+            assert_eq!(after.len(), 1, "{header}: {after:?}");
+            assert!(after[0].ends_with(MARKED_SLEEP), "{header}: {after:?}");
+        }
+    }
+
+    #[test_id(tm6gei9)]
+    #[test]
+    fn the_for_of_a_trait_impl_opens_no_poll_loop() {
+        let got = one("#[test]\nfn t() {\n    impl Drop for G {\n        fn drop(&mut self) {}\n    }\n    impl Run for H { const D: () = { std::thread::sleep(D) /* clock-safe: polls */ }; }\n}");
+        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:8: {MARKED_SLEEP}")]);
+    }
+
     #[test_id(t1ari26)]
     #[test]
     fn no_candidate_files_is_a_refusal() {
