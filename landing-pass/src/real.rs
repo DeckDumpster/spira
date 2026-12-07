@@ -77,7 +77,9 @@ pub fn load_context(home: &Path, out: &Reporter) -> Result<(Settings, Vec<RepoRo
     if rc != 0 {
         return Err(format!("the context seam exited {rc} (is {}/lib.sh loadable?)", home.display()));
     }
-    parse_context(&answer, home)
+    let (mut s, repos) = parse_context(&answer, home)?;
+    s.text_only = crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?);
+    Ok((s, repos))
 }
 
 /// The repo registry, in-process (sp-o88bx, "wave 4.12": family W — `spira_landref`/
@@ -191,6 +193,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
         repo_map_ok: g("repo_map_ok") == "1",
+        text_only: Vec::new(),
     };
     Ok((s, repos))
 }
@@ -978,7 +981,7 @@ impl Git for RealGit {
     }
     fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         let mut c = git(repo);
-        c.args(["diff", "--name-only", from, to]);
+        c.args(["diff", "--name-only", "--no-renames", from, to]);
         git_out(c).map(|s| s.lines().map(str::to_string).collect())
     }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
@@ -1265,6 +1268,17 @@ impl Tools for RealTools {
             Ok(o) => ImageCheck::Unreadable(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
         }
+    }
+    fn lint(&self, tip: &str, repo: &Path) -> (i32, String) {
+        let testenv = match spira_config::release_env::tool("testenv") {
+            Ok(t) => t,
+            Err(e) => return (2, e),
+        };
+        // FORK-EDGE: machine leg testenv (lint)
+        let mut c = std::process::Command::new(testenv);
+        c.arg("lint").arg(tip).arg(repo);
+        self.with_env(&mut c);
+        combined(c)
     }
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String) {
         combined(self.gate_command(branch, repo, lock_wait, bead))

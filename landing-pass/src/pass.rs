@@ -712,6 +712,9 @@ impl<'a> Pass<'a> {
             self.files.forget_marked(br);
             self.files.clear_backoff(br);
         }
+        if self.text_only_tip(w, &tip) {
+            return self.certify_by_lint(w, br, id, bead, &tip);
+        }
         if self.s.gate_worker {
             return self.certify_queued(w, br, id, bead, &tip);
         }
@@ -722,6 +725,65 @@ impl<'a> Pass<'a> {
         }
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
+    }
+
+    /// A queue.forge tip whose whole diff against its merge base is declared text.
+    fn text_only_tip(&self, w: &Walk, tip: &str) -> bool {
+        let repo = w.repo;
+        if repo.mode != LandMode::Queue {
+            return false;
+        }
+        let from = self.git.merge_base(&repo.path, &w.base_fq, tip).unwrap_or_else(|| w.base_fq.clone());
+        self.git.changed_paths(&repo.path, &from, tip).is_some_and(|p| crate::text_only::is_text_only(&p, &self.s.text_only))
+    }
+
+    /// Text is certified by its lint and never gated (law-text-only-changes-land-without-a-round);
+    /// a lint that could not run certifies nothing.
+    fn certify_by_lint(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str) -> Flow {
+        let name = &w.repo.name;
+        self.drop_foreign_backoff(br, id, tip);
+        if self.files.backing_off(br, tip, &self.base_sha(w), self.clock.now()) {
+            self.log(&format!("CHECK6 {id}: {br} at {tip} could not be linted lately — not linted again yet"));
+            return Flow::Next;
+        }
+        let (rc, out) = self.tools.lint(tip, &w.repo.path);
+        if rc == 1 {
+            let red = format!("{}\ngate: VERDICT=FAIL reason=lint-red branch={br} repo={name} suite=-\n", out.trim_end());
+            return self.certify_judge(w, br, id, bead, tip, GateRun::parse(rc, red), &Cell::new(false));
+        }
+        let later = self.clock.now() + self.s.gate_backoff.max(0) as u64;
+        if rc != 0 {
+            self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} is text-only and its lint could not run (rc={rc}: {}) — the bead stays SUBMITTED", out.trim()));
+            self.files.back_off(br, tip, later);
+            return Flow::Next;
+        }
+        let (closed, st) = self.handed_on_now(id);
+        if !closed {
+            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"));
+            return Flow::Next;
+        }
+        let written = self
+            .git
+            .rev_parse(&w.repo.path, &format!("{tip}^{{tree}}"))
+            .ok_or_else(|| "its tree does not resolve".to_string())
+            .and_then(|tree| {
+                let cert = gate::cert::Cert::lint_only(name, tree, tip, id, "landing-pass".into(), self.clock.now());
+                gate::cert::write(&self.s.verdicts, &cert).map_err(|e| e.to_string())
+            });
+        if let Err(e) = written {
+            self.log(&format!("CHECK6 {id}: cannot record the lint-only certificate of {br} at {tip}: {e} — not certified"));
+            self.files.back_off(br, tip, later);
+            return Flow::Next;
+        }
+        if !self.lc_certify_at_tip(id, tip, "pass", "lint-only") {
+            self.files.refuse_pass(br, tip);
+            self.log(&format!("CHECK6 {id}: lifecycle refused the pass at {tip} — {br} stays uncertified"));
+            return Flow::Next;
+        }
+        self.files.forget_marked(br);
+        self.files.clear_noverdict(br);
+        self.out.progress(&format!("certified {br} in {name} by lint — text-only, no gate; the batch PR's CI is the remaining judge"));
+        Flow::Next
     }
 
     fn base_sha(&self, w: &Walk) -> String {
@@ -1267,6 +1329,10 @@ impl<'a> Pass<'a> {
                         break;
                     }
                 };
+                if self.text_only_tip(w, &tip) {
+                    let _ = self.certify_by_lint(w, &br, &id, &bead, &tip);
+                    continue;
+                }
                 let wait = gate_lock_wait(self.s.gate_timeout, self.s.gate_lock_wait.as_deref());
                 let ticket = self.tools.gate_start(&br, &name, &wait, &id);
                 let fix = is_base_fix(bead.external_ref.as_deref(), &name);

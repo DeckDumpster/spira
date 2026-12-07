@@ -166,10 +166,14 @@ repository and tree that says this exact tree passed.
 `submit` resolves the repository and its land mode. In the queued modes it accepts only a `spira/` branch. It
 runs the lint check first, so a tip that fails lint is refused with file and line before any gate time is
 spent. A `queue.local` tip that changes only text files named by `SPIRA_QUEUE_TEXT_ONLY`, and that
-fast-forwards the landing ref, lands on the lint alone. Every other tip runs the gate. A green gate in the
+fast-forwards the landing ref, lands on the lint alone. A `queue.forge` tip that changes only such files is
+certified by its lint, with no gate, and lands in a batch PR. Every other tip runs the gate. A green gate in the
 `queue`, `queue.local`, `pr` and `hold` modes records the tip as certified in the control store and stops
 there. In `push` mode the queue rebases the branch onto the landing ref, pushes it there, records the
 delivery and closes the bead.
+
+A forge batch opens without the local pre-flight gate when a member certifies nothing, or when every member
+is text certified by its lint; the PR body names them, and the PR's CI is their check.
 
 ### A round
 

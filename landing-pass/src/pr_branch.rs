@@ -451,6 +451,9 @@ mod tests {
         forge_calls: RefCell<Vec<String>>,
     }
     impl Tools for FTools {
+        fn lint(&self, _: &str, _: &Path) -> (i32, String) {
+            unreachable!("the pr walk runs no lint")
+        }
         fn pressure(&self) -> String {
             String::new()
         }

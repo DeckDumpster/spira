@@ -18,7 +18,7 @@ pub mod round_bus;
 pub mod seam;
 pub mod stats;
 pub mod telemetry;
-pub mod text_only;
+pub use landing_pass::text_only;
 
 #[cfg(test)]
 mod tests;

@@ -6963,3 +6963,114 @@ fn open_batch_whose_cut_answers_cannot_tell_keeps_the_branch() {
         t.git.calls.borrow()
     );
 }
+
+// ------------------------------------------------------- queue.forge text-only: certified by lint
+
+fn forge_text_branch(t: &mut T, files: &[(&str, u32, u32)]) {
+    t.lib.s.text_only.push(".spira/product.md".into());
+    t.git.set("origin/main", "b0");
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    *t.git.branches.borrow_mut() = vec![("spira/sp-a".into(), "t1".into())];
+    t.git.trees.borrow_mut().insert("t1".into(), T_TEXT.into());
+    t.git.stat("origin/main", "t1", files);
+    t.scripts.gate_rc.set(75);
+}
+
+fn gated(t: &T) -> bool {
+    t.scripts.calls.borrow().iter().any(|c| c.starts_with("gate "))
+}
+
+fn tree_cert(t: &T) -> Option<gate::cert::Cert> {
+    let p = gate::cert::path(&t.s().run.join("verdicts"), "spira", T_TEXT).unwrap();
+    gate::cert::certifies(&fs::read_to_string(p).ok()?, "spira", T_TEXT)
+}
+
+fn certified_on_the_row(t: &T) -> bool {
+    t.lc.calls.borrow().iter().any(|c| c == "certify sp-a t1")
+}
+
+#[test_id(tyqd7zn)]
+#[test]
+fn submit_under_queue_forge_certifies_a_text_only_tip_by_lint_without_a_gate() {
+    let mut t = T::new(LandMode::Queue);
+    forge_text_branch(&mut t, &[(".spira/product.md", 1, 0)]);
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(!gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(tree_cert(&t).map(|c| c.source), Some(gate::cert::Source::LintOnly));
+    assert!(certified_on_the_row(&t), "{:?}", t.lc.calls.borrow());
+    assert!(t.out().contains("certified spira/sp-a by lint"), "{}", t.out());
+    assert_eq!(t.git.get("origin/main").as_deref(), Some("b0"), "nothing lands outside a batch PR");
+}
+
+#[test_id(txvi5a8)]
+#[test]
+fn submit_under_queue_forge_refuses_a_text_only_tip_whose_lint_is_red() {
+    let mut t = T::new(LandMode::Queue);
+    forge_text_branch(&mut t, &[(".spira/product.md", 1, 0)]);
+    t.scripts.lint_red.borrow_mut().insert("t1".into(), "x.md:1".into());
+    assert_ne!(t.run(&["submit", "spira/sp-a"]), 0);
+    assert!(tree_cert(&t).is_none());
+    assert!(!certified_on_the_row(&t), "{:?}", t.lc.calls.borrow());
+}
+
+#[test_id(tyu9ix8)]
+#[test]
+fn submit_under_queue_forge_gates_a_tip_with_one_path_off_the_text_list() {
+    let mut t = T::new(LandMode::Queue);
+    forge_text_branch(&mut t, &[(".spira/product.md", 1, 0), ("src/x.rs", 1, 0)]);
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 75, "{}", t.err());
+    assert!(gated(&t));
+    assert!(tree_cert(&t).is_none());
+    assert!(!certified_on_the_row(&t), "{:?}", t.lc.calls.borrow());
+}
+
+fn lint_certified_member(t: &mut T) {
+    forge_text_branch(t, &[(".spira/product.md", 1, 0)]);
+    t.certify("spira", T_TEXT, gate::cert::Source::LintOnly, "-");
+    t.lc_row("sp-a", "CERTIFIED", "t1", 1);
+    t.lib.pf_rc.set(75);
+}
+
+fn pr_created(t: &T) -> String {
+    t.forge.calls.borrow().iter().find(|c| c.starts_with("pr-create")).cloned().unwrap_or_default()
+}
+
+#[test_id(t2rxjmj)]
+#[test]
+fn open_batch_opens_a_lint_certified_text_only_member_without_its_pre_flight_gate() {
+    let mut t = T::new(LandMode::Queue);
+    lint_certified_member(&mut t);
+    assert_eq!(t.run(&["open-batch", "--members", "sp-a"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(!t.lib.has("pf_gate"));
+    let pr = pr_created(&t);
+    assert!(pr.contains("sp-a certified by lint (text-only); CI is their check."), "{pr}");
+}
+
+#[test_id(ty2aqx7)]
+#[test]
+fn open_batch_runs_the_pre_flight_gate_when_a_text_only_member_rides_with_code() {
+    let mut t = T::new(LandMode::Queue);
+    lint_certified_member(&mut t);
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git.branches.borrow_mut().push(("spira/sp-c".into(), "tc".into()));
+    t.git.stat("origin/main", "tc", &[("src/x.rs", 1, 0)]);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    t.lib.pf_rc.set(0);
+    assert_eq!(t.run(&["open-batch", "--members", "sp-a,sp-c"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.lib.has("pf_gate"));
+    assert!(!pr_created(&t).contains("certified by lint"), "{}", pr_created(&t));
+}
+
+#[test_id(tg3p0xn)]
+#[test]
+fn open_batch_of_text_only_and_provisional_members_runs_no_pre_flight_gate_and_names_both() {
+    let mut t = T::new(LandMode::Queue);
+    lint_certified_member(&mut t);
+    t.git.set("refs/heads/spira/sp-s", "ts");
+    t.git.branches.borrow_mut().push(("spira/sp-s".into(), "ts".into()));
+    t.lc_row_certifies_nothing("sp-s", "ts", 2);
+    assert_eq!(t.run(&["open-batch", "--members", "sp-a,sp-s"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(!t.lib.has("pf_gate"));
+    let pr = pr_created(&t);
+    assert!(pr.contains("sp-s certifies nothing") && pr.contains("sp-a certified by lint (text-only)"), "{pr}");
+}

@@ -117,6 +117,9 @@ What happens next depends on the land mode.
 | `push` | rebases, checks confinement, gates, then merges the branch's commits into the base in a private worktree and pushes |
 | `hold` | rebases, checks confinement, gates, and records "gated and held"; the base is not touched |
 
+A `queue.forge` tip whose whole diff is on `SPIRA_QUEUE_TEXT_ONLY` is not gated: the pass records it
+certified on its lint. A red lint sends it back as a red gate does; a lint that could not run records nothing.
+
 Gates run through the gate queue, a directory of request files that worker slots claim. The order is: base
 fixes first, then beads marked express, then by priority, then the repository with the fewest gates
 running, then oldest. At most `SPIRA_CERTIFY_PAR` run at once.
