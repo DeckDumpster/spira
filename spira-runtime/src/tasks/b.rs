@@ -964,7 +964,8 @@ pub mod kit {
         fn an_idle_hour_of_family_b_runs_none_of_its_observes() {
             use runtime::Executor;
             let s = crate::settings::fixture();
-            let rows = b_rows();
+            // `incident.alarms` owes its section a republish deadline; its own tests cover its idle hour.
+            let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.name != crate::tasks::b::incident_alarms::NAME).collect();
             let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
             let clock = runtime::ports::VirtualClock::new(0);
             let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());

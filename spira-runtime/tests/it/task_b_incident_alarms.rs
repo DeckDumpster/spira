@@ -155,15 +155,16 @@ fn fails_once(n: usize) -> impl Fn() -> Result<(), String> + Send + Sync {
 #[test]
 fn a_failed_observe_or_publish_at_the_deadline_is_asked_again_a_cadence_later() {
     let (s, row) = registered(std::path::Path::new("run-fixture"));
-    for (failing, observe_fails, publish_fails) in [(task::OBSERVE, 1, usize::MAX), (task::PUBLISH, usize::MAX, 0)] {
+    let cases = [("the observe", 1, usize::MAX, 1), ("the first publish", usize::MAX, 0, 1), ("a quiet republish", usize::MAX, 1, 2)];
+    for (failing, observe_fails, publish_fails, deadline) in cases {
         let held = fresh_store();
         let (seen, hears, observe_gate, publish_gate) = (held.clone(), store_that_hears(held.clone()), fails_once(observe_fails), fails_once(publish_fails));
         let mut rig = rig_of(&s, row)
             .double(task::OBSERVE, move |_| observe_gate().and_then(|()| holding(&seen, AttemptReading::default(), vec![])))
             .double(task::PUBLISH, move |input| publish_gate().and_then(|()| hears(input)));
         boot(&mut rig);
-        rig.advance(301_000 + MIN).unwrap();
-        assert_eq!(held.lock().unwrap().1, 1, "{failing}: the section is republished a cadence after the failure");
+        rig.advance(deadline * 301_000 + MIN).unwrap();
+        assert_eq!(held.lock().unwrap().1, deadline as usize, "{failing}: the section is republished a cadence after the failure");
     }
 }
 
