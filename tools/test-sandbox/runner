@@ -8,7 +8,8 @@
 # The policy is testenv's sandbox unit runner's (testenv/src/sandbox.rs, Profile::bwrap_args):
 # read-only root; tmpfs /tmp, /run and home; the toolchain bound back; spira-env, both the
 # installed ~/.local/lib/spira-env and a round's $HOME/spira-env, bound back read-only with its
-# bin on PATH; the workspace and CARGO_TARGET_DIR writable; the environment cleared to an
+# bin on PATH; the repository's git dir and the object stores it borrows read-only; the
+# workspace and CARGO_TARGET_DIR writable; the environment cleared to an
 # allow-list, applied once to CMD; no network. It adds one writable bind per target/<d> link
 # destination and binds cargo-config.toml, which is .cargo/config.toml without its target runner,
 # over the workspace's, so cargo inside resolves no runner. Every directory the home already
@@ -229,6 +230,7 @@ for d in "${shadows[@]}"; do a+=(--tmpfs "$d"); done
 for r in "${ro[@]}"; do [ -e "$r" ] && a+=(--ro-bind "$r" "$r"); done
 for r in "${rw[@]}"; do [ -e "$r" ] && a+=(--bind "$r" "$r"); done
 nogit=""
+gitdir="$workspace/.git"
 if [ -f "$workspace/.git" ]; then
     gitdir=""
     while IFS= read -r l || [ -n "$l" ]; do [[ $l =~ ^gitdir:\ *(.*)$ ]] && gitdir="${BASH_REMATCH[1]}"; done < "$workspace/.git"
@@ -236,6 +238,19 @@ if [ -f "$workspace/.git" ]; then
     case "$gitdir" in */worktrees/*) gitdir="${gitdir%/worktrees/*}" ;; esac
     # Refused only where a sandbox is made: a held one has no mounts to make.
     if [ -d "$gitdir" ]; then a+=(--ro-bind "$gitdir" "$gitdir"); else nogit="$workspace/.git names $gitdir, which does not exist"; fi
+fi
+# A `git clone --reference` keeps its objects in the lender, which a shadow hides.
+alternates="$gitdir/objects/info/alternates"
+if [ -f "$alternates" ]; then
+    while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in "" | "#"*) continue ;; esac
+        case "$l" in /*) ;; *) l="$gitdir/objects/$l" ;; esac
+        if physdir "$l"; then
+            a+=(--ro-bind "$REPLY" "$REPLY")
+        else
+            nogit="$alternates names $l, which does not exist; repair that line, or restore the store and dissociate the clone (git repack -ad, then remove the alternates file)"
+        fi
+    done < "$alternates"
 fi
 a+=(--bind "$workspace" "$workspace")
 if [ -n "$target" ] && ! under "$target" "$workspace"; then a+=(--bind "$target" "$target"); fi
