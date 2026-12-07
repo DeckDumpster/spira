@@ -61,7 +61,7 @@ fn json(s: &Snapshot) -> String {
 #[test_id(t8h78bh)]
 #[test]
 fn t1_registered_boots_with_no_period_and_wakes_on_its_reads_its_file_and_its_republish_deadline() {
-    let (s, row) = registered(std::path::Path::new("/run-fixture"));
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
     let wake = spira_runtime::wake(row, &s);
     assert_eq!((wake.period_ms, wake.backstop_ms, wake.min_gap_ms), (None, None, MIN));
     assert_eq!(wake.reads, ["telemetry/sections/"]);
@@ -111,7 +111,7 @@ fn fresh_store() -> Held {
 #[test_id(tkh5zkl)]
 #[test]
 fn an_idle_hour_observes_only_at_the_sections_republish_deadline() {
-    let (s, row) = registered(std::path::Path::new("/run-fixture"));
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
     let held = fresh_store();
     let seen = held.clone();
     let mut rig = rig_of(&s, row).double(task::OBSERVE, move |_| holding(&seen, AttemptReading::default(), vec![])).double(task::PUBLISH, store_that_hears(held.clone()));
@@ -154,7 +154,7 @@ fn fails_once(n: usize) -> impl Fn() -> Result<(), String> + Send + Sync {
 #[test_id(tes89um)]
 #[test]
 fn a_failed_observe_or_publish_at_the_deadline_is_asked_again_a_cadence_later() {
-    let (s, row) = registered(std::path::Path::new("/run-fixture"));
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
     for (failing, observe_fails, publish_fails) in [(task::OBSERVE, 1, usize::MAX), (task::PUBLISH, usize::MAX, 0)] {
         let held = fresh_store();
         let (seen, hears, observe_gate, publish_gate) = (held.clone(), store_that_hears(held.clone()), fails_once(observe_fails), fails_once(publish_fails));
