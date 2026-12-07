@@ -277,23 +277,10 @@ fn mint_request_id() -> String {
     format!("call:{}-{nanos}-{}", std::process::id(), MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// A retry about to be waited for.
-pub struct Pausing<'a> {
-    pub verb: &'a str,
-    pub why: &'a str,
-    /// Since the first attempt began.
-    pub elapsed: Duration,
-    pub pause: Duration,
-    pub attempt_took: Duration,
-    pub budget: Duration,
-    /// The id a write was sent under; `None` for a read.
-    pub request: Option<&'a str>,
-}
-
 /// Runs `once` (given its own timeout, `wait` or less) until the service answers, as
 /// [`retrying_under`] the configured [`RetryPolicy`].
 pub fn retrying_resent(argv: &[String], target: &Path, wait: Duration, not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> Result<Reply, Fail> {
-    retrying_under(argv, target, wait, not_running_wait, RetryPolicy::configured, once, |_| {})
+    retrying_under(argv, target, wait, not_running_wait, RetryPolicy::configured, once)
 }
 
 /// A call the service cut at its deadline or for a restart, a dropped connection and a refused or
@@ -308,20 +295,18 @@ pub fn retrying_under(
     not_running_wait: Duration,
     policy: impl FnOnce() -> Result<RetryPolicy, String>,
     once: impl FnMut(Duration) -> Result<Reply, Fail>,
-    pausing: impl FnMut(&Pausing),
 ) -> Result<Reply, Fail> {
     if is_read(argv) {
-        return attempts(argv, None, target, wait, not_running_wait, policy, once, pausing);
+        return attempts(argv, None, target, wait, not_running_wait, policy, once);
     }
     let id = current_request_id().unwrap_or_else(mint_request_id);
-    as_request(&id, || attempts(argv, Some(&id), target, wait, not_running_wait, policy, once, pausing))
+    as_request(&id, || attempts(argv, Some(&id), target, wait, not_running_wait, policy, once))
 }
 
 fn was_cut(r: &Reply) -> bool {
     r.code == CANNOT_TELL && (r.text() == DEADLINE_ANSWER || r.text().contains(RESTART_CUT_MESSAGE))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn attempts(
     argv: &[String],
     request: Option<&str>,
@@ -330,7 +315,6 @@ fn attempts(
     not_running_wait: Duration,
     policy: impl FnOnce() -> Result<RetryPolicy, String>,
     mut once: impl FnMut(Duration) -> Result<Reply, Fail>,
-    mut pausing: impl FnMut(&Pausing),
 ) -> Result<Reply, Fail> {
     let pace = PACE.with(|p| p.borrow().clone()).unwrap_or_else(|| Arc::new(RealPace(Instant::now())));
     let ceiling = CEILING.get();
@@ -352,7 +336,6 @@ fn attempts(
             Some(t) if ceiling.is_some() || wait <= DEADLINE => wait.min(t.saturating_sub(since())),
             _ => wait,
         };
-        let started = since();
         tried += 1;
         let answer = once(limit.max(Duration::from_millis(1)));
         let not_running = matches!(answer, Err(Fail::NotRunning(_)));
@@ -401,7 +384,6 @@ fn attempts(
         if absent_capped {
             pause = pause.min(not_running_wait - elapsed);
         }
-        pausing(&Pausing { verb: &verb, why: &last, elapsed, pause, attempt_took: elapsed.saturating_sub(started), budget: total, request });
         pace.sleep(pause);
         next = next.saturating_mul(2).min(p.backoff_max);
         if since() >= total {
@@ -1010,7 +992,7 @@ mod tests {
     fn under(p: RetryPolicy, argv: &[&str], not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> (Result<Reply, Fail>, Vec<Duration>) {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let clock = Arc::new(Virtual::default());
-        let got = paced(clock.clone(), || retrying_under(&argv, Path::new("sock"), DEADLINE, not_running_wait, || Ok(p), once, |_| {}));
+        let got = paced(clock.clone(), || retrying_under(&argv, Path::new("sock"), DEADLINE, not_running_wait, || Ok(p), once));
         let slept = clock.slept.lock().unwrap().clone();
         (got, slept)
     }
@@ -1089,7 +1071,7 @@ mod tests {
             }
             attempt
         };
-        let r = retrying_under(&argv, &path, DEADLINE, Duration::from_secs(60), || Ok(policy(60_000)), once, |_| {});
+        let r = retrying_under(&argv, &path, DEADLINE, Duration::from_secs(60), || Ok(policy(60_000)), once);
         (r, accepted.load(std::sync::atomic::Ordering::SeqCst))
     }
 
@@ -1372,7 +1354,7 @@ mod tests {
                 sent.push(current_request_id());
                 Ok(answers.next().expect("no more sends than answers"))
             };
-            retrying_under(&argv, std::path::Path::new("sock"), DEADLINE, Duration::ZERO, || Ok(policy(5000)), once, |_| {})
+            retrying_under(&argv, std::path::Path::new("sock"), DEADLINE, Duration::ZERO, || Ok(policy(5000)), once)
         };
         let got = match scope {
             Some(id) => as_request(id, run),

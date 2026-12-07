@@ -10,11 +10,12 @@
 //! outage and was the connection churn on :3307. Direct mode is a declared choice, never a
 //! fallback: `spira.lc_socket = ""` (test fixtures, which run no service).
 
+use spira_store::lc_call::{Fail, Reply};
 use std::time::Duration;
 
 /// law-calls-have-deadlines: a client waits at most 5 s; the service stops at 3 s.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
-/// By when a call still being retried has said why on stderr: short of the 5 s a caller bounds
+/// By when a call not yet answered has said why on stderr: short of the 5 s a caller bounds
 /// this process by, or it is killed having said nothing.
 const NOT_RUNNING_WAIT: Duration = Duration::from_secs(4);
 /// The repair sweeps, which the service bounds at the query deadline, not 3 s.
@@ -85,34 +86,65 @@ pub(crate) fn forward_within(socket_path: &str, args: &[String], stdin: Option<&
 }
 
 /// [`forward_within`], telling `after_attempt` how each attempt on the socket ended.
-pub(crate) fn forward_observed(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration, mut after_attempt: impl FnMut(&Result<spira_store::lc_call::Reply, spira_store::lc_call::Fail>)) -> (i32, String, String) {
-    use spira_store::lc_call::{connect_within, retrying_under, RetryPolicy};
+pub(crate) fn forward_observed(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration, after_attempt: impl FnMut(&Result<Reply, Fail>)) -> (i32, String, String) {
+    forward_saying(socket_path, args, stdin, limit, not_running_wait, (NOT_RUNNING_WAIT, |line: String| eprintln!("{line}")), after_attempt)
+}
+
+/// What a call not yet over has to say of itself.
+#[derive(Default)]
+struct SoFar {
+    failed: Option<String>,
+    request: Option<String>,
+}
+
+/// [`forward_observed`] giving `say` one line if the call is not over `after` it began: an attempt
+/// still waiting says it too. A watch or a sweep is slow by design and says it only once it failed.
+fn forward_saying(
+    socket_path: &str,
+    args: &[String],
+    stdin: Option<&str>,
+    limit: Duration,
+    not_running_wait: Duration,
+    (after, say): (Duration, impl FnOnce(String) + Send),
+    mut after_attempt: impl FnMut(&Result<Reply, Fail>),
+) -> (i32, String, String) {
+    use spira_store::lc_call::{call_wait, connect_within, current_request_id, exchange_once, is_read, retrying_resent, CANNOT_TELL, DEADLINE};
     let path = std::path::Path::new(socket_path);
-    let mut said = false;
+    let so_far = std::sync::Mutex::new(SoFar::default());
+    let lock = || so_far.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let once = |left| {
-        let attempt = connect_within(path, left).and_then(|stream| spira_store::lc_call::exchange_once(stream, args, stdin));
+        lock().request = current_request_id().filter(|_| !is_read(args));
+        let attempt = connect_within(path, left).and_then(|stream| exchange_once(stream, args, stdin));
+        lock().failed = match &attempt {
+            Err(Fail::NotRunning(m) | Fail::Dropped(m) | Fail::Final(m)) => Some(m.clone()),
+            Ok(r) => (r.code == CANNOT_TELL).then(|| r.text()),
+        };
         after_attempt(&attempt);
         attempt
     };
-    let answer = retrying_under(args, path, limit, not_running_wait, RetryPolicy::configured, once, |p| {
-        if let Some(line) = notice(p).filter(|_| !said) {
-            said = true;
-            eprintln!("{line}");
-        }
+    let answer = std::thread::scope(|scope| {
+        let (over, waiting) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            if waiting.recv_timeout(after) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+            let so_far = lock();
+            if so_far.failed.is_none() && call_wait(args) != DEADLINE {
+                return;
+            }
+            let verb = args.iter().take(if args.first().is_some_and(|v| v == "content") { 2 } else { 1 }).cloned().collect::<Vec<_>>().join(" ");
+            let why = so_far.failed.as_deref().unwrap_or("the attempt has not returned");
+            let sent = so_far.request.as_ref().map(|id| format!("; the write is under request {id}")).unwrap_or_default();
+            say(format!("spira-lc: {verb}: not answered after {} ms, still trying: {why}{sent}", after.as_millis()));
+        });
+        let answer = retrying_resent(args, path, limit, not_running_wait, once);
+        drop(over);
+        answer
     });
     match answer {
         Ok(r) => (r.code, r.out, r.err),
         Err(f) => (2, String::new(), f.into_text()),
     }
-}
-
-/// What to say before a retry that, lasting as long as the last attempt (or the service's 1 s),
-/// would end past [`NOT_RUNNING_WAIT`].
-fn notice(p: &spira_store::lc_call::Pausing) -> Option<String> {
-    (p.elapsed + p.pause + p.attempt_took.max(Duration::from_secs(1)) >= NOT_RUNNING_WAIT).then(|| {
-        let sent = p.request.map(|id| format!("; the write is under request {id}")).unwrap_or_default();
-        format!("spira-lc: {}: still retrying after {} ms (budget {} ms): {}{sent}", p.verb, p.elapsed.as_millis(), p.budget.as_millis(), p.why)
-    })
 }
 
 /// One attempt on `stream`. Once the request is on the wire the service may apply it whatever
@@ -209,20 +241,16 @@ mod tests {
         on_sleep: Option<Box<dyn Fn(std::time::Duration) + Send + Sync>>,
     }
 
-    impl Virtual {
-        fn advance(&self, d: std::time::Duration) -> std::time::Duration {
-            let mut slept = self.slept.lock().unwrap();
-            *slept += d;
-            *slept
-        }
-    }
-
     impl spira_store::lifecycle_row::Pace for Virtual {
         fn now(&self) -> std::time::Duration {
             *self.slept.lock().unwrap()
         }
         fn sleep(&self, d: std::time::Duration) {
-            let now = self.advance(d);
+            let now = {
+                let mut slept = self.slept.lock().unwrap();
+                *slept += d;
+                *slept
+            };
             if let Some(f) = &self.on_sleep {
                 f(now);
             }
@@ -257,31 +285,30 @@ mod tests {
         assert_eq!(answer, (0, "ok".to_string()));
     }
 
-    #[test_id(t8b7brh)]
+    #[test_id(tunwp61)]
     #[test]
-    fn a_call_still_being_retried_says_why_before_a_callers_own_bound_cuts_the_client() {
-        use spira_store::lc_call::{retrying_under, Fail, RetryPolicy};
-        use std::time::Duration;
-        let bound = Duration::from_secs(spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap());
-        let policy = RetryPolicy { backoff: Duration::from_millis(50), backoff_max: Duration::from_secs(1), budget: Duration::from_secs(30) };
-        // How long each attempt takes: none (an absent socket), or the service's deadline.
-        for took in [Duration::ZERO, Duration::from_secs(1)] {
-            let clock = std::sync::Arc::new(Virtual::default());
-            let mut said = None;
-            let argv = ["hold".to_string(), "sp-a".to_string()];
-            let once = |_| {
-                clock.advance(took);
-                Err(Fail::Dropped("gone".into()))
-            };
-            let _ = spira_store::lc_call::paced(clock.clone(), || {
-                retrying_under(&argv, std::path::Path::new("s"), super::super::TIMEOUT, Duration::MAX, || Ok(policy), once, |p| {
-                    said = said.take().or_else(|| super::super::notice(p).map(|line| (p.elapsed, line)));
-                })
-            });
-            let (at, line) = said.expect("a long retry is said");
-            assert!(at < bound, "{took:?}: said at {at:?}");
-            assert!(line.contains("hold") && line.contains("gone") && line.contains("under request call:"), "{line}");
-        }
+    fn a_call_whose_attempt_is_still_waiting_says_so_before_it_returns() {
+        use std::io::{BufRead, Write};
+        let dir = testkit::TempDir::new("lc-client-overdue");
+        let path = dir.join("sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (say, said) = std::sync::mpsc::channel::<String>();
+        // Answers only once the client has spoken.
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            std::io::BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+            let line = said.recv().unwrap();
+            (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok").unwrap();
+            line
+        });
+        let argv = ["hold".to_string(), "sp-a".to_string()];
+        let answer = configured(&[], || {
+            let say = (std::time::Duration::from_millis(10), move |line| say.send(line).unwrap());
+            super::super::forward_saying(path.to_str().unwrap(), &argv, None, super::super::TIMEOUT, std::time::Duration::MAX, say, |_| {})
+        });
+        assert_eq!((answer.0, answer.1.as_str()), (0, "ok"), "{answer:?}");
+        let line = server.join().unwrap();
+        assert!(line.starts_with("spira-lc: hold: not answered after") && line.contains("has not returned") && line.contains("under request call:"), "{line}");
     }
 
     #[test_id(t6rkenw)]
