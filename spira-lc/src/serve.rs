@@ -1191,6 +1191,7 @@ pub(crate) fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, ac
         }
     };
     let mut called = call_request(req, peer_of(&stream), door, received, accepted);
+    called.read_at = read_at;
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
@@ -1285,6 +1286,8 @@ pub(crate) struct Called {
     /// Who held the store's writer at a cut that was waiting for it.
     pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
+    /// When the request had been read: where its answer time starts.
+    read_at: Instant,
     worked: (Instant, Instant),
     /// Each step since the answer was in hand, with the instant it ended; a step begins where
     /// the one before it ended, the first at `worked.1`.
@@ -1310,6 +1313,7 @@ impl Called {
 
 /// `req` worked: who the caller is, the request's deadline and store scopes, then the work.
 pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Instant, accepted: Instant) -> Called {
+    let read_at = Instant::now();
     let caller = peer.pid.map(crate::slow::caller_of_pid).unwrap_or_else(|| "-".to_string());
     let verb = req.argv.first().cloned().unwrap_or_default();
     let argv_seen = req.argv.clone();
@@ -1373,7 +1377,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     }
     let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
     let after = vec![("cut_bookkeeping", bookkept)];
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, read_at, worked, after, began: started_work, recorder, cut_steps }
 }
 
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
@@ -1447,7 +1451,10 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
     let subcommand = logged_subcommand(&called.argv);
-    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone() };
+    let began = *called.began.lock().unwrap_or_else(|e| e.into_inner());
+    // Work that has not begun leaves the whole answer time as waiting.
+    let waited = began.map_or(answered, |b| b.saturating_duration_since(called.read_at).min(answered));
+    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone(), waited: Some(waited) };
     crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }

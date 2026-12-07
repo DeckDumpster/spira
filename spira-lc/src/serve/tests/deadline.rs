@@ -265,6 +265,24 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
     assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
 }
 
+#[test_id(tcbf03f)]
+#[test]
+fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
+    let dir = testkit::TempDir::new("lc-serve-waited-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
+    let req = super::Request { argv: vec!["list-duties".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let mut called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    let began = called.began.lock().unwrap().expect("the work ran");
+    called.read_at = began - Duration::from_millis(1191);
+    super::count_answer(&called, Duration::from_millis(1193));
+    let got = std::fs::read_to_string(&log).unwrap();
+    assert!(got.trim_end().ends_with("\t1193\tREQUEST\twaited_ms=1191"), "{got}");
+}
+
 #[test_id(tewhjup)]
 #[test]
 fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {

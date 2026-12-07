@@ -446,7 +446,7 @@ fn work_open_items_answers_titles_and_outcomes_from_the_content_store_and_logs_u
     assert_eq!(rows, serde_json::json!([{ "id": id, "state": "READY", "priority": 1, "title": "a waiting item", "outcome": "it answers" }]));
     let log = lc.dir.join("run/slow-queries.log");
     let mut polls = 0;
-    while !std::fs::read_to_string(&log).unwrap_or_default().lines().any(|l| l.split('\t').nth(1) == Some("work:open-items") && l.ends_with("\tREQUEST")) {
+    while !std::fs::read_to_string(&log).unwrap_or_default().lines().any(|l| l.split('\t').nth(1) == Some("work:open-items") && l.split('\t').nth(4) == Some("REQUEST")) {
         polls += 1;
         assert!(polls < 3_000, "no work:open-items request line in {}", log.display());
         std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on

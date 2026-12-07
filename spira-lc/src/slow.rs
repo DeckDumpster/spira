@@ -1,7 +1,8 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
 //! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
-//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. A `work` request's lines
+//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. A `REQUEST` line goes on with
+//! `waited_ms=`, how much of its time passed before its work began. A `work` request's lines
 //! carry its lane verb, `work:<verb>`, though it is counted under `work`. Its `content` or
 //! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
@@ -213,6 +214,8 @@ pub struct Ending<'a> {
     pub open: Option<&'a str>,
     /// Who held the store's writer at a cut that was waiting for it.
     pub holder: Option<WriterHold>,
+    /// How much of the request's time passed before its work began.
+    pub waited: Option<Duration>,
 }
 
 pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
@@ -250,7 +253,8 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
         write_line(&format!("{}{held_by}\n", cut.trim_end_matches('\n')));
     } else {
-        append(took, &logged, &caller, "REQUEST");
+        let waited = ending.waited.map(|w| format!("\twaited_ms={}", w.as_millis())).unwrap_or_default();
+        append_with(took, &logged, &caller, "REQUEST", &waited);
     }
 }
 
@@ -686,6 +690,10 @@ pub fn record(took: Duration, sql: &str) {
 }
 
 fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
+    append_with(took, verb, caller, sql, "");
+}
+
+fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str) {
     let limit = match threshold() {
         Ok(t) => t,
         Err(e) => {
@@ -696,7 +704,8 @@ fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
     if took < limit {
         return;
     }
-    write_line(&line(crate::db::now_epoch(), verb, caller, took, sql));
+    let l = line(crate::db::now_epoch(), verb, caller, took, sql);
+    write_line(&format!("{}{fields}\n", l.trim_end_matches('\n')));
 }
 
 fn write_line(l: &str) {
@@ -1334,7 +1343,7 @@ mod tests {
         let dir = testkit::TempDir::new("slow-cut-holder");
         let log = dir.join("slow.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        let ending = Ending { subcommand: Some("turn"), cut: true, open, holder };
+        let ending = Ending { subcommand: Some("turn"), cut: true, open, holder, waited: None };
         request_done("journal", "journal", "spira-runtime", None, Duration::from_millis(1000), 0, ending);
         let text = std::fs::read_to_string(&log).unwrap();
         text.strip_suffix('\n').expect("one ended line").split('\t').skip(1).map(str::to_string).collect()
