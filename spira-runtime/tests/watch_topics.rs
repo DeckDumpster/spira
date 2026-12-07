@@ -395,6 +395,7 @@ fn a_new_process_says_each_observes_carried_condition_again() {
     let _env = testkit::env_read();
     let rows = [
         ("brain-dirty", brain_dirty::OBSERVE),
+        (wake_audit::NAME, wake_audit::READS),
         ("writer-grants", grants::OBSERVE),
         ("skuld-drafts", skuld_drafts::OBSERVE),
         ("asks", asks::OBSERVE),
