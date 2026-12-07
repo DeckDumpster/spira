@@ -413,7 +413,7 @@ pub trait Pace: Send + Sync {
     fn sleep(&self, d: std::time::Duration);
 }
 
-struct RealPace(std::time::Instant);
+pub(crate) struct RealPace(pub(crate) std::time::Instant);
 
 impl Pace for RealPace {
     fn now(&self) -> std::time::Duration {

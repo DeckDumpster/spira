@@ -74,6 +74,8 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
     }
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
 
+    // The writes' own client reads its retry policy from the same file.
+    let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
     let first = write_comment(&socket);
     std::fs::write(&secret, "secret\n").unwrap();
     let second = write_comment(&socket);

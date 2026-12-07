@@ -14,8 +14,8 @@ use std::time::Duration;
 
 /// law-calls-have-deadlines: a client waits at most 5 s; the service stops at 3 s.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a refused or absent socket is waited for: short of the 5 s a caller bounds this
-/// process by, or it is killed before it can say the store is not running.
+/// By when a call still being retried has said why on stderr: short of the 5 s a caller bounds
+/// this process by, or it is killed having said nothing.
 const NOT_RUNNING_WAIT: Duration = Duration::from_secs(4);
 /// The repair sweeps, which the service bounds at the query deadline, not 3 s.
 // batch-job: a sweep, bounded by the service's query deadline plus the reply.
@@ -73,12 +73,11 @@ pub(crate) fn forward(socket_path: &str, args: &[String]) -> (i32, String) {
     }
 }
 
-/// One request with `stdin` as its body; the answer's stdout and stderr apart. A refused or
-/// absent socket is waited for [`NOT_RUNNING_WAIT`].
+/// One request with `stdin` as its body; the answer's stdout and stderr apart.
 pub(crate) fn forward_with(socket_path: &str, args: &[String], stdin: Option<&str>) -> (i32, String, String) {
     let batch = args.first().is_some_and(|v| crate::composed::SWEEPS.contains(&v.as_str()));
     let limit = if batch { BATCH_TIMEOUT } else { TIMEOUT };
-    forward_within(socket_path, args, stdin, limit, NOT_RUNNING_WAIT)
+    forward_within(socket_path, args, stdin, limit, Duration::MAX)
 }
 
 pub(crate) fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration) -> (i32, String, String) {
@@ -87,17 +86,33 @@ pub(crate) fn forward_within(socket_path: &str, args: &[String], stdin: Option<&
 
 /// [`forward_within`], telling `after_attempt` how each attempt on the socket ended.
 pub(crate) fn forward_observed(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration, mut after_attempt: impl FnMut(&Result<spira_store::lc_call::Reply, spira_store::lc_call::Fail>)) -> (i32, String, String) {
-    use spira_store::lc_call::{connect_within, retrying_resent};
+    use spira_store::lc_call::{connect_within, retrying_under, RetryPolicy};
     let path = std::path::Path::new(socket_path);
-    let answer = retrying_resent(args, path, limit, not_running_wait, |left| {
+    let mut said = false;
+    let once = |left| {
         let attempt = connect_within(path, left).and_then(|stream| spira_store::lc_call::exchange_once(stream, args, stdin));
         after_attempt(&attempt);
         attempt
+    };
+    let answer = retrying_under(args, path, limit, not_running_wait, RetryPolicy::configured, once, |p| {
+        if let Some(line) = notice(p).filter(|_| !said) {
+            said = true;
+            eprintln!("{line}");
+        }
     });
     match answer {
         Ok(r) => (r.code, r.out, r.err),
         Err(f) => (2, String::new(), f.into_text()),
     }
+}
+
+/// What to say before a retry that, lasting as long as the last attempt (or the service's 1 s),
+/// would end past [`NOT_RUNNING_WAIT`].
+fn notice(p: &spira_store::lc_call::Pausing) -> Option<String> {
+    (p.elapsed + p.pause + p.attempt_took.max(Duration::from_secs(1)) >= NOT_RUNNING_WAIT).then(|| {
+        let sent = p.request.map(|id| format!("; the write is under request {id}")).unwrap_or_default();
+        format!("spira-lc: {}: still retrying after {} ms (budget {} ms): {}{sent}", p.verb, p.elapsed.as_millis(), p.budget.as_millis(), p.why)
+    })
 }
 
 /// One attempt on `stream`. Once the request is on the wire the service may apply it whatever
@@ -128,6 +143,15 @@ pub fn await_request(socket_path: &str, id: &str) -> (i32, String) {
         Ok(r) => (r.code, r.out),
         Err(e) => (2, format!("cannot tell: request {id}: {e}")),
     }
+}
+
+/// `f` with this thread's config read from a fixture declaring `declare`: a retried call reads it.
+#[cfg(test)]
+pub(crate) fn configured<T>(declare: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+    let dir = testkit::TempDir::new("lc-client-config");
+    let toml = spira_config::process::fixture_toml(dir.path(), declare);
+    let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
+    spira_config::process::with_fresh(f).expect("the fixture resolves")
 }
 
 #[cfg(test)]
@@ -178,6 +202,84 @@ mod tests {
         assert!(out.starts_with("cannot tell") && out.contains("not answering") && out.contains(path.to_str().unwrap()), "names the socket: {out}");
     }
 
+    /// A virtual clock; `on_sleep` is told the time slept so far.
+    #[derive(Default)]
+    struct Virtual {
+        slept: std::sync::Mutex<std::time::Duration>,
+        on_sleep: Option<Box<dyn Fn(std::time::Duration) + Send + Sync>>,
+    }
+
+    impl spira_store::lifecycle_row::Pace for Virtual {
+        fn now(&self) -> std::time::Duration {
+            *self.slept.lock().unwrap()
+        }
+        fn sleep(&self, d: std::time::Duration) {
+            let now = {
+                let mut slept = self.slept.lock().unwrap();
+                *slept += d;
+                *slept
+            };
+            if let Some(f) = &self.on_sleep {
+                f(now);
+            }
+        }
+    }
+
+    use crate::client::configured;
+
+    #[test_id(t4mh5x3)]
+    #[test]
+    fn a_forwarded_call_waits_out_a_restart_longer_than_its_old_wait() {
+        let dir = testkit::TempDir::new("lc-client-restarting");
+        let path = dir.join("sock");
+        let (bind_at, bound) = (path.clone(), std::sync::atomic::AtomicBool::new(false));
+        let clock = std::sync::Arc::new(Virtual {
+            on_sleep: Some(Box::new(move |now| {
+                if now > super::super::NOT_RUNNING_WAIT + std::time::Duration::from_secs(1) && !bound.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let listener = std::os::unix::net::UnixListener::bind(&bind_at).unwrap();
+                    std::thread::spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            let mut line = String::new();
+                            std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                            std::io::Write::write_all(&mut &stream, b"{\"exit_code\":0,\"len\":2}\nok").unwrap();
+                        }
+                    });
+                }
+            })),
+            ..Virtual::default()
+        });
+        let declare = [("SPIRA_LC_RETRY_BUDGET_MS", "20000"), ("SPIRA_LC_RETRY_BACKOFF_MS", "500"), ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "700")];
+        let answer = configured(&declare, || spira_store::lc_call::paced(clock, || super::super::forward(path.to_str().unwrap(), &["show".to_string(), "sp-a".to_string()])));
+        assert_eq!(answer, (0, "ok".to_string()));
+    }
+
+    #[test_id(t8b7brh)]
+    #[test]
+    fn a_call_still_being_retried_says_why_before_a_callers_own_bound_cuts_the_client() {
+        use spira_store::lc_call::{retrying_under, Fail, RetryPolicy};
+        use std::time::Duration;
+        let bound = Duration::from_secs(spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap());
+        let policy = RetryPolicy { backoff: Duration::from_millis(50), backoff_max: Duration::from_secs(1), budget: Duration::from_secs(30) };
+        // How long each attempt takes: none (an absent socket), or the service's deadline.
+        for took in [Duration::ZERO, Duration::from_secs(1)] {
+            let clock = std::sync::Arc::new(Virtual::default());
+            let mut said = None;
+            let argv = ["hold".to_string(), "sp-a".to_string()];
+            let once = |_| {
+                spira_store::lifecycle_row::Pace::sleep(&*clock, took);
+                Err(Fail::Dropped("gone".into()))
+            };
+            let _ = spira_store::lc_call::paced(clock.clone(), || {
+                retrying_under(&argv, std::path::Path::new("s"), super::super::TIMEOUT, Duration::MAX, || Ok(policy), once, |p| {
+                    said = said.take().or_else(|| super::super::notice(p).map(|line| (p.elapsed, line)));
+                })
+            });
+            let (at, line) = said.expect("a long retry is said");
+            assert!(at < bound, "{took:?}: said at {at:?}");
+            assert!(line.contains("hold") && line.contains("gone") && line.contains("under request call:"), "{line}");
+        }
+    }
+
     #[test_id(t6rkenw)]
     #[test]
     fn a_store_not_running_is_said_before_a_callers_own_bound_cuts_the_client() {
@@ -192,7 +294,7 @@ mod tests {
         let dir = testkit::TempDir::new("lc-client-not-running");
         let path = dir.join("no-such.sock");
         let wait = std::time::Duration::from_millis(200);
-        let (code, out, err) = super::super::forward_within(path.to_str().unwrap(), &["hold".to_string(), "sp-a".to_string()], None, wait, wait);
+        let (code, out, err) = configured(&[], || super::super::forward_within(path.to_str().unwrap(), &["hold".to_string(), "sp-a".to_string()], None, wait, wait));
         assert_eq!((code, out.as_str()), (2, ""), "{err}");
         assert!(err.contains("store not running") && err.contains("nothing was sent") && err.contains(path.to_str().unwrap()), "{err}");
     }
@@ -202,7 +304,7 @@ mod tests {
     fn a_served_verb_with_no_store_says_so_on_stderr_and_prints_no_value() {
         let dir = testkit::TempDir::new("lc-client-served-down");
         let path = dir.join("no-such.sock");
-        let (code, out, err) = super::super::served(path.to_str().unwrap(), &["close".to_string(), "sp-a".to_string()], None);
+        let (code, out, err) = configured(&[], || super::super::served(path.to_str().unwrap(), &["close".to_string(), "sp-a".to_string()], None));
         assert_eq!((code, out.as_str()), (2, ""), "{err}");
         assert!(err.contains("store not running") && err.contains(path.to_str().unwrap()), "{err}");
     }
@@ -288,7 +390,7 @@ mod tests {
     #[test]
     fn a_read_dropped_by_a_restarting_service_is_answered_on_the_next_try() {
         let (_dir, path, seen) = flaky_socket(2);
-        let (code, out, _) = super::super::forward_with(&path, &["content".to_string(), "list".to_string()], None);
+        let (code, out, _) = configured(&[], || super::super::forward_with(&path, &["content".to_string(), "list".to_string()], None));
         assert_eq!((code, out.as_str()), (0, "ok"));
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
@@ -297,7 +399,7 @@ mod tests {
     #[test]
     fn a_write_dropped_by_a_restarting_service_is_sent_again_and_answered() {
         let (_dir, path, seen) = flaky_socket(1);
-        let (code, out, err) = super::super::forward_with(&path, &["hold".to_string(), "sp-a".to_string()], None);
+        let (code, out, err) = configured(&[], || super::super::forward_with(&path, &["hold".to_string(), "sp-a".to_string()], None));
         assert_eq!((code, out.as_str()), (0, "ok"), "{err}");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
     }

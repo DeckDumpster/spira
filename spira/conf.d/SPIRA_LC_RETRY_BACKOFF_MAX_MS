@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=lc
+DOC=Milliseconds the pause between a store client's attempts never exceeds.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LC_RETRY_BACKOFF_MAX_MS:=1000}"
+SPIRA_CONF_DEFAULT_EOF

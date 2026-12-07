@@ -1135,7 +1135,7 @@ impl World {
             if left.is_zero() {
                 return Err(format!("store unavailable: tried for {} s, the observe's bound, before the bead-stage check", total.as_secs()));
             }
-            lc = lc.within(left);
+            lc = lc.at_most(left);
             metrics = metrics.with_deadline(left);
         }
         tsd_lifecycle_export::check(&lc, &metrics)
@@ -1967,7 +1967,7 @@ fn lc_bounded(client: &spira_store::lc_call::LcClient, total: std::time::Duratio
     if left.is_zero() {
         return Err(format!("store unavailable: tried for {} s, the observe's bound, before spira-lc {}", total.as_secs(), argv.join(" ")));
     }
-    client.within(left).answer(argv).map_err(|e| match e {
+    client.at_most(left).answer(argv).map_err(|e| match e {
         LcError::NotRunning(m) | LcError::Fault(m) => format!("store unavailable: {m}"),
         LcError::ReadEnded(m) => format!("read ended at the store's read limit: {m}"),
         e => e.to_string(),

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use crate::lifecycle_row::{Pace, RealPace};
 use ports::{Dial, Stream};
 
 mod message;
@@ -127,8 +128,8 @@ impl Reply {
 pub trait Transport: Send + Sync {
     fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String>;
 
-    /// [`exchange`](Self::exchange) with a socket nobody answers told apart from a fault; `not_running_wait` is how
-    /// long a refused or absent socket is waited for.
+    /// [`exchange`](Self::exchange) with a socket nobody answers told apart from a fault; `not_running_wait` caps
+    /// how long a refused or absent socket is waited for, inside the retry budget.
     fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, deadline: Duration, _not_running_wait: Duration) -> Result<Reply, LcError> {
         self.exchange(argv, stdin, deadline).map_err(LcError::Fault)
     }
@@ -150,7 +151,7 @@ impl Socket {
 
 impl Transport for Socket {
     fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: Duration) -> Result<Reply, String> {
-        self.call(argv, stdin, deadline, deadline).map_err(Fail::into_text)
+        self.call(argv, stdin, deadline, Duration::MAX).map_err(Fail::into_text)
     }
 
     fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, deadline: Duration, not_running_wait: Duration) -> Result<Reply, LcError> {
@@ -202,8 +203,8 @@ pub fn is_read(argv: &[String]) -> bool {
 }
 
 /// Why one attempt has no answer: `NotRunning` is a socket refused or absent, where nothing was
-/// sent, so any call may repeat; `Dropped` is a connection the service took down or never
-/// answered, which a read may repeat; `Final` is anything else.
+/// sent; `Dropped` is a connection the service took down or never answered; `Final` is a failure
+/// no other attempt would change.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fail {
     NotRunning(String),
@@ -218,7 +219,56 @@ impl Fail {
     }
 }
 
-const RETRY_EVERY: Duration = Duration::from_millis(50);
+pub const RETRY_BACKOFF_KEY: &str = "SPIRA_LC_RETRY_BACKOFF_MS";
+pub const RETRY_BACKOFF_MAX_KEY: &str = "SPIRA_LC_RETRY_BACKOFF_MAX_MS";
+pub const RETRY_BUDGET_KEY: &str = "SPIRA_LC_RETRY_BUDGET_MS";
+
+/// How a call that was cut, dropped or refused is sent again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// The first pause; it doubles with each attempt.
+    pub backoff: Duration,
+    pub backoff_max: Duration,
+    /// Bounds the whole call, from its first attempt.
+    pub budget: Duration,
+}
+
+impl RetryPolicy {
+    /// The three keys through `get`; one missing, unparsable or a zero pause is refused by name.
+    pub fn read(get: impl Fn(&str) -> Result<String, String>) -> Result<RetryPolicy, String> {
+        let ms = |key: &str, least: u64| -> Result<Duration, String> {
+            let v = get(key).map_err(|e| format!("{key}: {e}"))?;
+            v.trim().parse::<u64>().ok().filter(|n| *n >= least).map(Duration::from_millis).ok_or_else(|| format!("{key} = {v:?} must be a number of milliseconds, at least {least}"))
+        };
+        Ok(RetryPolicy { backoff: ms(RETRY_BACKOFF_KEY, 1)?, backoff_max: ms(RETRY_BACKOFF_MAX_KEY, 1)?, budget: ms(RETRY_BUDGET_KEY, 0)? })
+    }
+
+    pub fn configured() -> Result<RetryPolicy, String> {
+        Self::read(spira_config::process::cfg)
+    }
+}
+
+thread_local! {
+    static PACE: std::cell::RefCell<Option<Arc<dyn Pace>>> = const { std::cell::RefCell::new(None) };
+    static CEILING: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with this thread's retries timed and paused on `pace`: a test's virtual clock.
+pub fn paced<T>(pace: Arc<dyn Pace>, f: impl FnOnce() -> T) -> T {
+    let outer = PACE.with(|p| p.borrow_mut().replace(pace));
+    let out = f();
+    PACE.with(|p| *p.borrow_mut() = outer);
+    out
+}
+
+/// Runs `f` with each of this thread's store calls ending, retries and all, within `ceiling`.
+fn under_ceiling<T>(ceiling: Option<Duration>, f: impl FnOnce() -> T) -> T {
+    let outer = CEILING.get();
+    CEILING.set(ceiling.into_iter().chain(outer).min());
+    let out = f();
+    CEILING.set(outer);
+    out
+}
 
 static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -227,75 +277,135 @@ fn mint_request_id() -> String {
     format!("call:{}-{nanos}-{}", std::process::id(), MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// [`retrying`] for a call whose answer is a [`Reply`]. A write goes out under one request id
-/// (the one in scope, else a minted one) and is sent again under that id while `budget` can cover
-/// another attempt when the service cut it at its deadline, stopped for a restart before
-/// answering it, or dropped the connection: the service's ledger answers the re-send with the
-/// first send's result, and the store applies a request id once. A write still unanswered when
-/// the budget ends fails saying it is not known whether it landed. Reads and refusals are as in
-/// [`retrying`].
-pub fn retrying_resent(argv: &[String], target: &Path, budget: Duration, not_running_wait: Duration, mut once: impl FnMut(Duration) -> Result<Reply, Fail>) -> Result<Reply, Fail> {
+/// A retry about to be waited for.
+pub struct Pausing<'a> {
+    pub verb: &'a str,
+    pub why: &'a str,
+    /// Since the first attempt began.
+    pub elapsed: Duration,
+    pub pause: Duration,
+    pub attempt_took: Duration,
+    pub budget: Duration,
+    /// The id a write was sent under; `None` for a read.
+    pub request: Option<&'a str>,
+}
+
+/// Runs `once` (given its own timeout, `wait` or less) until the service answers, as
+/// [`retrying_under`] the configured [`RetryPolicy`].
+pub fn retrying_resent(argv: &[String], target: &Path, wait: Duration, not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> Result<Reply, Fail> {
+    retrying_under(argv, target, wait, not_running_wait, RetryPolicy::configured, once, |_| {})
+}
+
+/// A call the service cut at its deadline or for a restart, a dropped connection and a refused or
+/// absent socket are all sent again, backing off, until the policy's budget is spent. A write goes
+/// out each time under one request id (the one in scope, else a minted one), which the store applies
+/// once. A refusal and any other answer are returned after one send. `policy` is read only once a
+/// retry is wanted, and a policy that cannot be read ends the call naming the key.
+pub fn retrying_under(
+    argv: &[String],
+    target: &Path,
+    wait: Duration,
+    not_running_wait: Duration,
+    policy: impl FnOnce() -> Result<RetryPolicy, String>,
+    once: impl FnMut(Duration) -> Result<Reply, Fail>,
+    pausing: impl FnMut(&Pausing),
+) -> Result<Reply, Fail> {
     if is_read(argv) {
-        return retrying(argv, target, budget, not_running_wait, once);
+        return attempts(argv, None, target, wait, not_running_wait, policy, once, pausing);
     }
     let id = current_request_id().unwrap_or_else(mint_request_id);
-    let began = Instant::now();
-    as_request(&id, || {
-        let mut resent = false;
-        loop {
-            let left = budget.saturating_sub(began.elapsed());
-            let answer = retrying(argv, target, left, if resent { not_running_wait.min(left) } else { not_running_wait }, &mut once);
-            let cut = match &answer {
-                Ok(r) => r.code == CANNOT_TELL && (r.text() == DEADLINE_ANSWER || r.text().contains(RESTART_CUT_MESSAGE)),
-                Err(Fail::Dropped(_)) => true,
-                Err(Fail::NotRunning(_)) => resent,
-                Err(Fail::Final(_)) => false,
-            };
-            let time_left = began.elapsed() + RETRY_EVERY * 2 < budget;
-            match answer {
-                Ok(r) if resent && r.code == 0 => {
+    as_request(&id, || attempts(argv, Some(&id), target, wait, not_running_wait, policy, once, pausing))
+}
+
+fn was_cut(r: &Reply) -> bool {
+    r.code == CANNOT_TELL && (r.text() == DEADLINE_ANSWER || r.text().contains(RESTART_CUT_MESSAGE))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempts(
+    argv: &[String],
+    request: Option<&str>,
+    target: &Path,
+    wait: Duration,
+    not_running_wait: Duration,
+    policy: impl FnOnce() -> Result<RetryPolicy, String>,
+    mut once: impl FnMut(Duration) -> Result<Reply, Fail>,
+    mut pausing: impl FnMut(&Pausing),
+) -> Result<Reply, Fail> {
+    let pace = PACE.with(|p| p.borrow().clone()).unwrap_or_else(|| Arc::new(RealPace(Instant::now())));
+    let ceiling = CEILING.get();
+    let verb = match argv {
+        [content, sub, ..] if content == "content" => format!("{content} {sub}"),
+        _ => argv.first().cloned().unwrap_or_default(),
+    };
+    let began = pace.now();
+    let since = || pace.now().saturating_sub(began);
+    let mut policy = Some(policy);
+    let mut read: Option<RetryPolicy> = None;
+    let mut next = Duration::ZERO;
+    let mut tried = 0u32;
+    let mut reached = false;
+    loop {
+        let total = read.map(|p| p.budget).into_iter().chain(ceiling).min();
+        // A sweep's or a watch's longer wait is its own; only a caller's ceiling cuts it.
+        let limit = match total {
+            Some(t) if ceiling.is_some() || wait <= DEADLINE => wait.min(t.saturating_sub(since())),
+            _ => wait,
+        };
+        let started = since();
+        tried += 1;
+        let answer = once(limit.max(Duration::from_millis(1)));
+        let not_running = matches!(answer, Err(Fail::NotRunning(_)));
+        let last = match answer {
+            Ok(r) if was_cut(&r) => r.text(),
+            Err(Fail::Dropped(m) | Fail::NotRunning(m)) => m,
+            Ok(r) => {
+                if let Some(id) = request.filter(|_| reached && r.code == 0) {
                     eprintln!("spira-lc: the store cut the write; re-sent under request {id}");
-                    return Ok(r);
                 }
-                answer if cut && time_left => {
-                    resent = true;
-                    std::thread::sleep(RETRY_EVERY);
-                    drop(answer);
+                return Ok(r);
+            }
+            Err(f) => return Err(f),
+        };
+        reached |= !not_running;
+        let gave_up = |tried: u32, spent: Duration, last: &str, why_not: &str| {
+            let tried = format!("{verb}: {tried} attempt(s) over {} ms{why_not}; the last: {last}", spent.as_millis());
+            if !reached {
+                return Fail::NotRunning(format!("store not running: nothing was sent to {}; {tried}", target.display()));
+            }
+            let landed = request.map(|id| format!("; it is not known whether the write landed: it was sent under request {id}, which the store applies at most once")).unwrap_or_default();
+            Fail::Dropped(format!("cannot tell: {tried}{landed}"))
+        };
+        let elapsed = since();
+        // A write that reached the service is chased to the budget: only then is it known to have landed.
+        let absent_capped = not_running && (request.is_none() || !reached);
+        if (absent_capped && elapsed >= not_running_wait) || ceiling.is_some_and(|c| elapsed >= c) {
+            return Err(gave_up(tried, elapsed, &last, ""));
+        }
+        if let Some(load) = policy.take() {
+            match load() {
+                Ok(p) => {
+                    next = p.backoff;
+                    read = Some(p);
                 }
-                Err(Fail::Dropped(_) | Fail::NotRunning(_)) if resent => return Err(Fail::Dropped(unanswered_write(&id, began.elapsed()))),
-                answer => return answer,
+                Err(e) => return Err(gave_up(tried, elapsed, &last, &format!(", not sent again: {e}"))),
             }
         }
-    })
-}
-
-fn unanswered_write(id: &str, waited: Duration) -> String {
-    format!("cannot tell whether the write landed: the store cut it and did not answer again within {} s; it was sent under request {id}, which the store applies at most once", waited.as_secs())
-}
-
-/// Runs `once` (given the time left) until it answers. A `NotRunning` attempt is tried again
-/// for any argv, within `not_running_wait` of the start; a read whose attempt was `Dropped` is tried
-/// again within `budget`, measured from the first attempt that reached the service. A write
-/// that reached the service has exactly one attempt.
-pub fn retrying<T>(argv: &[String], target: &Path, budget: Duration, not_running_wait: Duration, mut once: impl FnMut(Duration) -> Result<T, Fail>) -> Result<T, Fail> {
-    let began = Instant::now();
-    let mut reached: Option<Instant> = None;
-    loop {
-        let attempt = Instant::now();
-        match once(reached.map_or(budget, |r| budget.saturating_sub(r.elapsed()))) {
-            Ok(v) => return Ok(v),
-            Err(Fail::Final(m)) => return Err(Fail::Final(m)),
-            Err(Fail::NotRunning(_)) if began.elapsed() >= not_running_wait => {
-                return Err(Fail::NotRunning(format!("store not running: nothing was sent; waited {} s for {}", began.elapsed().as_secs(), target.display())));
-            }
-            Err(Fail::NotRunning(_)) => std::thread::sleep(RETRY_EVERY.min(not_running_wait.saturating_sub(began.elapsed()))),
-            Err(Fail::Dropped(m)) => {
-                let since = *reached.get_or_insert(attempt);
-                if !is_read(argv) || since.elapsed() + RETRY_EVERY >= budget {
-                    return Err(Fail::Dropped(m));
-                }
-                std::thread::sleep(RETRY_EVERY);
-            }
+        let Some(p) = read else { return Err(gave_up(tried, elapsed, &last, "")) };
+        let total = ceiling.map_or(p.budget, |c| c.min(p.budget));
+        let spent = ", the retry budget spent";
+        if elapsed >= total {
+            return Err(gave_up(tried, elapsed, &last, spent));
+        }
+        let mut pause = next.min(p.backoff_max).min(total - elapsed);
+        if absent_capped {
+            pause = pause.min(not_running_wait - elapsed);
+        }
+        pausing(&Pausing { verb: &verb, why: &last, elapsed, pause, attempt_took: elapsed.saturating_sub(started), budget: total, request });
+        pace.sleep(pause);
+        next = next.saturating_mul(2).min(p.backoff_max);
+        if since() >= total {
+            return Err(gave_up(tried, since(), &last, spent));
         }
     }
 }
@@ -527,17 +637,22 @@ pub struct LcClient {
     socket: bool,
     deadline: Duration,
     not_running_wait: Duration,
+    ceiling: Option<Duration>,
 }
 
 impl LcClient {
     /// The service on `path`.
     pub fn socket(path: impl Into<PathBuf>) -> Self {
-        LcClient { transport: Arc::new(Socket { path: path.into() }), socket: true, deadline: DEADLINE, not_running_wait: DEADLINE }
+        Self::new(Arc::new(Socket { path: path.into() }), true)
     }
 
     /// Every call through `transport` (a test's scripted double, typically).
     pub fn over(transport: Arc<dyn Transport>, socket: bool) -> Self {
-        LcClient { transport, socket, deadline: DEADLINE, not_running_wait: DEADLINE }
+        Self::new(transport, socket)
+    }
+
+    fn new(transport: Arc<dyn Transport>, socket: bool) -> Self {
+        LcClient { transport, socket, deadline: DEADLINE, not_running_wait: Duration::MAX, ceiling: None }
     }
 
     /// The route the configuration declares for a caller holding `bin`.
@@ -546,7 +661,7 @@ impl LcClient {
         let route = route_of(stand_in.as_deref(), spira_config::process::cfg("SPIRA_LC_SOCKET"), bin)?;
         Ok(match route {
             Route::Socket(path) => LcClient::socket(path),
-            Route::Program(bin) => LcClient { transport: Arc::new(Program { bin }), socket: false, deadline: DEADLINE, not_running_wait: DEADLINE },
+            Route::Program(bin) => Self::new(Arc::new(Program { bin }), false),
         })
     }
 
@@ -555,13 +670,18 @@ impl LcClient {
         Self::for_bin(&crate::lifecycle_row::lc_bin()?)
     }
 
-    /// Bounds a call at `d`: a program run, the wait for an absent store, and a socket exchange
-    /// that reached the store. A client never bounded keeps [`DEADLINE`] (a sweep, [`SWEEP_DEADLINE`]).
+    /// Bounds each attempt at `d`: a program run, or a socket exchange. A client never bounded keeps
+    /// [`DEADLINE`] (a sweep, [`SWEEP_DEADLINE`]). Retries go on to the configured budget.
     pub fn within(&self, d: Duration) -> Self {
-        LcClient { deadline: d, not_running_wait: d, ..self.clone() }
+        LcClient { deadline: d, ..self.clone() }
     }
 
-    /// Sets how long a refused or absent socket is waited for, apart from [`within`](Self::within).
+    /// Bounds the whole call at `d`, retries and all: for a caller that holds a bound of its own.
+    pub fn at_most(&self, d: Duration) -> Self {
+        LcClient { deadline: d, not_running_wait: d, ceiling: Some(d), ..self.clone() }
+    }
+
+    /// Caps how long a refused or absent socket is waited for; zero for a probe that never waits.
     pub fn not_running_wait(&self, d: Duration) -> Self {
         LcClient { not_running_wait: d, ..self.clone() }
     }
@@ -587,7 +707,7 @@ impl LcClient {
         if let Some(held) = ThreadReads::ask(&argv, stdin) {
             return held;
         }
-        let reply = self.transport.exchange_kind(&argv, stdin, self.deadline, self.not_running_wait)?;
+        let reply = under_ceiling(self.ceiling, || self.transport.exchange_kind(&argv, stdin, self.deadline, self.not_running_wait))?;
         match queued_id(&reply.out) {
             Some(id) if reply.code == 0 => self.await_record(id),
             _ => Ok(reply),
@@ -599,7 +719,7 @@ impl LcClient {
         let show = ["work-request".to_string(), "show".to_string(), id.to_string()];
         let began = std::time::Instant::now();
         loop {
-            let r = self.transport.exchange_kind(&show, None, self.deadline, self.not_running_wait)?;
+            let r = under_ceiling(self.ceiling, || self.transport.exchange_kind(&show, None, self.deadline, self.not_running_wait))?;
             if r.code != 0 {
                 return Ok(r);
             }
@@ -867,8 +987,8 @@ mod tests {
     #[test_id(tzprugn)]
     #[test]
     fn a_read_whose_connection_the_service_dropped_is_asked_again_and_answered() {
-        let (_dir, path, seen) = flaky(2);
-        let r = call(&path, &["show", "sp-a"]).expect("a read survives a restart");
+        let (dir, path, seen) = flaky(2);
+        let r = configured(&dir, &[], || call(&path, &["show", "sp-a"])).expect("a read survives a restart");
         assert_eq!(r.out, "ok");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
@@ -876,24 +996,60 @@ mod tests {
     #[test_id(tmd0qow)]
     #[test]
     fn a_write_whose_reply_was_lost_is_sent_again_and_answered() {
-        let (_dir, path, seen) = flaky(1);
-        let r = call(&path, &["hold", "sp-a"]).expect("a write cut by a restart is answered once the service is back");
+        let (dir, path, seen) = flaky(1);
+        let r = configured(&dir, &[], || call(&path, &["hold", "sp-a"])).expect("a write cut by a restart is answered once the service is back");
         assert_eq!(r.out, "ok");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    fn policy(budget_ms: u64) -> RetryPolicy {
+        RetryPolicy { backoff: Duration::from_millis(50), backoff_max: Duration::from_millis(1000), budget: Duration::from_millis(budget_ms) }
+    }
+
+    /// Runs `once` under `p` on a virtual clock, with the sockets' waits as the CLI passes them.
+    fn under(p: RetryPolicy, argv: &[&str], not_running_wait: Duration, once: impl FnMut(Duration) -> Result<Reply, Fail>) -> (Result<Reply, Fail>, Vec<Duration>) {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let clock = Arc::new(Virtual::default());
+        let got = paced(clock.clone(), || retrying_under(&argv, Path::new("sock"), DEADLINE, not_running_wait, || Ok(p), once, |_| {}));
+        let slept = clock.slept.lock().unwrap().clone();
+        (got, slept)
+    }
+
+    type OnSleep = Box<dyn Fn(Duration) + Send + Sync>;
+
+    #[derive(Default)]
+    struct Virtual {
+        slept: Mutex<Vec<Duration>>,
+        on_sleep: Option<OnSleep>,
+    }
+
+    impl crate::lifecycle_row::Pace for Virtual {
+        fn now(&self) -> Duration {
+            self.slept.lock().unwrap().iter().sum()
+        }
+        fn sleep(&self, d: Duration) {
+            self.slept.lock().unwrap().push(d);
+            if let Some(f) = &self.on_sleep {
+                f(self.now());
+            }
+        }
     }
 
     #[test_id(tloz7he)]
     #[test]
     fn a_read_the_service_never_answers_gives_up_inside_its_budget() {
-        let argv = vec!["list".to_string()];
-        let budget = Duration::from_millis(200);
-        let mut tries = 0u32;
-        let r: Result<(), Fail> = retrying(&argv, Path::new("s"), budget, Duration::ZERO, |_| {
-            tries += 1;
-            Err(Fail::Dropped("gone".into()))
-        });
-        assert_eq!(r, Err(Fail::Dropped("gone".to_string())));
-        assert!(tries <= budget.as_millis().div_ceil(RETRY_EVERY.as_millis()) as u32, "{tries}");
+        let (got, slept) = under(policy(200), &["list"], Duration::MAX, |_| Err(Fail::Dropped("gone".into())));
+        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
+        assert!(why.starts_with("cannot tell: list:") && why.ends_with("the last: gone"), "a read says nothing of landing: {why}");
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_millis(200));
+    }
+
+    #[test_id(t4ilb6t)]
+    #[test]
+    fn the_pauses_start_at_the_backoff_double_and_stop_at_the_maximum() {
+        let p = RetryPolicy { backoff: Duration::from_millis(10), backoff_max: Duration::from_millis(80), budget: Duration::from_millis(400) };
+        let (_, slept) = under(p, &["show", "sp-a"], Duration::MAX, |_| Err(Fail::NotRunning("refused".into())));
+        assert_eq!(slept.iter().map(|d| d.as_millis()).collect::<Vec<_>>(), [10, 20, 40, 80, 80, 80, 80, 10], "the last pause is the time left");
     }
 
     #[test_id(t9y9cgb)]
@@ -923,7 +1079,7 @@ mod tests {
         let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let argv = ["hold", "sp-a", "wait"].map(String::from);
         let mut bound = false;
-        let r = retrying_resent(&argv, &path.clone(), Duration::from_secs(60), Duration::from_secs(60), |left| {
+        let once = |left| {
             let attempt = connect_within(&path, left).and_then(|stream| exchange_once(stream, &argv, None));
             if !bound && matches!(attempt, Err(Fail::NotRunning(_))) {
                 bound = true;
@@ -932,7 +1088,8 @@ mod tests {
                 std::thread::spawn(move || answering(listener, count));
             }
             attempt
-        });
+        };
+        let r = retrying_under(&argv, &path, DEADLINE, Duration::from_secs(60), || Ok(policy(60_000)), once, |_| {});
         (r, accepted.load(std::sync::atomic::Ordering::SeqCst))
     }
 
@@ -953,7 +1110,7 @@ mod tests {
                 (&stream).write_all(format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).as_bytes()).unwrap();
             }
         });
-        let got = LcClient::socket(&path).call(&["hold", "sp-a", "x"]).unwrap();
+        let got = configured(&dir, &[], || LcClient::socket(&path).call(&["hold", "sp-a", "x"])).unwrap();
         assert_eq!(got.code, 0);
         let ids: Vec<String> = heads.lock().unwrap().iter().map(|h| serde_json::from_str::<serde_json::Value>(h.trim()).unwrap()["request_id"].as_str().unwrap().to_string()).collect();
         assert!(ids.len() == 2 && ids[0] == ids[1], "{ids:?}");
@@ -1000,7 +1157,7 @@ mod tests {
                 open.push(s);
             }
         });
-        let client = LcClient::socket(dir.join("silent")).within(Duration::from_millis(20));
+        let client = LcClient::socket(dir.join("silent")).at_most(Duration::from_millis(20));
         let (done, answered) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(client.call(&["list"])).unwrap());
         let r = answered.recv_timeout(Duration::from_secs(30)).expect("the call returns at the bound, not at DEADLINE"); // clock-safe: caps the wait for the call to return
@@ -1132,7 +1289,7 @@ mod tests {
         assert!(matches!(c.answer(&["nope"]), Err(LcError::Fault(m)) if m.starts_with("cannot tell")));
         assert!(matches!(c.answer(&["hold", "sp-a", "wait"]), Err(LcError::Refused(m)) if m == "lc: sp-a: refused"), "a refusal's stderr is its text");
         let dead = LcClient::socket(dir.join("no-such.sock"));
-        assert!(matches!(dead.within(Duration::ZERO).call(&["list"]), Err(LcError::NotRunning(m)) if m.contains("store not running")));
+        assert!(matches!(dead.at_most(Duration::ZERO).call(&["list"]), Err(LcError::NotRunning(m)) if m.contains("store not running")));
     }
 
     /// sp-iqsanu: an answer the service marks `read_ended` is a typed variant, never text to match;
@@ -1211,10 +1368,11 @@ mod tests {
         let mut answers = answers.iter().map(|(c, o)| Reply { code: *c, out: o.to_string(), err: String::new(), read_ended: false });
         let mut sent = Vec::new();
         let mut run = || {
-            retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_secs(5), Duration::ZERO, |_| {
+            let once = |_| {
                 sent.push(current_request_id());
                 Ok(answers.next().expect("no more sends than answers"))
-            })
+            };
+            retrying_under(&argv, std::path::Path::new("sock"), DEADLINE, Duration::ZERO, || Ok(policy(5000)), once, |_| {})
         };
         let got = match scope {
             Some(id) => as_request(id, run),
@@ -1251,23 +1409,24 @@ mod tests {
 
     #[test_id(tqxj51i)]
     #[test]
-    fn a_write_cut_every_time_gives_the_last_cut_answer_when_the_budget_runs_out() {
-        let argv = vec!["hold".to_string(), "sp-a".to_string()];
+    fn a_call_cut_every_time_fails_at_the_budget_naming_what_it_tried() {
+        let cut = || Ok(Reply { code: CANNOT_TELL, out: DEADLINE_ANSWER.to_string(), err: String::new(), read_ended: false });
         let mut sends = 0;
-        let got = retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_millis(300), Duration::ZERO, |_| {
+        let (got, _) = under(policy(300), &["hold", "sp-a"], Duration::ZERO, |_| {
             sends += 1;
-            Ok(Reply { code: CANNOT_TELL, out: DEADLINE_ANSWER.to_string(), err: String::new(), read_ended: false })
+            cut()
         });
+        let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
         assert!(sends >= 2, "re-sent at least once: {sends}");
-        assert_eq!(got.unwrap().out, DEADLINE_ANSWER);
+        let tried = format!("cannot tell: hold: {sends} attempt(s) over 300 ms, the retry budget spent; the last: {DEADLINE_ANSWER}");
+        assert!(why.starts_with(&tried) && why.contains("whether the write landed") && why.contains("request call:"), "{why}");
     }
 
     #[test_id(tu6flc1)]
     #[test]
     fn a_write_whose_connection_dropped_is_sent_again_under_its_id_and_gets_the_second_result() {
-        let argv = vec!["hold".to_string(), "sp-a".to_string()];
         let mut sent = Vec::new();
-        let got = retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_secs(5), Duration::ZERO, |_| {
+        let (got, _) = under(policy(5000), &["hold", "sp-a"], Duration::ZERO, |_| {
             sent.push(current_request_id());
             match sent.len() {
                 1 => Err(Fail::Dropped("gone".into())),
@@ -1291,15 +1450,92 @@ mod tests {
     #[test_id(tq3zx8m)]
     #[test]
     fn a_write_the_store_never_answers_again_fails_saying_it_is_not_known_whether_it_landed() {
-        let argv = vec!["hold".to_string(), "sp-a".to_string()];
         let mut sends = 0;
-        let got = retrying_resent(&argv, std::path::Path::new("sock"), Duration::from_millis(300), Duration::from_secs(60), |_| {
+        let (got, _) = under(policy(300), &["hold", "sp-a"], Duration::from_secs(60), |_| {
             sends += 1;
             if sends == 1 { Err(Fail::Dropped("gone".into())) } else { Err(Fail::NotRunning("refused".into())) }
         });
         let Err(Fail::Dropped(why)) = got else { panic!("{got:?}") };
         assert!(why.contains("whether the write landed") && why.contains("request call:"), "{why}");
         assert!(sends >= 2, "{sends} sends");
+    }
+
+    /// A socket answering its `n`th request with `answers[n]` (the last one ever after), keeping each head.
+    fn answers_in_turn(path: &Path, answers: &'static [(i32, &'static str)]) -> Arc<Mutex<Vec<String>>> {
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        let heads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&heads);
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().flatten().enumerate() {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                seen.lock().unwrap().push(line);
+                let (code, body) = answers[n.min(answers.len() - 1)];
+                (&stream).write_all(format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).as_bytes()).unwrap();
+            }
+        });
+        heads
+    }
+
+    /// `f` with this thread's config read from a fixture declaring `declare`.
+    fn configured<T>(dir: &testkit::TempDir, declare: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+        let toml = spira_config::process::fixture_toml(dir.path(), declare);
+        let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
+        spira_config::process::with_fresh(f).expect("the fixture resolves")
+    }
+
+    fn read_is_asked_again_after(answers: &'static [(i32, &'static str)]) {
+        let dir = testkit::TempDir::new("lc-call-read-cut");
+        let path = dir.join("sock");
+        let heads = answers_in_turn(&path, answers);
+        let got = configured(&dir, &[], || LcClient::socket(&path).call(&["show", "sp-a"])).expect("the second answer");
+        assert_eq!((got.code, got.out.as_str()), (0, "row"));
+        assert_eq!(*heads.lock().unwrap(), [r#"["show","sp-a"]"#.to_string() + "\n", r#"["show","sp-a"]"#.to_string() + "\n"], "two sends, no request id on either");
+    }
+
+    #[test_id(tbj3uwt)]
+    #[test]
+    fn a_read_cut_at_the_deadline_is_asked_again_and_answered() {
+        read_is_asked_again_after(&[(CANNOT_TELL, DEADLINE_ANSWER), (0, "row")]);
+    }
+
+    #[test_id(txuhlxc)]
+    #[test]
+    fn a_read_cut_by_a_restart_answer_is_asked_again_and_answered() {
+        read_is_asked_again_after(&[(CANNOT_TELL, "cannot tell: spira-lc stopped for a restart before this request finished (drain bound 60 s)"), (0, "row")]);
+    }
+
+    #[test_id(tpr8gwa)]
+    #[test]
+    fn a_call_made_while_the_socket_is_down_for_a_restart_is_answered_once_it_is_bound() {
+        let dir = testkit::TempDir::new("lc-call-restarting");
+        let path = dir.join("sock");
+        let (bind_at, bound) = (path.clone(), std::sync::atomic::AtomicBool::new(false));
+        let clock = Arc::new(Virtual {
+            on_sleep: Some(Box::new(move |now| {
+                if now >= Duration::from_secs(6) && !bound.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    answers_in_turn(&bind_at, &[(0, "row")]);
+                }
+            })),
+            ..Virtual::default()
+        });
+        let declare = [("SPIRA_LC_RETRY_BUDGET_MS", "20000"), ("SPIRA_LC_RETRY_BACKOFF_MS", "500"), ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "700")];
+        let got = configured(&dir, &declare, || paced(clock.clone(), || LcClient::socket(&path).call(&["show", "sp-a"])));
+        assert_eq!(got.expect("answered after the restart").out, "row");
+        assert_eq!(clock.slept.lock().unwrap()[..2], [Duration::from_millis(500), Duration::from_millis(700)], "the configured pauses");
+    }
+
+    #[test_id(t0qsx47)]
+    #[test]
+    fn a_client_whose_config_lacks_the_retry_budget_refuses_naming_the_key() {
+        let dir = testkit::TempDir::new("lc-call-nokey");
+        let path = dir.join("sock");
+        let heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
+        let toml = spira_config::process::fixture_toml_without(dir.path(), &[], RETRY_BUDGET_KEY);
+        let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
+        let refused = LcClient::socket(&path).call(&["show", "sp-a"]).expect_err("no budget, no retry");
+        assert!(refused.to_string().to_ascii_lowercase().contains("lc_retry_budget_ms"), "{refused}");
+        assert_eq!(heads.lock().unwrap().len(), 1, "and nothing was sent again");
     }
 
     #[test_id(tmkobyd)]

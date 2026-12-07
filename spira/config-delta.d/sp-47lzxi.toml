@@ -1,0 +1,4 @@
+[spira]
+lc_retry_backoff_ms = 50
+lc_retry_backoff_max_ms = 1000
+lc_retry_budget_ms = 30000
