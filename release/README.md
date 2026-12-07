@@ -65,7 +65,7 @@ publish is a warning.
   deltas for undo, and `machine/<sha>.json` (the state record of each release:
   `{sha, events: [{to, reason, at, restarted?}]}`).
 - `<run>/release/activating`: the running activation's `{sha, units}`, under an exclusive `flock` the activation holds while it waits on the units it restarted. The lock goes with the process, so a dead activation leaves nothing to read. The reconciler asks `activating` and leaves those units to the activation.
-- `<run>/release/activation-spans`: `start <epoch>` when an activation or rollback begins that wait, `end <epoch>` when it is over. The watchtower reads them so a restart's own effects are not raised as a fault.
+- `<run>/release/activation-spans`: `start <epoch>` when an activation or rollback begins that wait, `end <epoch>` when it is over; the newest 100 lines are kept. The watchtower reads them so a restart's own effects are not raised as a fault.
 - Scratch directories `<releases>/.stage-<sha>-<pid>` during a build, removed by `prune` if orphaned.
 
 ## How it works

@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 
 /// The record's file name under the release state directory; its holder closes it when it ends.
 pub const RECORD: &str = "activating";
-/// `start <epoch>` and `end <epoch>` lines, one pair per wait.
+/// `start <epoch>` and `end <epoch>` lines, one pair per wait; the newest [`MARKS_KEPT`].
 const SPANS: &str = "activation-spans";
+const MARKS_KEPT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -34,11 +35,15 @@ fn wall() -> u64 {
 }
 
 /// Never fails the activation: a span that is not written only leaves its restarts unexplained.
+/// The caller holds the record's lock, so marks are not written concurrently.
 fn mark(state: &Path, word: &str, at: u64) {
     let path = state.join(SPANS);
-    let written = OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(format!("{word} {at}\n").as_bytes()));
-    if let Err(e) = written {
-        eprintln!("release: WARN: {}: {e}", path.display());
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let lines: Vec<&str> = old.lines().collect();
+    let mut text: String = lines[lines.len().saturating_sub(MARKS_KEPT - 1)..].iter().map(|l| format!("{l}\n")).collect();
+    text.push_str(&format!("{word} {at}\n"));
+    if let Err(e) = crate::fsutil::write_atomic(&path, &text) {
+        eprintln!("release: WARN: {e}");
     }
 }
 
@@ -130,11 +135,11 @@ pub fn spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
     let mut spans = Vec::new();
     let mut open = None;
     for line in text.lines() {
-        let parsed = line.split_once(' ').and_then(|(w, at)| Some((w, at.parse::<u64>().ok()?)));
-        match parsed {
+        // A damaged line costs its own span, never the ones after it.
+        match line.split_once(' ').and_then(|(w, at)| Some((w, at.parse::<u64>().ok()?))) {
             Some(("start", at)) => open = Some(at),
             Some(("end", at)) => spans.extend(open.take().map(|from| (from, Some(at)))),
-            _ => return Err(format!("{}: not a span line: {line:?}", path.display())),
+            _ => {}
         }
     }
     spans.extend(open.filter(|_| running).map(|from| (from, None)));

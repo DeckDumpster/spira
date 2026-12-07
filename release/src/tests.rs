@@ -1867,6 +1867,20 @@ fn a_dead_wait_gives_no_span_and_does_not_stretch_the_next_one() {
     assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, Some(600))]));
 }
 
+#[test_id(toxbaix)]
+#[test]
+fn a_damaged_span_line_hides_no_later_span_and_the_log_stays_bounded() {
+    let d = TempDir::new("waiting-damaged");
+    let path = d.path().join("activation-spans");
+    fs::write(&path, "star\nstart 1\n").unwrap();
+    let wait = |at: u64| drop(crate::waiting::begin_with(d.path(), A, &[], Box::new(move || at)).unwrap());
+    wait(7);
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(7, Some(7))]));
+    (0..60).for_each(wait);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 100);
+    assert_eq!(crate::waiting::spans(d.path()).unwrap().last(), Some(&(59, Some(59))));
+}
+
 #[test_id(t6t2071)]
 #[test]
 fn an_activation_that_cannot_record_its_wait_restarts_nothing_and_is_rolled_back() {

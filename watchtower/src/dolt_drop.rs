@@ -1,19 +1,15 @@
 //! `--dolt-drop-check` — per-minute rate of Dolt "client connection went away" /
-//! "connection was closed" warnings in the dolt log. One incident per burst: a minute among
+//! "connection was closed" warnings in the dolt log. A burst stands while a minute among
 //! the last `window` minutes of the clock reaching `threshold` warnings. A warning stamped
 //! while the release component records an activation restarting units is the restart's, and not
 //! counted.
 //! Lines carry `time="YYYY-MM-DDTHH:MM:SS±HH:MM"`; the first 16 chars of that value are the
 //! minute bucket.
 
-use crate::incident::{self, Finding};
+use crate::incident::{self, AlarmOutcome, Finding};
 use crate::log::log;
 use std::collections::BTreeMap;
 use std::path::Path;
-
-/// Holds the stamp of the raised burst's newest warning: while that is in the window, the
-/// burst still stands.
-const RAISED: &str = "dolt-drop.burst";
 
 /// The minute bucket of a client-drop warning.
 fn minute_of(line: &str) -> Option<&str> {
@@ -48,11 +44,7 @@ fn counted(text: &str, keep: impl Fn(i64) -> bool) -> BTreeMap<String, usize> {
 }
 
 pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, window: usize, threshold: usize) {
-    let raised = run_dir.join(RAISED);
-    let ended = || {
-        let _ = std::fs::remove_file(&raised);
-        incident::clear_ended(run_dir, |r| r == "incident:dolt-client-drop-burst");
-    };
+    let ended = || incident::clear_ended(run_dir, |r| r == "incident:dolt-client-drop-burst");
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: dolt-drop-check — no dolt log");
         return;
@@ -74,27 +66,14 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
         ended();
         return;
     };
-    let newest = text
-        .lines()
-        .filter(|l| minute_of(l).and_then(|m| by.get(m)).is_some_and(|&c| c >= threshold))
-        .filter_map(stamped_at)
-        .filter(|&t| recent(t))
-        .max()
-        .unwrap_or(now);
-    let standing = std::fs::read_to_string(&raised).ok().and_then(|t| t.trim().parse::<i64>().ok()).is_some_and(|t| t > since);
-    if !standing {
-        let body = format!("Dolt is dropping client connections.\n\npeak: {n} warnings/min at {minute}\nthreshold: {threshold}/min over the last {window} minute(s)\n\nSee sop-dolt-client-drop-bursts; correlate with load.\n");
-        let f = Finding::new(db, home_repo, "DOLT CLIENT-DROP BURST", &body)
-            .priority(2)
-            .reference("incident:dolt-client-drop-burst".to_string())
-            .cause("dolt-client-drop");
-        if !incident::alarm(&f) {
-            return;
-        }
+    let body = format!("Dolt is dropping client connections.\n\npeak: {n} warnings/min at {minute}\nthreshold: {threshold}/min over the last {window} minute(s)\n\nSee sop-dolt-client-drop-bursts; correlate with load.\n");
+    let f = Finding::new(db, home_repo, "DOLT CLIENT-DROP BURST", &body)
+        .priority(2)
+        .reference("incident:dolt-client-drop-burst".to_string())
+        .cause("dolt-client-drop");
+    // The intake holds the alarm until `ended` clears it, so a burst that stands is noted once.
+    if incident::alarm_if_due(run_dir, now, &f) == AlarmOutcome::Noted {
         log(&format!("watchtower: dolt-drop-check filed incident (peak {n}/min)"));
-    }
-    if let Err(e) = std::fs::write(&raised, newest.to_string()) {
-        log(&format!("watchtower: dolt-drop-check cannot record the burst at {}: {e}", raised.display()));
     }
 }
 
@@ -190,6 +169,12 @@ mod tests {
         incident::recorder::calls().iter().filter(|c| matches!(c, incident::recorder::Call::Raised(_))).count()
     }
 
+    /// What the intake keeps once it has taken the alarm.
+    fn intake_holds_it(d: &Path) {
+        let state = ::incident::alarm::decide("", "incident:dolt-client-drop-burst", NOW).1;
+        std::fs::write(d.join("incident-alarms.tsv"), state).unwrap();
+    }
+
     const FILED: &str = "watchtower: dolt-drop-check filed incident (peak 3/min)";
 
     #[test_id(t7892bk)]
@@ -206,24 +191,28 @@ mod tests {
     fn a_standing_burst_is_raised_and_logged_once() {
         let d = burst("wt-dolt-standing");
         assert_eq!(pass(&d, NOW), [FILED]);
+        intake_holds_it(&d);
         assert_eq!(pass(&d, NOW + 60), Vec::<String>::new());
         assert_eq!(raises(), 1);
     }
 
-    #[test_id(tcvzqgl)]
+    #[test_id(t4opjbs)]
     #[test]
-    fn a_rate_dipping_under_the_threshold_is_one_burst_until_the_window_has_left_it() {
+    fn a_burst_stands_through_a_dip_and_a_new_peak_and_is_raised_again_only_after_it_ends() {
         let d = burst("wt-dolt-identity");
         assert_eq!(pass(&d, NOW), [FILED]);
-        let mut log = line("13:15").repeat(3) + &line("13:16") + &line("13:17").repeat(3);
-        std::fs::write(d.join("dolt.log"), &log).unwrap();
+        intake_holds_it(&d);
+        let log = line("13:15").repeat(3) + &line("13:16") + &line("13:17").repeat(4);
+        std::fs::write(d.join("dolt.log"), log).unwrap();
         assert_eq!(pass(&d, NOW + 60), Vec::<String>::new());
-        // 13:15 has left the window; the burst's later minutes have not.
         assert_eq!(pass(&d, NOW + 240), Vec::<String>::new());
-        log += &line("13:25").repeat(3);
-        std::fs::write(d.join("dolt.log"), &log).unwrap();
-        assert_eq!(pass(&d, NOW + 540), [FILED]);
-        assert_eq!(raises(), 2);
+        assert_eq!(raises(), 1);
+
+        assert_eq!(pass(&d, NOW + 600), Vec::<String>::new());
+        assert_eq!(incident::recorder::calls().last(), Some(&incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())));
+        std::fs::remove_file(d.join("incident-alarms.tsv")).unwrap();
+        std::fs::write(d.join("dolt.log"), line("13:28").repeat(3)).unwrap();
+        assert_eq!(pass(&d, NOW + 720), [FILED]);
     }
 
     #[test_id(txvbe6e)]
@@ -250,10 +239,9 @@ mod tests {
     #[test]
     fn a_burst_is_raised_and_the_reason_logged_when_the_activation_record_is_unreadable() {
         let d = burst("wt-dolt-unreadable");
-        std::fs::create_dir_all(d.join("release")).unwrap();
-        std::fs::write(d.join("release/activation-spans"), "garbage\n").unwrap();
+        std::fs::create_dir_all(d.join("release/activation-spans")).unwrap();
         let said = pass(&d, NOW);
-        assert!(said[0].contains("record is unreadable") && said[0].contains("garbage"), "{said:?}");
+        assert!(said[0].contains("record is unreadable") && said[0].contains("activation-spans"), "{said:?}");
         assert_eq!(said[1..], [FILED]);
     }
 
