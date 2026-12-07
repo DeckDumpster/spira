@@ -1682,7 +1682,7 @@ pub(crate) mod verdict_run {
         );
         let env = vec![("PATH".to_string(), format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN))];
         let exec = LintStep { work: work.clone(), env };
-        let mut vars = super::complete_vars();
+        let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().join("run").display().to_string());
         let (seam, notes) = (Seams(Default::default()), Notes(Default::default()));
         {
