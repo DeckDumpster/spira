@@ -718,29 +718,25 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     }
     if let Some(settled) = ops.settle_merges(&members) {
         let m = settled?;
-        match m.next {
-            crate::mender::Next::Stop { page } => return Ok(RoundEnd::Blocked(page)),
-            crate::mender::Next::Pass { members: next, left, .. } => {
-                for l in &left {
-                    if let Some(member) = members.iter().find(|x| x.id == l.id) {
-                        if l.is_stacked_dependent(&members) {
-                            ops.eject(member, &[], false)
-                        } else {
-                            ops.eject_unmerged(member, &l.why)
-                        }
-                        .map_err(refused)?;
-                    }
+        let crate::mender::Next { members: next, left } = m.next;
+        for l in &left {
+            if let Some(member) = members.iter().find(|x| x.id == l.id) {
+                if l.is_stacked_dependent(&members) {
+                    ops.eject(member, &[], false)
+                } else {
+                    ops.eject_unmerged(member, &l.why)
                 }
-                if next.is_empty() {
-                    return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
-                }
-                members = ops.rebuild(&next)?;
-                if members.is_empty() {
-                    return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after the merge menders".into()));
-                }
-                runner.set_members(&members);
+                .map_err(refused)?;
             }
         }
+        if next.is_empty() {
+            return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
+        }
+        members = ops.rebuild(&next)?;
+        if members.is_empty() {
+            return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after the merge menders".into()));
+        }
+        runner.set_members(&members);
     }
     let mut reds: Vec<Red> = vec![];
     if runner.prior_build_output().is_some() {
@@ -1571,7 +1567,7 @@ mod tests {
     fn a_member_whose_conflict_a_mender_resolved_is_in_the_first_pass_at_its_resolution_tip() {
         let mut f = Fake::default();
         let resolved = Member { tip: "m1-resolved".into(), ..member("m1") };
-        let mut ops = Ops { merges: Some(Next::Pass { members: vec![resolved, member("m2")], left: vec![], retry: false }), ..Ops::default() };
+        let mut ops = Ops { merges: Some(Next { members: vec![resolved, member("m2")], left: vec![] }), ..Ops::default() };
         let end = run(&mut f, &mut ops, vec![member("m1"), member("m2")]);
         assert_eq!(ops.rebuilt[0][0], ("m1".to_string(), "m1-resolved".to_string()));
         assert!(ops.ejected.is_empty() && ops.unmerged.is_empty(), "nobody is sent back: {:?}", ops.ejected);
@@ -1583,7 +1579,7 @@ mod tests {
     #[test]
     fn a_member_whose_conflict_no_mender_resolved_leaves_before_the_first_pass_and_the_others_run() {
         let mut ops = Ops {
-            merges: Some(Next::Pass { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }], retry: false }),
+            merges: Some(Next { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }] }),
             ..Ops::default()
         };
         let end = run(&mut Fake::default(), &mut ops, three());

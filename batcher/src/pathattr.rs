@@ -1,11 +1,5 @@
-//! Path attribution of a red round: which single member's diff a red's own output names.
-//!
-//! Deterministic and pure — evidence text and each member's changed paths in, a verdict out.
-//! Per red: the paths its output names that some member touched; if none, the crate those paths
-//! sit in, when exactly one member touches it; if none, the suite's own
-//! declared paths (its source, the crate it tests) that some member touched. Exactly one
-//! member per red → that red has an owner; every red owned → eject the owners. A red with no
-//! member or several, or an empty red set, is `Ambiguous` and the round pauses as before.
+//! Which members' diffs hold the paths a red's output names: deterministic and pure, evidence
+//! text and each member's changed paths in, a reading out. The reading is evidence for the mender.
 
 use std::collections::{BTreeMap, BTreeSet};
 

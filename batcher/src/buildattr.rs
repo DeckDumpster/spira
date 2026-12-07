@@ -1,11 +1,6 @@
-//! Attribution of a workspace-build red: which member's diff the compiler's errors land in.
-//!
-//! An error at a file one member touches ejects it. When the error names an item another member's
-//! diff defines, the member whose code lacks it is sequenced behind the definer instead. Any
-//! error at a Cargo manifest two or more members touch, with no provider, ejects the last of them:
-//! git merged their lines cleanly and cargo refuses the pair. Any other
-//! error that maps to no single member leaves the whole verdict empty — a partial ejection
-//! would re-cut a tree that still does not build.
+//! What a red build says, for the mender to weigh: the compiler's errors, the members touching or
+//! providing what they name, and the failure texts that are the harness's own. Nothing here names a
+//! cause or ejects.
 
 use crate::core::Id;
 

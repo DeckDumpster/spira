@@ -15,10 +15,10 @@ The crate is used through its modules.
 | Module | What it decides |
 |---|---|
 | `core` | round membership: `select_round`, the base-fix lane, `refuse_blocked`, `cap_round`, `topo_order`, `combine`, `should_cut`, stacking |
-| `buildattr` | which member owns a red workspace build, from the compiler's errors |
+| `buildattr` | what a red build's errors name, and which members touch or provide it, as evidence |
 | `pathattr` | which members' diffs hold the paths a red's output names, as evidence |
 | `unitattr` | which tests and packages a red test phase names |
-| `mender` | what the next pass does, given what the menders concluded |
+| `mender` | who leaves and which tips go in, given what the merge menders answered |
 | `drive` | a round's reds, `attribute_round`, over the traits `RoundRunner` and `RoundOps` |
 
 `RoundRunner` is the machine that runs suites on a tree; `RoundOps` is everything else the loop needs done

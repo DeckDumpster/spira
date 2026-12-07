@@ -4766,18 +4766,6 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
     )
 }
 
-/// What the bead filed for a kept row says.
-pub struct KeptRow {
-    pub test: String,
-    pub owner: String,
-    pub old_bead: String,
-    pub round_branch: String,
-    pub head: String,
-    pub base: String,
-    pub merged_lines: Vec<String>,
-    pub base_lines: Vec<String>,
-}
-
 fn file_batcher_bead(env: &Env, repo: &Repo, tag: &str, title: &str, body: &str) -> Result<String, String> {
     gate::flip::file_bead_via(&|c| crate::gitport::output(c), &env.run.join("tmp"), &repo.name, "batcher", tag, title, body)
 }
@@ -4901,12 +4889,10 @@ pub fn activate_claimed_with(activate: &mut dyn FnMut(&str, &str) -> Result<(), 
         .collect()
 }
 
-/// The registry rows a round lifted, and what became of each: kept (re-pointed at a fix bead) or
-/// put back because their owner left.
+/// The registry rows a round lifted, and which were put back because their owner left.
 #[derive(Default)]
 pub struct LiftedRows {
     pub rows: Vec<crate::vm::LiftedRow>,
-    kept: std::collections::BTreeMap<String, String>,
     restored: std::collections::BTreeSet<String>,
 }
 
@@ -4915,11 +4901,11 @@ impl LiftedRows {
         LiftedRows { rows, ..Default::default() }
     }
 
-    /// (test, owner) of each row still lifted: not kept and not put back.
+    /// (test, owner) of each row still lifted.
     pub fn standing(&self) -> Vec<(String, String)> {
         self.rows
             .iter()
-            .filter(|r| !self.kept.contains_key(&r.test) && !self.restored.contains(&r.test))
+            .filter(|r| !self.restored.contains(&r.test))
             .map(|r| (r.test.clone(), r.claimed_by.clone().unwrap_or_else(|| r.bead.clone())))
             .collect()
     }
@@ -4934,48 +4920,16 @@ impl LiftedRows {
             .collect()
     }
 
-    /// Keeps `test` once per round: the second call answers the first one's bead and files nothing.
-    pub fn keep(&mut self, test: &str, keep: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
-        if let Some(bead) = self.kept.get(test) {
-            return Ok(bead.clone());
-        }
-        let old = self.rows.iter().find(|r| r.test == test).map(|r| r.bead.clone()).ok_or_else(|| format!("{test} is not a row this round lifted"))?;
-        let bead = keep(&old)?;
-        self.kept.insert(test.to_string(), bead.clone());
-        Ok(bead)
-    }
-
-    /// Puts `owner`'s lifted rows back in the pass's deny list, except those already kept.
+    /// Puts `owner`'s lifted rows back in the pass's deny list.
     pub fn restore_rows_of(&mut self, owner: &str, results: &Path) -> Result<(), String> {
         for row in self.rows.iter().filter(|r| r.claimed_by.as_deref().unwrap_or(&r.bead) == owner) {
-            if self.kept.contains_key(&row.test) || !self.restored.insert(row.test.clone()) {
+            if !self.restored.insert(row.test.clone()) {
                 continue;
             }
             add_row_to_pass(results, row)?;
         }
         Ok(())
     }
-}
-
-/// Keeps a lifted row that is red on the merged tree and the base: files its fix bead, re-points
-/// the registry row at it and puts the row back in the pass's deny list. Stops at the first failure.
-pub fn keep_row_with(
-    file_bead: &mut dyn FnMut(&KeptRow) -> Result<String, String>,
-    disable: &mut dyn FnMut(&str, &str, &str) -> Result<DisabledRow, String>,
-    results: &Path,
-    kept: &KeptRow,
-) -> Result<DisabledRow, String> {
-    let bead = file_bead(kept).map_err(|e| format!("cannot file the fix for {}: {e}", kept.test))?;
-    let reason = format!(
-        "kept: {} red on {} and on the base {}; {}'s landing did not clear it; re-pointed from {} to {bead}",
-        kept.test, kept.round_branch, kept.base, kept.owner, kept.old_bead
-    );
-    let row = disable(&kept.test, &bead, &reason).map_err(|e| format!("cannot re-point {} (fix {bead}): {e}", kept.test))?;
-    add_row_to_pass(
-        results,
-        &crate::vm::LiftedRow { state: row.state.clone(), test: row.test.clone(), bead: row.bead.clone(), until: row.until, claimed_by: None },
-    )?;
-    Ok(row)
 }
 
 /// The local calendar date of an epoch second.

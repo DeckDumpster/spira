@@ -1812,6 +1812,32 @@ mod abandon_tests {
         assert!(some.windows(2).any(|w| w[0] == "--suites" && w[1] == "a.sh") && !some.contains(&"--no-corpus".to_string()), "{some:?}");
     }
 
+    #[test_id(tprwbga)]
+    #[test]
+    fn a_menders_build_rerun_is_answered_from_a_workspace_job_without_the_member_it_removes() {
+        let conf_dir = testkit::TempDir::new("vm-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("vm-build-rerun");
+        let env = lifecycle_tests_env(d.path());
+        let repo = repo(d.path());
+        let _port = crate::gitport::Fake::install(|c| matches!(c.program.as_str(), "git" | "systemd-run").then(|| Ok(String::new())));
+        let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
+        let members: Vec<Member> = ["sp-a", "sp-b"].iter().map(|id| crate::judge::bare_member(id, id)).collect();
+        RoundRunner::set_members(&mut r, &members);
+        fs::create_dir_all(r.spool.join("res")).unwrap();
+        fs::write(r.spool.join("res/b1.done"), "rc=4\n").unwrap();
+        let asked = d.path().join("probes");
+        fs::create_dir_all(&asked).unwrap();
+        let request = lifecycle::mending::ProbeRequest { batch: "b1".into(), pass: 1, suite: "workspace-build".into(), tests: vec![], without: vec!["sp-a".into()] };
+        fs::write(asked.join("1.req"), request.to_json()).unwrap();
+
+        batcher::drive::serve_probe_requests(&mut r, &asked, &members, None);
+
+        let answer = fs::read_to_string(asked.join("1.ans")).unwrap();
+        assert!(matches!(lifecycle::mending::ProbeAnswer::from_json(&answer), Ok(lifecycle::mending::ProbeAnswer::Red { .. })), "{answer}");
+    }
+
     #[test_id(tbwfi8r)]
     #[test]
     fn a_probe_with_no_verdict_leaves_its_reason_in_probe_faults_once() {

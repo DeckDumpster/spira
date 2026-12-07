@@ -360,8 +360,7 @@ impl LiveOps<'_> {
                 }
             }
         }
-        let head = io::head_of(self.wt)?;
-        let decision = batcher::mender::decide(&head, members, &mended, &failures, &batcher::mender::Prior::default());
+        let decision = batcher::mender::decide(members, &mended, &failures);
         Ok(drive::Mended { next: decision.next, failures: failures.clone(), unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
     }
 
@@ -2453,7 +2452,7 @@ mod tests {
         std::fs::create_dir(d.path().join("results")).unwrap();
         put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
         put("results/integration.json", r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#);
-        put("results/integration-tests.out", "FAIL dir:spira-runtime compose::a\n");
+        put("results/integration-tests.out", "FAIL dir:spira-runtime compose::a\nthread 'compose::a' panicked at spira-runtime/src/lib.rs:7:1\n");
         put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["spira-runtime/src/lib.rs"]}],"red_suites":["integration-tests"],"place":null,"round_commit_paths":[]}"#);
         put("mending.json", r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]}]"#);
         put("expect.json", r#"{"ejected":[],"survivors":["sp-a"]}"#);
@@ -2466,6 +2465,31 @@ mod tests {
         let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
         assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Faulted(_))), "{line}");
         assert!(line.contains("the runner had no network"), "{line}");
+        assert!(edge.done.borrow().ejected.is_empty(), "{line}");
+    }
+
+    #[test_id(twnbrja)]
+    #[test]
+    fn each_red_of_a_two_red_pass_reaches_its_own_mender_and_both_answers_are_reported() {
+        use batcher_cut::replay_run::{bare_members, Fixture, ReplayEdge};
+        let d = testkit::TempDir::new("batcher-cut-two-reds");
+        let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
+        std::fs::create_dir(d.path().join("results")).unwrap();
+        put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+        put("results/spira-lint.result", "red\n");
+        put("results/spira-lint.out", "r: plain finding text\n");
+        put("results/integration.json", r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#);
+        put("results/integration-tests.out", "FAIL dir:spira-runtime compose::a\n");
+        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["a.rs"]},{"id":"sp-b","tip":"u","changed":["b.rs"]}],"red_suites":["spira-lint","integration-tests"],"place":null,"round_commit_paths":[]}"#);
+        put("mending.json", r#"[{"pass":1,"suite":"unit-tests","state":"ENVIRONMENT","diagnosis":"the runner had no network","returned":[]},{"pass":1,"suite":"spira-lint","state":"ENVIRONMENT","diagnosis":"the lint binary was stale","returned":[]}]"#);
+        put("expect.json", r#"{"ejected":[],"survivors":["sp-a","sp-b"]}"#);
+        let scratch = testkit::TempDir::new("batcher-cut-two-reds-run");
+        let fx = Fixture::load(d.path(), scratch.path()).unwrap();
+        let pass = fx.results().display().to_string();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+        let mut edge = ReplayEdge::new(&fx);
+        let line = judge::attribute(&parse(&argv).unwrap(), &mut edge, bare_members(&fx.members()), Ok(vec![])).unwrap();
+        assert!(line.contains("the runner had no network") && line.contains("the lint binary was stale"), "{line}");
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
     }
 
@@ -3070,61 +3094,6 @@ mod cut_tests {
         assert!(io::keep_attribution_deny_list(&run, "r-1", &d.join("nowhere")).is_err());
     }
 
-    fn kept_row() -> io::KeptRow {
-        io::KeptRow {
-            test: "suite:test-x.sh".into(),
-            owner: "sp-own".into(),
-            old_bead: "sp-own".into(),
-            round_branch: "spira/batcher-attr/fx-1".into(),
-            head: "h1".into(),
-            base: "b1".into(),
-            merged_lines: vec!["not ok 7".into()],
-            base_lines: vec![],
-        }
-    }
-
-    #[test_id(ttvcifq)]
-    #[test]
-    fn a_kept_row_files_one_fix_bead_repoints_the_row_at_it_and_puts_the_row_back_in_the_deny_list() {
-        let d = testkit::TempDir::new("batcher-cut-keep-row");
-        let (env, results, bin) = flip_fixture(&d);
-        let port = disabling_registry();
-        let mut filed = vec![];
-        let row = io::keep_row_with(
-            &mut |k| {
-                filed.push(k.test.clone());
-                Ok("sp-fix".into())
-            },
-            &mut io::through_registry(bin.to_str().unwrap(), &env),
-            &results,
-            &kept_row(),
-        )
-        .unwrap();
-        assert_eq!((filed.as_slice(), row.bead.as_str()), (&["suite:test-x.sh".to_string()][..], "sp-fix"));
-        let calls = port.lines().join("\n");
-        assert!(
-            calls.starts_with("disable --json --test suite:test-x.sh --bead sp-fix --reason kept: suite:test-x.sh red on spira/batcher-attr/fx-1 and on the base b1; sp-own's landing did not clear it; re-pointed from sp-own to sp-fix"),
-            "{calls}"
-        );
-        assert_eq!(
-            vm::DenySnapshot::from_pass(&results).unwrap().text,
-            "# test-registry deny-list at=77 rows=2\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\tsuite:test-x.sh\tsp-fix\t5000\n"
-        );
-    }
-
-    #[test_id(tr35es3)]
-    #[test]
-    fn a_kept_row_whose_bead_cannot_be_filed_touches_neither_the_registry_nor_the_deny_list() {
-        let d = testkit::TempDir::new("batcher-cut-keep-row-fail");
-        let (env, results, bin) = flip_fixture(&d);
-        let port = disabling_registry();
-        let before = std::fs::read_to_string(results.join("deny-list")).unwrap();
-        let err = io::keep_row_with(&mut |_| Err("bead store down".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, &kept_row()).unwrap_err();
-        assert!(err.contains("bead store down"), "{err}");
-        assert!(port.calls().is_empty(), "{:?}", port.calls());
-        assert_eq!(std::fs::read_to_string(results.join("deny-list")).unwrap(), before);
-    }
-
     #[test_id(tt2hpr6)]
     #[test]
     fn an_ejected_owners_row_goes_back_into_the_deny_list_with_no_expiry_written_as_a_dash() {
@@ -3143,40 +3112,17 @@ mod cut_tests {
         io::LiftedRows::new(vec![row("suite:test-x.sh", "sp-own"), row("test:t0yyyyy", "sp-own"), row("suite:test-z.sh", "sp-other")])
     }
 
-    #[test_id(tc0uo4u)]
-    #[test]
-    fn a_row_is_kept_once_per_round_and_the_second_call_files_nothing() {
-        let mut rows = lifted_pair();
-        let mut filed = vec![];
-        let first = rows.keep("suite:test-x.sh", |old| {
-            filed.push(old.to_string());
-            Ok("sp-fix".into())
-        });
-        let second = rows.keep("suite:test-x.sh", |old| {
-            filed.push(old.to_string());
-            Ok("sp-other-fix".into())
-        });
-        assert_eq!((first, second), (Ok("sp-fix".to_string()), Ok("sp-fix".to_string())));
-        assert_eq!(filed, ["sp-own"], "the old bead is the row's, and only one filing");
-        assert!(rows.keep("suite:nope.sh", |_| Ok("x".into())).is_err());
-        assert_eq!(rows.standing().iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["test:t0yyyyy", "suite:test-z.sh"]);
-        let mut failing = lifted_pair();
-        assert!(failing.keep("suite:test-x.sh", |_| Err("down".into())).is_err());
-        assert_eq!(failing.standing().len(), 3, "a failed keep leaves the row standing and retryable");
-    }
-
     #[test_id(tzrxx82)]
     #[test]
-    fn an_ejected_owners_rows_go_back_into_the_deny_list_once_and_a_kept_row_is_left_alone() {
+    fn an_ejected_owners_rows_go_back_into_the_deny_list_once_and_anothers_stay_lifted() {
         let d = testkit::TempDir::new("batcher-cut-restore-owner");
         let (_, results, _) = flip_fixture(&d);
         let mut rows = lifted_pair();
-        rows.keep("suite:test-x.sh", |_| Ok("sp-fix".into())).unwrap();
         rows.restore_rows_of("sp-own", &results).unwrap();
         rows.restore_rows_of("sp-own", &results).unwrap();
         assert_eq!(
             vm::DenySnapshot::from_pass(&results).unwrap().text,
-            "# test-registry deny-list at=77 rows=2\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\ttest:t0yyyyy\tsp-own\t900\n"
+            "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\tsuite:test-x.sh\tsp-own\t900\ndisabled\ttest:t0yyyyy\tsp-own\t900\n"
         );
         assert_eq!(rows.standing().iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["suite:test-z.sh"]);
     }
@@ -3309,7 +3255,7 @@ mod cut_tests {
             std::fs::write(wt.join(".spira/testenv.toml"), "ci_entry = \"make\"\n").unwrap();
             let output = d.join("testenv.out");
             std::fs::write(&output, "error in a.rs\n").unwrap();
-            let members: Vec<Member> = ids.iter().map(|id| Member { id: id.to_string(), tip: format!("tip-{id}"), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }).collect();
+            let members: Vec<Member> = ids.iter().map(|id| judge::bare_member(id, &format!("tip-{id}"))).collect();
             let parents: Vec<String> = members.iter().map(|m| m.tip.clone()).collect();
             let status = format!("rounds=1\nround=open\nbatch_id=b-1\nhead=h\nmembers={}\nworktree=w\n", members.iter().map(|m| format!("{}:{}", m.id, m.tip)).collect::<Vec<_>>().join(" "));
             let red = format!("{}red=testenv\nred-output={}\n", gitport::ON_STDOUT, output.display());
