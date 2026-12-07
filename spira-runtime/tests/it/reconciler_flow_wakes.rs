@@ -27,6 +27,8 @@ struct World {
     gap_from: u64,
     /// Every reading has something else about to age out of its window.
     always_aging: bool,
+    /// The observe, counted from one, that fails.
+    failing_observe: usize,
     asked: Mutex<Vec<(u64, String)>>,
 }
 
@@ -42,6 +44,9 @@ impl EffectRunner for World {
         self.asked.lock().unwrap().push((now, spec.name.clone()));
         if spec.name != flow::OBSERVE {
             return Ok(String::new());
+        }
+        if self.times(flow::OBSERVE).len() == self.failing_observe {
+            return Err("the world did not answer".into());
         }
         let slots = Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false };
         let snap = FlowSnapshot {
@@ -72,7 +77,7 @@ fn drive(backlog: u64, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
 
 impl World {
     fn quiet() -> World {
-        World { clock: VirtualClock::new(NOW), backlog: 10, gap_from: u64::MAX, always_aging: false, asked: Mutex::new(vec![]) }
+        World { clock: VirtualClock::new(NOW), backlog: 10, gap_from: u64::MAX, always_aging: false, failing_observe: 0, asked: Mutex::new(vec![]) }
     }
 }
 
@@ -151,4 +156,14 @@ fn a_gap_far_ahead_is_looked_at_when_it_forms_and_mailed_one_grace_later_with_no
     let mailed = gap_from + FIXTURE_SECS * 1000;
     assert_eq!(world.times(flow::MAIL), vec![mailed], "looks {looks:?}");
     assert_eq!(looks[1..], [gap_from, mailed], "{looks:?}");
+}
+
+#[test_id(tpafpbx)]
+#[test]
+fn a_look_lost_while_a_gap_waits_out_its_grace_is_taken_again_and_the_gap_mailed_once() {
+    let world = drive_world(World { backlog: 500, failing_observe: 2, ..World::quiet() }, vec![], NOW + DAY_MS);
+    let looks = world.times(flow::OBSERVE);
+    assert_eq!(looks.len(), 3, "{looks:?}");
+    assert_eq!(looks[2] - looks[1], backstop_ms(), "{looks:?}");
+    assert_eq!(world.times(flow::MAIL), vec![looks[2]], "{looks:?}");
 }
