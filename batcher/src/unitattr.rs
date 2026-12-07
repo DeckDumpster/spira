@@ -326,7 +326,6 @@ mod tests {
                 ("shared".to_string(), vec!["a".to_string(), "b".to_string()]),
             ]
             .into(),
-            ..Default::default()
         };
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
@@ -345,7 +344,6 @@ mod tests {
             ]
             .into(),
             tests: [("it".to_string(), vec!["a".to_string(), "b".to_string()])].into(),
-            ..Default::default()
         };
         assert_eq!(
             rerun_scope(&["FAIL test:it x::y".to_string()], Some(&g)),
