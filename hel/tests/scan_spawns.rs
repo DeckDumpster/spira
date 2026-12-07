@@ -77,6 +77,9 @@ impl World for Quiet {
     fn lc_terminal(&self, id: &str) -> bool {
         self.terminal.borrow().contains(id)
     }
+    fn lc_asking(&self, _: &str) -> bool {
+        false
+    }
     fn content_on_base(&self, _: &str, _: &str) {}
     fn pr_merged_tip(&self, _: &Path, _: &str) -> Option<String> {
         None

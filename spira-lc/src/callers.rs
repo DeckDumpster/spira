@@ -676,6 +676,7 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
             Answer::out(ans.code, log_line(&line))
         }
         Step::Skip(NotRecorded::InDeliveryRound { state }) => Answer::out(NO_ROW, log_line(&format!("lc: {id} is in a delivery round ({state}) — not recording {actor}'s event"))),
+        Step::Skip(why @ NotRecorded::AwaitingReply) => Answer::out(NO_ROW, log_line(&format!("lc: {id}: {why} — not recording {actor}'s event"))),
         Step::Skip(_) => Answer::out(NO_ROW, log_line(&format!("lc: no delivery row for {id} — not recording {actor}'s event (inert until the delivery round lands)"))),
     }
 }

@@ -521,12 +521,12 @@ fn an_observes_inputs_carry_the_land_refs_commit_which_moves_with_it() {
     let git = |args: &[&str]| testkit::git(dir.path(), args);
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-    let read = |rows: Result<std::collections::BTreeMap<String, String>, String>| {
+    let read = |rows: Result<Vec<spira_store::lc_state::Row>, String>| {
         let mut s = Snapshot::default();
         s.read_inputs(dir.path(), hel::ports::Base { landref: "main".into(), landrefs: vec![], remote: None }, None, false, Some("spira/sp-d"), rows);
         s
     };
-    let first = read(Ok([("sp-a".to_string(), "SUBMITTED".to_string())].into()));
+    let first = read(Ok(vec![spira_store::lc_state::Row { bead_id: "sp-a".into(), state: "SUBMITTED".into(), ..Default::default() }]));
     assert_eq!((first.base.sha.clone(), first.inputs_unread, first.rows.len()), (git(&["rev-parse", "main"]), false, 1));
     assert_eq!((first.resumed_after.as_str(), first.cut_at.as_str()), ("", ""), "a walk to the end is not cut");
     git(&["commit", "-q", "--allow-empty", "-m", "two"]);
@@ -714,4 +714,29 @@ fn a_submitted_branch_with_no_pull_request_is_asked_of_the_forge_only_on_a_deliv
 #[test]
 fn a_submitted_branch_whose_forge_read_failed_is_asked_again_only_on_a_delivery_or_a_moved_tip() {
     a_forge_read_is_made_only_for_a_delivery_or_a_moved_tip("fail");
+}
+
+#[test_id(t4m6upi)]
+#[test]
+fn a_branch_whose_row_holds_an_ask_is_not_sent_and_is_sent_once_the_hold_is_lifted() {
+    let dir = testkit::TempDir::new("hel-sweep-asking");
+    let world = |holds: &[&str]| {
+        let mut s = landed("abc123", "SUBMITTED", "base1");
+        let row = spira_store::lc_state::Row { bead_id: "sp-a".into(), state: "SUBMITTED".into(), holds: holds.iter().map(|h| h.to_string()).collect(), ..Default::default() };
+        s.read_inputs(dir.path(), hel::ports::Base { landref: "gone".into(), landrefs: vec![], remote: None }, None, false, None, Ok(vec![row]));
+        (s.base.sha, s.inputs_unread) = ("base1".into(), false);
+        s
+    };
+    for ahead in [2, 0] {
+        let at = |holds: &[&str]| {
+            let mut s = world(holds);
+            s.branches[0].ahead = ahead;
+            s
+        };
+        let (c, acts) = pass(&Carry::default(), at(&["ask"]));
+        assert!(acts.is_empty(), "ahead {ahead}: {acts:?}");
+        assert_eq!((c.tally.failed, c.tally.refused), (0, 0), "ahead {ahead}");
+        let (_, acts) = pass(&c, at(&[]));
+        assert_eq!(names(&acts), [task::SEND], "ahead {ahead}");
+    }
 }

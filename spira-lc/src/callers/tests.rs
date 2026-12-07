@@ -458,6 +458,17 @@ fn a_delivery_exit_on_a_bead_in_a_delivery_round_sends_nothing_and_names_the_rou
     assert!(f.events.is_empty());
 }
 
+#[test_id(tipmj12)]
+#[test]
+fn a_delivery_exit_on_a_bead_holding_an_ask_sends_nothing_and_says_why() {
+    let mut f = Fake::default();
+    f.bead("sp-b", BeadState::Certified).holds.insert(HoldKind::Ask);
+    let a = go(&mut f, "deliver", &["push-delivered", "sp-b", "abc"]);
+    assert_eq!(a.code, NO_ROW, "{a:?}");
+    assert!(a.stdout.contains("holds an ask"), "{}", a.stdout);
+    assert!(f.events.is_empty());
+}
+
 #[test_id(tg7muyf)]
 #[test]
 fn an_infra_verdict_whose_stale_tip_check_cannot_read_is_not_applied() {

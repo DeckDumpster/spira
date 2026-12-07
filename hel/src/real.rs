@@ -279,6 +279,15 @@ fn p(x: &Path) -> String {
     x.to_string_lossy().into_owned()
 }
 
+impl Real {
+    fn lc_row(&self, id: &str) -> Option<spira_store::lc_state::Row> {
+        match self.claims.borrow().as_ref() {
+            Some(m) => m.get(id).cloned(),
+            None => self.lc().and_then(|c| spira_store::lc_state::row_on(&c, id)).ok().flatten(),
+        }
+    }
+}
+
 impl World for Real {
     fn base(&self, root: &Path) -> Option<Base> {
         // spira_config::repos (sp-o88bx, "wave 4.12") in-process, instead of the
@@ -382,11 +391,10 @@ impl World for Real {
         row.is_some_and(|r| r.past_builder())
     }
     fn lc_terminal(&self, id: &str) -> bool {
-        let row = match self.claims.borrow().as_ref() {
-            Some(m) => m.get(id).cloned(),
-            None => self.lc().and_then(|c| spira_store::lc_state::row_on(&c, id)).ok().flatten(),
-        };
-        row.is_some_and(|r| r.terminal())
+        self.lc_row(id).is_some_and(|r| r.terminal())
+    }
+    fn lc_asking(&self, id: &str) -> bool {
+        self.lc_row(id).is_some_and(|r| !r.terminal() && r.held("ask"))
     }
     fn lc_landed(&self, id: &str) -> bool {
         if let Some(m) = self.claims.borrow().as_ref() {

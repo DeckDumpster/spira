@@ -199,14 +199,20 @@ pub struct RealPrTools<'a> {
 
 impl<'a> PrTools for RealPrTools<'a> {
     fn deliver_by_content(&self, repo: &std::path::Path, id: &str, merge_sha: &str) -> Result<(), String> {
-        use spira_store::lifecycle_row::{deliver_on, Delivered};
         let lc = crate::lifecycle::client(self.lc.as_ref(), self.s.lc_bin.as_deref())?;
-        let d = merged_delivery(repo, &format!("spira/{id}"), merge_sha);
-        if deliver_on(&lc, id, &d, d.actor())? == Delivered::Recorded {
-            eprintln!("landing-pass: {id}: delivered by content proof");
-        }
-        Ok(())
+        deliver_exit(&lc, id, &merged_delivery(repo, &format!("spira/{id}"), merge_sha))
     }
+}
+
+/// Err keeps the pass from settling the branch, so a row holding an ask is delivered once it is lifted.
+fn deliver_exit(lc: &spira_store::lc_call::LcClient, id: &str, d: &spira_store::lifecycle_row::Delivery) -> Result<(), String> {
+    use spira_store::lifecycle_row::{deliver_on, Delivered, NotRecorded};
+    match deliver_on(lc, id, d, d.actor())? {
+        Delivered::Recorded => eprintln!("landing-pass: {id}: delivered by content proof"),
+        Delivered::NotRecorded(why @ NotRecorded::AwaitingReply) => return Err(format!("{id}: not delivered: {why}")),
+        Delivered::NotRecorded(_) => {}
+    }
+    Ok(())
 }
 
 /// The merged pull request's exit, with its proof read from `repo`.
@@ -267,5 +273,14 @@ mod tests {
     fn a_row_with_no_delivery_and_no_proof_in_force_sends_no_event() {
         let seen = deliver(r#"{"bead":{"state":"SUBMITTED","version":4},"delivery":null}"#);
         assert_eq!(seen, vec!["show sp-a"]);
+    }
+
+    #[test_id(tcbej99)]
+    #[test]
+    fn a_row_holding_an_ask_is_not_delivered_and_is_left_for_the_next_pass() {
+        let store = Arc::new(Store(Mutex::new(Vec::new()), r#"{"bead":{"state":"SUBMITTED","version":4,"holds":["ask"]},"delivery":null}"#));
+        let d = spira_store::lifecycle_row::Delivery::PrMerged { merge_sha: "abc".into(), in_force: Some("merge-tree:abc".into()) };
+        assert!(deliver_exit(&LcClient::over(store.clone(), true), "sp-a", &d).is_err());
+        assert_eq!(*store.0.lock().unwrap(), vec!["show sp-a"]);
     }
 }

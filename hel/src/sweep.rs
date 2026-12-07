@@ -945,6 +945,11 @@ impl<'a> Sweep<'a> {
     /// send_landed: send, then close a submitted work bead at the land ref's sha — in pr and
     /// hold mode this sweep is the first place that sees the work land.
     fn send_landed(&mut self, c: &Ctx, id: &str, br: &str, verb: &str) {
+        // The branch is what brings the sweep back to record the landing once the ask is lifted.
+        if self.w.lc_asking(id) {
+            self.say(&format!("KEEP   {id}  holding an ask — its landing cannot be recorded yet"));
+            return;
+        }
         if self.branch(c, id, br, verb, "hel").is_err() {
             return;
         }
