@@ -175,24 +175,6 @@ pub fn all(state: &Path) -> Result<Vec<Release>, String> {
     Ok(out)
 }
 
-/// When each recorded activation was under way, in epoch seconds, ends included; `None` ends
-/// one still running. A record left `published` by an activation that no longer holds the
-/// waiting record has no end to give, so it is no span.
-pub fn activation_spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
-    let running = crate::waiting::query(state)?.map(|w| w.sha);
-    let mut spans = Vec::new();
-    for r in all(state)? {
-        for (i, e) in r.events.iter().enumerate().filter(|(_, e)| e.to == ReleaseState::Published) {
-            match r.events.get(i + 1) {
-                Some(end) => spans.push((e.at, Some(end.at))),
-                None if running.as_deref() == Some(r.sha.as_str()) => spans.push((e.at, None)),
-                None => {}
-            }
-        }
-    }
-    Ok(spans)
-}
-
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

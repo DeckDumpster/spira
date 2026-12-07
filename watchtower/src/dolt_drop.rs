@@ -1,26 +1,32 @@
 //! `--dolt-drop-check` — per-minute rate of Dolt "client connection went away" /
 //! "connection was closed" warnings in the dolt log. One incident per burst: a minute among
 //! the last `window` minutes of the clock reaching `threshold` warnings. A warning stamped
-//! while the release record shows an activation under way is the restart's, and not counted.
+//! while the release component records an activation restarting units is the restart's, and not
+//! counted.
 //! Lines carry `time="YYYY-MM-DDTHH:MM:SS±HH:MM"`; the first 16 chars of that value are the
 //! minute bucket.
 
 use crate::incident::{self, Finding};
-use crate::log::{log, parse_iso_utc};
+use crate::log::log;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Holds the latest minute of the burst already raised, so a later pass knows it again.
+/// Holds the stamp of the raised burst's newest warning: while that is in the window, the
+/// burst still stands.
 const RAISED: &str = "dolt-drop.burst";
+
+/// The minute bucket of a client-drop warning.
+fn minute_of(line: &str) -> Option<&str> {
+    if !(line.contains("client connection went away") || line.contains("connection was closed")) {
+        return None;
+    }
+    let i = line.find("time=\"")?;
+    line.get(i + 6..i + 22)
+}
 
 pub fn per_minute(text: &str) -> BTreeMap<String, usize> {
     let mut by = BTreeMap::new();
-    for l in text.lines() {
-        if !(l.contains("client connection went away") || l.contains("connection was closed")) {
-            continue;
-        }
-        let Some(i) = l.find("time=\"") else { continue };
-        let Some(m) = l.get(i + 6..i + 22) else { continue };
+    for m in text.lines().filter_map(minute_of) {
         *by.entry(m.to_string()).or_insert(0) += 1;
     }
     by
@@ -33,28 +39,12 @@ pub fn peak(by: &BTreeMap<String, usize>, window: usize) -> Option<(String, usiz
 
 /// The epoch second a log line is stamped with.
 fn stamped_at(line: &str) -> Option<i64> {
-    let value = line.split_once("time=\"")?.1.split('"').next()?;
-    let local = parse_iso_utc(value.get(..19)?)?;
-    let zone = value.get(19..)?;
-    if zone == "Z" {
-        return Some(local);
-    }
-    let (hours, mins) = zone.get(1..)?.split_once(':')?;
-    let offset = hours.parse::<i64>().ok()? * 3600 + mins.parse::<i64>().ok()? * 60;
-    match zone.get(..1)? {
-        "+" => Some(local - offset),
-        "-" => Some(local + offset),
-        _ => None,
-    }
+    strand::timefmt::parse_rfc3339(line.split_once("time=\"")?.1.split('"').next()?)
 }
 
 fn counted(text: &str, keep: impl Fn(i64) -> bool) -> BTreeMap<String, usize> {
     let kept: Vec<&str> = text.lines().filter(|l| stamped_at(l).is_some_and(&keep)).collect();
     per_minute(&kept.join("\n"))
-}
-
-fn minute_secs(minute: &str) -> Option<i64> {
-    parse_iso_utc(&format!("{minute}:00"))
 }
 
 pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, window: usize, threshold: usize) {
@@ -75,7 +65,7 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
     let loud = |by: &BTreeMap<String, usize>| peak(by, window + 1).is_some_and(|(_, n)| n >= threshold);
     let mut by = counted(&text, recent);
     if loud(&by) {
-        match release::machine::activation_spans(&run_dir.join("release")) {
+        match release::waiting::spans(&run_dir.join("release")) {
             Ok(spans) => by = counted(&text, |t| recent(t) && !spans.iter().any(|&(from, to)| t >= from as i64 && to.is_none_or(|to| t <= to as i64))),
             Err(e) => log(&format!("watchtower: dolt-drop-check — the release record is unreadable, so no activation is known: {e}")),
         }
@@ -84,18 +74,15 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
         ended();
         return;
     };
-    let hot: Vec<(&String, i64)> = by.iter().filter(|(_, &c)| c >= threshold).filter_map(|(m, _)| Some((m, minute_secs(m)?))).collect();
-    let Some(&(latest, _)) = hot.last() else { return };
-    // Minutes that run on from the raised ones are the same burst, though its peak has left.
-    let mut reached = std::fs::read_to_string(&raised).ok().and_then(|m| minute_secs(m.trim()));
-    let anew = hot.iter().any(|&(_, at)| match reached {
-        Some(end) if at <= end + 60 => {
-            reached = Some(end.max(at));
-            false
-        }
-        _ => true,
-    });
-    if anew {
+    let newest = text
+        .lines()
+        .filter(|l| minute_of(l).and_then(|m| by.get(m)).is_some_and(|&c| c >= threshold))
+        .filter_map(stamped_at)
+        .filter(|&t| recent(t))
+        .max()
+        .unwrap_or(now);
+    let standing = std::fs::read_to_string(&raised).ok().and_then(|t| t.trim().parse::<i64>().ok()).is_some_and(|t| t > since);
+    if !standing {
         let body = format!("Dolt is dropping client connections.\n\npeak: {n} warnings/min at {minute}\nthreshold: {threshold}/min over the last {window} minute(s)\n\nSee sop-dolt-client-drop-bursts; correlate with load.\n");
         let f = Finding::new(db, home_repo, "DOLT CLIENT-DROP BURST", &body)
             .priority(2)
@@ -106,7 +93,7 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
         }
         log(&format!("watchtower: dolt-drop-check filed incident (peak {n}/min)"));
     }
-    if let Err(e) = std::fs::write(&raised, latest) {
+    if let Err(e) = std::fs::write(&raised, newest.to_string()) {
         log(&format!("watchtower: dolt-drop-check cannot record the burst at {}: {e}", raised.display()));
     }
 }
@@ -114,7 +101,6 @@ pub fn run(now: i64, log_path: &Path, run_dir: &Path, db: &str, home_repo: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use release::machine::ReleaseState;
 
     /// 2026-10-04T13:17:00-07:00, two minutes after the fixtures' burst.
     const NOW: i64 = 1_791_145_020;
@@ -224,44 +210,66 @@ mod tests {
         assert_eq!(raises(), 1);
     }
 
-    #[test_id(tflszsx)]
+    #[test_id(tcvzqgl)]
     #[test]
-    fn a_burst_that_goes_on_stays_one_and_a_later_one_is_raised_anew() {
+    fn a_rate_dipping_under_the_threshold_is_one_burst_until_the_window_has_left_it() {
         let d = burst("wt-dolt-identity");
         assert_eq!(pass(&d, NOW), [FILED]);
-        let mut log = line("13:15").repeat(3) + &line("13:16").repeat(3);
+        let mut log = line("13:15").repeat(3) + &line("13:16") + &line("13:17").repeat(3);
         std::fs::write(d.join("dolt.log"), &log).unwrap();
-        assert_eq!(pass(&d, NOW), Vec::<String>::new());
-        // 13:15 has left the window; 13:16 is the same burst's tail.
-        assert_eq!(pass(&d, NOW + 200), Vec::<String>::new());
-        log += &line("13:19").repeat(3);
+        assert_eq!(pass(&d, NOW + 60), Vec::<String>::new());
+        // 13:15 has left the window; the burst's later minutes have not.
+        assert_eq!(pass(&d, NOW + 240), Vec::<String>::new());
+        log += &line("13:25").repeat(3);
         std::fs::write(d.join("dolt.log"), &log).unwrap();
-        assert_eq!(pass(&d, NOW + 200), [FILED]);
+        assert_eq!(pass(&d, NOW + 540), [FILED]);
         assert_eq!(raises(), 2);
     }
 
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    #[test_id(txvbe6e)]
+    #[test]
+    fn a_raise_that_fails_logs_no_filing_and_is_tried_again() {
+        let d = burst("wt-dolt-suspended");
+        let ctrl = d.join("ctrl.json");
+        let mut data = Default::default();
+        spira_ctrl::suspend(&mut data, "dolt-client-drop", "why", "who", "when", "by");
+        spira_ctrl::write_atomic(&ctrl, &data).unwrap();
+        let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_CTRL", ctrl.to_str().unwrap())]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        spira_config::process::with_fresh(|| {
+            assert!(!pass(&d, NOW).iter().any(|l| l.contains("filed incident")));
+            std::fs::remove_file(&ctrl).unwrap();
+            assert_eq!(pass(&d, NOW), [FILED]);
+        })
+        .unwrap();
+    }
 
-    /// The release record of an activation started at 13:14, ended as `end` says.
-    fn activation(d: &Path, end: Option<(ReleaseState, i64)>) -> std::path::PathBuf {
+    #[test_id(tbb9iw8)]
+    #[test]
+    fn a_burst_is_raised_and_the_reason_logged_when_the_activation_record_is_unreadable() {
+        let d = burst("wt-dolt-unreadable");
+        std::fs::create_dir_all(d.join("release")).unwrap();
+        std::fs::write(d.join("release/activation-spans"), "garbage\n").unwrap();
+        let said = pass(&d, NOW);
+        assert!(said[0].contains("record is unreadable") && said[0].contains("garbage"), "{said:?}");
+        assert_eq!(said[1..], [FILED]);
+    }
+
+    /// A release's wait on its restarts, begun at 13:14 and ended at `end` when dropped.
+    fn activation(d: &Path, end: i64) -> release::waiting::Held {
         let state = d.join("release");
-        let mut r = release::machine::Release::new(SHA);
-        for to in [ReleaseState::Cut, ReleaseState::Accepted, ReleaseState::Published] {
-            r.record(to, "fixture", (NOW - 180) as u64).unwrap();
-        }
-        if let Some((to, at)) = end {
-            r.record(to, "fixture", at as u64).unwrap();
-        }
-        release::machine::save(&state, &r).unwrap();
-        state
+        std::fs::create_dir_all(&state).unwrap();
+        let at = std::cell::Cell::new((NOW - 180) as u64);
+        release::waiting::begin_with(&state, "sha", &["dolt-beads.service".into()], Box::new(move || at.replace(end as u64))).unwrap()
     }
 
     #[test_id(toz7faq)]
     #[test]
     fn a_burst_inside_an_activation_under_way_is_not_raised() {
         let d = burst("wt-dolt-activating");
-        let state = activation(&d, None);
-        let _held = release::waiting::begin(&state, SHA, &["dolt-beads.service".into()]).unwrap();
+        let _held = activation(&d, NOW);
         assert_eq!(pass(&d, NOW), Vec::<String>::new());
         assert_eq!(raises(), 0);
     }
@@ -270,7 +278,7 @@ mod tests {
     #[test]
     fn a_burst_inside_a_finished_activation_is_not_raised() {
         let d = burst("wt-dolt-activated");
-        activation(&d, Some((ReleaseState::Activated, NOW - 90)));
+        drop(activation(&d, NOW - 90));
         assert_eq!(pass(&d, NOW), Vec::<String>::new());
         assert_eq!(raises(), 0);
     }
@@ -279,15 +287,7 @@ mod tests {
     #[test]
     fn a_burst_outside_every_activation_is_raised() {
         let d = burst("wt-dolt-after");
-        activation(&d, Some((ReleaseState::Activated, NOW - 150)));
-        assert_eq!(pass(&d, NOW), [FILED]);
-    }
-
-    #[test_id(ty5nivw)]
-    #[test]
-    fn a_record_left_published_by_an_activation_no_longer_running_hides_nothing() {
-        let d = burst("wt-dolt-abandoned");
-        activation(&d, None);
+        drop(activation(&d, NOW - 150));
         assert_eq!(pass(&d, NOW), [FILED]);
     }
 }
