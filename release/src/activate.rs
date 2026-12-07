@@ -88,10 +88,10 @@ const STORE_SERVER: &str = "lc-serve.service";
 /// `warm_wait`: its downtime ends there, so it is asked before any later unit is restarted.
 /// Returns how long it was asked for.
 fn first_answer(ctx: &Ctx, rel: &Path, restarted: Instant, timings: &mut Timings) -> Duration {
-    let began = Instant::now();
+    let began = (ctx.now)();
     loop {
         let answered = ctx.reads.lc(rel, WARM_READS[0]).is_ok();
-        let at = Instant::now();
+        let at = (ctx.now)();
         if answered || at.duration_since(began) >= ctx.warm_wait {
             timings.answered(STORE_SERVER, at);
             let bound = ctx.warm_wait.as_secs();
@@ -147,6 +147,8 @@ pub struct Ctx<'a> {
     pub warm_wait: Duration,
     /// The pause between warm-up attempts.
     pub warm_pause: Duration,
+    /// The clock every restart downtime is stamped on.
+    pub now: &'a dyn Fn() -> Instant,
     /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
     /// Installs the units the new release adds: [`ensure_new_units`], which runs its `unit-ensure`.
@@ -532,7 +534,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();
-    let mut timings = Timings::new(ctx.downtime);
+    let mut timings = Timings::new(ctx.downtime, ctx.now);
     // `None` for a rollback, which asks the store nothing.
     let mut store_wait = install_new.then_some(Duration::ZERO);
     let order = out.restarted.clone();
@@ -542,7 +544,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
             logs.mark(u, text);
         }
         attempted.push(u.clone());
-        let issued = Instant::now();
+        let issued = (ctx.now)();
         timings.issue(u);
         if let Err(e) = ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
             let bound = (u == STORE_SERVER).then(|| ctx.sc.start_budget(u)).flatten().map(|b| format!(" (its start bound is TimeoutStartSec={}s)", b.as_secs())).unwrap_or_default();
@@ -562,7 +564,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
-        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle) {
+        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle, ctx.now) {
             timings.settled(&settled);
             let u = settled.unit;
             match settled.state {
@@ -728,7 +730,7 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
     for (unit, exe) in &first {
         eprintln!("release: HEALED: {unit}: a process runs {}; restarting it onto {}", exe.display(), new.display());
         attempted.push(unit.clone());
-        let issued = Instant::now();
+        let issued = (ctx.now)();
         timings.issue(unit);
         if let Err(e) = ctx.sc.reset_failed(unit).and_then(|()| restart_unit(ctx.sc, unit)) {
             failed.push(format!("{unit}: still executes a superseded release and restarting it failed: {e}"));
@@ -746,7 +748,7 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
         return failed;
     }
     let healed: Vec<String> = first.into_iter().map(|(u, _)| u).collect();
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle) {
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle, ctx.now) {
         timings.settled(&settled);
         if !matches!(&settled.state, Ok(s) if s.active == "active") {
             failed.push(format!("{}: did not come up after the restart that cleared its superseded executable", settled.unit));
@@ -782,7 +784,7 @@ fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[Stri
             Err(e) => down.push(Down { unit: u.clone(), state: format!("restart failed: {e}") }),
         }
     }
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle) {
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle, ctx.now) {
         timings.settled(&settled);
         let u = settled.unit;
         match settled.state {

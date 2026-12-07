@@ -70,25 +70,26 @@ impl Downtime {
 /// switch, a rollback included, reports what was measured; a push that fails is only counted.
 pub struct Timings<'a> {
     to: Option<&'a Downtime>,
+    now: &'a dyn Fn() -> Instant,
     issued: BTreeMap<String, Instant>,
     returned: BTreeMap<String, Instant>,
     took: BTreeMap<String, Duration>,
 }
 
 impl<'a> Timings<'a> {
-    pub fn new(to: Option<&'a Downtime>) -> Timings<'a> {
-        Timings { to, issued: BTreeMap::new(), returned: BTreeMap::new(), took: BTreeMap::new() }
+    pub fn new(to: Option<&'a Downtime>, now: &'a dyn Fn() -> Instant) -> Timings<'a> {
+        Timings { to, now, issued: BTreeMap::new(), returned: BTreeMap::new(), took: BTreeMap::new() }
     }
 
     pub fn issue(&mut self, unit: &str) {
         self.returned.remove(unit);
         self.took.remove(unit);
-        self.issued.insert(unit.to_string(), Instant::now());
+        self.issued.insert(unit.to_string(), (self.now)());
     }
 
     /// The restart command came back successfully.
     pub fn returned(&mut self, unit: &str) {
-        self.returned.insert(unit.to_string(), Instant::now());
+        self.returned.insert(unit.to_string(), (self.now)());
     }
 
     /// A restart that blocked until the unit was up answered when it returned; otherwise the
@@ -113,7 +114,7 @@ impl<'a> Timings<'a> {
 
     /// A restart that is not awaited answered when its command returned.
     pub fn settled_on_return(&mut self, unit: &str) {
-        let at = self.returned.get(unit).copied().unwrap_or_else(Instant::now);
+        let at = self.returned.get(unit).copied().unwrap_or_else(self.now);
         self.finish(unit, at);
     }
 }
