@@ -270,3 +270,21 @@ fn a_hand_written_resolve_steps_refusal_is_a_config_fault() {
         .to_string();
     assert!(is_config_fault(&refusal), "{refusal}");
 }
+
+#[test_id(tscbii7)]
+#[test]
+fn an_error_in_a_crate_relative_file_is_touched_by_no_member() {
+    let ds = [MemberDiff {
+        id: "sp-a".into(),
+        paths: vec!["spira-runtime/src/lib.rs".into()],
+        added: String::new(),
+    }];
+    let at = |file: &str| CompileError {
+        head: "error".into(),
+        message: "boom".into(),
+        file: file.into(),
+        line: 7,
+    };
+    assert!(touchers(&at("src/lib.rs"), &ds).is_empty());
+    assert_eq!(touchers(&at("spira-runtime/src/lib.rs"), &ds).len(), 1);
+}
