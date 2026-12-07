@@ -19,7 +19,7 @@ use std::time::Duration;
 use rebase_stale::branch::{self, BranchConfig};
 use rebase_stale::engine::{self, Config};
 use rebase_stale::resolve::Rules;
-use rebase_stale::seam::LibSeam;
+use rebase_stale::seam::{LibSeam, Seam};
 use spira_config::process::cfg;
 
 fn die2(msg: &str) -> ExitCode {
@@ -69,6 +69,15 @@ fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     println!("{}", r.conflicts);
     println!("{}", r.refused_reason);
     ExitCode::from(1)
+}
+
+/// `act`, which may move the bead's branch. It is run detached, so nothing else is there to say so.
+fn said<T>(id: &str, repo_arg: Option<&str>, seam: &LibSeam, act: impl FnOnce() -> T) -> T {
+    let name = repo_arg.filter(|n| !n.is_empty()).map(str::to_string).or_else(|| seam.home_repo().ok());
+    let Some((name, info)) = name.and_then(|n| seam.repo(&n).ok().map(|i| (n, i))) else { return act() };
+    let refname = format!("refs/heads/spira/{id}");
+    let refs = spira_pub::refs::RefBus::configured("rebase-stale");
+    refs.around(&name, &refname, || spira_config::git_refs::sha_of(Path::new(&info.path), &refname), act)
 }
 
 /// `recut-onto <branch> <onto> <repo> <name>` — lib.sh `recut_onto`'s shim target. Always
@@ -149,7 +158,7 @@ fn dispatch() -> ExitCode {
     };
     let seam = LibSeam::new(home, lc, PathBuf::from(queue), run.clone());
     let rules = Rules::standard(Some(run.join("rebase-stale.target")));
-    let r = engine::run(&id, repo_arg.as_deref(), &config, &seam, &rules);
+    let r = said(&id, repo_arg.as_deref(), &seam, || engine::run(&id, repo_arg.as_deref(), &config, &seam, &rules));
     if let Some(s) = r.stdout {
         println!("{s}");
     }

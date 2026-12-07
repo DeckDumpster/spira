@@ -175,7 +175,7 @@ fn a_quiet_tick_of_each_task_that_read_the_store_every_tick_never_reaches_its_so
     let repo = Repo { name: "alpha".into(), path: repo_dir.clone(), base: "main".into(), forge: "forge".into(), land: Land::Local };
     let map = format!("alpha|{}|queue.local|main\n", repo_dir.display());
     let reg = spira_config::repos::Registry::new(Some(&map), &BTreeMap::new(), dir.path());
-    let reads = spira_runtime::tasks::a::sift::Reads { lc: &lc, views: &installed, reg: &reg, wiki: "", identity_projects: "", work: dir.path().join("sift") };
+    let reads = spira_runtime::tasks::a::sift::Reads { lc: &lc, views: &installed, reg: &reg, wiki: "", identity_projects: "", work: dir.path().join("sift"), refs: &spira_pub::refs::RefBus::off() };
 
     let map = dir.path().join("repos");
     std::fs::write(&map, "alpha|/x|queue.local|main\n").unwrap();

@@ -16,6 +16,7 @@ use runtime::ports::{SeededRng, VirtualClock};
 use runtime::sources::Sources;
 use runtime::{Command, Ctx, Engine, Event, EventKind, EventKindTag, Executor, FileChanged, Handler, MemJournal, Projection, Registration, TopicChanged, TOPIC_CHANGED};
 use spira_runtime::sources::topic::TopicSource;
+use spira_runtime::tasks::a::landing::Leg;
 use spira_runtime::tasks::a::publish::edge::push_forge;
 use spira_runtime::tasks::a::queue_step::{self, Step};
 use spira_runtime::tasks::{self, Task};
@@ -204,4 +205,26 @@ fn a_publish_push_and_a_local_fast_forward_each_publish_the_ref_they_moved_retai
         let held: Vec<serde_json::Value> = broker.retained(&format!("ref/planted/{refname}")).iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
         assert_eq!(held, [serde_json::json!({"repo": "planted", "ref": refname, "old": first, "new": second})], "{refname}");
     }
+}
+
+#[test_id(t650y2f)]
+#[test]
+fn a_landing_fetch_that_brings_a_forge_merge_publishes_the_tracking_ref() {
+    let _env = testkit::env_read();
+    let broker = testkit::broker::Broker::up();
+    let tree = testkit::TempDir::new("landing-fetch");
+    let (forge, repo) = (tree.path().join("forge"), tree.path().join("repo"));
+    std::fs::create_dir_all(&forge).unwrap();
+    git(&forge, &["init", "-q", "-b", "main"]);
+    let first = commit(&forge);
+    git(tree.path(), &["clone", "-q", "forge", "repo"]);
+    let merged = commit(&forge);
+
+    let fx = effects(broker.socket());
+    let input = serde_json::to_string(&Leg { repo: "planted".into(), path: repo.display().to_string(), landref: "origin/main".into(), ..Leg::default() }).unwrap();
+    spira_runtime::tasks::a::landing::fetch(&fx.refs, &input).unwrap();
+    drop(fx);
+
+    let held: Vec<serde_json::Value> = broker.retained("ref/planted/refs/remotes/origin/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
+    assert_eq!(held, [serde_json::json!({"repo": "planted", "ref": "refs/remotes/origin/main", "old": first, "new": merged})]);
 }

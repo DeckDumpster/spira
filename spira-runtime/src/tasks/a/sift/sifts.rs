@@ -291,7 +291,11 @@ fn open_round(
 
 /// Fetches the base's remote so the screen judges against what the remote holds; a local
 /// landing ref has none. A failed fetch refuses: an unrefreshed base is the wrong base.
-fn fetch_base(repo: &Repo) -> Result<(), String> {
+fn fetch_base(refs: &spira_pub::refs::RefBus, repo: &Repo) -> Result<(), String> {
+    crate::tasks::a::queue_step::edge::fetching(refs, &repo.name, &repo.path, &repo.base, || fetch_remote(repo))
+}
+
+fn fetch_remote(repo: &Repo) -> Result<(), String> {
     if repo.local {
         return Ok(());
     }
@@ -514,6 +518,7 @@ pub struct Reads<'a> {
     pub wiki: &'a str,
     pub identity_projects: &'a str,
     pub work: PathBuf,
+    pub refs: &'a spira_pub::refs::RefBus,
 }
 
 /// Every `queue` and `queue.local` repository, with whether it is local.
@@ -599,7 +604,7 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
     if pool.is_empty() {
         return Ok(f);
     }
-    f.fetched = fetch_base(&repo).is_ok();
+    f.fetched = fetch_base(r.refs, &repo).is_ok();
     if !f.fetched {
         return Ok(f);
     }
@@ -656,8 +661,8 @@ fn rows_of_with(lc: &LcClient, ids: &[String]) -> Result<Vec<Value>, String> {
 }
 
 /// Fetches `name`'s base remote: what the screen's pass is refused without.
-pub fn fetch_repo_base(reg: &Registry, name: &str, local: bool) -> Result<(), String> {
-    fetch_base(&find_repo(reg, name, local)?)
+pub fn fetch_repo_base(refs: &spira_pub::refs::RefBus, reg: &Registry, name: &str, local: bool) -> Result<(), String> {
+    fetch_base(refs, &find_repo(reg, name, local)?)
 }
 
 /// Supersedes `id` by `keeper` through the store's close.

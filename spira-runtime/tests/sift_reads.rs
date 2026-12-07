@@ -77,7 +77,7 @@ fn observe_repo_reads_stacks_from_the_pool_rows_and_prerequisites_in_one_list_id
     let map = format!("alpha|{}|queue.local|main\n", repo_dir.display());
     let reg = spira_config::repos::Registry::new(Some(&map), &BTreeMap::new(), dir.path());
     let views = store_view::Projection::new(lc.clone(), Duration::from_secs(30), Arc::new(std::time::Instant::now));
-    let reads = spira_runtime::tasks::a::sift::Reads { lc: &lc, views: &views, reg: &reg, wiki: "", identity_projects: "", work: dir.path().join("sift") };
+    let reads = spira_runtime::tasks::a::sift::Reads { lc: &lc, views: &views, reg: &reg, wiki: "", identity_projects: "", work: dir.path().join("sift"), refs: &spira_pub::refs::RefBus::off() };
 
     let f = spira_runtime::tasks::a::sift::observe_repo(&reads, "alpha", true).expect("sift reads its repo");
 

@@ -537,6 +537,7 @@ mod tests {
         beads: FBeads,
         tools: FTools,
         files: Files,
+        refs: spira_pub::refs::RefBus,
         _dir: crate::testutil::TmpDir,
         logs: RefCell<Vec<String>>,
     }
@@ -549,6 +550,7 @@ mod tests {
                 beads: FBeads::default(),
                 tools: FTools::default(),
                 files: Files::new(&dir),
+                refs: spira_pub::refs::RefBus::off(),
                 _dir: dir,
                 logs: RefCell::new(Vec::new()),
             }
@@ -556,7 +558,7 @@ mod tests {
         fn run(&self, br: &str, id: &str, tip: &str) -> i32 {
             let row = repo_row();
             let log = |m: &str| self.logs.borrow_mut().push(m.to_string());
-            let ctx = Ctx { lib: &self.lib, git: &self.git, beads: &self.beads, tools: &self.tools, files: &self.files, refs: &OFF_REFS, pr_refresh_max: 5, log: &log };
+            let ctx = Ctx { lib: &self.lib, git: &self.git, beads: &self.beads, tools: &self.tools, files: &self.files, refs: &self.refs, pr_refresh_max: 5, log: &log };
             run(&ctx, Path::new("repo"), br, id, "origin/main", "spira", tip, "refs/remotes/origin/main", &row)
         }
     }
@@ -571,6 +573,26 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(f.logs.borrow().iter().any(|l| l.contains("opened a pull request")));
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(t29u3i7)]
+    #[test]
+    fn a_pull_requests_force_push_publishes_the_branch_it_moved_retained() {
+        let broker = testkit::broker::Broker::up();
+        let mut f = Fixture::new();
+        let socket = broker.socket().to_path_buf();
+        f.refs = spira_pub::refs::RefBus::with(move || {
+            let mut options = spira_pub::Options::new(&socket, std::sync::Arc::new(ports::VirtualClock::new(0)), Box::new(ports::SeededRng::new(1)));
+            options.connect_deadline = std::time::Duration::from_secs(3600);
+            spira_pub::Publisher::with("landing-refs", options)
+        });
+        f.tools.pr_create_n.set(Some(9));
+        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        f.refs = spira_pub::refs::RefBus::off();
+        let held: Vec<serde_json::Value> = broker.retained("ref/spira/refs/remotes/origin/spira/sp-a").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
+        assert_eq!(held, [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/spira/sp-a", "old": "refs/remotes/origin/spira/sp-a-sha", "new": "t1"})]);
     }
 
     #[test_id(t34q97f)]

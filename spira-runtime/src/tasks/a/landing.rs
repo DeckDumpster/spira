@@ -830,10 +830,13 @@ pub fn ask(e: &crate::Effects, input: &str) -> Result<String, String> {
 
 /// `rebase_branch <br> <onto> <repo> <name>` (`rebase-stale rebase-branch`): a [`RebaseOutcome`]
 /// body; any exit but 0 or 1 is the effect failing.
-pub fn rebase_branch(input: &str) -> Result<String, String> {
+pub fn rebase_branch(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, String> {
     let leg = leg_of(input, REBASE)?;
     let fmt = registry()?.format(&leg.repo).unwrap_or_default();
-    let outcome = match tool(REBASE, "rebase-stale", &["rebase-branch", &leg.br, &leg.base_fq, &leg.path, &leg.repo, &fmt], 115)? {
+    let refname = format!("refs/heads/{}", leg.br);
+    let tip = || spira_config::git_refs::sha_of(std::path::Path::new(&leg.path), &refname);
+    let rebase = || tool(REBASE, "rebase-stale", &["rebase-branch", &leg.br, &leg.base_fq, &leg.path, &leg.repo, &fmt], 115);
+    let outcome = match refs.around(&leg.repo, &refname, tip, rebase)? {
         (Some(0), _) => RebaseOutcome::Ok,
         (Some(1), out) => RebaseOutcome::Conflict { detail: out.lines().last().unwrap_or("").trim().to_string() },
         (code, out) => return Err(format!("{REBASE}: rebase-stale rebase-branch exited {code:?}: {}", out.trim())),
@@ -851,10 +854,11 @@ pub fn confine(input: &str) -> Result<String, String> {
 }
 
 /// `spira_git_push --force-with-lease -u <remote> <br>` (`queue-helpers git-push`).
-pub fn force_push(input: &str) -> Result<String, String> {
+pub fn force_push(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, String> {
     let leg = leg_of(input, FORCE_PUSH)?;
     let remote = spira_config::repos::ref_remote(&leg.landref, Some(&leg.path)).unwrap_or_else(|| "origin".into());
-    match tool(FORCE_PUSH, "queue-helpers", &["git-push", &leg.path, "-q", "--force-with-lease", "-u", &remote, &leg.br], 55)? {
+    let push = || tool(FORCE_PUSH, "queue-helpers", &["git-push", &leg.path, "-q", "--force-with-lease", "-u", &remote, &leg.br], 55);
+    match crate::tasks::a::queue_step::edge::fetching(refs, &leg.repo, std::path::Path::new(&leg.path), &format!("{remote}/{}", leg.br), push)? {
         (Some(0), _) => Ok(format!("pushed {}", leg.br)),
         (_, out) => Err(format!("{FORCE_PUSH}: {}", out.trim())),
     }

@@ -1658,6 +1658,7 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "system-paths",

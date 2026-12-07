@@ -37,6 +37,8 @@ struct FGit {
     /// `Some(message)` makes every fetch fail with it.
     fetch_err: RefCell<Option<String>>,
     /// Fetches that succeed before `fetch_err` applies.
+    /// What a fetch brings in.
+    arrives: RefCell<Option<(String, String)>>,
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
     branch_set_fails: Cell<bool>,
@@ -147,6 +149,9 @@ impl Git for FGit {
         self.calls
             .borrow_mut()
             .push(format!("fetch {remote} {branch}"));
+        if let Some((refname, sha)) = self.arrives.borrow().clone() {
+            self.set(&refname, &sha);
+        }
         if self.fetch_ok_first.get() > 0 {
             self.fetch_ok_first.set(self.fetch_ok_first.get() - 1);
             return Ok(());
@@ -5291,6 +5296,22 @@ fn a_local_land_publishes_the_land_refs_old_and_new_commit_retained() {
     t.certify("spira", T1, gate::cert::Source::Round, "-");
     assert_eq!(t.run(&["land-local", "--head", "h1", "--members", "sp-a:ta"]), 0, "{}", t.err());
     assert_eq!(retained_land_ref(&mut t, &broker), [serde_json::json!({"repo": "spira", "ref": "refs/heads/local/main", "old": "b0", "new": "h1"})]);
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tomzpdw)]
+#[test]
+fn a_publish_whose_fetch_finds_the_forge_branch_moved_publishes_that_ref() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = deny_list_publish_world();
+    t.refs = refs_on(broker.socket());
+    t.lib.push_ok.set(false);
+    t.git.set("refs/remotes/origin/main", "m0");
+    *t.git.arrives.borrow_mut() = Some(("refs/remotes/origin/main".into(), "m1".into()));
+    t.run(&["publish"]);
+    t.refs = spira_pub::refs::RefBus::off();
+    let held: Vec<serde_json::Value> = broker.retained("ref/spira/refs/remotes/origin/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
+    assert_eq!(held, [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "m0", "new": "m1"})]);
 }
 
 #[cfg(feature = "integration")]
