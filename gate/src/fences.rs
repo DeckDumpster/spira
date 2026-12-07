@@ -8,6 +8,10 @@
 
 use spira_config::bounded::Counted as _;
 use crate::def::{Bin, Def};
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// The package whose step the round runs as its own lint, never as a listed fence.
 pub const LINT_PACKAGE: &str = "spira-lint";
@@ -122,7 +126,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 /// `gate fence-run <name> --repo <root> --tip <sha> --base <ref>`: one fence of the tip's own
-/// `gate.steps`, run in a throwaway checkout of the tip. A bin the fence reads is the installed
+/// `gate.steps`, run in a throwaway clone at the tip. A bin the fence reads is the installed
 /// one by bare name, except the gate itself; the round, which builds the tree's own, is what
 /// finally judges. Exit 0 the
 /// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, or the fence
@@ -157,20 +161,98 @@ fn run_with(args: &[String], envs: &[(String, String)]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
-    let tree = std::env::temp_dir().join(format!("gate-fence-run-{}-{}", std::process::id(), name));
-    let git = |args: &[&str]| {
-        // batch-job: one worktree add or remove
-        spira_config::bounded::bounded_for("git", "60").arg("-C").arg(&repo).args(args).output()
+    let checkout = match Checkout::of(&repo, &tip, &name) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("gate fence-run: cannot check out {tip} in {repo}: {e}");
+            return 2;
+        }
     };
-    let _ = git(&["worktree", "prune"]);
-    let added = git(&["worktree", "add", "-q", "--detach", &tree.display().to_string(), &tip]);
-    if !added.as_ref().is_ok_and(|o| o.status.success()) {
-        eprintln!("gate fence-run: cannot check out {tip} in {repo}");
-        return 2;
+    run_in(&checkout.tree, &name, &base, envs)
+}
+
+const TREE_PREFIX: &str = "gate-fence-clone-";
+
+/// The tip checked out in a clone, removed on drop. Never a worktree: that registers itself in
+/// the repository, and a run killed mid-checkout leaves a locked registration nothing prunes.
+struct Checkout {
+    tree: PathBuf,
+    /// An `flock` on the tree for as long as this run lives, so no other run sweeps it.
+    _held: File,
+}
+
+impl Checkout {
+    fn of(repo: &str, tip: &str, name: &str) -> Result<Checkout, String> {
+        let root = std::env::temp_dir();
+        sweep(&root);
+        let tree = root.join(format!("{TREE_PREFIX}{}-{name}", std::process::id()));
+        let held = claim(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+        let checkout = Checkout { tree, _held: held };
+        let tree = checkout.tree.display().to_string();
+        let git_dir = format!("{tree}/.git");
+        let git = |args: &[&str]| {
+            // batch-job: one local clone or checkout
+            let out = spira_config::bounded::bounded_for("git", "60")
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .output()
+                .map_err(|e| format!("git: {e}"))?;
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            } else {
+                Err(format!("git {}: {} {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim()))
+            }
+        };
+        // Resolved in the caller's repository: `HEAD` names something else in the clone.
+        let sha = git(&["-C", repo, "rev-parse", "--verify", &format!("{tip}^{{commit}}")])?;
+        // A mirror, so a fence finds every ref under the name the repository gives it.
+        git(&["clone", "-q", "--shared", "--mirror", repo, &git_dir])?;
+        git(&["--git-dir", &git_dir, "config", "core.bare", "false"])?;
+        git(&["--git-dir", &git_dir, "--work-tree", &tree, "checkout", "-q", "-f", "--detach", &sha])?;
+        Ok(checkout)
     }
-    let rc = run_in(&tree, &name, &base, envs);
-    let _ = git(&["worktree", "remove", "--force", &tree.display().to_string()]);
-    rc
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.tree) {
+            eprintln!("gate fence-run: cannot remove {}: {e}", self.tree.display());
+        }
+    }
+}
+
+fn flock(f: &File, how: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: flock on a descriptor we own; closing it releases the lock.
+    match unsafe { libc::flock(f.as_raw_fd(), how) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Makes `tree` and locks it. A sweep may remove the directory between the two, so the lock
+/// counts only once the path still names the locked directory.
+fn claim(tree: &Path) -> std::io::Result<File> {
+    loop {
+        std::fs::create_dir_all(tree)?;
+        let held = File::open(tree)?;
+        flock(&held, libc::LOCK_EX)?;
+        if std::fs::metadata(tree).is_ok_and(|m| held.metadata().is_ok_and(|h| h.ino() == m.ino())) {
+            return Ok(held);
+        }
+    }
+}
+
+/// Removes the trees of runs that were killed before they could: those nobody holds locked.
+fn sweep(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(TREE_PREFIX)) {
+        let Ok(held) = File::open(entry.path()) else { continue };
+        if flock(&held, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, String)]) -> i32 {
