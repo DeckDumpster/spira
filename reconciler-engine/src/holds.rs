@@ -61,9 +61,10 @@ pub fn key_of(bead: &str, kind: Kind) -> String {
 }
 
 /// The newest open ask about a bead, when it was opened, and the mailbox its question went to.
+/// `delivered_at` is `None` when the store records no open time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskMail {
-    pub delivered_at: u64,
+    pub delivered_at: Option<u64>,
     pub mailbox: String,
 }
 
@@ -157,7 +158,7 @@ pub enum Action {
     TripBreaker { exits: Vec<Exit>, window_secs: u64, no_verdict: Option<NoVerdict> },
     LiftWait { until: u64 },
     RaiseAsk,
-    ResurfaceAsk { delivered_at: u64, mailbox: String },
+    ResurfaceAsk { delivered_at: Option<u64>, mailbox: String },
     /// The poison note to the Concierge; `no_verdict` says why no agent's verdict replaced it.
     DiagnosePoison { no_verdict: Option<NoVerdict> },
     RemindManual,
@@ -203,8 +204,9 @@ pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u
                 (!recently).then_some(Action::RaiseAsk)
             }
             Some(m) => {
-                let stale = now.saturating_sub(m.delivered_at) >= ASK_RESURFACE_SECS;
-                let done = last_acted.is_some_and(|t| t >= m.delivered_at);
+                // An undated ask cannot be aged, so it is said to be undated at once.
+                let stale = m.delivered_at.is_none_or(|at| now.saturating_sub(at) >= ASK_RESURFACE_SECS);
+                let done = last_acted.is_some_and(|t| m.delivered_at.is_none_or(|at| t >= at));
                 (stale && !done).then(|| Action::ResurfaceAsk { delivered_at: m.delivered_at, mailbox: m.mailbox.clone() })
             }
         },

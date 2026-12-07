@@ -143,7 +143,8 @@ pub fn ends_terminal(history_json: &str) -> Result<bool, String> {
 
 const TERMINAL_STATES: [&str; 4] = ["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
 
-/// The newest open ask per work bead, from `spira-lc list-asks`. An unreadable list is `Err`:
+/// The newest open ask per work bead, from `spira-lc list-asks`; a dated ask is newer than an
+/// undated one. An unreadable list is `Err`:
 /// "cannot tell", never "no asks".
 pub fn open_asks(list_asks_json: &str) -> Result<BTreeMap<String, AskMail>, String> {
     let mut out: BTreeMap<String, AskMail> = BTreeMap::new();
@@ -151,7 +152,7 @@ pub fn open_asks(list_asks_json: &str) -> Result<BTreeMap<String, AskMail>, Stri
         if ask.work_bead.is_empty() {
             continue;
         }
-        let at = u64::try_from(ask.opened_at).unwrap_or(0);
+        let at = ask.opened_at.and_then(|t| u64::try_from(t).ok());
         if out.get(&ask.work_bead).is_none_or(|m| at > m.delivered_at) {
             out.insert(ask.work_bead, AskMail { delivered_at: at, mailbox: ASK_MAILBOX.to_string() });
         }
@@ -408,11 +409,16 @@ impl Live<'_> {
                     age_h(hold.since, now)
                 ),
             ),
-            Action::ResurfaceAsk { delivered_at, mailbox } => self.send(
-                mailbox,
-                &format!("HOLD SWEEP: {bead} has waited {}h for an answer", now.saturating_sub(*delivered_at) / 3600),
-                &format!("bead: {bead}\nquestion: {reason}\n\nThe question was delivered {}h ago and the bead is still held on it. This is the one reminder; the sweep does not lift an ask.\n", now.saturating_sub(*delivered_at) / 3600),
-            ),
+            Action::ResurfaceAsk { delivered_at, mailbox } => {
+                let (subject, waited) = match delivered_at {
+                    Some(at) => {
+                        let hours = now.saturating_sub(*at) / 3600;
+                        (format!("HOLD SWEEP: {bead} has waited {hours}h for an answer"), format!("The question was delivered {hours}h ago and the bead is still held on it."))
+                    }
+                    None => (format!("HOLD SWEEP: {bead} is held on an ask with no recorded open time"), format!("The open ask on {bead} has no recorded open time, so how long it has waited is unknown.")),
+                };
+                self.send(mailbox, &subject, &format!("bead: {bead}\nquestion: {reason}\n\n{waited} This is the one reminder; the sweep does not lift an ask.\n"))
+            }
             Action::DiagnosePoison { no_verdict } => {
                 let missing = no_verdict.as_ref().map(|n| format!("{}\n\n", n.line())).unwrap_or_default();
                 let history = self.lc(&["history", bead, "--machine", "bead"]).map(|h| history_tail(&h)).unwrap_or_else(|e| format!("(history unreadable: {e})\n"));
@@ -516,9 +522,9 @@ mod tests {
     }
 
     const OPEN_ASKS: &str = r#"[
-      {"ask_id":"sp-ask-old","opened_at":100,"title":"q","class":"design","work_bead":"sp-a"},
-      {"ask_id":"sp-ask-new","opened_at":300,"title":"q","class":"design","work_bead":"sp-a"},
-      {"ask_id":"sp-ask-free","opened_at":50,"title":"q","class":"design","work_bead":""}
+      {"ask_id":"sp-ask-old","opened_at":"100","title":"q","class":"design","work_bead":"sp-a"},
+      {"ask_id":"sp-ask-new","opened_at":"300","title":"q","class":"design","work_bead":"sp-a"},
+      {"ask_id":"sp-ask-free","opened_at":"50","title":"q","class":"design","work_bead":""}
     ]"#;
 
     #[test_id(toemfhu)]
@@ -526,7 +532,7 @@ mod tests {
     fn an_open_ask_is_asked_from_its_newest_row_and_one_with_no_work_bead_names_nothing() {
         let asks = open_asks(OPEN_ASKS).unwrap();
         assert_eq!(asks.len(), 1);
-        assert_eq!(asks["sp-a"], AskMail { delivered_at: 300, mailbox: "operator".into() });
+        assert_eq!(asks["sp-a"], AskMail { delivered_at: Some(300), mailbox: "operator".into() });
     }
 
     #[test_id(tuj5wwe)]
@@ -650,7 +656,8 @@ mod tests {
             Action::TripBreaker { exits: exits_of(&["gave up", "blocked on x"]), window_secs: 10_800, no_verdict: None },
             Action::TripBreaker { exits: exits_of(&["gave up", "blocked on x"]), window_secs: 10_800, no_verdict: missing("no verdict by the deadline") },
             Action::RaiseAsk,
-            Action::ResurfaceAsk { delivered_at: 1_000, mailbox: "concierge".into() },
+            Action::ResurfaceAsk { delivered_at: Some(1_000), mailbox: "concierge".into() },
+            Action::ResurfaceAsk { delivered_at: None, mailbox: "concierge".into() },
             Action::DiagnosePoison { no_verdict: None },
             Action::DiagnosePoison { no_verdict: missing("the verdict could not be read") },
             Action::RemindManual,
@@ -824,7 +831,7 @@ mod tests {
         }
 
         fn open_ask_at(opened_at: u64) -> String {
-            format!(r#"[{{"ask_id":"sp-ask","opened_at":{opened_at},"title":"q","class":"design","work_bead":"{BEAD}"}}]"#)
+            format!(r#"[{{"ask_id":"sp-ask","opened_at":"{opened_at}","title":"q","class":"design","work_bead":"{BEAD}"}}]"#)
         }
 
         fn subjects(&self) -> Vec<String> {
@@ -1059,6 +1066,32 @@ mod tests {
         assert!(rig.subjects()[0].contains(&format!("{BEAD} has waited 25h for an answer")), "{:?}", rig.subjects());
         rig.pass(T0 + 100 + DAY + 7200, false);
         assert_eq!(rig.mail.borrow().len(), 1);
+    }
+
+    #[test_id(t68qtfy)]
+    #[test]
+    fn an_ask_is_reminded_a_day_after_the_open_time_list_asks_prints_and_not_before() {
+        let mut rig = Rig::ask_held(Some(Rig::open_ask_at(T0 + 100)));
+        rig.pass(T0 + 100 + 300, false);
+        assert!(rig.mail.borrow().is_empty(), "{:?}", rig.subjects());
+        rig.pass(T0 + 100 + DAY + 3600, false);
+        assert_eq!(rig.mailboxes(), vec!["operator"]);
+        assert!(rig.subjects()[0].contains("has waited 25h for an answer"), "{:?}", rig.subjects());
+    }
+
+    #[test_id(t2ebtj7)]
+    #[test]
+    fn an_ask_with_no_open_time_is_reported_once_as_undated_and_counts_no_hours() {
+        let asks = format!(r#"[{{"ask_id":"sp-ask","title":"q","class":"design","work_bead":"{BEAD}"}}]"#);
+        let mut rig = Rig::ask_held(Some(asks));
+        rig.pass(T0 + 200, false);
+        rig.pass(T0 + 200 + 2 * DAY, false);
+        assert_eq!(rig.mailboxes(), vec!["operator"], "{:?}", rig.subjects());
+        let mail = &rig.mail.borrow()[0];
+        let said = format!("{}\n{}", mail.subject, mail.body);
+        assert!(mail.subject.contains(BEAD) && mail.subject.contains("no recorded open time"), "{said}");
+        assert!(mail.body.contains(BEAD) && mail.body.contains("no recorded open time"), "{said}");
+        assert!(!said.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'h'), "{said}");
     }
 
     #[test_id(tlnogcj)]

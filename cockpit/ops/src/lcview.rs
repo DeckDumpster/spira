@@ -285,19 +285,26 @@ pub fn live_row(r: &serde_json::Value) -> Result<(Row, Meta), String> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AskRow {
     pub id: String,
-    pub opened_at: i64,
+    pub opened_at: Option<i64>,
     pub title: String,
     pub class: String,
     #[serde(default)]
     pub work_bead: String,
 }
 
+/// Oldest first; an ask with no open time goes ahead of every dated one, by id.
+fn ask_order(a: &AskRow, b: &AskRow) -> std::cmp::Ordering {
+    (a.opened_at, &a.id).cmp(&(b.opened_at, &b.id))
+}
+
 /// The open asks as `AskRow`s; a list that cannot be parsed is an error, never no asks.
 pub fn ask_rows(list_asks_out: &str) -> Result<Vec<AskRow>, String> {
-    Ok(spira_store::asks::parse(list_asks_out)?
+    let mut rows: Vec<AskRow> = spira_store::asks::parse(list_asks_out)?
         .into_iter()
         .map(|a| AskRow { id: a.ask_id, opened_at: a.opened_at, title: a.title, class: a.class, work_bead: a.work_bead })
-        .collect())
+        .collect();
+    rows.sort_by(ask_order);
+    Ok(rows)
 }
 
 /// One open duty, as `spira-lc list-duties` prints it.
@@ -1905,12 +1912,12 @@ pub fn view(s: &Snapshot) -> View {
     let blocked_row = |r: &Row| r.blocker.as_deref().is_some_and(|b| !b.is_empty());
     let is_ask = |id: &str| !s.ask_label.is_empty() && s.meta.get(id).is_some_and(|m| m.labels.contains(&s.ask_label));
     let mut asks: Vec<&AskRow> = s.asks.iter().collect();
-    asks.sort_by(|a, b| a.opened_at.cmp(&b.opened_at).then_with(|| a.id.cmp(&b.id)));
+    asks.sort_by(|a, b| ask_order(a, b));
     v.decide = asks
         .iter()
         .map(|a| Item {
             id: a.id.clone(),
-            age: age(s.now - a.opened_at),
+            age: a.opened_at.map_or_else(|| "?".into(), |at| age(s.now - at)),
             class: a.class.clone(),
             repo: repo_of(&a.work_bead),
             work_bead: a.work_bead.clone(),
@@ -2514,7 +2521,7 @@ mod tests {
     #[test]
     fn a_pane_with_no_store_running_keeps_its_rows_and_asks_and_says_how_old_they_are() {
         let mut last = snap(vec![row("sp-keep", "WORKING", 99_000)]);
-        last.asks.push(AskRow { id: "sp-ask".into(), opened_at: 99_000, title: "carried question".into(), class: "design".into(), work_bead: String::new() });
+        last.asks.push(AskRow { id: "sp-ask".into(), opened_at: Some(99_000), title: "carried question".into(), class: "design".into(), work_bead: String::new() });
         let mut new = Snapshot {
             now: last.now + 14,
             not_running: true,
@@ -2837,6 +2844,18 @@ mod tests {
         assert!(ask_rows("[]").unwrap().is_empty());
     }
 
+    #[test_id(tp7iy6y)]
+    #[test]
+    fn asks_come_back_oldest_open_first_and_an_undated_one_ahead_of_them() {
+        let out = r#"[{"ask_id":"sp-a","opened_at":"200"},{"ask_id":"sp-b","opened_at":"100"}]"#;
+        let ids = |out: &str| ask_rows(out).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(out), ["sp-b", "sp-a"]);
+        let mut s = snap(vec![]);
+        s.asks = ask_rows(r#"[{"ask_id":"sp-a","opened_at":"200"},{"ask_id":"sp-c"}]"#).unwrap();
+        let v = view(&s);
+        assert_eq!(v.decide.iter().map(|i| (i.id.as_str(), i.age == "?")).collect::<Vec<_>>(), [("sp-c", true), ("sp-a", false)]);
+    }
+
     #[test_id(tga435i)]
     #[test]
     fn a_question_for_the_operator_is_in_decide_and_never_counted_as_claimable_work() {
@@ -2844,8 +2863,8 @@ mod tests {
         s.ask_label = "fixture-ask-label".into();
         s.claimable = Some(vec!["sp-ask1".into(), "sp-work1".into()]); // even listed, an ask is never NEXT
         s.asks = vec![
-            AskRow { id: "sp-newer".into(), opened_at: 90_000, title: "newer ask".into(), class: "policy".into(), ..Default::default() },
-            AskRow { id: "sp-older".into(), opened_at: 80_000, title: String::new(), class: String::new(), ..Default::default() },
+            AskRow { id: "sp-newer".into(), opened_at: Some(90_000), title: "newer ask".into(), class: "policy".into(), ..Default::default() },
+            AskRow { id: "sp-older".into(), opened_at: Some(80_000), title: String::new(), class: String::new(), ..Default::default() },
         ];
         s.meta.insert("sp-older".into(), Meta { title: "older ask".into(), ..Default::default() });
         for id in ["sp-ask1", "sp-done-ask"] {
@@ -2864,8 +2883,8 @@ mod tests {
     fn an_ask_shows_its_work_beads_repo_and_an_ask_about_no_bead_shows_no_tag() {
         let mut s = snap(vec![Row { repo: "cubby".into(), ..row("sp-work", "READY", 90_000) }]);
         s.asks = vec![
-            AskRow { id: "sp-a1".into(), opened_at: 1, title: "about work".into(), work_bead: "sp-work".into(), ..Default::default() },
-            AskRow { id: "sp-a2".into(), opened_at: 2, title: "about nothing".into(), ..Default::default() },
+            AskRow { id: "sp-a1".into(), opened_at: Some(1), title: "about work".into(), work_bead: "sp-work".into(), ..Default::default() },
+            AskRow { id: "sp-a2".into(), opened_at: Some(2), title: "about nothing".into(), ..Default::default() },
         ];
         let v = view(&s);
         let line = |t: &str| plain(&render(&v, 120)).lines().find(|l| l.contains(t)).unwrap().to_string();
@@ -2878,7 +2897,7 @@ mod tests {
     #[test]
     fn an_ask_with_no_bead_row_takes_its_title_from_the_content_store() {
         let mut s = snap(vec![]);
-        s.asks = vec![AskRow { id: "sp-dec".into(), opened_at: 1, title: String::new(), class: String::new(), ..Default::default() }];
+        s.asks = vec![AskRow { id: "sp-dec".into(), opened_at: Some(1), title: String::new(), class: String::new(), ..Default::default() }];
         let content: Vec<serde_json::Value> = serde_json::from_str(r#"[{"id":"sp-dec","title":"Fill credentials?"}]"#).unwrap();
         fill_ask_titles(&mut s.asks, &content);
         let v = view(&s);

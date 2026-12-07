@@ -8,7 +8,7 @@ fn hold(kind: Kind, since: Option<u64>, detail: Option<&str>) -> Hold {
 }
 
 fn mail(delivered_at: u64) -> AskMail {
-    AskMail { delivered_at, mailbox: "operator".into() }
+    AskMail { delivered_at: Some(delivered_at), mailbox: "operator".into() }
 }
 
 #[test_id(t943dzj)]
