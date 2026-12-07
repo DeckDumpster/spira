@@ -83,8 +83,13 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(queue.join("publish"), "pr=7\nhead=h\nbranch=spira/publish/1\n").unwrap();
     spira_config::scoped_stop::pause_repo(&run, "ahead", &["publish".to_string()], "test", "held", "released", 1).unwrap();
-    spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the second observe answers");
+    let again = runtime::EffectSpec::probe("publish.observe", r#"{"read":true}"#, 1000);
+    spira_config::process::with_fresh(|| edge::observe(&e, "", &again)).unwrap().expect("the second observe answers");
     assert_eq!(lists(), [at("ahead"), at("settled")], "a record is asked about at the forge; a stopped lane is not");
+
+    spira_config::scoped_stop::unpause_repo(&run, "ahead", &["publish".to_string()]).unwrap();
+    spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the third observe answers");
+    assert_eq!(lists(), [at("ahead"), at("settled"), at("ahead")], "the read made under the stop does not serve the released lane");
 }
 
 /// A repo with a bare origin and a planted `refs/remotes/origin/main.lock` of the given age, run
@@ -172,4 +177,115 @@ fn an_observe_whose_fetch_fails_carries_gits_message() {
     let broken = &snap.repos["broken"];
     assert_eq!(broken.forge_sha, None);
     assert!(broken.fetch_error.as_ref().is_some_and(|m| m.contains("does not appear to be a git repository")), "{:?}", broken.fetch_error);
+}
+
+/// The real observe for `publish.observe`; every other effect of every task answers nothing.
+struct Observes(spira_runtime::Effects);
+
+impl runtime::host::EffectRunner for Observes {
+    fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
+        if spec.name != spira_runtime::tasks::a::publish::OBSERVE {
+            return Ok(String::new());
+        }
+        spira_config::process::with_fresh(|| edge::observe(&self.0, key, spec)).unwrap()
+    }
+}
+
+#[test_id(tbzn3zo)]
+#[test]
+fn publish_reads_the_forge_only_on_a_forge_cause() {
+    use runtime::host::{Submit, VirtualDriver};
+    use runtime::ports::VirtualClock;
+    use runtime::sources::{ScriptedSource, Sources};
+    use runtime::{EventKind, FileChanged, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink, StoreChanged};
+    use spira_runtime::tasks::a::publish;
+    use std::sync::Arc;
+
+    let dir = testkit::TempDir::new("publish-forge-causes");
+    let (run, queue) = (dir.join("run"), dir.join("queue"));
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(queue.join("spira")).unwrap();
+    let text = |p: &std::path::Path| p.display().to_string();
+    let (repo, forge) = (dir.join("repo"), dir.join("forge.git"));
+    std::fs::create_dir(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    sh(&repo, &["init", "-q", "--bare", &text(&forge)]);
+    sh(&repo, &["remote", "add", "origin", &text(&forge)]);
+    sh(&repo, &["push", "-q", "origin", "main"]);
+    sh(&repo, &["checkout", "-q", "-b", "local/main"]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "landed"]);
+    let head = spira_config::git_refs::sha_of(&repo, "local/main").unwrap();
+    // An open publish PR at this head with its CI pending: nothing to do until the forge says otherwise.
+    std::fs::write(queue.join("spira/publish"), format!("pr=7\nhead={head}\nbranch=spira/publish/1\n")).unwrap();
+    let map_path = dir.join("fixture.repos");
+    std::fs::write(&map_path, format!("spira|{}|queue.local|local/main|||\n", repo.display())).unwrap();
+
+    let calls = dir.join("calls");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    testkit::write_exe(bin.join("gh"), &format!("#!/bin/sh\necho \"gh $@\" >> {}\ncase \"$*\" in 'pr view'*state*) echo OPEN;; esac\n", calls.display()));
+    let path = std::env::var("PATH").unwrap();
+    let real_git = std::env::split_paths(&path).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
+    testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\ncase \"$3\" in fetch) echo \"git $3 $4 $5 $6\" >> {};; esac\nexec {} \"$@\"\n", calls.display(), real_git.display()));
+
+    let sock = dir.join("lc.sock");
+    store_socket(&sock);
+    let (run_s, map_s, sock_s, gh) = (text(&run), text(&map_path), text(&sock), text(&bin.join("gh")));
+    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run_s), ("SPIRA_REPO_MAP", &map_s), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_LC_SOCKET", &sock_s), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"), ("SPIRA_FORGE", ""), ("SPIRA_GH", &gh)]);
+    let home = spira_config::process::fixture_home();
+    let shimmed = format!("{}:{path}", bin.display());
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s)), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("PATH", Some(&shimmed))]);
+
+    const NOW: u64 = 1_794_294_300_000;
+    const STEP: u64 = 100_000;
+    let world = spira_runtime::world::World { run_dir: run.clone(), queue_dir: queue.clone(), repo_map: map_path.clone(), home_repo: "spira".into(), lc_socket: sock.clone(), ..Default::default() };
+    let mut settings = spira_runtime::settings::fixture();
+    settings.world = world.clone();
+    let refs = spira_config::process::with_fresh(|| spira_runtime::tasks::land_ref_files(&settings)).unwrap();
+    assert!(!refs.is_empty(), "no land ref file to move");
+
+    let delivery = |kind: ForgeKind, id: &str| Submit::new(&ForgeChanged::submit_id(id), runtime::FORGE_STREAM, ForgeChanged { repository: "acme/widgets".into(), kind, number: None }.kind());
+    let moved = |seq: u64, paths: Vec<std::path::PathBuf>| FileChanged { seq, paths: paths.iter().map(|p| text(p)).collect(), ..Default::default() }.submit();
+    let causes: Vec<(&str, bool, Submit)> = vec![
+        ("a change under lifecycle/", false, StoreChanged { rev: 3, keys: vec!["lifecycle/sp-a".into()], after: Some(2), ..Default::default() }.submit()),
+        ("a file change in the run directory", false, moved(1, vec![run.join("some.marker")])),
+        ("a pull_request delivery", true, delivery(ForgeKind::PullRequest, "pr")),
+        ("a push delivery", true, delivery(ForgeKind::Push, "push")),
+        ("publish_wanted", true, Submit::new("wanted", publish::STREAM, EventKind::new(publish::PUBLISH_WANTED, "{}"))),
+        ("a land-ref move", true, moved(2, refs)),
+    ];
+    let script = causes.iter().enumerate().map(|(i, (_, _, s))| (NOW + (i as u64 + 1) * STEP, Submit::new(&s.id, &s.stream, s.kind.clone()))).collect();
+
+    let clock = VirtualClock::new(NOW);
+    let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(2);
+    let effects = spira_runtime::Effects { world, ..Default::default() };
+    let mut engine = spira_config::process::with_fresh(|| spira_runtime::open_engine(&settings, MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10))).unwrap().unwrap().with_sweep(86_400_000, changes).with_forge_repos(["acme/widgets".to_string()].into());
+    spira_runtime::start_tasks(&mut engine);
+    let mut sources = Sources::default();
+    sources.register(Box::new(ScriptedSource::new("causes.script", Arc::new(clock.clone()), script))).unwrap();
+    let mut d = VirtualDriver::new(engine, clock, Arc::new(Observes(effects))).with_sources(sources).unwrap();
+
+    let take = || {
+        let asked = std::fs::read_to_string(&calls).unwrap_or_default();
+        let _ = std::fs::remove_file(&calls);
+        asked
+    };
+    let read = |asked: &str| asked.contains("git fetch --quiet origin main") && asked.contains("gh pr list") && asked.contains("gh pr view 7");
+    d.run_until(NOW + STEP / 2).unwrap();
+    let boot = take();
+    assert!(read(&boot), "the runtime's start reads the forge: {boot:?}");
+    for (i, (what, forge_cause, _)) in causes.iter().enumerate() {
+        if *what == "a land-ref move" {
+            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "landed again"]);
+        }
+        d.run_until(NOW + (i as u64 + 1) * STEP + STEP / 2).unwrap();
+        let asked = take();
+        if *forge_cause {
+            assert!(read(&asked), "{what} reads the forge: {asked:?}");
+        } else {
+            assert_eq!(asked, "", "{what} starts no fetch and no forge call");
+        }
+    }
 }

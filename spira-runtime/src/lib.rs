@@ -66,7 +66,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
-    let base = runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), topics: t.topics.iter().map(|f| f.to_string()).collect(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: t.name == tasks::f::duties::NAME || t.name == tasks::f::intake_gh::NAME, ..Default::default() };
+    let base = runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), forge: t.forge.to_vec(), topics: t.topics.iter().map(|f| f.to_string()).collect(), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.filter(|p| p.duty != tasks::Duty::Backstop).map(|p| (p.every)(s)), backstop_ms: t.period.filter(|p| p.duty == tasks::Duty::Backstop).map(|p| (p.every)(s)), keys: [tasks::f::duties::NAME, tasks::f::intake_gh::NAME, tasks::a::publish::NAME].contains(&t.name), ..Default::default() };
     if t.name == watchers::reconciler::NAME {
         row_host::wake_of(s, base)
     } else {
@@ -267,6 +267,8 @@ pub struct Effects {
     pub overrides_held: wiki_git::Held,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
+    /// What publish last read from each repo's forge.
+    pub publish_kept: tasks::a::publish::edge::Kept,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
     /// Asked once: a down broker must not make every observe wait out the connect deadline.
