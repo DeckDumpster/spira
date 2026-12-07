@@ -50,7 +50,7 @@
 //! | Corpus, Attributing, Certifying | observe: no leg, no recorded red, no verdict | Done (`abandon` as no-driver, pace Infra) |
 //! | Mending | `mending.settled` or timer 900 s (`main.rs:368`) | Certifying |
 //! | Certifying | `unit.ran` green | Landing (`lc_certify`, `land`) |
-//! | Certifying | `unit.ran` red (VM lost, no output, slot held, busy and refused eject excepted) | Attributing, `after_certify` (the certify pass's own results are the prior); the judge names the cause, this task none |
+//! | Certifying | `unit.ran` red (VM lost, no output, slot held and busy excepted) | Attributing, `after_certify` (the certify pass's own results are the prior); the judge names the cause, this task none |
 //! | Certifying | `unit.ran` failed naming no verdict, no suite and no `red-output=`, after the attribution | Done (output kept, round left open, pace Infra) |
 //! | Corpus, Attributing, Certifying | observe: the round's open round is green on the carried head | Landing (`land`), or Certified when stacked; the carried leg is stopped in the same tick |
 //! | Attributing | observe: the round's record no longer holds a member the leg carries (ejected by another actor; the batcher's own eject is the leg's work: the leg stays carried and adopts the record's moved head) | Certifying for the record's survivors at its head, certify held until no pass runs; the attribution leg is stopped (a batcher eject: stays Attributing) |
@@ -798,6 +798,10 @@ pub struct RepoCarry {
     /// The open rounds of other actors this task has adopted: each is adopted once while it stays open.
     #[serde(default)]
     pub adopted: Vec<String>,
+    /// The open rounds left held, each with the head and members first seen held: nothing drives or
+    /// abandons one until they change.
+    #[serde(default)]
+    pub held_rounds: BTreeMap<String, Option<String>>,
     /// The rounds stacked above this one, oldest first: each carries only its own round's fields,
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
@@ -1711,6 +1715,7 @@ impl Machine<'_> {
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
+            held_rounds: rc.held_rounds,
             ..RepoCarry::default()
         };
     }
@@ -2181,6 +2186,7 @@ impl Machine<'_> {
     /// one was adopted.
     fn adopt_undriven(&mut self, repo: &Repo, live: &[RepoCarry]) -> bool {
         self.rc.adopted.retain(|id| repo.open_rounds().any(|r| &r.id == id));
+        self.rc.held_rounds.retain(|id, _| repo.open_rounds().any(|r| &r.id == id));
         // An unnamed or just-promoted open round may be this task's own, and one being abandoned is over.
         let unsettled = live.iter().any(|r| matches!(r.state, State::Assembling | State::Opened | State::Promoting)) || repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == ABANDON));
         if repo.stopped || repo.cut_hold.is_some() || repo.base_sha.is_empty() || unsettled {
@@ -2189,7 +2195,7 @@ impl Machine<'_> {
         // Only the first round not ours: this task can order a landing only behind rounds it carries.
         let Some(open) = repo.open_rounds().find(|r| !live.iter().any(|l| l.batch.as_ref() == Some(&r.id))) else { return false };
         let ready = !open.driven && open.phase == "opened" && open.age_secs >= UNDRIVEN_GRACE_S && unfit_of(open, repo).is_none() && tips_known(open) && !open.base.is_empty();
-        if !ready || self.rc.adopted.contains(&open.id) {
+        if !ready || self.rc.adopted.contains(&open.id) || self.still_held(open) {
             return false;
         }
         eprintln!("{NAME} {}: adopting open round {}, which has no pass and no driver, and certifying it", self.repo, open.id);
@@ -2219,6 +2225,10 @@ impl Machine<'_> {
             if self.adoptable(open, repo) {
                 self.adopt_green(open, st, repo);
             }
+            return;
+        }
+        if self.still_held(open) {
+            self.rc.skip_why = Some(format!("round {} is held with no judge's answer to execute", open.id));
             return;
         }
         if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
@@ -2259,6 +2269,16 @@ impl Machine<'_> {
     /// are known: an unread landing ref would leave a pause keyed to the round's base.
     fn adoptable(&self, open: &Round, repo: &Repo) -> bool {
         tips_known(open) && !open.base.is_empty() && !repo.base_sha.is_empty() && is_first(open, repo)
+    }
+
+    fn still_held(&mut self, open: &Round) -> bool {
+        let Some(seen) = self.rc.held_rounds.get_mut(&open.id) else { return false };
+        let now = format!("{}:{}", open.head, open.members.join(","));
+        if *seen.get_or_insert_with(|| now.clone()) == now {
+            return true;
+        }
+        self.rc.held_rounds.remove(&open.id);
+        false
     }
 
     /// A round no pass drives whose last pass ended red is attributed from that pass's kept results.
@@ -2556,6 +2576,9 @@ impl Machine<'_> {
                 }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
+                    if let Some(batch) = self.rc.batch.clone() {
+                        self.rc.held_rounds.insert(batch, None);
+                    }
                     self.finish(pace::Outcome::AttributionFaulted, &why);
                 }
                 Some(Attribution::Blocked(why)) if batcher_cut::io::HeldEject::parse(&why).is_some() => {
@@ -2588,11 +2611,6 @@ impl Machine<'_> {
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::VM_NO_OUTPUT) => self.vm_no_output(),
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::CERTIFY_BUSY) => self.hold_certify(),
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::HOST_SLOT_HELD) => self.host_slot_held(out),
-            (State::Certifying, false) if out.lines().any(|l| l.starts_with(queue::ops::round::EJECT_REFUSED)) => {
-                let said = out.lines().rev().find_map(|l| l.strip_prefix(queue::ops::round::EJECT_REFUSED)).unwrap_or_default().trim().to_string();
-                self.go(Trigger::LegLost);
-                self.red_naming(&format!("eject {said}"), Vec::new());
-            }
             (State::Certifying, false) if self.rc.attributed && certify_red_evidence(out) == (None, Vec::new()) && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => self.certify_faulted(exit, out),
             (State::Certifying, false) => {
                 self.rc.attributed = true;

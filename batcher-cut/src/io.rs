@@ -6798,14 +6798,14 @@ mod abandon_hold_tests {
 
     #[test_id(t3xy3as)]
     #[test]
-    fn an_unconverged_abandon_carries_its_cause_and_the_probe_summary_as_considered() {
+    fn a_considered_abandon_carries_its_cause_and_what_was_considered() {
         let d = testkit::TempDir::new("abandon-considered");
         let port = Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let e = lifecycle_tests_env(d.path());
-        assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "attribution-not-converging", "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
+        assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "round-flip-limit", "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
         let abandon = port.calls().remove(0);
         let argv = abandon.line();
-        assert!(argv.contains("abandon r1 alpha") && argv.contains("--cause attribution-not-converging"), "{argv}");
+        assert!(argv.contains("abandon r1 alpha") && argv.contains("--cause round-flip-limit"), "{argv}");
         assert_eq!(abandon.var("QUEUE_ABANDON_CONSIDERED"), Some("8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
     }
 

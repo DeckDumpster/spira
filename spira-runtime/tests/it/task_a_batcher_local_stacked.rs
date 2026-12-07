@@ -81,9 +81,16 @@ fn certifying_two() -> Carry {
     carry
 }
 
-/// The certify output that still ends a round red without asking: the queue refused its own eject.
+/// The attribution outcome that ends a round red.
 fn abandoning() -> String {
-    format!("{}sp-a: refused\n", queue::ops::round::EJECT_REFUSED)
+    format!("{}\n", batcher_cut::attribute::Attribution::Blocked("the attribution did not finish".into()).line())
+}
+
+/// [`certifying_two`] with the lower round at its attribution.
+fn attributing_two() -> Carry {
+    let mut carry = certifying_two();
+    carry.repos.get_mut("spira").unwrap().state = State::Attributing;
+    carry
 }
 
 fn ran(carry: &Carry, leg: &str, code: i32, out: &str) -> (Carry, Vec<Act>) {
@@ -482,7 +489,7 @@ fn no_round_is_adopted_while_the_landing_ref_is_unread() {
 #[test_id(tvx8w8u)]
 #[test]
 fn a_red_lower_round_leaves_the_upper_cut_again_on_the_new_base() {
-    let carry = certifying_two();
+    let carry = attributing_two();
     let (carry, acts) = ran(&carry, "spira.lower.certify1", 1, &abandoning());
     assert!(names(&acts).contains(&ABANDON), "{acts:?}");
     assert_eq!(leg_of(&acts, ABANDON).batch, "r1");
@@ -502,7 +509,7 @@ fn a_red_lower_round_leaves_the_upper_cut_again_on_the_new_base() {
 #[test_id(tiit3dw)]
 #[test]
 fn the_end_of_a_leg_of_a_round_the_queue_voided_moves_nothing() {
-    let carry = certifying_two();
+    let carry = attributing_two();
     let (carry, _) = ran(&carry, "spira.lower.certify1", 1, &abandoning());
     let mut gone = snap(vec![], NOW + 300_000);
     gone.repos.get_mut("spira").unwrap().pool.clear();

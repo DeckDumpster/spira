@@ -339,9 +339,9 @@ fn every_red_certify_goes_to_the_judge_in_a_round_of_one_or_several() {
 #[test_id(tiktkv7)]
 #[test]
 fn sp_b0lhx6_an_abandon_carries_the_ejects_the_decision_made() {
-    let mut r = carried(&driving(State::Certifying, "spira.c3"));
+    let mut r = carried(&driving(State::Attributing, "spira.c3"));
     let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), &format!("{}sp-a: refused\n", queue::ops::round::EJECT_REFUSED))).unwrap();
+    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), &batcher_cut::attribute::Attribution::Blocked("the attribution did not finish".into()).line())).unwrap();
     let after = asked_after(&r, n);
     assert_eq!(after.iter().find(|(e, _)| e == ABANDON).unwrap().1.ejected, None);
 }
@@ -2525,6 +2525,34 @@ fn sp_29matj_a_driverless_round_with_no_verdict_is_abandoned_as_a_harness_fault(
 fn red_snap(id: &str, members: &[&str], suites: &[&str], now_ms: u64) -> Snapshot {
     let round = Round { id: id.into(), members: members.iter().map(|m| m.to_string()).collect(), head: "new".into(), worktree: "w".into(), phase: "attributing".into(), red: true, red_suites: suites.iter().map(|s| s.to_string()).collect(), ..Round::default() };
     Snapshot { repos: [("spira".to_string(), Repo { open_round: Some(round), live_legs: Some(vec![]), ..busy().repos["spira"].clone() })].into(), now_ms, ..Default::default() }
+}
+
+/// With no answer the round is held: its open, red, driverless record starts nothing, however long
+/// it stands, until its head moves.
+#[test_id(txxaihn)]
+#[test]
+fn a_held_round_is_neither_driven_again_nor_abandoned_until_its_head_moves() {
+    use batcher_cut::attribute::Attribution;
+    let held = Attribution::Faulted("unit-tests red: its mender said Environment".into()).line();
+    let (carry, _) = on_ran_with(&driving(State::Attributing, "spira.a2"), &ran_of("spira.a2"), &runtime::units::RanOutput::captured(held.as_bytes(), b""), NOW).expect("its own leg");
+    let seen = |head: &str, after_s: u64| {
+        let mut snap = red_snap("r9", &["sp-a", "sp-b"], &["unit-tests"], NOW + after_s * 1000);
+        let round = snap.repos.get_mut("spira").unwrap().open_round.as_mut().unwrap();
+        (round.head, round.tips, round.base, round.age_secs) = (head.into(), vec!["t1".into(), "t2".into()], "b1".into(), after_s);
+        snap
+    };
+    let drives = |acts: &[Act]| acts.iter().any(|a| [CORPUS, CERTIFY, REDRIVE, ABANDON].contains(&a.effect.as_str()));
+    let (_, acts) = decide(&Carry::default(), &seen("h1", 700));
+    assert!(drives(&acts), "control: an unheld round like this is taken up: {acts:?}");
+
+    let mut carry = carry;
+    for after_s in [700, 1400, 9000] {
+        let (next, acts) = decide(&carry, &seen("h1", after_s));
+        assert!(!drives(&acts), "{after_s}: {acts:?}");
+        carry = next;
+    }
+    let (_, acts) = decide(&carry, &seen("h2", 9700));
+    assert!(drives(&acts), "{acts:?}");
 }
 
 /// Plays a leg-less red round to the point where it used to be abandoned.
