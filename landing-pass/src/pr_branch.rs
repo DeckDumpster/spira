@@ -454,6 +454,9 @@ mod tests {
     impl Tools for FTools {
         fn deny_list(&self) -> Result<String, String> {
             unreachable!("the pr pass reads no deny list")
+    }
+        fn lint(&self, _: &str, _: &Path) -> (i32, String) {
+            unreachable!("the pr walk runs no lint")
         }
         fn pressure(&self) -> String {
             String::new()

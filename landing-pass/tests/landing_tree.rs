@@ -1,4 +1,5 @@
-//! `RealGit` against real git: when the push-mode landing tree needs no checkout.
+//! `RealGit` against real git: when the push-mode landing tree needs no checkout, and which
+//! paths a change names.
 
 use landing_pass::ports::Git;
 use landing_pass::real::RealGit;
@@ -37,4 +38,23 @@ fn a_landing_tree_is_on_landing_only_with_that_branch_checked_out_at_the_base() 
     assert!(!on(), "`landing` is ahead of the base");
 
     assert!(!RealGit.tree_on_landing(&tree, "refs/remotes/origin/absent"), "an unreadable base is not a match");
+}
+
+#[test_id(tnycyuq)]
+#[test]
+fn a_file_renamed_into_another_directory_is_a_change_at_both_paths() {
+    let t = testkit::TempDir::new("landing-pass-renamed-path");
+    let repo = t.path().to_path_buf();
+    testkit::git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    std::fs::write(repo.join("src/x.rs"), "fn x() {}\n").unwrap();
+    testkit::git(&repo, &["add", "-A"]);
+    testkit::git(&repo, &["commit", "-q", "-m", "one"]);
+    testkit::git(&repo, &["branch", "base"]);
+    testkit::git(&repo, &["mv", "src/x.rs", "docs/x.md"]);
+    testkit::git(&repo, &["commit", "-q", "-m", "moved"]);
+    let mut paths = RealGit.changed_paths(&repo, "base", "main").unwrap();
+    paths.sort();
+    assert_eq!(paths, ["docs/x.md", "src/x.rs"]);
 }

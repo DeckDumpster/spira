@@ -67,10 +67,13 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
         return FAIL;
     }
 
-    if mode == LandMode::QueueLocal {
-        if let Some(rc) = land_by_lint(w, &c, &path, &id, &tip) {
-            return rc;
-        }
+    let by_lint = match mode {
+        LandMode::QueueLocal => land_by_lint(w, &c, &path, &id, &tip),
+        LandMode::Queue => certify_for_batch_by_lint(w, &c, &path, &id, &tip),
+        _ => None,
+    };
+    if let Some(rc) = by_lint {
+        return rc;
     }
 
     let Some(lock_wait) = gate_lock_wait(w, "submit", &c) else {
@@ -254,26 +257,7 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
         return None;
     }
     let tree = w.git.rev_parse(path, &format!("{tip}^{{tree}}"))?;
-    let cert = gate::cert::Cert {
-        source: gate::cert::Source::LintOnly,
-        tree,
-        repo: c.r.name.clone(),
-        rev: tip.to_string(),
-        branch: format!("spira/{id}"),
-        by: super::actor(w),
-        when: w.clock.now().to_string(),
-        at: w.clock.now(),
-        harness: "-".into(),
-        suites: "lint".into(),
-    };
-    let verdicts = super::land::verdicts_dir(w, &c.s);
-    if let Err(e) = gate::cert::write(&verdicts, &cert) {
-        w.err(format!(
-            "queue submit: cannot record the lint-only certificate: {e} — refused"
-        ));
-        return Some(FAIL);
-    }
-    if lc_certify(w, id, tip).is_err() {
+    if !certify_by_lint(w, c, tree, id, tip) {
         return Some(FAIL);
     }
     w.out(format!(
@@ -286,6 +270,51 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
         &Text::Arg(format!("{id}:{tip}")),
         None,
     ))
+}
+
+/// Certify a text-only tip by the lint that already passed on it, never by the gate: the
+/// certificate first, then the row.
+fn certify_by_lint(w: &World, c: &Ctx, tree: String, id: &str, tip: &str) -> bool {
+    let cert = gate::cert::Cert::lint_only(&c.r.name, tree, tip, id, super::actor(w), w.clock.now());
+    if let Err(e) = gate::cert::write(&super::land::verdicts_dir(w, &c.s), &cert) {
+        w.err(format!(
+            "queue submit: cannot record the lint-only certificate: {e} — refused"
+        ));
+        return false;
+    }
+    lc_certify(w, id, tip).is_ok()
+}
+
+/// queue.forge: a text-only tip is CERTIFIED and waits for its batch PR; it never lands here.
+fn certify_for_batch_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str) -> Option<i32> {
+    let base = c.r.landref.as_deref()?;
+    if !diff_is_text_only(w, &c.s, path, base, tip) {
+        return None;
+    }
+    let tree = w.git.rev_parse(path, &format!("{tip}^{{tree}}"))?;
+    if !certify_by_lint(w, c, tree, id, tip) {
+        return Some(FAIL);
+    }
+    w.out(format!(
+        "queue submit: certified spira/{id} by lint — text-only, no gate; it lands in a batch PR, whose CI is its check"
+    ));
+    Some(OK)
+}
+
+/// Whether `tip` is a text-only tip certified by its lint: its diff is declared text and the
+/// certificate on its tree says lint.
+pub fn lint_certified(w: &World, c: &Ctx, path: &std::path::Path, tip: &str) -> bool {
+    let Some(base) = c.r.landref.as_deref() else {
+        return false;
+    };
+    let Some(tree) = w.git.rev_parse(path, &format!("{tip}^{{tree}}")) else {
+        return false;
+    };
+    diff_is_text_only(w, &c.s, path, base, tip)
+        && gate::cert::path(&super::land::verdicts_dir(w, &c.s), &c.r.name, &tree)
+            .and_then(|p| w.env.read_file(&p).ok())
+            .and_then(|text| gate::cert::certifies(&text, &c.r.name, &tree))
+            .is_some_and(|cert| cert.source == gate::cert::Source::LintOnly)
 }
 
 /// The checks an ejection named must each pass at `tip` before the bead is resubmitted: the

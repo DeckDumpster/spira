@@ -137,6 +137,8 @@ pub struct Settings {
     /// control). The pr pass refuses to run rather than treat that as a quiet empty queue;
     /// only it consults this, because the gated pass always has the home repository.
     pub repo_map_ok: bool,
+    /// `SPIRA_QUEUE_TEXT_ONLY`, split: the paths a queue.forge tip may change and be certified by lint.
+    pub text_only: Vec<String>,
 }
 
 impl Settings {
@@ -182,6 +184,7 @@ impl Settings {
             rebase_decompose_files: 4,
             rebase_generated_files: String::new(),
             repo_map_ok: true,
+            text_only: Vec::new(),
             run,
         }
     }

@@ -1295,17 +1295,10 @@ pub struct RealScripts {
 
 impl Scripts for RealScripts {
     fn lint(&self, tip: &str, repo: &Path, verify: bool) -> (i32, String) {
-        let testenv = match spira_config::release_env::tool("testenv") {
-            Ok(t) => t,
-            Err(e) => return (2, e),
-        };
-        // FORK-EDGE: machine leg testenv (lint)
-        let mut c = Command::new(testenv);
-        c.arg("lint");
-        if verify {
-            c.arg("--verify");
+        match landing_pass::real::lint_command(tip, repo, verify) {
+            Ok(mut c) => run_combined(&mut c),
+            Err(e) => (2, e),
         }
-        run_combined(c.arg(tip).arg(repo))
     }
     fn suite_run(&self, check: &str, tip: &str, repo: &str, first_check: bool, tests: &[String], deny_list: &Path) -> (i32, String) {
         match spira_config::release_env::tool("testenv") {
