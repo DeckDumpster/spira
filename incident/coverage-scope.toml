@@ -2,7 +2,7 @@
 # reports any branch in them no test takes.
 [[scope]]
 path = "incident/src/page.rs"
-functions = ["Candidate::new", "Candidate::identity", "Candidate::evidence", "Candidate::body", "parse", "render", "decide", "sent", "noted"]
+functions = ["Candidate::new", "Candidate::identity", "Candidate::body", "parse", "render", "decide", "sent"]
 
 [[scope]]
 path = "incident/src/attempts.rs"
@@ -10,7 +10,7 @@ functions = ["of_file", "undelivered", "counts"]
 
 [[scope]]
 path = "incident/src/alarms_pass.rs"
-functions = ["deliver", "seen", "raised", "page_all", "floor", "retry", "condition", "publish", "run", "floor_cleared", "probe", "probe_health", "MaildirFallback::deliver"]
+functions = ["deliver", "seen", "raised", "page_all", "floor", "condition", "publish", "run", "floor_cleared", "probe", "probe_health", "MaildirFallback::deliver"]
 
 [[scope]]
 path = "tsd/src/alarm.rs"

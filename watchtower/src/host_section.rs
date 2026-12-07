@@ -223,6 +223,7 @@ pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
     let snap = lc_ok(p, "section snapshot", &argv(&["section", "snapshot"]))?;
     let prev = previous(&snap);
     let par = p.config.get(host::CERTIFY_PAR_KEY)?;
+    // Nothing here sheds: a shed already published is reported until `certify_par` is back.
     let shed_from = shed_from_of(prev.as_ref()).filter(|from| par < *from);
     let (stale_scratch, stale_targets) = (p.reaper.stale(Stale::Scratch)?, p.reaper.stale(Stale::Targets)?);
     let h = Host { sample: held(prev.as_ref(), sample), certify_par: par, shed_from, stale_scratch, stale_targets };
