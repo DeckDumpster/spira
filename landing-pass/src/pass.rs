@@ -365,7 +365,7 @@ impl<'a> Pass<'a> {
     fn fetch_once(&self, repo: &RepoRow) {
         if let Some(rem) = &repo.base_remote {
             if self.fetched.borrow_mut().insert(repo.path.clone()) {
-                self.git.fetch(&repo.path, rem);
+                crate::ref_moves::fetching(self.git, self.refs, &repo.name, &repo.path, rem, &repo.base_branch);
             }
         }
     }

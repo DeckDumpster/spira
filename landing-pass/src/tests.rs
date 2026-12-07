@@ -73,6 +73,8 @@ struct FakeGit {
     content: RefCell<HashSet<String>>,
     ancestors: RefCell<HashSet<(String, String)>>,
     shas: RefCell<HashMap<String, String>>,
+    /// What the next fetch brings in.
+    arrives: RefCell<Option<(String, String)>>,
     head: Cell<u32>,
     tree: Cell<bool>,
     /// The base commit the landing tree was last checked out at.
@@ -142,6 +144,9 @@ impl Git for FakeGit {
     }
     fn fetch(&self, _: &Path, remote: &str) {
         self.rec(format!("fetch {remote}"));
+        if let Some((refname, sha)) = self.arrives.borrow().clone() {
+            self.shas.borrow_mut().insert(refname, sha);
+        }
     }
     fn tree_ok(&self, _: &Path) -> bool {
         self.tree.get()
@@ -1841,20 +1846,46 @@ fn a_push_landing_makes_no_closeout_call_and_the_pass_scans_no_github_issues() {
 fn a_push_landing_publishes_the_base_refs_old_and_new_commit_retained() {
     let broker = testkit::broker::Broker::up();
     let mut h = H::new(LandMode::Push);
-    let socket = broker.socket().to_path_buf();
-    h.refs = spira_pub::refs::RefBus::with(move || {
-        let mut options = spira_pub::Options::new(&socket, std::sync::Arc::new(ports::VirtualClock::new(0)), Box::new(ports::SeededRng::new(1)));
-        options.connect_deadline = std::time::Duration::from_secs(3600);
-        spira_pub::Publisher::with("landing-refs", options)
-    });
+    h.refs = refs_on(broker.socket());
     h.git.tree.set(true);
     h.git.shas.borrow_mut().insert("refs/remotes/origin/main".into(), "base0".into());
     h.closed("sp-a", "t1");
     h.run();
     assert!(h.lib.has("close_on_land sp-a"), "the bead did land: {:?}", h.lib.calls.borrow());
     h.refs = spira_pub::refs::RefBus::off();
-    let held: Vec<serde_json::Value> = broker.retained("ref/spira/refs/remotes/origin/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
-    assert_eq!(held, [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "head1"})]);
+    assert_eq!(retained_base(&broker), [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "head1"})]);
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tm98v4x)]
+#[test]
+fn a_fetch_that_brings_a_forge_merge_publishes_the_base_ref_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.refs = refs_on(broker.socket());
+    h.git.tree.set(true);
+    h.git.shas.borrow_mut().insert("refs/remotes/origin/main".into(), "base0".into());
+    *h.git.arrives.borrow_mut() = Some(("refs/remotes/origin/main".into(), "merged1".into()));
+    h.closed("sp-a", "t1");
+    h.lib.rebase_fail.borrow_mut().insert("spira/sp-a".into(), Rebase { ok: false, failure: "conflict".into(), conflicts: "f".into(), ..Default::default() });
+    h.run();
+    h.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(retained_base(&broker), [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "merged1"})]);
+}
+
+#[cfg(feature = "integration")]
+fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
+    let socket = socket.to_path_buf();
+    spira_pub::refs::RefBus::with(move || {
+        let mut options = spira_pub::Options::new(&socket, std::sync::Arc::new(ports::VirtualClock::new(0)), Box::new(ports::SeededRng::new(1)));
+        options.connect_deadline = std::time::Duration::from_secs(3600);
+        spira_pub::Publisher::with("landing-refs", options)
+    })
+}
+
+#[cfg(feature = "integration")]
+fn retained_base(broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
+    broker.retained("ref/spira/refs/remotes/origin/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect()
 }
 
 #[test_id(tlzvycg)]

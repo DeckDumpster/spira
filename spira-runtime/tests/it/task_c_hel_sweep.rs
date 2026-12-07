@@ -665,7 +665,7 @@ impl Forge {
     }
 
     fn observe(&self, store_rev: u64) -> Snapshot {
-        serde_json::from_str(&task::observe(&self.real, &self.lc, &self.pinned(), "spira", Some(store_rev)).unwrap()).unwrap()
+        serde_json::from_str(&task::observe(&self.real, &self.lc, &spira_pub::refs::RefBus::off(), &self.pinned(), "spira", Some(store_rev)).unwrap()).unwrap()
     }
 
     fn move_the_key_by_a_ref(&self, n: usize) {

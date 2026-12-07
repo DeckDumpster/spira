@@ -813,7 +813,7 @@ fn plans_nothing(label: &str, snap: &Snapshot) -> Result<bool, String> {
 /// Repositories unmoved since a snapshot that plans nothing are walked past; when every one left is, or the
 /// walk has used half its slice, the answer is a snapshot naming no repository. `store_rev` is the
 /// revision the store's rows last changed at, `None` when it cannot be told.
-pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, repo: &str, store_rev: Option<u64>) -> Result<String, String> {
+pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, refs: &spira_pub::refs::RefBus, p: &Pinned, repo: &str, store_rev: Option<u64>) -> Result<String, String> {
     use hel::ports::World;
     let json = |s: &Snapshot| serde_json::to_string(s).map_err(|e| e.to_string());
     if real.run().join("world.halted").exists() {
@@ -828,7 +828,7 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &
             return json(&Snapshot { unread: true, repos: after(i), ..Snapshot::default() });
         }
         real.forget();
-        if let Some(mut snap) = observe_repo(real, lc, p, r, store_rev)? {
+        if let Some(mut snap) = observe_repo(real, lc, refs, p, r, store_rev)? {
             snap.repos = after(i + 1);
             return json(&snap);
         }
@@ -837,7 +837,7 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &
 }
 
 /// One repository's snapshot, or `None` when it is walked past.
-fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, r: &hel::ports::Repo, store_rev: Option<u64>) -> Result<Option<Snapshot>, String> {
+fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, refs: &spira_pub::refs::RefBus, p: &Pinned, r: &hel::ports::Repo, store_rev: Option<u64>) -> Result<Option<Snapshot>, String> {
     use hel::ports::World;
     // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
     let unread = || Snapshot { repo: r.name.clone(), unread: true, ..Snapshot::default() };
@@ -845,9 +845,9 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
     // Told from the ref files; where they cannot say, the scan lists and fetches itself.
     let tips = spira_config::git_refs::spira_tips(root);
     let base = real.base(root);
-    if let Some(remote) = base.as_ref().and_then(|b| b.remote.as_deref()) {
+    if let Some((remote, landref)) = base.as_ref().and_then(|b| Some((b.remote.as_deref()?, &b.landref))) {
         if tips.as_ref().is_some_and(|t| !t.is_empty()) {
-            hel::git::Git(root).fetch(remote);
+            crate::tasks::a::queue_step::edge::fetching(refs, &r.name, root, landref, || hel::git::Git(root).fetch(remote));
         }
     }
     // Taken before the reads, so a change that lands during them is read again.

@@ -131,9 +131,11 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             let remote = c.r.ref_remote(&base);
             let base_branch = ref_branch(&base).to_string();
             if let Some(r) = &remote {
-                let _ = w.git.fetch(&path, r, "");
+                let refname = format!("refs/remotes/{r}/{base_branch}");
+                let _ = super::saying(w, &name, &path, &refname, || w.git.fetch(&path, r, ""));
             }
-            if let Err(why) = w.lib.rebase(branch, &base, &path, &name) {
+            let rebased = super::saying(w, &name, &path, &format!("refs/heads/{branch}"), || w.lib.rebase(branch, &base, &path, &name));
+            if let Err(why) = rebased {
                 let why = if why.is_empty() {
                     "conflict".to_string()
                 } else {
@@ -146,7 +148,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             }
             tip = w.git.rev_parse(&path, branch).unwrap_or_default();
             let r = remote.unwrap_or_else(|| "origin".into());
-            if !w.lib.push(&path, &r, &format!("{branch}:{base_branch}")) {
+            if !super::push(w, &name, &path, &r, &format!("{branch}:{base_branch}")) {
                 w.err(format!(
                     "queue submit: push of {branch} to {base_branch} failed"
                 ));
@@ -847,7 +849,7 @@ pub fn resubmit(
                 .as_deref()
                 .and_then(|b| c.r.ref_remote(b))
                 .unwrap_or_else(|| "origin".to_string());
-        let fetched = w.git.fetch(&path, &remote, &branch);
+        let fetched = super::fetch(w, &c.r.name, &path, &remote, &branch);
         if fetched.is_err() || !w.git.commit_exists(&path, tip) {
             let why = fetched.err().map(|why| format!(": {why}")).unwrap_or_default();
             w.err(format!("queue resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it{why}) — refused", c.r.name));

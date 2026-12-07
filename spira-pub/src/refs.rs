@@ -44,6 +44,20 @@ impl RefBus {
         RefBus::default()
     }
 
+    /// `act`, which may move `refname` (a fetch, a push, a rebase): `tip` reads it either side and a
+    /// moved one is said, whatever `act` answered.
+    pub fn around<T>(&self, repo: &str, refname: &str, tip: impl Fn() -> Option<String>, act: impl FnOnce() -> T) -> T {
+        if self.make.is_none() {
+            return act();
+        }
+        let old = tip();
+        let out = act();
+        if let Some(new) = tip() {
+            self.moved(repo, refname, old.as_deref(), &new);
+        }
+        out
+    }
+
     /// Says `refname` of `repo` stands at `new`. A move to where it already stood says nothing.
     pub fn moved(&self, repo: &str, refname: &str, old: Option<&str>, new: &str) {
         let Some(make) = self.make.as_ref().filter(|_| old != Some(new) && !new.is_empty()) else { return };

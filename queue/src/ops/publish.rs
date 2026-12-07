@@ -94,7 +94,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         ));
         return FAIL;
     }
-    if let Err(why) = w.git.fetch(&path, &remote, &forge_branch) {
+    if let Err(why) = super::fetch(w, &c.r.name, &path, &remote, &forge_branch) {
         w.err(format!(
             "queue publish: could not fetch {remote}/{forge_branch}: {why}"
         ));
@@ -258,11 +258,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     }
 
     if push_mode {
-        if !w.lib.push(
-            &path,
-            &remote,
-            &format!("{head_sha}:refs/heads/{forge_branch}"),
-        ) {
+        if !super::push(w, &c.r.name, &path, &remote, &format!("{head_sha}:refs/heads/{forge_branch}")) {
             w.err(format!(
                 "queue publish: could not push {head_sha} to {remote}/{forge_branch}"
             ));
@@ -283,10 +279,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
 
     let stamp = w.clock.stamp();
     let branch = format!("spira/publish/{stamp}");
-    if !w
-        .lib
-        .push(&path, &remote, &format!("{head_sha}:refs/heads/{branch}"))
-    {
+    if !super::push(w, &c.r.name, &path, &remote, &format!("{head_sha}:refs/heads/{branch}")) {
         w.err(format!("queue publish: could not push {branch}"));
         return FAIL;
     }
@@ -395,7 +388,7 @@ fn open_publish_at(
         .into_iter()
         .find(|(_, branch)| {
             idents(w, "publish", &[("branch", branch)]).is_ok()
-                && w.git.fetch(path, remote, branch).is_ok()
+                && super::fetch(w, &c.r.name, path, remote, branch).is_ok()
                 && w.git
                     .rev_parse(path, &format!("refs/remotes/{remote}/{branch}"))
                     .as_deref()
@@ -753,7 +746,7 @@ fn adopt_forge_publish(
         return Err(());
     }
     for name in [&branch, &forge_branch] {
-        if let Err(why) = w.git.fetch(path, &remote, name) {
+        if let Err(why) = super::fetch(w, &c.r.name, path, &remote, name) {
             return fail(format!("could not fetch {remote}/{name}: {why}"));
         }
     }

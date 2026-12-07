@@ -1288,6 +1288,12 @@ pub mod edge {
         Ok(())
     }
 
+    /// `act`, a fetch that may move the remote-tracking ref of `tracking` (`<remote>/<branch>`).
+    pub fn fetching<T>(refs: &spira_pub::refs::RefBus, repo: &str, dir: &Path, tracking: &str, act: impl FnOnce() -> T) -> T {
+        let refname = format!("refs/remotes/{tracking}");
+        refs.around(repo, &refname, || spira_config::git_refs::sha_of(dir, &refname), act)
+    }
+
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
     pub fn push(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;

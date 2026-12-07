@@ -94,7 +94,7 @@ impl<'a> PrPass<'a> {
         };
         if let Some(rem) = &r.base_remote {
             if fetched.insert(r.path.clone()) {
-                self.git.fetch(&r.path, rem);
+                crate::ref_moves::fetching(self.git, self.refs, name, &r.path, rem, &r.base_branch);
             }
         }
         let refs = self.git.spira_refs(&r.path);

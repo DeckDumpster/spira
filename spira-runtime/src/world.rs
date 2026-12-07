@@ -347,19 +347,20 @@ fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &deploy_ver
 
 /// Each queue.local checkout's forge tip, fetched in parallel and best-effort: the measurement
 /// that follows reads local refs and answers from the cached tip when this fails.
-fn refresh_forge_tip(proc: &dyn Proc, git: &Path, reg: spira_config::repos::Registry, r: &MapRow) {
+fn refresh_forge_tip(proc: &dyn Proc, refs: &spira_pub::refs::RefBus, git: &Path, reg: spira_config::repos::Registry, r: &MapRow) {
     use crate::tasks::a::queue_step::edge::git_through;
     let reg = &if git == Path::new("git") { reg } else { reg.with_git(git.to_path_buf()) };
     if let Some((remote, branch)) = spira_config::repos::publish_forge(reg, &r.name, &BTreeMap::new()) {
         if spira_config::repos::landref(reg, &r.name).is_some_and(|base| crate::unpublished::published(Path::new(&r.path), &base, &remote, &branch)) {
             return;
         }
-        let _ = git_through(proc, git, Path::new(&r.path), &["fetch", "--quiet", &remote, &branch], REFRESH_FETCH);
+        let run = || git_through(proc, git, Path::new(&r.path), &["fetch", "--quiet", &remote, &branch], REFRESH_FETCH);
+        let _ = crate::tasks::a::queue_step::edge::fetching(refs, &r.name, Path::new(&r.path), &format!("{remote}/{branch}"), run);
     }
 }
 
-fn forge_refresh(proc: &dyn Proc, reg: Option<spira_config::repos::Registry>) -> impl Fn(&Path, &MapRow) + Sync + '_ {
-    move |git, r| reg.iter().for_each(|reg| refresh_forge_tip(proc, git, reg.clone(), r))
+fn forge_refresh<'a>(proc: &'a dyn Proc, refs: &'a spira_pub::refs::RefBus, reg: Option<spira_config::repos::Registry>) -> impl Fn(&Path, &MapRow) + Sync + 'a {
+    move |git, r| reg.iter().for_each(|reg| refresh_forge_tip(proc, refs, git, reg.clone(), r))
 }
 
 /// Refreshes every queue.local checkout at once, waits for all of them, then measures each.
@@ -1370,8 +1371,8 @@ impl World {
     }
 
     /// Per queue.local repo, how far the forge trails the landing ref, as `spira-lc unpublished` measures it.
-    pub fn publish_backlog_snapshot(&self) -> Result<String, String> {
-        self.publish_backlog_through(&forge_refresh(&SysProc, crate::tasks::a::queue_step::edge::registry().ok()), &crate::unpublished::measure)
+    pub fn publish_backlog_snapshot(&self, refs: &spira_pub::refs::RefBus) -> Result<String, String> {
+        self.publish_backlog_through(&forge_refresh(&SysProc, refs, crate::tasks::a::queue_step::edge::registry().ok()), &crate::unpublished::measure)
     }
 
     fn publish_backlog_through(&self, refresh: &(dyn Fn(&Path, &MapRow) + Sync), measure: &dyn Fn(&Path, &str, u64) -> Result<crate::unpublished::Measurement, String>) -> Result<String, String> {
@@ -2555,7 +2556,7 @@ mod publish_backlog_tests {
         let rec = Recording::default();
         let handed = tmp.path().join("handed-git");
 
-        forge_refresh(&rec, Some(reg))(&handed, &alpha);
+        forge_refresh(&rec, &spira_pub::refs::RefBus::off(), Some(reg))(&handed, &alpha);
 
         let specs = rec.0.into_inner().unwrap();
         assert_eq!(specs.len(), 1, "one fetch through the port: {specs:?}");

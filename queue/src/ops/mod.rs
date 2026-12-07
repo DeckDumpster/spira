@@ -467,6 +467,24 @@ pub fn round_event(
 }
 
 /// The `update_ref` port, saying the move on `ref/<repo>/<refname>` once it has happened.
+/// `act`, which may move `refname` by a script or a git command that does not say where to.
+pub(super) fn saying<T>(w: &World, repo: &str, path: &Path, refname: &str, act: impl FnOnce() -> T) -> T {
+    w.refs.around(repo, refname, || w.git.rev_parse(path, refname), act)
+}
+
+/// A fetch of `branch`, said on its remote-tracking ref.
+pub(super) fn fetch(w: &World, repo: &str, path: &Path, remote: &str, branch: &str) -> Result<(), String> {
+    let refname = format!("refs/remotes/{remote}/{branch}");
+    saying(w, repo, path, &refname, || w.git.fetch(path, remote, branch))
+}
+
+/// A push of `spec`, said on the remote-tracking ref it updates.
+pub(super) fn push(w: &World, repo: &str, path: &Path, remote: &str, spec: &str) -> bool {
+    let to = spec.rsplit(':').next().unwrap_or(spec);
+    let refname = format!("refs/remotes/{remote}/{}", to.strip_prefix("refs/heads/").unwrap_or(to));
+    saying(w, repo, path, &refname, || w.lib.push(path, remote, spec))
+}
+
 pub(super) fn move_ref(w: &World, repo: &str, path: &Path, refname: &str, new: &str, old: Option<&str>) -> bool {
     let was = old.map(str::to_string).or_else(|| w.git.rev_parse(path, refname));
     if !w.git.update_ref(path, refname, new, old) {

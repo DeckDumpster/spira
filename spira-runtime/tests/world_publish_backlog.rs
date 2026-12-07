@@ -69,7 +69,7 @@ fn a_landing_ref_at_the_forge_tip_is_recorded_as_nothing_unpublished_and_no_git_
     });
 
     let world = World { lc_socket: sock, repo_map: map, run_dir: run, home_repo: "alpha".into(), git_bin: Some(bin.join("git")), ..World::default() };
-    let snapshot = world.publish_backlog_snapshot().unwrap();
+    let snapshot = world.publish_backlog_snapshot(&spira_pub::refs::RefBus::off()).unwrap();
     assert!(snapshot.contains("\"count\":0"), "{snapshot}");
     assert_eq!(git(&repo, &["rev-parse", "local/main"]), tip, "a fixture git call is not the scheduler's stand-in");
     let git_ran = std::fs::read_to_string(&ran).unwrap_or_default();

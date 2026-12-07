@@ -68,9 +68,8 @@ fn settle(engine: &mut Engine, clock: &VirtualClock) {
     engine.run_until_idle().unwrap();
 }
 
-#[test_id(thh1nuc)]
-#[test]
-fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row() {
+/// A queue.local repository named `planted`, in the map the process and `Settings` both read.
+fn planted() -> (testkit::TempDir, std::path::PathBuf, testkit::EnvGuard, spira_runtime::Settings) {
     let tree = testkit::TempDir::new("ref-wakes");
     let repo = tree.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -79,18 +78,21 @@ fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row(
     let map = tree.path().join("repos.map");
     std::fs::write(&map, format!("planted|{}|queue.local|local/main||\n", repo.display())).unwrap();
     let toml = spira_config::process::fixture_toml(tree.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "planted")]);
-    let _env = testkit::env(&[("SPIRA_REPO_MAP", map.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_REPO", Some("")), ("SPIRA_HOME_REPO", Some("planted"))]);
+    let env = testkit::env(&[("SPIRA_REPO_MAP", map.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_REPO", Some("")), ("SPIRA_HOME_REPO", Some("planted"))]);
     let mut s = spira_runtime::settings::fixture();
-    s.world.repo_map = map.clone();
+    s.world.repo_map = map;
+    (tree, repo, env, s)
+}
 
-    let topic = "ref/planted/refs/heads/local/main";
-    let broker = testkit::broker::Broker::up();
-    testkit::broker::retain(broker.socket(), &[(topic.into(), r#"{"repo":"planted","new":"b"}"#.into())]);
+/// Every row with its own wake, run for nothing but that: no period, no gap between runs.
+fn rows() -> &'static [Task] {
+    Box::leak(tasks::all().map(|t| Task { cadence_ms: |_| 0, period: None, ..*t }).collect::<Vec<_>>().into_boxed_slice())
+}
 
-    // Every row with its own wake, run for nothing but that: no period, no gap between runs.
-    let rows: &'static [Task] = Box::leak(tasks::all().map(|t| Task { cadence_ms: |_| 0, period: None, ..*t }).collect::<Vec<_>>().into_boxed_slice());
+/// The rows past their boot runs, and the count of runs since.
+fn booted(rows: &'static [Task], s: &spira_runtime::Settings) -> (Engine, VirtualClock, Runs) {
     let runs = Runs::default();
-    let regs: Vec<Registration> = rows.iter().map(|t| spira_runtime::waking(t, &s, Registration::new(t.name, Probe(t.name, [t.name], runs.clone())))).collect();
+    let regs: Vec<Registration> = rows.iter().map(|t| spira_runtime::waking(t, s, Registration::new(t.name, Probe(t.name, [t.name], runs.clone())))).collect();
     let clock = VirtualClock::new(0);
     let changes = Arc::new(ScriptedChanges::default());
     changes.set(1);
@@ -101,6 +103,20 @@ fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row(
     clock.advance(BOOT_AT_MS);
     settle(&mut engine, &clock);
     runs.lock().unwrap().clear();
+    (engine, clock, runs)
+}
+
+#[test_id(thh1nuc)]
+#[test]
+fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row() {
+    let (_tree, repo, _env, s) = planted();
+
+    let topic = "ref/planted/refs/heads/local/main";
+    let broker = testkit::broker::Broker::up();
+    testkit::broker::retain(broker.socket(), &[(topic.into(), r#"{"repo":"planted","new":"b"}"#.into())]);
+
+    let rows = rows();
+    let (mut engine, clock, runs) = booted(rows, &s);
 
     let socket = broker.socket().to_path_buf();
     let cfg = move |k: &str| -> Result<String, String> { Ok(if k == "SPIRA_BROKER_SOCKET" { socket.display().to_string() } else { String::new() }) };
@@ -132,6 +148,30 @@ fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row(
     engine.submit("ref-write", runtime::event::FILE_STREAM, change.kind()).unwrap();
     settle(&mut engine, &clock);
     assert_eq!(*runs.lock().unwrap(), BTreeMap::new(), "a write under refs/heads/ woke a row");
+}
+
+#[test_id(t1ffwqi)]
+#[test]
+fn each_ref_topic_wakes_exactly_the_rows_that_decide_from_that_ref() {
+    const EVERY_REF: [&str; 9] = ["batcher.forge", "cockpit-tier-5s", "cockpit-tier-600s", "gate.worker", "landing", "sentinel-pass", "watch.runtime", "watch.skew", "watch.tower"];
+    const LAND: [&str; 14] = ["batcher.local", "hel.reap_stale", "hel.sweep", "intake.kit_bump", "publish", "publish-backlog", "queue.step", "reconciler", "sift", "trigger.groom", "trigger.mimir", "watch.ci_spill", "watch.throughput", "watch.transitions"];
+    const SPIRA_BRANCH: [&str; 4] = ["batcher.local", "hel.sweep", "reconciler", "sift"];
+    const PUBLISHED: [&str; 1] = ["publish-backlog"];
+    let (_tree, _repo, _env, s) = planted();
+    let (mut engine, clock, runs) = booted(rows(), &s);
+    let cases: [(&str, &[&str]); 4] = [
+        ("ref/planted/refs/heads/local/main", &LAND),
+        ("ref/planted/refs/heads/spira/sp-x", &SPIRA_BRANCH),
+        ("ref/planted/refs/remotes/origin/main", &PUBLISHED),
+        ("ref/planted/refs/heads/unrelated", &[]),
+    ];
+    for (n, (topic, deciding)) in cases.into_iter().enumerate() {
+        let said = TopicChanged { topic: topic.into(), payload: "{}".into() };
+        engine.submit(&format!("said-{n}"), runtime::event::TOPIC_STREAM, said.kind()).unwrap();
+        settle(&mut engine, &clock);
+        let mut expected: BTreeMap<&str, usize> = deciding.iter().chain(&EVERY_REF).map(|r| (*r, 1)).collect();
+        assert_eq!(std::mem::take(&mut *runs.lock().unwrap()), std::mem::take(&mut expected), "{topic}");
+    }
 }
 
 #[test_id(tklt7w1)]

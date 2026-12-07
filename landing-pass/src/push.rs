@@ -216,7 +216,7 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                 // A keyword is not proof of a lost race: did the base actually move?
                 let rref = format!("refs/remotes/{remote}/{}", repo.base_branch);
                 let before = p.git.rev_parse(path, &rref);
-                p.git.fetch(path, &remote);
+                crate::ref_moves::fetching(p.git, p.refs, &repo.name, path, &remote, &repo.base_branch);
                 let after = p.git.rev_parse(path, &rref);
                 if before == after {
                     p.out.log(&format!("landing: push failed for {br} — rejected but {} did not move ({first})", w.base));
@@ -281,7 +281,7 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             // FETCH BEFORE ASSERTING A NEGATIVE; then ask the commit graph whether this is
             // already landed before reopening.
             if !remote.is_empty() {
-                p.git.fetch(path, &remote);
+                crate::ref_moves::fetching(p.git, p.refs, &repo.name, path, &remote, &repo.base_branch);
             }
             let ahead = p.count_or_q(path, &format!("{}..{br}", w.base_fq));
             let anc = if p.git.is_ancestor(path, br, &w.base_fq) { "yes" } else { "no" };

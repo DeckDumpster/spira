@@ -124,7 +124,12 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
         .git
         .rev_parse(&path, &landref)
         .unwrap_or_else(|| landref.clone());
+    let tip_of = |id: &str| w.git.rev_parse(&path, &format!("refs/heads/spira/{id}"));
+    let before: std::collections::HashMap<&str, String> = ids.iter().filter_map(|id| Some((id.as_str(), tip_of(id)?))).collect();
     for (id, out) in w.scripts.rebase_stale(&ids, &c.r.name) {
+        if let Some(tip) = tip_of(&id) {
+            w.refs.moved(&c.r.name, &format!("refs/heads/spira/{id}"), before.get(id.as_str()).map(String::as_str), &tip);
+        }
         let outcome = match out.rc {
             0 => match w.git.rev_parse(&path, &format!("refs/heads/spira/{id}")) {
                 Some(tip)

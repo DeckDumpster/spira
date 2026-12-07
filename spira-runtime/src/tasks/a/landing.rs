@@ -667,7 +667,7 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
         let Some(landref) = spira_config::repos::landref(&reg, &path) else { continue };
         let base_fq = spira_config::repos::qualify_base_ref(&landref, &path);
         // `landing.fetch` (`pr.rs:91-93`) runs inside this probe, so an idle tick stays probes only.
-        let _ = fetch(&serde_json::to_string(&Leg { path: path.clone(), landref: landref.clone(), ..Leg::default() }).unwrap_or_default());
+        let _ = fetch(&e.refs, &serde_json::to_string(&Leg { repo: name.clone(), path: path.clone(), landref: landref.clone(), ..Leg::default() }).unwrap_or_default());
         let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&path), &base_fq).or_else(|| git(&path, &["rev-parse", "--verify", "--quiet", &base_fq], 10)).unwrap_or_default();
         let ids: Vec<String> = refs.iter().map(|(b, _)| b.trim_start_matches("spira/").to_string()).collect();
         let rows = spira_store::lc_state::index(store_view::rows_by_ids(&lc, &ids)?);
@@ -725,10 +725,11 @@ fn pr_read(path: &str, br: &str, pr_state: PrState, at: u64) -> Option<PrRead> {
 }
 
 /// `git fetch <remote>` in the repository.
-pub fn fetch(input: &str) -> Result<String, String> {
+pub fn fetch(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, String> {
     let leg = leg_of(input, FETCH)?;
     let remote = spira_config::repos::ref_remote(&leg.landref, Some(&leg.path)).unwrap_or_else(|| "origin".into());
-    git(&leg.path, &["fetch", "--quiet", &remote], 55).map(|_| format!("fetched {remote}")).ok_or_else(|| format!("{FETCH}: git fetch {remote} failed in {}", leg.path))
+    let run = || git(&leg.path, &["fetch", "--quiet", &remote], 55);
+    crate::tasks::a::queue_step::edge::fetching(refs, &leg.repo, std::path::Path::new(&leg.path), &leg.landref, run).map(|_| format!("fetched {remote}")).ok_or_else(|| format!("{FETCH}: git fetch {remote} failed in {}", leg.path))
 }
 
 fn delivered(effect: &str, id: &str, what: &str, done: Result<spira_store::lifecycle_row::Delivered, String>) -> Result<String, String> {

@@ -990,7 +990,8 @@ pub mod edge {
                 if at_forge {
                     return Ok(head_sha.clone());
                 }
-                git(&dir, &["fetch", "--quiet", remote, branch], Duration::from_secs(30))?;
+                let run = || git(&dir, &["fetch", "--quiet", remote, branch], Duration::from_secs(30));
+                crate::tasks::a::queue_step::edge::fetching(&e.refs, &name, std::path::Path::new(&dir), &format!("{remote}/{branch}"), run)?;
                 git(&dir, &["rev-parse", &format!("{remote}/{branch}")], Duration::from_secs(10))
             });
             let (forge_sha, fetch_error) = match forged {
@@ -1168,7 +1169,7 @@ pub mod edge {
             let dir = root(&reg, &p.repo)?;
             let (remote, forge_branch) = target(&reg, &p.repo)?;
             if p.record.contains_key("adopt") {
-                adopted(&dir, &remote, &forge_branch, &mut p)?;
+                adopted(&e.refs, &dir, &remote, &forge_branch, &mut p)?;
             }
             let members = range_members(e, &dir, &p.base, &p.head)?;
             Some(Fresh { remote, forge_branch, members })
@@ -1181,11 +1182,12 @@ pub mod edge {
 
     /// The adopted PR's branch from the forge's open list, and its head and base as the remote
     /// holds them (`adopt_forge_publish`).
-    fn adopted(dir: &std::path::Path, remote: &str, forge_branch: &str, p: &mut Pub) -> Result<(), String> {
+    fn adopted(refs: &spira_pub::refs::RefBus, dir: &std::path::Path, remote: &str, forge_branch: &str, p: &mut Pub) -> Result<(), String> {
         let listed = forge_call(dir, "pr-list-open", &[], None)?.stdout().unwrap_or_default();
         p.branch = listed.lines().filter_map(|l| l.split_once(' ')).find(|(n, _)| n.trim_start_matches('#').parse::<u64>() == Ok(p.pr)).map(|(_, b)| b.trim().to_string()).ok_or_else(|| format!("{}: PR {} is not among the forge's open PRs", p.repo, p.pr))?;
         for b in [p.branch.as_str(), forge_branch] {
-            git(dir, &["fetch", "--quiet", remote, b], Duration::from_secs(30))?;
+            let run = || git(dir, &["fetch", "--quiet", remote, b], Duration::from_secs(30));
+            crate::tasks::a::queue_step::edge::fetching(refs, &p.repo, dir, &format!("{remote}/{b}"), run)?;
         }
         p.head = git(dir, &["rev-parse", &format!("refs/remotes/{remote}/{}", p.branch)], Duration::from_secs(10))?;
         p.base = git(dir, &["rev-parse", &format!("refs/remotes/{remote}/{forge_branch}")], Duration::from_secs(10))?;
