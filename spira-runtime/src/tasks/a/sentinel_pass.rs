@@ -126,6 +126,7 @@
 //! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
 //! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
 //! `sentinel::reflect`, started as a unit appending to `reflect.log`).
+//! CHECK 2d's starvation and CHECK 8 leave out work `bead_sweep::parked_until` calls parked.
 //!
 //! The label and note writes go through the store's doors; `recompute-blocked`
 //! has no door yet, so CHECK 3's act refuses naming the verb rather than fork bd. CHECK 1's
@@ -623,7 +624,9 @@ fn check2d(next: &mut Carry, rows: &[Row], v: &sentinel::pass_checks::View, snap
         let title = format!("{subject}, {age}s old");
         announce(&next.starved_asked, &mut standing, finding(&bead, &subject), &title, "the marker lapses on its own; the next claim attempt re-records it if the conflict stands", acts);
     }
-    let (held, ready, starved) = pc::starvation(v.rows);
+    let parked: HashSet<&str> = rows.iter().filter(|r| parked_until(r, now).is_some()).map(|r| r.id.as_str()).collect();
+    let unparked: Vec<sentinel::model::LcRow> = v.rows.iter().filter(|r| !parked.contains(r.bead_id.as_str())).cloned().collect();
+    let (held, ready, starved) = pc::starvation(&unparked);
     if starved {
         let title = format!("{held} of {ready} READY beads are held — the builder queue is starved");
         announce(&next.starved_asked, &mut standing, finding("-", &title), &title, "withdraw holds whose cause is gone: spira-lc list --hold ask", acts);
@@ -1691,6 +1694,15 @@ mod tests {
             let (_, acts) = decide(&Carry::default(), &all_held(reason));
             assert_eq!(of(&acts, REFLECT).len(), 1, "{reason}: {acts:?}");
         }
+    }
+
+    #[test_id(tz241fw)]
+    #[test]
+    fn work_held_inside_its_review_time_does_not_starve_the_builder_queue() {
+        let (_, parked) = decide(&Carry::default(), &all_held("review-by:2027-01-01 the concierge lifts it"));
+        assert!(of(&parked, INCIDENT_EVENT).is_empty(), "{parked:?}");
+        let (_, overdue) = decide(&Carry::default(), &all_held("review-by:2026-01-01 the concierge lifts it"));
+        assert_eq!(of(&overdue, INCIDENT_EVENT).len(), 1, "{overdue:?}");
     }
 
     fn later(snap: Snapshot) -> Snapshot {
