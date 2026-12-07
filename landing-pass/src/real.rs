@@ -664,6 +664,7 @@ impl RealBeads {
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
+            r.red = lc.get(&r.id).and_then(|x| Some(crate::model::JudgedRed { tip: x.tip.clone()?, deny: x.red_deny.clone()? }));
         }
         Ok(())
     }
@@ -1243,6 +1244,9 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn deny_list(&self) -> Result<String, String> {
+        spira_config::unit_tier::registry_deny_list(unix_now())
+    }
     fn pressure(&self) -> String {
         pressure_in(Path::new(system_paths::PROC_PRESSURE))
     }

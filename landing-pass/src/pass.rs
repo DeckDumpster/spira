@@ -74,7 +74,11 @@ pub(crate) enum Screen<'w> {
     Retry,
     Queue(&'w BeadRow),
     Push(&'w BeadRow),
+    /// REWORK on a gate red at the branch's tip that a changed deny list may overturn.
+    Rejudge(&'w BeadRow),
 }
+
+mod rejudge;
 
 /// A gate the concurrent walk has started and not yet decided.
 struct Job {
@@ -187,7 +191,7 @@ impl<'a> Pass<'a> {
     /// A red verdict recorded with the step it failed at and that step's message.
     fn lc_certify_red(&self, id: &str, tip: &str, reason: &str, g: &GateRun) -> bool {
         let (step, message) = g.red_at();
-        match self.lc.certify_red(id, tip, reason, &step, &message) {
+        match self.lc.certify_red(id, tip, &crate::lifecycle::Red { reason, step: &step, message: &message, deny: g.deny_judged() }) {
             Ok(a) => {
                 self.log(&format!("CHECK6 {id}: lifecycle certify red at {tip}: {a}"));
                 true
@@ -532,6 +536,7 @@ impl<'a> Pass<'a> {
             Screen::Retry => Flow::Next,
             Screen::Queue(bead) => self.certify(w, br, id, bead),
             Screen::Push(bead) => crate::push::push_or_hold(self, w, br, id, bead),
+            Screen::Rejudge(bead) => self.rejudge(w, br, id, bead),
         }
     }
 
@@ -577,6 +582,9 @@ impl<'a> Pass<'a> {
         if !crate::model::handed_on(st) {
             if w.merged.contains(br) {
                 return Screen::Done(Flow::Next);
+            }
+            if let Some(b) = bead.filter(|b| self.may_rejudge(w, br, b)) {
+                return Screen::Rejudge(b);
             }
             let shown = if st.is_empty() { "-" } else { st };
             if self.procs.holder_alive(id) {
@@ -1255,6 +1263,10 @@ impl<'a> Pass<'a> {
                         continue;
                     }
                     Screen::Queue(b) => b.clone(),
+                    Screen::Rejudge(b) => {
+                        let _ = self.rejudge(w, &br, &id, b);
+                        continue;
+                    }
                 };
                 let tip = match self.certify_screen(w, &br, &id, &bead) {
                     Ok(t) => t,

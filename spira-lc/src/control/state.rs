@@ -140,6 +140,7 @@ fn column(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, name: &str
         "carried_by" => text(rec.carried_by.as_deref()),
         "manual_hold" => row.manual_hold.as_ref().map_or(Value::Null, |m| serde_json::to_value(m).unwrap_or(Value::Null)),
         "ask_since" => number(row.ask_since),
+        "red_deny" => text(row.red_deny.as_deref()),
         "takeover" => row.takeover.as_ref().map_or(Value::Null, |t| serde_json::to_value(t).unwrap_or(Value::Null)),
         "claim_view" => view.clone(),
         "blocked_by" => Value::Array(
@@ -184,6 +185,7 @@ const SHOWN: &[&str] = &[
     "manual_hold",
     "takeover",
     "ask_since",
+    "red_deny",
 ];
 
 const LISTED: &[&str] = &[
@@ -220,6 +222,7 @@ const LISTED: &[&str] = &[
     "carried_by",
     "manual_hold",
     "takeover",
+    "red_deny",
 ];
 
 /// A record as `list` prints it.

@@ -36,7 +36,7 @@ fn lc_word(bd_word: &str) -> String {
 struct FakeBeads {
     rows: RefCell<HashMap<String, BeadRow>>,
     /// Lifecycle state seen by a re-read (`bead_lc_state`), when it differs from the scan.
-    reread: RefCell<HashMap<String, String>>,
+    reread: std::rc::Rc<RefCell<HashMap<String, String>>>,
     fail: Cell<bool>,
     batched: RefCell<HashSet<String>>,
 }
@@ -373,6 +373,8 @@ struct FakeTools {
     forge_calls: RefCell<Vec<String>>,
     cancels: RefCell<Vec<(String, String)>>,
     cancel_rc: Cell<i32>,
+    /// The registry's rows as `(state\ttest\tbead, until)`; a row is denied before its `until`.
+    deny: RefCell<Vec<(String, u64)>>,
     /// The `image_check` answer, and the revs it was asked about.
     image: RefCell<ImageCheck>,
     image_checks: RefCell<Vec<String>>,
@@ -389,6 +391,10 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn deny_list(&self) -> Result<String, String> {
+        let now = self.clock.borrow().as_ref().map_or(0, |c| c.t.get());
+        Ok(self.deny.borrow().iter().filter(|(_, until)| now < *until).map(|(row, until)| format!("{row}\t{until}\n")).collect())
+    }
     fn pressure(&self) -> String {
         self.pressure.borrow().clone()
     }
@@ -500,6 +506,9 @@ struct FakeLc {
     unholds: RefCell<Vec<String>>,
     refuse_unhold: Cell<bool>,
     waiting: RefCell<Vec<(String, String)>>,
+    /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
+    states: std::rc::Rc<RefCell<HashMap<String, String>>>,
+    rejudge_reds: RefCell<Vec<String>>,
 }
 impl crate::lifecycle::Lc for FakeLc {
     fn waiting(&self) -> Result<Vec<crate::lifecycle::Waiting>, String> {
@@ -511,13 +520,21 @@ impl crate::lifecycle::Lc for FakeLc {
     }
     fn certify(&self, id: &str, tip: &str, outcome: &str, _: &str) -> Result<String, String> {
         self.certified.borrow_mut().push(format!("{id} {tip} {outcome}"));
+        if outcome == "rejudged" {
+            self.states.borrow_mut().insert(id.into(), "SUBMITTED".into());
+        }
         let mismatched = self.held_tip.borrow().as_deref().is_some_and(|h| h != tip);
         if (outcome == "pass" && (self.refuse_pass.get() || mismatched)) || (outcome == "nothing" && (self.refuse_nothing.get() || mismatched)) {
             return Err("spira-lc certify exited 3: refused".into());
         }
         Ok("applied".into())
     }
-    fn certify_red(&self, id: &str, tip: &str, reason: &str, step: &str, message: &str) -> Result<String, String> {
+    fn rejudge_red(&self, id: &str, tip: &str, red: &crate::lifecycle::Red) -> Result<String, String> {
+        self.rejudge_reds.borrow_mut().push(format!("{id} {tip} {} deny={}", red.reason, red.deny));
+        Ok("applied".into())
+    }
+    fn certify_red(&self, id: &str, tip: &str, red: &crate::lifecycle::Red) -> Result<String, String> {
+        let crate::lifecycle::Red { reason, step, message, .. } = red;
         self.reds.borrow_mut().push(format!("{id} {tip} {reason} step={step} message={message}"));
         self.certify(id, tip, "red", reason)
     }
@@ -596,17 +613,19 @@ impl H {
         let tools = FakeTools::default();
         *tools.clock.borrow_mut() = Some(clock.clone());
         let out = Reporter::capture(Some(s.run.join("landing.progress")));
+        let beads = FakeBeads::default();
+        let lc = FakeLc { states: beads.reread.clone(), ..Default::default() };
         H {
             dir,
             s,
             repos,
-            beads: FakeBeads::default(),
+            beads,
             git: FakeGit::default(),
             lib: FakeLib::default(),
             tools,
             procs: FakeProcs::default(),
             clock,
-            lc: FakeLc::default(),
+            lc,
             out,
         }
     }
@@ -625,6 +644,7 @@ impl H {
             express: labels.contains(&"express"),
             holds: Vec::new(),
             reason: None,
+            red: None,
         };
         self.beads.rows.borrow_mut().insert(id.into(), b.clone());
         b
@@ -2261,6 +2281,9 @@ struct Injecting<'a> {
 }
 
 impl Tools for Injecting<'_> {
+    fn deny_list(&self) -> Result<String, String> {
+        self.t.deny_list()
+    }
     fn pressure(&self) -> String {
         self.t.pressure()
     }
@@ -3778,4 +3801,144 @@ fn the_pr_pass_fetches_a_shared_checkout_once_and_asks_about_an_unmoved_branch_o
     h.git.calls.borrow_mut().clear();
     pr_run(&h, &FakePr::default());
     assert_eq!(asked(&h, "content_on_base"), Vec::<String>::new());
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A gate red is judged again when the deny list in force changes
+// ──────────────────────────────────────────────────────────────────────────────
+
+const D1_ROW: &str = "disabled\ttest:t0aaaaa\tsp-other";
+const D2_ROW: &str = "disabled\ttest:t0bbbbb\tsp-other";
+
+fn judged_under(rows: &[&str]) -> String {
+    let text: String = rows.iter().map(|r| format!("{r}\t9999999999\n")).collect();
+    spira_config::unit_tier::DenyList::parse(&text).unwrap().judged_id("sp-a")
+}
+
+/// `sp-a`, unclaimed in REWORK, with a gate FAIL at `red_tip` judged under D1, its branch at `t1`.
+fn h_red(red_tip: &str) -> H {
+    let h = h_worker(LandMode::Queue);
+    h.git.add("spira/sp-a", "t1");
+    let mut b = h.bead("sp-a", "REWORK", &[]);
+    b.red = Some(crate::model::JudgedRed { tip: red_tip.into(), deny: judged_under(&[D1_ROW]) });
+    h.beads.rows.borrow_mut().insert("sp-a".into(), b);
+    *h.tools.deny.borrow_mut() = vec![(D1_ROW.into(), 9_999_999_999)];
+    h
+}
+
+fn change_the_registry(h: &H) {
+    *h.tools.deny.borrow_mut() = vec![(D2_ROW.into(), 9_999_999_999)];
+}
+
+fn queued(h: &H) -> Vec<(String, String)> {
+    crate::gateq::GateQueue::new(&h.s.run).queued().into_iter().map(|j| (j.branch, j.tip)).collect()
+}
+
+fn verdict_under_d2(h: &H, rc: i32, verdict: &str) {
+    file_verdict(h, "sp-a", "t1", rc, &format!("gate: deny judged {}\ngate: VERDICT={verdict}\n", judged_under(&[D2_ROW])));
+}
+
+fn charged(h: &H) -> bool {
+    h.lib.has("reopen") || h.lib.has("bump_requeue")
+}
+
+#[test_id(tgy3gys)]
+#[test]
+fn a_red_judged_under_a_deny_list_no_longer_in_force_is_gated_again_and_a_pass_certifies_it() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    assert_eq!(queued(&h), [("spira/sp-a".to_string(), "t1".to_string())], "{:?}", h.out.lines());
+    assert!(h.lib.find("note sp-a").contains("waiting on a re-judge"), "{:?}", h.lib.calls.borrow());
+    verdict_under_d2(&h, 0, "PASS");
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 rejudged", "sp-a t1 pass"], "{:?}", h.out.lines());
+    assert!(!charged(&h), "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tp8s6hf)]
+#[test]
+fn a_re_judge_that_is_red_again_records_the_new_red_and_charges_nothing() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    verdict_under_d2(&h, 1, "FAIL reason=branch-red branch=spira/sp-a repo=spira suite=test-x.sh");
+    h.run();
+    assert_eq!(*h.lc.rejudge_reds.borrow(), [format!("sp-a t1 branch-red deny={}", judged_under(&[D2_ROW]))], "{:?}", h.out.lines());
+    assert!(h.lc.certified.borrow().is_empty(), "stays REWORK: {:?}", h.lc.certified.borrow());
+    assert!(!charged(&h), "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tact1o5)]
+#[test]
+fn a_row_reaching_its_until_re_runs_the_gate_with_no_registry_write() {
+    let h = h_red("t1");
+    *h.tools.deny.borrow_mut() = vec![(D1_ROW.into(), 2000)];
+    h.run();
+    assert!(queued(&h).is_empty(), "{:?}", h.out.lines());
+    h.clock.t.set(2000);
+    h.run();
+    assert_eq!(queued(&h), [("spira/sp-a".to_string(), "t1".to_string())], "{:?}", h.out.lines());
+}
+
+#[test_id(twons0p)]
+#[test]
+fn nothing_is_re_run_under_the_same_list_under_a_builder_or_at_a_moved_tip() {
+    let same_list = h_red("t1");
+    same_list.run();
+    let working = h_red("t1");
+    change_the_registry(&working);
+    let mut b = working.beads.rows.borrow()["sp-a"].clone();
+    b.state = "WORKING".into();
+    working.beads.rows.borrow_mut().insert("sp-a".into(), b);
+    working.run();
+    let moved = h_red("t0");
+    change_the_registry(&moved);
+    moved.run();
+    let live = h_red("t1");
+    change_the_registry(&live);
+    live.procs.live.borrow_mut().insert("sp-a".into());
+    live.run();
+    for (why, h) in [("same list", same_list), ("working", working), ("tip moved", moved), ("live holder", live)] {
+        assert!(queued(&h).is_empty() && h.tools.gate_calls.borrow().is_empty(), "{why}: {:?}", h.out.lines());
+        assert!(!h.lib.has("note"), "{why}: {:?}", h.lib.calls.borrow());
+    }
+}
+
+#[test_id(tk7dx5k)]
+#[test]
+fn a_builder_who_claims_while_the_re_judge_runs_has_nothing_recorded_on_the_item() {
+    for (rc, verdict) in [(0, "PASS"), (1, "FAIL reason=branch-red"), (75, "NO_VERDICT reason=deadline")] {
+        let h = h_red("t1");
+        change_the_registry(&h);
+        h.run();
+        verdict_under_d2(&h, rc, verdict);
+        h.beads.reread.borrow_mut().insert("sp-a".into(), "WORKING".into());
+        h.run();
+        assert!(h.lc.certified.borrow().is_empty() && h.lc.rejudge_reds.borrow().is_empty(), "{verdict}: {:?}", h.out.lines());
+        assert!(!charged(&h) && !h.lib.has("noverdict"), "{verdict}: {:?}", h.lib.calls.borrow());
+    }
+}
+
+#[test_id(tk8frzw)]
+#[test]
+fn a_re_judge_with_no_verdict_takes_the_no_verdict_path_and_backs_off() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    verdict_under_d2(&h, 75, "NO_VERDICT reason=deadline");
+    h.run();
+    assert!(h.lib.has("noverdict sp-a spira deadline"), "{:?}", h.lib.calls.borrow());
+    assert!(h.lc.rejudge_reds.borrow().is_empty() && queued(&h).is_empty(), "{:?}", h.out.lines());
+}
+
+#[test_id(tzrtsto)]
+#[test]
+fn without_a_gate_worker_the_pass_re_judges_the_red_itself() {
+    let mut h = h_red("t1");
+    h.s.gate_worker = false;
+    change_the_registry(&h);
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 rejudged", "sp-a t1 pass"], "{:?}", h.out.lines());
 }

@@ -12,14 +12,26 @@ pub struct Waiting {
     pub tip: String,
 }
 
+/// A red gate verdict as the machine records it. `deny` names the deny list it was judged under.
+#[derive(Clone, Copy, Debug)]
+pub struct Red<'a> {
+    pub reason: &'a str,
+    pub step: &'a str,
+    pub message: &'a str,
+    pub deny: &'a str,
+}
+
 /// The lifecycle machine, as far as this pass needs it: is it there?
 pub trait Lc {
-    /// `spira-lc certify <id> <tip> <pass|red|infra|nothing> <detail>`: the gate outcome as an event.
+    /// `spira-lc certify <id> <tip> <pass|red|infra|nothing|rejudged> <detail>`: the gate outcome as an event.
     fn certify(&self, id: &str, tip: &str, outcome: &str, detail: &str) -> Result<String, String>;
-    /// A red `certify` that also names the step it failed at and that step's last output line.
-    fn certify_red(&self, id: &str, tip: &str, reason: &str, _step: &str, _message: &str) -> Result<String, String> {
-        self.certify(id, tip, "red", reason)
+    /// A red `certify` that also names the step it failed at, that step's last output line and
+    /// the deny list it was judged under.
+    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
+        self.certify(id, tip, "red", red.reason)
     }
+    /// A second red on a REWORK row's red tip, judged under another deny list.
+    fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String>;
     /// `spira-lc resubmit-submitted <id> <tip>`: make a SUBMITTED row hold the branch tip the gate judged.
     fn resubmit_submitted(&self, id: &str, tip: &str) -> Result<String, String>;
     /// `spira-lc unhold <id> <kind> landing-pass`: lift one hold.
@@ -56,9 +68,9 @@ pub struct RealLc {
 }
 
 impl RealLc {
-    fn certify_at(&self, id: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> Result<String, String> {
+    fn certify_at(&self, id: &str, tip: &str, outcome: &str, red: &Red) -> Result<String, String> {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let (rc, so, se) = run(&c, &["certify", id, tip, outcome, detail, "landing-pass", step, message]);
+        let (rc, so, se) = run(&c, &["certify", id, tip, outcome, red.reason, "landing-pass", red.step, red.message, red.deny]);
         let out = so.trim().to_string();
         if rc != 0 {
             return Err(format!("spira-lc certify exited {rc}: {out} {}", se.lines().next().unwrap_or("")));
@@ -69,11 +81,15 @@ impl RealLc {
 
 impl Lc for RealLc {
     fn certify(&self, id: &str, tip: &str, outcome: &str, detail: &str) -> Result<String, String> {
-        self.certify_at(id, tip, outcome, detail, "", "")
+        self.certify_at(id, tip, outcome, &Red { reason: detail, step: "", message: "", deny: "" })
     }
 
-    fn certify_red(&self, id: &str, tip: &str, reason: &str, step: &str, message: &str) -> Result<String, String> {
-        self.certify_at(id, tip, "red", reason, step, message)
+    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
+        self.certify_at(id, tip, "red", red)
+    }
+
+    fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
+        self.certify_at(id, tip, "rejudge-red", red)
     }
 
     fn waiting(&self) -> Result<Vec<Waiting>, String> {

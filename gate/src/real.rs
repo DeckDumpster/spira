@@ -520,21 +520,7 @@ impl World for Real {
     }
 
     fn deny_list(&self, at: u64) -> Result<String, String> {
-        let bin = spira_config::release_env::tool("test-registry")?;
-        let o = spira_config::bounded::bounded(&bin)
-            .args(["deny-list", "--at", &at.to_string()])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("test-registry: {e}"))?;
-        if o.status.success() {
-            return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
-        }
-        Err(format!(
-            "test-registry deny-list exited {}: {}{}",
-            o.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        ))
+        spira_config::unit_tier::registry_deny_list(at)
     }
     fn readable(&self, p: &Path) -> bool {
         File::open(p).is_ok()
@@ -933,11 +919,11 @@ impl World for Real {
             .stderr(Stdio::null())
             .counted().status();
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String {
+    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
         // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
         // touched nothing when it is off.
         spira_config::bounded::bounded("spira-lc")
-            .args(["certify", bead, tip, outcome, detail, "gate", step, message])
+            .args(["certify", bead, tip, outcome, detail, "gate", step, message, deny])
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::null())

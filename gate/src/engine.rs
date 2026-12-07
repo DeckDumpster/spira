@@ -152,6 +152,8 @@ struct State {
     test_bin_files: Vec<String>,
     /// `<at>/<digest>` of the deny list the trial ran with; empty before one was resolved.
     deny_label: String,
+    /// [`DenyList::judged_id`] of that list for the gated bead; empty before one was resolved.
+    deny_judged: String,
     /// Seconds the trial spent waiting for a slot (testenv's `queue-wait=` lines), inside
     /// the `gate` phase's wall.
     queue_secs: u64,
@@ -878,6 +880,9 @@ impl<'w, W: World> Trial<'w, W> {
             Err(e) => return v(NOVERDICT, "deny-list", format!("gate: the deny list does not parse: {e}\ngate: no trial of {br} ran — refusing to judge as if no test were denied.")),
         };
 
+        self.s.deny_judged = deny.judged_id(&self.s.bead);
+        w.eprint(&format!("{}{}", spira_config::unit_tier::JUDGED_LINE, self.s.deny_judged));
+
         // THE VERDICT CACHE.
         let verdict_dir = self.s.verdict_dir.clone();
         if let Some(h) = w.harness_hash() {
@@ -894,7 +899,7 @@ impl<'w, W: World> Trial<'w, W> {
                     &self.s.bead
                 },
                 ejected: &ejected,
-                deny: &deny.render(),
+                deny: &deny.judged_input(&self.s.bead),
             });
         }
         let mut cached: Option<Verdict> = None;
@@ -2530,7 +2535,7 @@ impl<'w, W: World> Trial<'w, W> {
                 w.lc_failure(&self.s.bead, &self.s.branch_tip, &self.changed_paths(), &vd.msg);
             }
             let (step, message) = if o == "red" { spira_config::red_at::red_at(&self.s.suite, &vd.msg) } else { Default::default() };
-            let refused = w.lc_certify(&self.s.bead, &self.s.branch_tip, o, &d, &step, &message);
+            let refused = w.lc_certify(&self.s.bead, &self.s.branch_tip, o, &d, &step, &message, if o == "red" { &self.s.deny_judged } else { "" });
             if refused.contains("tip mismatch") && self.s.armed {
                 w.append(
                     &self.s.gate_log,

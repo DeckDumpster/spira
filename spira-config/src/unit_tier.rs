@@ -145,6 +145,33 @@ pub fn rerun_words(profile: Option<&str>, rerun: &str) -> String {
 /// The environment variable naming the file of a run's deny list, read by testenv.
 pub const DENY_LIST_ENV: &str = "SPIRA_TEST_DENY_LIST";
 
+/// What a gate's transcript prints before the [`DenyList::judged_id`] it judged under.
+pub const JUDGED_LINE: &str = "gate: deny judged ";
+
+/// The earliest `until` after `now` among a deny list's rows: when the list next changes by itself.
+pub fn next_expiry(text: &str, now: u64) -> Option<u64> {
+    text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(3)?.parse::<u64>().ok()).filter(|until| *until > now).min()
+}
+
+/// `test-registry deny-list --at <at>`: the list in force at `at`.
+pub fn registry_deny_list(at: u64) -> Result<String, String> {
+    let bin = crate::release_env::tool("test-registry")?;
+    let o = crate::bounded::bounded(&bin)
+        .args(["deny-list", "--at", &at.to_string()])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("test-registry: {e}"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    Err(format!(
+        "test-registry deny-list exited {}: {}{}",
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    ))
+}
+
 /// The tests a caller is handed to leave out of the unit and integration tiers, as
 /// `test-registry deny-list` prints them: `<state>\t<test>\t<bead>\t<until>` per row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,6 +219,24 @@ impl DenyList {
 
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// The test ids of the rows `bead` owns.
+    pub fn owned_by(&self, bead: &str) -> std::collections::BTreeSet<&str> {
+        self.test_rows().into_iter().filter(|(_, _, owner)| *owner == bead).map(|(_, id, _)| id).collect()
+    }
+
+    /// What a verdict on `bead`'s tree takes from this list: the denied tests, and which rows
+    /// `bead` itself owns (it may delete its own). Names the ids, so items that own none agree.
+    pub fn judged_input(&self, bead: &str) -> String {
+        let own = Vec::from_iter(self.owned_by(bead)).join(",");
+        let own = if own.is_empty() { own } else { format!("own={own}\n") };
+        format!("{}{own}", self.render())
+    }
+
+    /// The short name of [`Self::judged_input`], as a gate prints it and a red records it.
+    pub fn judged_id(&self, bead: &str) -> String {
+        crate::input_hash::sha256_hex(self.judged_input(bead).as_bytes())[..12].to_string()
     }
 
     /// Each `test:` row's state, id and owning bead.

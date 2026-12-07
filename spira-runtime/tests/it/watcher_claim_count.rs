@@ -28,7 +28,7 @@ fn claim(r: &LifecycleRow) -> LifecycleRow {
 fn red(r: &LifecycleRow, by: &str, reason: GateRedReason) -> LifecycleRow {
     let tip = format!("{:040x}", r.builder_claims);
     let submitted = step(r, "dwarf-a", BeadEventKind::Submit { tip: tip.clone() });
-    step(&submitted, by, BeadEventKind::GateRed { tip, reason, step: None, message: None })
+    step(&submitted, by, BeadEventKind::GateRed { tip, reason, step: None, message: None, deny: None })
 }
 
 /// Ends the builder session that `claim_no` opened, the way the walk's four kinds of exit do.

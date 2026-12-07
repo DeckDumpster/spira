@@ -145,6 +145,8 @@ pub enum ImageCheck {
 
 /// The harness programs the pass runs as subprocesses (DESIGN.md §2.5).
 pub trait Tools {
+    /// The test registry's deny list in force now, as `test-registry deny-list` prints it.
+    fn deny_list(&self) -> Result<String, String>;
     /// The host's pressure readings now: one `cpu|memory|io <psi line>` per line.
     fn pressure(&self) -> String;
     /// `round-vm image-check --tree <tree> --rev <rev>`: is the testenv image `rev` needs in this host's store.
