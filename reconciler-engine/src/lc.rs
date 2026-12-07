@@ -21,8 +21,3 @@ impl Lc for Socket {
         }
     }
 }
-
-/// The knob a section's action moves: under the section's own `knobs/`, which only its owner applies to.
-pub fn knob_key(section: &str, action: &str) -> String {
-    format!("knobs/{section}/{action}")
-}

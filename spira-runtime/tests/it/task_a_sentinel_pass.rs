@@ -781,7 +781,6 @@ pub(crate) mod observe_store_calls {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub(crate) asked: Mutex<Vec<Vec<String>>>,
-        knobs: Mutex<serde_json::Map<String, Value>>,
         /// The beads `claimable` answers with.
         pub(crate) claimable: Mutex<Vec<Value>>,
         /// The verb answered with exit 3.
@@ -796,11 +795,7 @@ pub(crate) mod observe_store_calls {
                 ["rc", ..] => json!({ "ok": { "items": [], "list_rev": 5 } }).to_string(),
                 ["list", "--live", ..] => json!([row("sp-a", "READY"), row("sp-c", "CERTIFIED")]).to_string(),
                 ["list", ..] => "[]".into(),
-                ["section", "snapshot"] => json!({ "sections": [], "intents": [], "knobs": *self.knobs.lock().unwrap() }).to_string(),
-                ["intent", "knob-init", knob, .., "--json", value] => {
-                    self.knobs.lock().unwrap().insert(knob.to_string(), serde_json::from_str(value).unwrap());
-                    "{}".into()
-                }
+                ["section", "snapshot"] => json!({ "sections": [] }).to_string(),
                 ["claimable"] => json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": *self.claimable.lock().unwrap() }).to_string(),
                 // `sp-a` waits on a bead outside the live set that has no row.
                 ["content", "list", ..] => json!([{ "id": "sp-a", "title": "a", "status": "open", "issue_type": "task", "labels": ["spira", "spira-red-tracker"], "dependencies": [{ "issue_id": "sp-a", "depends_on_id": "sp-gone", "type": "blocks" }] }]).to_string(),
@@ -841,11 +836,8 @@ pub(crate) mod observe_store_calls {
         let run = dir.path().join("run");
         let release = spira_config::process::fixture_release(dir.path(), true);
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        // Named by the passes, never run: the lifecycle route is the socket, and the host
-        // section only resolves its two tools until an intent asks one to act.
-        for tool in ["spira-lc", "spira-config", "target-reap"] {
-            testkit::write_exe(release.join("bin").join(tool), "");
-        }
+        // Named by the passes, never run: the lifecycle route is the socket.
+        testkit::write_exe(release.join("bin").join("spira-lc"), "");
         std::fs::create_dir_all(&run).unwrap();
         // A unit manager listing no unit: without one, strand stops before its ready reads.
         let systemctl = dir.path().join("no-units");
@@ -876,9 +868,9 @@ pub(crate) mod observe_store_calls {
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
-    /// The calls of each verb the acceptance names, and each knob write.
+    /// The calls of each verb the acceptance names.
     pub(crate) fn counted(asked: &[Vec<String>]) -> BTreeMap<&'static str, usize> {
-        let mut counts: BTreeMap<&'static str, usize> = ["claimable", "list", "content list", "intent knob-init"].map(|v| (v, 0)).into();
+        let mut counts: BTreeMap<&'static str, usize> = ["claimable", "list", "content list"].map(|v| (v, 0)).into();
         for argv in asked {
             let two = argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
             if let Some((_, n)) = counts.iter_mut().find(|(verb, _)| two == **verb || argv[0] == **verb) {

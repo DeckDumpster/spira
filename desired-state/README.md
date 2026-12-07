@@ -3,9 +3,8 @@
 `desired-state` (package `spira-desired-state`) defines what the host is supposed to look like and the
 schema of the documents components exchange about it. It solves two problems. First, desired values need
 one typed, versioned home instead of being scattered through code: producers write fragments, the composer
-merges them into one composite, and readers such as the reconciler load it. Second, the goodput loop needs
-a contract for what a component publishes about itself (a section) and for a corrective step against it (an
-intent), so that the store can refuse a malformed write whoever sends it. The crate builds the `spira`
+merges them into one composite, and readers such as the reconciler load it. Second, there is one
+contract for what a component publishes about itself (a section), so that the store can refuse a malformed write whoever sends it. The crate builds the `spira`
 program and is linked by the reconciler family, the store (`spira-lc`), and every section owner (`sentinel`,
 `watchtower`, `incident`, `gate`, `groomer`, `round-vm`).
 
@@ -35,7 +34,6 @@ Library modules:
 | `section` | `Section`, `Status`, `Condition`, `Flow`, `Distance`, `Action`, `ActionClass`, `admit`, `admit_publish`, `freshness`, `caught_up`, and the store key constants. |
 | `sections` | The registry of section kinds and each kind's typed spec and status. |
 | `distance` | The expression grammar for a section's distance. |
-| `intent` | `Intent`, `Ack`, `Judgement`, `intent_key`, `admit_put`. |
 
 Registered section kinds and their owners:
 
@@ -56,10 +54,8 @@ Registered section kinds and their owners:
 
 The reconciler's rows read the store, not a composite document; `compose` writes no file.
 
-The crate also defines, but does not store, these lifecycle-store key spaces: `telemetry/sections/<Kind>/<name>`
-for sections (kept seven days), `intents/<Kind>/<name>/<id>` for intents (kept 48 hours),
-`telemetry/reconciler/pass`, `telemetry/reconciler/passes/<n>` (kept a day) and
-`telemetry/reconciler/standby`.
+The crate also defines, but does not store, the lifecycle-store key space `telemetry/sections/<Kind>/<name>`
+for sections (kept seven days).
 
 ## How it works
 
@@ -82,7 +78,7 @@ prints how many were published.
 A section follows the same object model plus three fields of its own. `flow` names the terms it consumes
 and produces. `distance` is an expression over the section's own numeric status fields, in a closed grammar:
 numbers, field names, `+ - * /`, `max`, `min` and parentheses, so it cannot reach outside the section.
-`actions` are the levers the reconciler may pull, each with a class (`Local`, `CapacityRaise`,
+`actions` are the levers a section declares, each with a class (`Local`, `CapacityRaise`,
 `CapacityLower`, `Destructive`), a closed-form step (`+N`, `-N`, `N% fewer|more` with N at most 25, or
 `one <thing>`), the status field it moves, an expected effect and a horizon.
 
@@ -95,11 +91,6 @@ that moves nothing else in memory and commits nothing, so an owner keeps an unch
 republishing it. An owner whose `target_latency` is within five minutes is heard again that soon after a
 restart, so its stored copy is rewritten only to renew its TTL; a slower one's also past half its `max_age`.
 
-An intent is a reconciler step stored at its own key, never inside a section, so an operator's spec apply
-cannot overwrite it. The reconciler writes it with the lock token, the target section's owner acknowledges
-it once (applied or refused, after comparing the knob with the intent's `from`), and the reconciler later
-writes its judgement. `admit_put` enforces this shape.
-
 ## How it fails
 
 - Unreadable or unparsable fragment: `spira: <path>: <error>`, exit 1.
@@ -109,7 +100,7 @@ writes its judgement. `admit_put` enforces this shape.
 - Publishing section specs fails or passes its deadline: `spira: publishing section specs: <error>`, exit 1.
   Running the verb again republishes.
 - An unknown verb prints the usage and exits 1.
-- A section or intent write that breaks the schema returns a `Refusal` naming the field, the rule and a
+- A section write that breaks the schema returns a `Refusal` naming the field, the rule and a
   short code; the store returns it to the writer.
 
 ## How it is tested

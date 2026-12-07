@@ -1,11 +1,6 @@
-//! Attribution of a workspace-build red: which member's diff the compiler's errors land in.
-//!
-//! An error at a file one member touches ejects it. When the error names an item another member's
-//! diff defines, the member whose code lacks it is sequenced behind the definer instead. Any
-//! error at a Cargo manifest two or more members touch, with no provider, ejects the last of them:
-//! git merged their lines cleanly and cargo refuses the pair. Any other
-//! error that maps to no single member leaves the whole verdict empty — a partial ejection
-//! would re-cut a tree that still does not build.
+//! What a red build says, for the mender to weigh: the compiler's errors, the members touching or
+//! providing what they name, and the failure texts that are the harness's own. Nothing here names a
+//! cause or ejects.
 
 use crate::core::Id;
 
@@ -23,19 +18,6 @@ pub struct CompileError {
     pub message: String,
     pub file: String,
     pub line: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Action {
-    Eject {
-        id: Id,
-        line: String,
-    },
-    Sequence {
-        id: Id,
-        behind: Vec<Id>,
-        line: String,
-    },
 }
 
 pub fn compile_errors(stderr: &str) -> Vec<CompileError> {
@@ -174,53 +156,6 @@ pub fn providers<'a>(e: &CompileError, members: &'a [MemberDiff]) -> Vec<&'a Mem
         .collect()
 }
 
-fn one(e: &CompileError, members: &[MemberDiff]) -> Option<Action> {
-    let touchers = touchers(e, members);
-    let providers = providers(e, members);
-    let line = format!("{} at {}:{}: {}", e.head, e.file, e.line, e.message);
-    let dependents: Vec<&&MemberDiff> = touchers
-        .iter()
-        .filter(|t| !providers.iter().any(|p| p.id == t.id))
-        .collect();
-    let behind: Vec<Id> = providers
-        .iter()
-        .filter(|p| dependents.iter().all(|d| d.id != p.id))
-        .map(|p| p.id.clone())
-        .collect();
-    match (&dependents[..], touchers.len()) {
-        ([d], _) if !behind.is_empty() => Some(Action::Sequence {
-            id: d.id.clone(),
-            behind,
-            line,
-        }),
-        ([d], 1) => Some(Action::Eject {
-            id: d.id.clone(),
-            line,
-        }),
-        ([], 1) => Some(Action::Eject {
-            id: touchers[0].id.clone(),
-            line,
-        }),
-        _ if providers.is_empty()
-            && touchers.len() > 1
-            && e.file.rsplit('/').next() == Some("Cargo.toml") =>
-        {
-            let (last, earlier) = touchers.split_last()?;
-            let earlier: Vec<&str> = earlier.iter().map(|m| m.id.as_str()).collect();
-            let verb = if earlier.len() == 1 { "stays" } else { "stay" };
-            Some(Action::Eject {
-                id: last.id.clone(),
-                line: format!(
-                    "{line} — {} is also changed by {}, which {verb}; rebase onto them and drop the duplicate",
-                    e.file,
-                    earlier.join(", ")
-                ),
-            })
-        }
-        _ => None,
-    }
-}
-
 /// The paths whose change makes the round image build.
 pub const RECIPE_PATHS: [&str; 11] = [
     "round-vm/ami-setup.sh",
@@ -242,13 +177,6 @@ pub const CONFIG_DELTA_RED: &str = "CONFIG-DELTA: RED";
 /// Whether the round's output says the merged config delta did not apply.
 pub fn is_config_delta_red(output: &str) -> bool {
     output.lines().any(|l| l.contains(CONFIG_DELTA_RED))
-}
-
-/// Whether the round's build output is the image build's failure rather than the compiler's.
-pub fn is_image_build_red(output: &str) -> bool {
-    output
-        .lines()
-        .any(|l| l.contains("round image build") && l.contains("failed"))
 }
 
 /// The members whose diff touches the image recipe.
@@ -294,29 +222,6 @@ pub fn is_signal_death(err: &str) -> bool {
         })
     };
     after("PHASE-FAILED phase=suites rc=") || after("the remote runner exited ")
-}
-
-/// The last lines of the build output, as the evidence an image-build ejection carries.
-pub fn error_tail(output: &str) -> String {
-    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(8)..].join(" | ")
-}
-
-/// One action per implicated member, or empty when any error maps to no single member.
-pub fn attribute(errors: &[CompileError], members: &[MemberDiff]) -> Vec<Action> {
-    let mut out: Vec<Action> = Vec::new();
-    for e in errors {
-        let Some(a) = one(e, members) else {
-            return vec![];
-        };
-        let id = match &a {
-            Action::Eject { id, .. } | Action::Sequence { id, .. } => id.clone(),
-        };
-        if !out.iter().any(|o| matches!(o, Action::Eject { id: i, .. } | Action::Sequence { id: i, .. } if *i == id)) {
-            out.push(a);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

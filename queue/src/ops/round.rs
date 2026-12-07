@@ -61,9 +61,6 @@ pub const PASS_RUNNING: i32 = 79;
 pub(crate) const BUILD_RED: &str = "workspace-build";
 pub(crate) const LINT_RED: &str = "spira-lint";
 const FENCE_RED_PREFIX: &str = "fence-";
-/// The fence that runs the round image's setup on the merged tree before any suite.
-pub(crate) const PREFLIGHT_RED: &str = "fence-round-image-preflight";
-pub(crate) const IMAGE_RED: &str = "fence-round-image";
 pub(crate) const UNIT_RED: &str = "unit-tests";
 /// The round VM's two test phases (sp-cddf76), each leaving its red as a record: the unit phase
 /// (tests inside src/) before any suite, the integration phase (tests/) beside them.
@@ -1893,23 +1890,6 @@ pub(super) fn forget_batch_red(c: &Ctx, id: &str, tip: &str) -> std::io::Result<
         .map(|l| format!("{l}\n"))
         .collect();
     records::write_atomic(&path, &kept).map_err(std::io::Error::other)
-}
-
-/// The round-recipe inputs (`spira_config::recipe::PATHS`) `tip` changes against `base`.
-pub(crate) fn recipe_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<String> {
-    let from = w
-        .git
-        .merge_base(repo, base, tip)
-        .unwrap_or_else(|| base.to_string());
-    let touched: Vec<String> = w
-        .git
-        .numstat(repo, &from, tip)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(p, ..)| p)
-        .filter(|p| spira_config::recipe::touches(std::slice::from_ref(p)))
-        .collect();
-    spira_config::recipe::drop_same_image(touched, |p| (w.git.file_at(repo, &from, p), w.git.file_at(repo, tip, p)))
 }
 
 /// The testenv tag inputs `tip` changes against `base`.
@@ -4425,10 +4405,6 @@ fn certify_pass(
                 .join(format!("{REPO_TESTENV_RED}.out"));
             w.out(format!("red-output={}", output.display()));
         }
-        if let Some(red) = [PREFLIGHT_RED, IMAGE_RED].into_iter().find(|n| reds.iter().any(|r| r == n)) {
-            drop(_g);
-            eject_recipe_changers(w, by, (label, red), c, path, batch, &judged);
-        }
         return FAIL;
     }
 
@@ -4471,92 +4447,6 @@ fn certify_pass(
         &runner,
         rerun.as_ref().map(|(step, of)| (step.as_str(), *of)),
     )
-}
-
-pub const EJECT_REFUSED: &str = "eject-refused=";
-
-/// A red image preflight is the recipe change's: every member whose diff touches a round-recipe
-/// input leaves the round, with the fence's output as the evidence, and the rest certify again.
-/// With no such member the red is the harness's and nobody leaves. Prints `ejected=<csv>`, so the
-/// round's driver knows the red is attributed, and `eject-refused=<id>: …` for an eject the
-/// verb refused, after which no further member is tried.
-fn eject_recipe_changers(
-    w: &World,
-    by: &str,
-    (label, red): (&str, &str),
-    c: &Ctx,
-    path: &Path,
-    batch: &str,
-    kv: &Kv,
-) {
-    let base = kv.get("base").unwrap_or("");
-    let changers: Vec<(String, Vec<String>)> = kv
-        .members()
-        .into_iter()
-        .map(|m| {
-            let touched = if red == IMAGE_RED {
-                tag_inputs_touched(w, path, base, &m.tip)
-            } else {
-                recipe_inputs_touched(w, path, base, &m.tip)
-            };
-            (m.id, touched)
-        })
-        .filter(|(_, touched)| !touched.is_empty())
-        .collect();
-    if changers.is_empty() {
-        w.out(format!("queue {label}: {red} is red and no member of {batch} changes a round-recipe input — the red is the harness's; nobody is ejected"));
-        return;
-    }
-    let results = rounds_dir(c).join(format!("{batch}.results"));
-    let Some(output) = suite_output(&results, red, 0).filter(|o| !o.trim().is_empty())
-    else {
-        w.err(format!("queue {label}: {red} is red but left no output in {} — nothing names the evidence, so nobody is ejected; attribute it by hand", results.display()));
-        return;
-    };
-    let evidence = tail(&output, 40);
-    let mut ejected = Vec::new();
-    for (id, touched) in changers {
-        // A changer stacked on one ejected before it has already left with it.
-        match pass_members(w, c, batch) {
-            Ok(ids) if !ids.contains(&id) => continue,
-            Ok(_) => {}
-            Err(e) => {
-                w.err(format!("queue {label}: cannot read the members of {batch} before ejecting {id}: {e} — not ejected"));
-                continue;
-            }
-        }
-        let reason = format!(
-            "{red} went red in round {batch}, and {id} changes the round recipe ({}).\n\n{evidence}",
-            touched.join(", ")
-        );
-        let rc = eject(
-            w,
-            by,
-            batch,
-            &id,
-            Some(&c.r.name),
-            &Text::Arg(reason),
-            red,
-            true,
-            false,
-            true,
-            "",
-            LeaseCheck::Inside,
-        );
-        if rc == OK {
-            note_pass_end(c, std::slice::from_ref(&id), PassEnd::Ejected);
-            ejected.push(id);
-        } else {
-            w.err(format!(
-                "queue {label}: could not eject {id} for the red {red} (rc={rc})"
-            ));
-            w.out(format!("{EJECT_REFUSED}{id}: eject for the red {red} refused (rc={rc})"));
-            break;
-        }
-    }
-    if !ejected.is_empty() {
-        w.out(format!("ejected={}", ejected.join(",")));
-    }
 }
 
 /// The (repo, tree) certificate a green full-corpus pass earns. Rewriting it is harmless.
@@ -5780,11 +5670,8 @@ fn abandon_with(
     close_abandoned(w, by, label, &c, &path, &kv, &reason, cause)
 }
 
-/// The abandon causes of a round that ended with no member red: its members are admitted again at
-/// the same tip, not barred by the round's last red.
-pub const ATTRIBUTION_NOT_CONVERGING: &str = "attribution-not-converging";
 pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
-pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ATTRIBUTION_NOT_CONVERGING, ROUND_FLIP_LIMIT];
+pub const UNCHARGED_ABANDON_CAUSES: [&str; 1] = [ROUND_FLIP_LIMIT];
 
 const ABANDON_CONSIDERED_ENV: &str = "QUEUE_ABANDON_CONSIDERED";
 

@@ -37,7 +37,7 @@ The alert causes `classify` can produce:
 Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
 `SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`,
 `SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_STILL_SECS`, and the cadence
-key `SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS`.
+key `SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`.
 
 Topics published: one retained value per firing key on `alarm/<key>` (the key passed through
 `spira_pub::segment`), as publisher `heimdall`. The broker check connects as `heimdall-check` so its coming

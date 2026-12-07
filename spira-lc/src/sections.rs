@@ -1,6 +1,5 @@
-//! `section`, `intent` and `lock` on the control store: components publish their sections,
-//! the operator's apply publishes spec targets, and the reconciler's steps are intents at
-//! their own keys. Every write passes the section schema's admission before its txn. Every
+//! `section` and `lock` on the control store: components publish their sections and the
+//! operator's apply publishes spec targets. Every write passes the section schema's admission before its txn. Every
 //! answer is JSON: the value on exit 0, `{}`-shaped not-found on 1, `{"cannot_tell": …}` on 2
 //! and `{"refused": {"field", "rule", "code"}}` on 3.
 
@@ -8,24 +7,18 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use spira_desired_state::intent::{
-    admit_put, parse_intent, parse_key, Ack, AckResult, Intent, Judgement, JudgementResult,
-    INTENTS_PREFIX, INTENT_TTL_SECS, RECONCILER, RECONCILER_LOCK,
-};
 use spira_desired_state::section::{
     self, admit, admit_publish, caught_up, freshness, parse_ref, parse_section, registered,
-    section_key, Refusal, Section, SectionMeta, Target, COMPOSE, PASSES_PREFIX,
-    PASS_HISTORY_TTL_SECS, PASS_KEY, SECTIONS_PREFIX, SECTION_TTL_SECS, STANDBY_KEY,
+    section_key, Refusal, Section, SectionMeta, Target, COMPOSE, SECTIONS_PREFIX, SECTION_TTL_SECS,
 };
 use spira_desired_state::store::format_rfc3339;
 use spira_otel::metrics::{MetricsSink, Point};
-use state_store::{events_key, Backend, Compare, Contract, Error, Fence, Item, Object, Request, Rev, Selector, Txn, LOCKS_PREFIX};
+use state_store::{Backend, Compare, Contract, Error, Fence, Item, Object, Request, Rev, Selector, Txn, LOCKS_PREFIX};
 
 use crate::{flag, keys, CANNOT_TELL, REFUSED};
 
-
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["section", "intent", "lock", "pass"];
+pub const VERBS: &[&str] = &["section", "lock"];
 
 pub const WRITES: &str = "spira_section_writes";
 pub const REFUSALS: &str = "spira_section_refusals";
@@ -152,22 +145,13 @@ pub fn run<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (i3
         ("section", Some("snapshot")) => (section_snapshot(store, call), None),
         ("section", Some("apply-spec")) => written(apply_spec(store, rest, call)),
         ("section", Some("publish-status")) => written(publish_status(store, rest, call)),
-        ("intent", Some("get")) => (intent_get(store, rest), None),
-        ("intent", Some("put")) => written(intent_put(store, rest, call)),
-        ("intent", Some("ack")) => written(intent_ack(store, rest, call)),
-        ("intent", Some("judge")) => written(intent_judge(store, rest, call)),
-        ("intent", Some("apply")) => written(intent_apply(store, rest, call)),
-        ("intent", Some("knob-init")) => written(knob_init(store, rest, call)),
         ("lock", Some("show")) => (lock_show(store, rest, call), None),
         ("lock", Some("acquire")) => written(lock_acquire(store, rest, call)),
         ("lock", Some("renew")) => written(lock_renew(store, rest, call)),
         ("lock", Some("release")) => written(lock_release(store, rest, call)),
-        ("pass", Some("record")) => written(pass_record(store, rest, call)),
-        ("pass", Some("standby")) => written(pass_standby(store, rest, call)),
-        ("pass", Some("history")) => (pass_history(store), None),
         _ => (
             Answer::CannotTell(format!(
-                "cannot tell: {verb:?} is not a verb: section get|list|snapshot|apply-spec|publish-status, intent get|put|ack|judge|apply|knob-init, lock show|acquire|renew|release, pass record|standby|history"
+                "cannot tell: {verb:?} is not a verb: section get|list|snapshot|apply-spec|publish-status, lock show|acquire|renew|release"
             )),
             None,
         ),
@@ -321,31 +305,14 @@ fn section_list<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -
     Answer::Ok(json!({ "sections": sections, "undecodable": undecodable, "list_rev": list_rev }))
 }
 
-/// `section snapshot`: every section, every intent, every knob and the pass record, all at one
-/// revision, so the reconciler's pass reads one. The pass record is read by key: its prefix is
-/// also the day of pass history's.
+/// `section snapshot`: every section at one revision.
 fn section_snapshot<B: Backend>(store: &Contract<B>, call: &Call) -> Answer {
-    let prefixes = [SECTIONS_PREFIX, INTENTS_PREFIX, keys::KNOBS];
-    let (items, list_rev) = match store.list(&prefixes, &Selector::Everything) {
+    let (items, list_rev) = match store.list(&[SECTIONS_PREFIX], &Selector::Everything) {
         Ok(x) => x,
         Err(e) => return cannot(e),
     };
-    let pass = match store.get_at(PASS_KEY, list_rev) {
-        Ok(p) => p.map_or(Value::Null, |i| i.value.data),
-        Err(e) => return cannot(e),
-    };
     let (sections, undecodable) = sections_of(&items, call);
-    let intents: Vec<Value> = items
-        .iter()
-        .filter(|i| i.key.starts_with(INTENTS_PREFIX))
-        .map(|i| json!({ "key": i.key, "intent": i.value.data, "mod_rev": i.mod_rev.main }))
-        .collect();
-    let knobs: serde_json::Map<String, Value> = items
-        .iter()
-        .filter(|i| i.key.starts_with(keys::KNOBS))
-        .map(|i| (i.key.clone(), i.value.data.clone()))
-        .collect();
-    Answer::Ok(json!({ "sections": sections, "undecodable": undecodable, "intents": intents, "knobs": knobs, "pass": pass, "list_rev": list_rev }))
+    Answer::Ok(json!({ "sections": sections, "undecodable": undecodable, "list_rev": list_rev }))
 }
 
 /// A spec document: the shape of a composite resource of a section kind.
@@ -547,340 +514,6 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
     }
 }
 
-fn reconciler_fence(token: Rev) -> Fence {
-    Fence {
-        resource: RECONCILER_LOCK.into(),
-        token,
-    }
-}
-
-/// Whether the reconciler's lock is live and held under `token`; the txn fences on it again.
-fn holds_lock<B: Backend>(store: &Contract<B>, f: &Fence) -> Result<bool, Answer> {
-    let lock = store.get(&f.key()).map_err(cannot)?;
-    Ok(lock.is_some_and(|l| l.lock_expires_at_ms.is_some() && l.create_rev == f.token))
-}
-
-fn lock_lost() -> Answer {
-    refuse("--token", "token", format!("is not the live token of locks/{RECONCILER_LOCK}"))
-}
-
-fn kind_of(key: &str) -> String {
-    parse_key(key).map_or("unknown", |(k, _, _)| k).to_string()
-}
-
-/// `intent put <key> --token T --actor reconciler` (body on stdin).
-fn intent_put<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let key = match positional(args, "<intent key>") {
-        Ok(k) => k,
-        Err(a) => return (a, "unknown".into()),
-    };
-    let kind = kind_of(&key);
-    (put(store, args, call, &key), kind)
-}
-
-fn put<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, key: &str) -> Answer {
-    let (actor, token) = match (required(args, "--actor"), required(args, "--token")) {
-        (Ok(a), Ok(t)) => (a, t),
-        (Err(a), _) | (_, Err(a)) => return a,
-    };
-    if actor != RECONCILER {
-        return refuse("actor", "ownership", format!("only {RECONCILER} writes an intent, not {actor:?}"));
-    }
-    let token = match parse_token(&token) {
-        Ok(t) => t,
-        Err(a) => return a,
-    };
-    let i = match body(args).and_then(|v| parse_intent(&v).map_err(Answer::from)) {
-        Ok(i) => i,
-        Err(a) => return a,
-    };
-    if let Err(r) = admit_put(key, &i, &token_text(token)) {
-        return r.into();
-    }
-    let fence = reconciler_fence(token);
-    match holds_lock(store, &fence) {
-        Ok(true) => {}
-        Ok(false) => return lock_lost(),
-        Err(a) => return a,
-    }
-    match store.get(key) {
-        Ok(Some(_)) => return refuse("key", "exists", format!("{key} is already written; an intent is written once")),
-        Ok(None) => {}
-        Err(e) => return cannot(e),
-    }
-    let value =Object::new(serde_json::to_value(&i).unwrap_or(Value::Null)).with_ttl(INTENT_TTL_SECS);
-    let t = Txn::new()
-        .fenced(&fence)
-        .when(Compare::ModRev(key.into(), None))
-        .put(key, value);
-    let mut req = Request::new(call.request, &actor, "lc.intent.put");
-    req.evidence = json!({ "key": key });
-    match store.txn(&t, &req) {
-        Ok(r) if r.succeeded => Answer::Ok(json!({ "key": key, "rev": r.rev })),
-        Ok(_) => match holds_lock(store, &fence) {
-            Ok(true) => refuse("key", "exists", format!("{key} is already written; an intent is written once")),
-            Ok(false) => lock_lost(),
-            Err(a) => a,
-        },
-        Err(e) => cannot(e),
-    }
-}
-
-fn read_intent<B: Backend>(store: &Contract<B>, key: &str) -> Result<(Intent, Item), Answer> {
-    let item = store
-        .get(key)
-        .map_err(cannot)?
-        .ok_or_else(|| Answer::Missing(json!({ "not_found": key })))?;
-    let i = parse_intent(&item.value.data).map_err(|r| cannot(format!("{key} does not decode: {r}")))?;
-    Ok((i, item))
-}
-
-/// `intent get <key>`: the intent as stored, which is how a step is read back before it counts.
-fn intent_get<B: Backend>(store: &Contract<B>, args: &[String]) -> Answer {
-    let key = match positional(args, "<intent key>") {
-        Ok(k) => k,
-        Err(a) => return a,
-    };
-    match read_intent(store, &key) {
-        Ok((i, item)) => Answer::Ok(json!({ "key": key, "intent": i, "mod_rev": item.mod_rev.main })),
-        Err(a) => a,
-    }
-}
-
-/// The intent at `key`, whose target section's owner must be `actor`.
-fn owned_intent<B: Backend>(store: &Contract<B>, args: &[String], key: &str) -> Result<(Intent, Item, String), Answer> {
-    let actor = required(args, "--actor")?;
-    let Some((kind, _, _)) = parse_key(key) else {
-        return Err(refuse("key", "key", format!("{key:?} is not intents/<Kind>/<name>/<id>")));
-    };
-    let kind = registered(kind)?;
-    if actor != kind.owner {
-        return Err(refuse("actor", "ownership", format!("only {:?}, the target section's owner, acks a {} intent", kind.owner, kind.name)));
-    }
-    let (i, item) = read_intent(store, key)?;
-    if i.ack.is_some() {
-        return Err(refuse("ack", "once", format!("{key} is already acknowledged")));
-    }
-    Ok((i, item, actor))
-}
-
-fn intent_object(prev: &Item, i: &Intent) -> Object {
-    Object {
-        metadata: prev.value.metadata.clone(),
-        data: serde_json::to_value(i).unwrap_or(Value::Null),
-    }
-}
-
-fn ack_result(args: &[String]) -> Result<AckResult, Answer> {
-    match required(args, "--result")?.as_str() {
-        "applied" => Ok(AckResult::Applied),
-        "already-applied" => Ok(AckResult::AlreadyApplied),
-        "refused" => Ok(AckResult::Refused {
-            reason: required(args, "--reason")?,
-            stale: None,
-        }),
-        other => Err(refuse("--result", "result", format!("{other:?} is not applied|already-applied|refused"))),
-    }
-}
-
-/// `intent ack <key> --actor <owner> --result applied|already-applied|refused [--reason R]
-/// [--measurement <json>]`:
-/// once, and nothing but `ack`.
-fn intent_ack<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let key = match positional(args, "<intent key>") {
-        Ok(k) => k,
-        Err(a) => return (a, "unknown".into()),
-    };
-    let kind = kind_of(&key);
-    let answer = (|| {
-        let (mut i, item, actor) = owned_intent(store, args, &key)?;
-        let result = ack_result(args)?;
-        let head = store.head().map_err(cannot)?;
-        i.ack = Some(Ack {
-            at: rfc3339(call.now_ms),
-            result,
-            observed_rev: head,
-            measurement: flag(args, "--measurement")
-                .map(|m| serde_json::from_str(&m).map_err(|e| refuse("--measurement", "schema", format!("is not JSON: {e}"))))
-                .transpose()?,
-        });
-        let t = Txn::new()
-            .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-            .put(&key, intent_object(&item, &i));
-        let req = Request::new(call.request, &actor, "lc.intent.ack");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(json!({ "key": key, "ack": i.ack, "rev": r.rev }))),
-            _ => Err(refuse("ack", "once", format!("{key} moved before the ack: re-read it"))),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), kind)
-}
-
-/// `intent judge <key> --token T --actor reconciler --result fulfilled|failed --observed X`:
-/// once, and only after the owner's ack.
-fn intent_judge<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let key = match positional(args, "<intent key>") {
-        Ok(k) => k,
-        Err(a) => return (a, "unknown".into()),
-    };
-    let kind = kind_of(&key);
-    let answer = (|| {
-        let actor = required(args, "--actor")?;
-        if actor != RECONCILER {
-            return Err(refuse("actor", "ownership", format!("only {RECONCILER} judges an intent, not {actor:?}")));
-        }
-        let fence = reconciler_fence(parse_token(&required(args, "--token")?)?);
-        let result = match required(args, "--result")?.as_str() {
-            "fulfilled" => JudgementResult::Fulfilled,
-            "failed" => JudgementResult::Failed,
-            other => return Err(refuse("--result", "result", format!("{other:?} is not fulfilled|failed"))),
-        };
-        let observed: f64 = required(args, "--observed")?
-            .parse()
-            .map_err(|_| refuse("--observed", "schema", "is not a number"))?;
-        let (mut i, item) = read_intent(store, &key)?;
-        if i.ack.is_none() {
-            return Err(refuse("ack", "unacknowledged", "only an acknowledged intent is judged"));
-        }
-        if i.judgement.is_some() {
-            return Err(refuse("judgement", "once", format!("{key} is already judged")));
-        }
-        if !holds_lock(store, &fence)? {
-            return Err(lock_lost());
-        }
-        i.judgement = Some(Judgement {
-            at: rfc3339(call.now_ms),
-            result,
-            observed,
-        });
-        let t = Txn::new()
-            .fenced(&fence)
-            .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-            .put(&key, intent_object(&item, &i));
-        let req = Request::new(call.request, &actor, "lc.intent.judge");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(json!({ "key": key, "judgement": i.judgement, "rev": r.rev }))),
-            _ if !holds_lock(store, &fence)? => Err(lock_lost()),
-            _ => Err(refuse("judgement", "once", format!("{key} moved before the judgement: re-read it"))),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), kind)
-}
-
-/// A knob this verb may move: a key under `knobs/`, which no other verb writes.
-fn knob_key(args: &[String]) -> Result<String, Answer> {
-    let k = required(args, "--knob")?;
-    match k.strip_prefix(keys::KNOBS) {
-        Some(rest) if !rest.is_empty() && !rest.starts_with('/') => Ok(k),
-        _ => Err(refuse("--knob", "knob", format!("{k:?} is not a key under {}", keys::KNOBS))),
-    }
-}
-
-/// `intent apply <key> --knob <store-key> --actor <owner>`: the from→to compare-and-swap and
-/// its ack in one txn. A knob already at `to` is the re-run after a crash between the two,
-/// and acks already-applied without moving it again.
-fn intent_apply<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let key = match positional(args, "<intent key>") {
-        Ok(k) => k,
-        Err(a) => return (a, "unknown".into()),
-    };
-    let kind = kind_of(&key);
-    let answer = (|| {
-        let knob = knob_key(args)?;
-        let (mut i, item, actor) = owned_intent(store, args, &key)?;
-        let own = parse_key(&key).map(|(k, n, _)| format!("{}{k}/{n}/", keys::KNOBS));
-        if knob != i.target || !own.is_some_and(|p| knob.starts_with(&p)) {
-            return Err(refuse(
-                "--knob",
-                "knob",
-                format!("{knob:?} is not this intent's target {:?} under its own section's knobs", i.target),
-            ));
-        }
-        let cur = store.get(&knob).map_err(cannot)?;
-        // An absent knob is null, so a step from null creates it: a hold that did not exist.
-        let value = cur.as_ref().map_or(Value::Null, |c| c.value.data.clone());
-        let result = if value == i.from {
-            AckResult::Applied
-        } else if value == i.to {
-            AckResult::AlreadyApplied
-        } else {
-            AckResult::Refused {
-                reason: "stale".into(),
-                stale: Some(value),
-            }
-        };
-        let head = store.head().map_err(cannot)?;
-        let moved = result == AckResult::Applied;
-        i.ack = Some(Ack {
-            at: rfc3339(call.now_ms),
-            result,
-            observed_rev: head,
-            measurement: None,
-        });
-        let mut t = Txn::new()
-            .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-            .when(Compare::ModRev(knob.clone(), cur.as_ref().map(|c| c.mod_rev)))
-            .put(&key, intent_object(&item, &i));
-        if moved {
-            let metadata = cur.as_ref().map(|c| c.value.metadata.clone()).unwrap_or_default();
-            t = t.put(
-                &knob,
-                Object {
-                    metadata,
-                    data: i.to.clone(),
-                },
-            );
-        }
-        let req = Request::new(call.request, &actor, "lc.intent.apply");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(json!({ "key": key, "ack": i.ack, "knob": knob, "rev": r.rev }))),
-            _ => Err(refuse("ack", "once", format!("{key} or {knob} moved before the apply: re-read and re-run"))),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), kind)
-}
-
-/// `intent knob-init <knob> --actor <owner> --json <value>`: the owner sets its own knob's first
-/// value, so the selector has a `from` to step. A knob that exists is answered as it stands,
-/// unless `--overwrite` says the owner's own state moved and the knob mirrors it.
-fn knob_init<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let knob = match positional(args, "<knob key>") {
-        Ok(k) => k,
-        Err(a) => return (a, "unknown".into()),
-    };
-    let section = knob
-        .strip_prefix(keys::KNOBS)
-        .and_then(|rest| rest.split_once('/'))
-        .and_then(|(kind, rest)| Some((kind, rest.split_once('/')?)))
-        .filter(|(kind, (name, leaf))| [*kind, *name, *leaf].iter().all(|p| !p.is_empty()));
-    let kind = section.map_or("unknown", |(k, _)| k).to_string();
-    let answer = (|| {
-        let Some((kind, _)) = section else {
-            return Err(refuse("knob", "knob", format!("{knob:?} is not knobs/<Kind>/<name>/<knob>")));
-        };
-        let kind = registered(kind)?;
-        let actor = required(args, "--actor")?;
-        if actor != kind.owner {
-            return Err(refuse("actor", "ownership", format!("only {:?} sets a {} knob, not {actor:?}", kind.owner, kind.name)));
-        }
-        let value = body(args)?;
-        let overwrite = args.iter().any(|a| a == "--overwrite");
-        let cur = store.get(&knob).map_err(cannot)?;
-        if let Some(c) = cur.as_ref().filter(|c| !overwrite || c.value.data == value) {
-            return Ok(Answer::Ok(json!({ "knob": knob, "initialized": false, "value": c.value.data })));
-        }
-        let t = Txn::new()
-            .when(Compare::ModRev(knob.clone(), cur.as_ref().map(|c| c.mod_rev)))
-            .put(&knob, Object::new(value.clone()));
-        let req = Request::new(call.request, &actor, "lc.intent.knob-init");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(json!({ "knob": knob, "initialized": true, "value": value, "rev": r.rev }))),
-            _ => Err(refuse("knob", "exists", format!("{knob} was set before the init: re-read it"))),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), kind)
-}
-
 /// A lock resource these verbs may take: not a claim, which only the bead machine takes.
 fn resource(args: &[String]) -> Result<String, Answer> {
     let r = positional(args, "<resource>")?;
@@ -993,86 +626,6 @@ fn round_holder<B: Backend>(store: &Contract<B>, record: &str, token: Rev) -> Re
     let last = d.get("last_lease_token");
     let named = last.and_then(|t| Some(Rev::new(t.get("main")?.as_u64()?, u32::try_from(t.get("sub")?.as_u64()?).ok()?)));
     Ok((named == Some(token)).then(|| d.get("lease_holder").and_then(Value::as_str).map(str::to_string)).flatten())
-}
-
-/// `pass record --token T --actor reconciler` (body: the pass record): the latest record and
-/// its day of history in one txn, fenced on the reconciler's lock like every other write a pass
-/// makes.
-fn pass_record<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let answer = (|| {
-        let actor = required(args, "--actor")?;
-        if actor != RECONCILER {
-            return Err(refuse("actor", "ownership", format!("only {RECONCILER} writes its pass record, not {actor:?}")));
-        }
-        let fence = reconciler_fence(parse_token(&required(args, "--token")?)?);
-        let rec = body(args)?;
-        let n = rec
-            .get("n")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| refuse("n", "schema", "a pass record names its number"))?;
-        if !holds_lock(store, &fence)? {
-            return Err(lock_lost());
-        }
-        let history = format!("{PASSES_PREFIX}{n}");
-        let t = Txn::new()
-            .fenced(&fence)
-            .put(PASS_KEY, Object::new(rec.clone()).with_ttl(PASS_HISTORY_TTL_SECS))
-            .put(&history, Object::new(rec).with_ttl(PASS_HISTORY_TTL_SECS));
-        let req = Request::new(call.request, &actor, "lc.pass.record");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(json!({ "key": PASS_KEY, "history": history, "rev": r.rev }))),
-            _ => Err(lock_lost()),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), "pass".into())
-}
-
-/// `pass history`: every pass record the day of history still holds, oldest first, from one
-/// list, for `reconciler arm-check` to read a kind's shadow passes from.
-fn pass_history<B: Backend>(store: &Contract<B>) -> Answer {
-    let (items, list_rev) = match store.list(&[PASSES_PREFIX], &Selector::Everything) {
-        Ok(x) => x,
-        Err(e) => return cannot(e),
-    };
-    let mut passes: Vec<(u64, Value)> = Vec::new();
-    for i in items {
-        let Some(n) = i.key.strip_prefix(PASSES_PREFIX).and_then(|n| n.parse::<u64>().ok()) else {
-            return cannot(format!("{} is not a pass number under {PASSES_PREFIX}", i.key));
-        };
-        passes.push((n, i.value.data));
-    }
-    passes.sort_by_key(|(n, _)| *n);
-    Answer::Ok(json!({ "passes": passes.into_iter().map(|(_, v)| v).collect::<Vec<_>>(), "list_rev": list_rev }))
-}
-
-/// Who holds `locks/<resource>`: the actor of the txn that took it, from its audit record.
-fn lock_holder<B: Backend>(store: &Contract<B>, resource: &str) -> Result<Option<(String, Rev)>, Answer> {
-    let Some(lock) = store.get(&format!("{LOCKS_PREFIX}{resource}")).map_err(cannot)? else {
-        return Ok(None);
-    };
-    let ev = store.get(&events_key(lock.create_rev.main)).map_err(cannot)?;
-    let actor = ev
-        .and_then(|e| e.value.data.get("actor").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| "unknown".into());
-    Ok(Some((actor, lock.create_rev)))
-}
-
-/// `pass standby --holder H`: a pass that found the reconciler's lock held records that it
-/// stood by and who held it. It holds no lock, so it writes only this telemetry key.
-fn pass_standby<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
-    let answer = (|| {
-        let holder = required(args, "--holder")?;
-        let held = lock_holder(store, RECONCILER_LOCK)?;
-        let (held_by, token) = held.map_or((Value::Null, Value::Null), |(a, t)| (Value::from(a), Value::from(token_text(t))));
-        let rec = json!({ "at": rfc3339(call.now_ms), "holder": holder, "held_by": held_by, "token": token });
-        let t = Txn::new().put(STANDBY_KEY, Object::new(rec.clone()).with_ttl(PASS_HISTORY_TTL_SECS));
-        let req = Request::new(call.request, &holder, "lc.pass.standby");
-        match store.txn(&t, &req).map_err(cannot)? {
-            r if r.succeeded => Ok(Answer::Ok(rec)),
-            _ => Err(cannot("the standby record did not commit")),
-        }
-    })();
-    (answer.unwrap_or_else(|a| a), "pass".into())
 }
 
 #[cfg(test)]

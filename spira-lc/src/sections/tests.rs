@@ -109,19 +109,11 @@ impl<B: Backend> Rig<B> {
         self.ok(&["section", "apply-spec", "--actor", "compose"], Some(doc))
     }
 
-    fn lock(&self) -> String {
-        let v = self.ok(&["lock", "acquire", "reconciler", "--ttl", "600", "--holder", "goodput-pass"], None);
-        v["token"].as_str().unwrap().to_string()
-    }
-
-    fn put_knob(&self, key: &str, v: Value) {
+    fn put_record(&self, key: &str, v: Value) {
         let t = Txn::new().put(key, Object::new(v));
-        assert!(self.store.txn(&t, &Request::new(&format!("knob/{key}/{}", self.head()), "test", "t")).unwrap().succeeded);
+        assert!(self.store.txn(&t, &Request::new(&format!("record/{key}/{}", self.head()), "test", "t")).unwrap().succeeded);
     }
 
-    fn knob(&self, key: &str) -> Value {
-        self.store.get(key).unwrap().unwrap().value.data
-    }
 }
 
 /// A Probe section the schema admits, observed at `at`.
@@ -153,37 +145,6 @@ fn spec(name: &str, depth_max: f64) -> Value {
     })
 }
 
-fn intent(id: &str, token: &str, from: Value, to: Value) -> Value {
-    json!({
-        "id": id, "action": "drain", "target": "knobs/Probe/a/concurrency", "from": from, "to": to,
-        "moves": "depth", "baseline": 3.0, "expected_effect": -1.0, "horizon": "10m",
-        "addresses": ["Deep"], "taken_at": NOW, "by": { "pass": "p-1", "lock_token": token },
-    })
-}
-
-#[test_id(td511h7)]
-#[test]
-fn knob_init_leaves_a_knob_alone_unless_the_owner_overwrites_it_with_a_new_value() {
-    let r = rig();
-    let init = |value: &str, overwrite: bool| {
-        let mut a = vec!["intent", "knob-init", "knobs/Probe/a/drain", "--actor", "probe"];
-        if overwrite {
-            a.push("--overwrite");
-        }
-        a.extend(["--json", value]);
-        r.ok(&a, None)
-    };
-    assert_eq!(init("4", false)["initialized"], true);
-    assert_eq!(init("5", false)["initialized"], false, "without --overwrite an existing knob stands");
-    assert_eq!(r.knob("knobs/Probe/a/drain"), json!(4));
-    let head = r.head();
-    assert_eq!(init("4", true)["initialized"], false, "an overwrite to the value it holds writes nothing");
-    assert_eq!(r.head(), head);
-    assert_eq!(init("5", true)["initialized"], true);
-    assert_eq!(r.knob("knobs/Probe/a/drain"), json!(5));
-    assert_eq!(r.refused(&["intent", "knob-init", "knobs/Probe/a/drain", "--actor", "intruder", "--overwrite", "--json", "6"], None), "actor");
-}
-
 #[test_id(tqn60ez)]
 #[test]
 fn only_the_owner_writes_status_and_only_compose_writes_spec() {
@@ -202,132 +163,6 @@ fn only_the_owner_writes_status_and_only_compose_writes_spec() {
     r.publish(&status("a", 1, NOW));
     let got = r.ok(&["section", "get", "Probe/a"], None);
     assert_eq!(got["section"]["spec"]["depth_max"]["value"], 4.0, "the owner's publish keeps compose's spec");
-}
-
-#[test_id(tq9hqxx)]
-#[test]
-fn intents_are_fenced_on_the_reconciler_lock_and_acked_and_judged_once_by_their_owners() {
-    let r = rig();
-    let token = r.lock();
-    let key = "intents/Probe/a/1";
-    let put = |key: &str, actor: &str, tok: &str, body: &Value| r.call(&["intent", "put", key, "--token", tok, "--actor", actor], Some(body));
-
-    let (code, v) = put(key, "reconciler", "999.0", &intent("1", "999.0", json!(1), json!(2)));
-    assert_eq!((code, v["refused"]["field"].as_str()), (3, Some("--token")), "{v}");
-    let (code, _) = put(key, "probe", &token, &intent("1", &token, json!(1), json!(2)));
-    assert_eq!(code, 3, "only the reconciler writes an intent");
-
-    let (code, v) = put(key, "reconciler", &token, &intent("1", &token, json!(1), json!(2)));
-    assert_eq!(code, 0, "{v}");
-    let snap = r.ok(&["section", "snapshot"], None);
-    assert_eq!(snap["intents"][0]["key"], key);
-    assert_eq!(snap["intents"][0]["intent"]["to"], 2);
-    let head = r.head();
-    let (code, _) = put(key, "reconciler", &token, &intent("1", &token, json!(1), json!(2)));
-    assert_eq!(code, 3, "an intent is written once");
-    assert_eq!(r.head(), head, "a second put is refused before its txn");
-
-    let judge = |actor: &str| r.call(&["intent", "judge", key, "--token", &token, "--actor", actor, "--result", "failed", "--observed", "3"], None);
-    assert_eq!(judge("reconciler").0, 3, "an unacknowledged intent is not judged");
-    assert_eq!(r.refused(&["intent", "ack", key, "--actor", "intruder", "--result", "applied"], None), "actor");
-    r.ok(&["intent", "ack", key, "--actor", "probe", "--result", "refused", "--reason", "held"], None);
-    assert_eq!(r.refused(&["intent", "ack", key, "--actor", "probe", "--result", "applied"], None), "ack");
-    assert_eq!(judge("probe").0, 3, "the owner does not judge");
-    let (code, v) = judge("reconciler");
-    assert_eq!(code, 0, "{v}");
-    assert_eq!(v["judgement"]["result"], "failed");
-    assert_eq!(judge("reconciler").0, 3, "an intent is judged once");
-
-    r.ok(&["lock", "release", "reconciler", "--token", &token], None);
-    let (code, v) = put("intents/Probe/a/2", "reconciler", &token, &intent("2", &token, json!(1), json!(2)));
-    assert_eq!((code, v["refused"]["field"].as_str()), (3, Some("--token")), "a released token fences nothing: {v}");
-}
-
-#[test_id(teltbhk)]
-#[test]
-fn intent_apply_moves_a_knob_from_to_once_and_acks_in_the_same_txn() {
-    let r = rig();
-    let token = r.lock();
-    let knob = "knobs/Probe/a/concurrency";
-    let put = |id: &str, from: Value, to: Value| {
-        let key = format!("intents/Probe/a/{id}");
-        r.ok(&["intent", "put", &key, "--token", &token, "--actor", "reconciler"], Some(&intent(id, &token, from, to)));
-        key
-    };
-    let apply = |key: &str| r.ok(&["intent", "apply", key, "--knob", knob, "--actor", "probe"], None);
-
-    r.put_knob(knob, json!(2));
-    let k1 = put("1", json!(2), json!(3));
-    assert_eq!(apply(&k1)["ack"]["result"], "applied");
-    assert_eq!(r.knob(knob), json!(3));
-    assert_eq!(r.refused(&["intent", "apply", &k1, "--knob", knob, "--actor", "probe"], None), "ack");
-    assert_eq!(r.knob(knob), json!(3), "a second apply moves nothing");
-
-    let k2 = put("2", json!(3), json!(4));
-    r.put_knob(knob, json!(4));
-    let rev = r.store.get(knob).unwrap().unwrap().mod_rev;
-    assert_eq!(apply(&k2)["ack"]["result"], "already-applied", "the re-run after a crash between apply and ack");
-    let after = r.store.get(knob).unwrap().unwrap();
-    assert_eq!((after.value.data, after.mod_rev), (json!(4), rev), "the knob moved once");
-
-    r.put_knob(knob, json!(7));
-    let k3 = put("3", json!(4), json!(5));
-    let v = apply(&k3);
-    assert_eq!(v["ack"]["result"], json!({ "refused": { "reason": "stale", "stale": 7 } }));
-    assert_eq!(r.knob(knob), json!(7));
-
-    assert_eq!(r.refused(&["intent", "apply", &k3, "--knob", "lifecycle/sp-x", "--actor", "probe"], None), "--knob");
-    let k4 = put("4", json!(7), json!(8));
-    assert_eq!(r.refused(&["intent", "apply", &k4, "--knob", "knobs/Probe/a/other", "--actor", "probe"], None), "--knob", "only the intent's own target moves");
-    assert_eq!(r.knob(knob), json!(7));
-}
-
-#[test_id(ti15bk6)]
-#[test]
-fn an_absent_knob_is_null_so_a_step_from_null_creates_it_once() {
-    let r = rig();
-    let token = r.lock();
-    let knob = "knobs/Probe/a/concurrency";
-    let put = |id: &str, from: Value, to: Value| {
-        let key = format!("intents/Probe/a/{id}");
-        r.ok(&["intent", "put", &key, "--token", &token, "--actor", "reconciler"], Some(&intent(id, &token, from, to)));
-        key
-    };
-    let apply = |key: &str| r.ok(&["intent", "apply", key, "--knob", knob, "--actor", "probe"], None);
-
-    let stale = put("1", json!(2), json!(3));
-    assert_eq!(apply(&stale)["ack"]["result"], json!({ "refused": { "reason": "stale", "stale": null } }));
-    assert!(r.store.get(knob).unwrap().is_none(), "a refused step creates nothing");
-
-    let held = json!({ "lifted_by": "reconciler" });
-    let create = put("2", Value::Null, held.clone());
-    assert_eq!(apply(&create)["ack"]["result"], "applied");
-    assert_eq!(r.knob(knob), held);
-    let again = put("3", Value::Null, held.clone());
-    assert_eq!(apply(&again)["ack"]["result"], "already-applied");
-}
-
-#[test_id(tki8tvh)]
-#[test]
-fn knob_init_sets_an_owners_knob_once_and_answers_an_existing_one_as_it_stands() {
-    let r = rig();
-    let knob = "knobs/Probe/a/concurrency";
-    let init = |v: Value| r.ok(&["intent", "knob-init", knob, "--actor", "probe", "--json", &v.to_string()], None);
-    let first = init(json!(2));
-    assert_eq!((first["initialized"].clone(), first["value"].clone()), (json!(true), json!(2)));
-    let rev = r.store.get(knob).unwrap().unwrap().mod_rev;
-    let second = init(json!(5));
-    assert_eq!((second["initialized"].clone(), second["value"].clone()), (json!(false), json!(2)));
-    assert_eq!(r.store.get(knob).unwrap().unwrap().mod_rev, rev, "an existing knob is not written");
-
-    let body = json!(1).to_string();
-    let refused = |args: &[&str]| r.refused(args, None);
-    assert_eq!(refused(&["intent", "knob-init", knob, "--actor", "reconciler", "--json", &body]), "actor");
-    assert_eq!(refused(&["intent", "knob-init", "knobs/Probe/a", "--actor", "probe", "--json", &body]), "knob");
-    assert_eq!(refused(&["intent", "knob-init", "lifecycle/sp-a/x", "--actor", "probe", "--json", &body]), "knob");
-    assert_eq!(refused(&["intent", "knob-init", "knobs/Warp/a/x", "--actor", "probe", "--json", &body]), "kind");
-    assert_eq!(refused(&["intent", "knob-init", "knobs/Probe/b/x", "--actor", "probe", "--json", "{"]), "body");
-    assert!(r.store.get("knobs/Probe/b/x").unwrap().is_none());
 }
 
 #[test_id(t2we50h)]
@@ -389,8 +224,7 @@ impl Backend for Interleave {
             self.inner.commit(
                 head,
                 &[
-                    late("intents/Probe/late/1", json!({}), 0),
-                    late("telemetry/sections/Probe/late", status("late", 0, NOW), 1),
+                    late("telemetry/sections/Probe/late", status("late", 0, NOW), 0),
                 ],
             )?;
         }
@@ -412,14 +246,9 @@ impl Backend for Interleave {
 
 #[test_id(tnvdyss)]
 #[test]
-fn snapshot_reads_sections_intents_and_the_pass_record_at_one_list_rev() {
+fn snapshot_reads_every_section_at_one_list_rev() {
     let r = rig_on(Interleave { inner: MemBackend::new(), fired: AtomicBool::new(true) });
     r.publish(&status("a", 0, NOW));
-    let token = r.lock();
-    r.ok(&["intent", "put", "intents/Probe/a/1", "--token", &token, "--actor", "reconciler"], Some(&intent("1", &token, json!(1), json!(2))));
-    let pass = Txn::new().put("telemetry/reconciler/pass", Object::new(json!({ "pass": "p-1" })).with_ttl(600));
-    assert!(r.store.txn(&pass, &Request::new("pass", "reconciler", "t")).unwrap().succeeded);
-
     let before = r.head();
     r.store.backend().fired.store(false, Ordering::SeqCst);
     let snap = r.ok(&["section", "snapshot"], None);
@@ -427,12 +256,9 @@ fn snapshot_reads_sections_intents_and_the_pass_record_at_one_list_rev() {
     assert_eq!(snap["list_rev"], before);
     let names: Vec<_> = snap["sections"].as_array().unwrap().iter().map(|s| s["section"]["metadata"]["name"].clone()).collect();
     assert_eq!(names, [json!("a")], "the late section is past the snapshot");
-    assert_eq!(snap["intents"].as_array().unwrap().len(), 1, "the late intent is past the snapshot");
-    assert_eq!(snap["pass"]["pass"], "p-1");
 
     let later = r.ok(&["section", "snapshot"], None);
     assert_eq!(later["sections"].as_array().unwrap().len(), 2);
-    assert_eq!(later["intents"].as_array().unwrap().len(), 2);
 }
 
 const FRAGMENT: &str = r#"
@@ -476,7 +302,7 @@ fn compose_publishes_a_section_kinds_spec_and_nothing_without_one() {
 #[test]
 fn every_answer_is_json_and_list_filters_by_kind() {
     let r = rig();
-    for argv in [&["section", "get", "nope"][..], &["section", "frob"], &["intent", "put"], &["lock", "acquire", "reconciler"]] {
+    for argv in [&["section", "get", "nope"][..], &["section", "frob"], &["lock", "acquire", "reconciler"]] {
         let (code, v) = r.call(argv, None);
         assert_eq!(code, 2, "{argv:?}: {v}");
         assert!(v["cannot_tell"].is_string(), "{argv:?}: {v}");
@@ -504,7 +330,7 @@ fn lock_show_names_a_round_leases_token_ttl_and_the_holder_its_record_names() {
     let token = held["token"].as_str().unwrap().to_string();
     let (main, sub) = token.split_once('.').unwrap();
     let last = json!({ "main": main.parse::<u64>().unwrap(), "sub": sub.parse::<u32>().unwrap() });
-    r.put_knob("batches/spira/b-1", json!({ "state": "OPEN", "lease_holder": "round-recert", "last_lease_token": last }));
+    r.put_record("batches/spira/b-1", json!({ "state": "OPEN", "lease_holder": "round-recert", "last_lease_token": last }));
     r.clock.advance(60_000);
     let v = r.ok(&["lock", "show", lock], None);
     assert_eq!(
@@ -512,7 +338,7 @@ fn lock_show_names_a_round_leases_token_ttl_and_the_holder_its_record_names() {
         (Some(token.as_str()), Some("round-recert"), Some(240))
     );
     let other = json!({ "main": main.parse::<u64>().unwrap() + 1000, "sub": 0 });
-    r.put_knob("batches/spira/b-1", json!({ "state": "OPEN", "lease_holder": "old", "last_lease_token": other }));
+    r.put_record("batches/spira/b-1", json!({ "state": "OPEN", "lease_holder": "old", "last_lease_token": other }));
     assert_eq!(r.ok(&["lock", "show", lock], None)["holder"], Value::Null, "a record naming another token names no holder");
     r.clock.advance(241_000);
     assert_eq!(r.call(&["lock", "show", lock], None).0, 1, "a lapsed lease holds nothing");

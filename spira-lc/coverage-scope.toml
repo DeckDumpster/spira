@@ -1,4 +1,4 @@
-# The section, intent and lock verbs on the control store: the bead's own gate reports any
+# The section and lock verbs on the control store: the bead's own gate reports any
 # branch in them no test takes.
 [[scope]]
 path = "spira-lc/src/sections.rs"
@@ -6,12 +6,6 @@ functions = [
     "run",
     "apply_spec_doc",
     "publish",
-    "put",
-    "owned_intent",
-    "intent_ack",
-    "intent_judge",
-    "intent_apply",
-    "knob_key",
     "section_get",
     "section_list",
     "section_snapshot",
@@ -24,10 +18,6 @@ functions = [
     "ttl_ms",
     "parse_token",
     "holds_lock",
-    "intent_get",
-    "pass_record",
-    "lock_holder",
-    "pass_standby",
 ]
 
 # Goodput and the lifecycle section's publisher.

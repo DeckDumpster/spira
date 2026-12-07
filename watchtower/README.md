@@ -177,9 +177,7 @@ declined by `ctrl_gate` before its detector acts.
 
 ### The Host section
 
-`host_section` builds the section from the same readings and publishes it. When the goodput loop writes an
-intent against it, `host_real` applies one of three steps: shed one gate slot, restore one gate slot, or
-reap the oldest tenth of stale build output. It acknowledges the intent as applied or refused.
+`host_section` builds the section from the same readings and publishes it.
 
 ## How it fails
 

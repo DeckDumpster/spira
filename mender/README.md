@@ -15,12 +15,12 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | Verb | What it does |
 |---|---|
 | `start <spec>` | Picks up the mending row for this suite with a deadline. |
-| `pack <spec>` | Prints the evidence pack: the tail of the suite output, each member and the files it changed, and environment-signature hits. |
+| `pack <spec>` | Prints the evidence pack: the tail of the suite output, each member with the files it changed and its diff, environment-signature hits, the output of `paths` and `attribution` (not recorded on the failure), and each member's bead. |
 | `diff <spec> <bead>` | Prints one member's diff against the base. |
 | `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
 | `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |
 | `paths <spec>` | Per member, the changed paths the failure's output names, marking a match that is only the failing test's own file or the panic location. Recorded on the failure. |
-| `attribution <spec>` | What each of the batcher's attribution rules finds for the failure, as every match in round order: compiler errors with touching and providing members, image recipe and runner changes, config key changes, assertion lines, lint findings, suite touches, resolution members. Evidence, not a verdict. Recorded on the failure. |
+| `attribution <spec>` | What each attribution tool finds for the failure, as every match in round order: compiler errors with touching and providing members, image recipe and runner changes, config key changes, assertion lines, lint findings, suite touches, resolution members. Evidence, not a verdict. Recorded on the failure. |
 | `rerun <spec> --without <id>[,<id>…]` | Asks the round to run the failing tests without those members (and members stacked on them): green, red or no verdict, with the kept output. Waits for the answer or the mender's deadline; a rerun already made in the pass answers from it. Recorded on the failure. |
 | `triaged <spec>` | Stamps the end of triage. |
 | `diagnose <spec>` | Stores a diagnosis from stdin, kept in case the deadline returns the row. |
@@ -44,7 +44,8 @@ MENDING and the session has until the deadline.
 
 `pack` assembles evidence without judgement. It tails the suite output, lists which files each member
 changed, and scans the output for three fixed signatures of an environment fault:
-resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk.
+resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk. It carries the
+`paths` and `attribution` output for the failure, so the mender does not call for either.
 
 For a `merge:<id>` spec (a member's conflict at the cut, which carries a `merge` object: the member, the
 commit it merges as second parent, the other side's beads and the conflicted hunks) `pack` prints the

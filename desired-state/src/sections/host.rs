@@ -1,6 +1,6 @@
 //! `Host`: how much room and IO the box has left for the gate and the builders, written by the
 //! watchtower. Its levers shed and restore one gate slot, and reap the oldest tenth of what is
-//! stale; the applier compares what it holds against the intent's `from` before it acts.
+//! stale.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,7 +30,7 @@ pub const ROOT: &str = "root_free_share";
 pub const IO: &str = "io_full_avg300";
 pub const CERTIFY_PAR: &str = "certify_par";
 pub const SHED_FROM: &str = "shed_from";
-/// Stale entries each reap would take a tenth of; the reaps' knobs mirror them.
+/// Stale entries each reap would take a tenth of.
 pub const STALE_SCRATCH: &str = "stale_scratch";
 pub const STALE_TARGETS: &str = "stale_targets";
 

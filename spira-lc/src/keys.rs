@@ -43,8 +43,6 @@ pub const WORK_REQUESTS: &str = "work-requests/";
 pub const WORK_REQUEST_SEQ: &str = "work-requests-seq";
 /// One empty row per request in a state a runner still owes it, `work-request-index/<state>/<id>`.
 pub const WORK_REQUEST_INDEX: &str = "work-request-index/";
-/// Knobs a section owner moves by applying an intent from one value to another.
-pub const KNOBS: &str = "knobs/";
 /// Each record's blocker-facing projection, under a prefix of its own so a `lifecycle/` list or
 /// watch sees records and nothing else.
 pub const GATES: &str = "gates/";

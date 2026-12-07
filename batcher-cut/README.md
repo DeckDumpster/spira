@@ -3,7 +3,7 @@
 `batcher-cut` is the round scheduler. A round is a batch of certified branches merged into one tree and
 tested together before landing; cutting a round means choosing its members and building that tree. This
 crate reads the pool of certified beads for a repository, cuts the next round, drives it to a verdict,
-ejects the members that own its reds, and hands the green result to the queue to land. It is the part of the
+gives each red to its mender, does what the mender answers, and hands the green result to the queue to land. It is the part of the
 flow that has effects: the decisions come from the [`batcher`](../batcher/README.md) library, and the
 landing itself belongs to [`queue`](../queue/README.md). It builds the program `batcher` and is also a
 library, used in process by the batcher tasks of [`spira-runtime`](../spira-runtime/README.md). It calls
@@ -22,7 +22,7 @@ program, for tests).
 | `rounds`, `rounds-local`, `rounds-forge` | one scheduler pass over every queued repository, or over one mode |
 | `sift <repo>`, `sifts` | screen the certified pool of one repository, or of all |
 | `pairs <repo> [--json] [<bead>]` | print a merge verdict for each pair of unlanded queued items (SUBMITTED, CERTIFIED, IN_DELIVERY, with a `spira/<id>` branch at the recorded tip) whose changed paths overlap: `merge`, `conflict` with its paths, `contains` naming the tip that carries the other, or `unknown` with git's error (exit 1). Computed against the current landing ref from git and the lifecycle rows only; `<bead>` keeps the pairs naming it; `--json` prints `{a, b, state_a, state_b, tip_a, tip_b, base, verdict, paths, outer, inner, error}` rows |
-| `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR] [--confirmed]` | attribute a round whose corpus was red; prints a one-line outcome |
+| `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR]` | attribute a round whose corpus was red; prints a one-line outcome |
 | `path-attribute <repo> --members ... --reds FILE [--record FILE]` | attribute from paths alone |
 | `judgement-ci <repo> --suites ... --members ... --evidence ...` | attribute a red reported by forge CI |
 | `pause-set`, `pause-lift`, `pause-show` with `--repo R --by concierge\|operator --reason T` | hold, resume and print a repository's rounds |
@@ -53,20 +53,19 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 
 | Path | What it is |
 |---|---|
-| `<run>/rounds-pace/<repo>/` | pacing files: `pause` (one line: `red:<epoch>`, `base:<sha>` or `hold:...`), `state` (fault counters, the round seen undriven, the round last paged), `refusals`, `abandon-refused` |
+| `<run>/rounds-pace/<repo>/` | pacing files: `pause` (one line: `red:<epoch>` or `hold:...`), `state` (fault counters, the round seen undriven, the round last paged), `refusals`, `abandon-refused` |
 | the round worktree and the staged worktree under `<run>/worktree/` | the merged tree a round is judged on, reset at every cut |
 | `<run>/batch-results/<repo>-<round>/` | one round's working files: `corpus/` (streamed results), `spool/` and `round-vm.stderr`; removed and recreated at each run, older rounds pruned by the results retention |
-| `spool/` in that directory | the attribution spool: `req/<job>.req` written here; `res/<job>/` and `res/<job>.done` written by `round-vm` |
+| `spool/` in that directory | the rerun spool: `req/<job>.req` written here; `res/<job>/` and `res/<job>.done` written by `round-vm` |
 | `<run>/sift/pairs/<repo>/<landing>-<tip a>-<tip b>.json` | one pair's verdict (`disjoint`, `merge`, `conflict`, `contains`) at that landing ref and those tips, read again while the triple is unchanged; a read removes the files of any other key. An `unknown` verdict is never kept |
 | `<run>/batcher-red-tips/<repo>/<id>` | the tip at which a bead was last attributed a red, then `filed` once the bead was told |
 | `<run>/batcher-left-out/<repo>/<id>` | `<cause-tag> <tip>` for a bead the last cut left out and has announced |
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
 
-It also appends one `round-attribution` row per red suite to the time-series store through `tsd-write`:
-repository, round, iteration, suite, outcome (`owner`, `flaky`, `base`, `unattributed`, `faulted`, or
-`unsettled`), owners, seconds from red to settled (empty for a red that never settled), reruns launched, and
-whether it settled before the corpus ended.
+It also appends one `round-attribution` row per red a mender was asked about to the time-series store through
+`tsd-write`: repository, round, suite, outcome (`returned`, `flaky`, `environment`, `mended`, `unsure` or
+`none`), owner (the members returned, else empty) and the seconds waited for the answer.
 
 The round's own record belongs to `queue` and the lifecycle store.
 
@@ -164,23 +163,15 @@ A bead withheld by `redtip::withhold` is announced the same way, once per tip.
 ### Stabilizing
 
 A round red on its own corpus is never sent on. `stabilize_round` runs the corpus on the round's machine
-through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. While
-the corpus runs, the attribution loop from `batcher::drive` asks for reruns by writing requests into the
-spool; `round-vm` answers on the same machine. Each owner found is ejected through `queue round eject` with
-the suites that implicate it, and only those suites run again on the survivors.
+through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. Every
+red goes to its mender through `batcher::drive` (see [a red](../batcher/README.md#a-red)); a failed
+container install, a runner killed by a signal and an undeclared config key are reds like any other. Reruns
+happen only when a mender asks: the request is served from the spool, on a tree holding the base and the
+members the mender did not remove, committed on a `spira/batcher-attr/` branch. After an eject only the
+suites that were red run again on the survivors.
 
-The outcome is one of: stable (the survivors are green), emptied (every member ejected, so the next cut is
-owed at once), base red, blocked, or abandoned. If the corpus dies while installing the test container,
-there is no red suite to follow, so the members are bisected on whether the install succeeds.
-
-A rerun's tree is the round's base with every member outside the rerun's removal set merged in round order,
-committed on a `spira/batcher-attr/` branch. A member's removal set is the member plus every round member
-stacked on it, since their tips carry its commits. The build asked of `round-vm` for a rerun is `artifacts`,
-which reuses the round's release binaries, when no removed member changed anything but `.sh` or `.md`
-files, and `dev`, a fresh debug build of that tree, otherwise. The survivors' verification asks for `round`.
-
-A round has a slot budget of `SPIRA_BATCHER_ROUND_SLOTS`. The corpus always keeps its `SPIRA_BATCH_MAXPAR`
-slots; attribution uses the extra slots from the first red and inherits each slot the corpus tail frees.
+The outcome is one of: stable (the survivors are green), emptied (every member left, so the next cut is
+owed at once), held (no member is charged and the round stays open), blocked, or abandoned.
 
 Every owner ejection first records the member's tip under `<run>/batcher-red-tips/`, whether or not the
 eject is then accepted. A later cut leaves out a member whose tip equals the recorded one; a new commit
@@ -221,7 +212,6 @@ never touches another's. A cut fails with a `CutError` whose kind is set where t
 | What the pass produced | Effect |
 |---|---|
 | a round that ran and ended red | the `pause` file is written as `red:<epoch>`; no cut while it stands |
-| a round whose red the base alone reproduces | `pause` is written as `base:<sha>`; it lifts when the landing ref moves off that commit, and never by the clock |
 | a harness fault with no verdict (`Infra`) | counted; the second in a row stops the repository's rounds |
 | the same refusal of a round twice within 1800 seconds | the repository's rounds are stopped and the reason printed |
 | a stale test image, a faulted attribution, a refused landing, a failed open | nothing is counted or paused |

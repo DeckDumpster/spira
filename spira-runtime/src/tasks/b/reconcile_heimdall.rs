@@ -98,7 +98,7 @@ pub const ALARMS: &str = "heimdall.watch.alarms";
 pub const BROKER: &str = "heimdall.watch.broker";
 pub const EFFECTS: &[&str] = &[OBSERVE, RAISE, CLEAR, REFRESH, FALLBACK, ALARMS, BROKER];
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_HEIMDALL_WATCH_SECS";
 /// The in-scheduler checks' keys only. `SPIRA_SYSTEMCTL`, `SPIRA_HEIMDALL_SENTINEL_LOG` and
 /// `SPIRA_HEIMDALL_TAIL_BYTES` are not read: the sentinel is a sibling task read through
 /// `scheduler status` (S13), and the scheduler itself is watched from outside by the watchdog
