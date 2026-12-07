@@ -5363,6 +5363,7 @@ fn a_promotion_that_is_not_attested_certifies_under_a_fresh_deny_list() {
     assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
     t.lc.batch_states.borrow_mut().insert(n, ("LANDED".into(), "9".into()));
     assert_eq!(t.run(&["round", "promote"]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(s.clone(), ("CI_RUNNING".into(), "1".into()));
     *t.scripts.deny_list.borrow_mut() = Some(Ok("# at certify\n".into()));
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "ok 3 1 fp p e 0".into())];
     t.scripts.calls.borrow_mut().clear();
