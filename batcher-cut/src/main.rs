@@ -1021,72 +1021,17 @@ fn finish_local_round(
                 "batcher {}: certified the round's tree (round GREEN at {})",
                 repo.name, stable.head
             ),
+            // Left open with its recorded red: the scheduler's batcher puts it to the judge.
             io::Certified::Red { output } => {
-                let text = std::fs::read_to_string(&output).unwrap_or_default();
-                let changed: Vec<(String, Vec<String>)> = stable
-                    .members
-                    .iter()
-                    .map(|m| (m.id.clone(), io::changed_paths(repo, base_sha, &m.tip)))
-                    .collect();
-                let guilty = io::implicated(&text, &changed);
-                if guilty.is_empty() {
-                    return refuse(format!(
-                        "batcher {}: refused to land locally at {head} — the repository's ci is red and its output names no member's file ({output})",
-                        repo.name
-                    ));
-                }
-                let ci = io::ci_red_suites(wt);
-                let mut ejected = 0;
-                for id in &guilty {
-                    if let Some(m) = stable.members.iter().find(|m| m.id == *id) {
-                        redtip::record(&env_.run, &repo.name, id, &m.tip);
-                    }
-                    let paths = changed
-                        .iter()
-                        .find(|(m, _)| m == id)
-                        .map(|(_, p)| p.as_slice())
-                        .unwrap_or_default();
-                    let first = text
-                        .lines()
-                        .find(|l| paths.iter().any(|p| l.contains(p.as_str())))
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-                    let fails = if first.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![(ci[0].clone(), first)]
-                    };
-                    let entered = stable.members.iter().find(|m| m.id == *id).and_then(|m| {
-                        let r = resolution::entered_at(env_, wt, id, &m.tip)?;
-                        let f = batcher::pathattr::fault(&text, &r, paths);
-                        Some((r, f))
-                    });
-                    match io::round_eject(env_, repo, batch, id, &ci, &fails, true, entered.as_ref().map(|(r, f)| (r, *f))) {
-                        Ok(()) => {
-                            ejected += 1;
-                            println!("batcher {}: ejected {id} from round {batch} — the repository's ci is red on its files ({output})", repo.name)
-                        }
-                        Err(e) => println!("batcher {}: could not eject {id} from round {batch}: {e}", repo.name),
-                    }
-                }
-                io::round_abandon_ejecting(
-                    env_,
-                    repo,
-                    batch,
-                    &format!(
-                        "ci red on {}; the rest are re-cut without them",
-                        guilty.join(", ")
-                    ),
-                    "ci-red",
-                    Some(ejected),
-                );
+                let msg = format!("batcher {}: round {batch} is red at {head} and held for the judge ({output})", repo.name);
+                println!("{msg}");
+                io::write_local_verdict(env_, &repo.name, "red", &msg);
                 append_round(
                     env_,
                     stable.deny.as_ref(),
                     &[
                         ("repo", repo.name.clone()),
-                        ("verdict", "ejected".to_string()),
+                        ("verdict", "held".to_string()),
                         ("duration_ms", ((now() - round_start) * 1000).to_string()),
                         ("base", base_sha.to_string()),
                     ],
@@ -3288,6 +3233,7 @@ mod cut_tests {
                 "systemd-run" | "timeout" => return Some(Err("no round-vm here".into())),
                 "cargo" => return Some(Err("no cargo here".into())),
                 "incident.sh" => return Some(Ok("sp-inc\n".into())),
+                "tsd-write" => return Some(Ok(String::new())),
                 "git" => {}
                 _ => return None,
             }
@@ -3326,6 +3272,7 @@ mod cut_tests {
         }
         let mut env = io::lifecycle_tests_env(d);
         env.maxpar = 1;
+        env.tsd_bin = Some("tsd-write".into());
         let repo = io::Repo { name: "fx".into(), path: repo_dir, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let o = Opts {
             cmd: "attribute".into(),
@@ -3352,6 +3299,40 @@ mod cut_tests {
         (attribute_in(&o, env, repo, wt, start, given), port)
     }
 
+    #[test_id(t9909yr)]
+    #[test]
+    fn a_red_certify_on_the_cut_path_holds_the_round_open_and_ejects_nobody() {
+        for ids in [&["sp-a"][..], &["sp-a", "sp-b", "sp-c"][..]] {
+            let d = testkit::TempDir::new("batcher-cut-red-held");
+            let wt = d.join("round-wt");
+            std::fs::create_dir_all(wt.join(".spira")).unwrap();
+            std::fs::write(wt.join(".spira/testenv.toml"), "ci_entry = \"make\"\n").unwrap();
+            let output = d.join("testenv.out");
+            std::fs::write(&output, "error in a.rs\n").unwrap();
+            let members: Vec<Member> = ids.iter().map(|id| Member { id: id.to_string(), tip: format!("tip-{id}"), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }).collect();
+            let parents: Vec<String> = members.iter().map(|m| m.tip.clone()).collect();
+            let status = format!("rounds=1\nround=open\nbatch_id=b-1\nhead=h\nmembers={}\nworktree=w\n", members.iter().map(|m| format!("{}:{}", m.id, m.tip)).collect::<Vec<_>>().join(" "));
+            let red = format!("{}red=testenv\nred-output={}\n", gitport::ON_STDOUT, output.display());
+            let port = gitport::Fake::install(move |c| match c.program.as_str() {
+                "queue" if c.line().starts_with("round status") => Some(Ok(status.clone())),
+                "queue" if c.line().starts_with("round certify") => Some(Err(red.clone())),
+                "git" if c.line() == "rev-parse HEAD" => Some(Ok("h\n".into())),
+                "git" if c.line().starts_with("log --merges") => Some(Ok(parents.join(" "))),
+                "git" if c.line().contains("^{tree}") => Some(Err(String::new())),
+                "git" if c.line().starts_with("diff --name-only") => Some(Ok("a.rs\n".into())),
+                _ => None,
+            });
+            let env = io::lifecycle_tests_env(d.path());
+            let repo = io::Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+            let stable = StableRound { members, head: "h".into(), attribution_seconds: None, regreen_seconds: None, staged: None, deny: None, claimed: vec![] };
+
+            assert!(finish_local_round(&env, &repo, &wt, "base", 0, &stable, "b-1", false).unwrap().is_none());
+
+            let verbs: Vec<String> = port.calls_to("queue").iter().map(|c| c.args[1].clone()).collect();
+            assert_eq!(verbs, ["status", "certify"], "{ids:?}");
+        }
+    }
+
     #[test_id(tha9gj1)]
     #[test]
     fn a_lint_red_with_no_mender_answer_is_held_and_filed_whatever_paths_its_findings_name() {
@@ -3361,6 +3342,11 @@ mod cut_tests {
         let line = line.unwrap();
         assert!(line.contains("\"end\":\"faulted\"") && line.contains("sp-a,sp-b,sp-c"), "{line}");
         assert_eq!(port.calls_to("incident.sh").len(), 1, "{:?}", port.calls());
+        let rows: Vec<String> = port.calls_to("tsd-write").iter().map(gitport::Call::line).filter(|l| l.starts_with("--family round-attribution ")).collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        for field in ["repo=fx", "suite=spira-lint", "outcome=none", "owner= ", "attribution_secs="] {
+            assert!(format!("{} ", rows[0]).contains(&format!("--field-str {field}")), "{field}: {}", rows[0]);
+        }
     }
 
     #[test_id(t68mpx7)]
