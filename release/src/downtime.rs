@@ -98,9 +98,11 @@ impl<'a> Timings<'a> {
         self.finish(&s.unit, end);
     }
 
-    /// The unit answered its first read at `at`, which supersedes when it was merely `active`.
+    /// The unit answered its first read at `at`, which supersedes when it is merely seen `active`:
+    /// that look can come long after, once every later unit has been restarted.
     pub fn answered(&mut self, unit: &str, at: Instant) {
         self.finish(unit, at);
+        self.issued.remove(unit);
     }
 
     fn finish(&mut self, unit: &str, end: Instant) {

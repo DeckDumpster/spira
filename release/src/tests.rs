@@ -210,6 +210,8 @@ struct FakeSystemctl {
     /// How long after a restart a unit stays `activating` before it is `active`.
     holds: BTreeMap<String, Duration>,
     held_until: RefCell<BTreeMap<String, std::time::Instant>>,
+    /// How long a unit's restart command takes to return.
+    restart_takes: BTreeMap<String, Duration>,
     /// Run at every state read that finds a unit `activating`, as the activation's wait does.
     on_activating_read: Option<Box<dyn Fn() -> String>>,
     at_activating_read: RefCell<Vec<String>>,
@@ -251,6 +253,7 @@ impl FakeSystemctl {
             start_budgets: BTreeMap::new(),
             holds: BTreeMap::new(),
             held_until: RefCell::new(BTreeMap::new()),
+            restart_takes: BTreeMap::new(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
         }
@@ -329,6 +332,9 @@ impl Systemctl for FakeSystemctl {
         }
         self.restarts.borrow_mut().push(unit.into());
         self.order.borrow_mut().push(format!("restart {unit}"));
+        if let Some(took) = self.restart_takes.get(unit) {
+            std::thread::sleep(*took); // clock-safe: models a restart command that takes wall time; the activation really blocks on it
+        }
         if let (Some(to), false) = (&self.restart_lands, self.pinned.contains(unit)) {
             self.exes.borrow_mut().insert(unit.into(), to.clone());
         }
@@ -3787,6 +3793,49 @@ fn the_store_servers_downtime_ends_when_its_first_read_answers() {
     activate::activate(&ctx, A, None).unwrap();
     let took = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
     assert!(took >= 0.04, "twenty refused first reads 2 ms apart: {took} s");
+}
+
+const LATER_RESTART: Duration = Duration::from_millis(600);
+
+/// Activates the store server and units after it, one of whose restarts takes [`LATER_RESTART`]:
+/// the store's pushed downtime and its reported answer time, both in seconds.
+fn store_figures_with_a_slow_later_unit(cold_dwells: u32) -> (f64, f64) {
+    let w = world_activating_the_store_server_among_others();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_the_three(&sc);
+    sc.restart_takes.insert("a-early.service".into(), LATER_RESTART);
+    let reads = FakeReads::serving();
+    reads.cold_dwells.set(cold_dwells);
+    let nix = FakeNix::default();
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let said = RefCell::new(Vec::<String>::new());
+    let report = |l: &str| said.borrow_mut().push(l.to_string());
+    let ctx = activate::Ctx { downtime: Some(&d), report: &report, warm_pause: Duration::from_millis(2), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    assert_eq!(sc.restarts.borrow().first().map(String::as_str), Some("lc-serve.service"));
+    assert!(sc.restarts.borrow().contains(&"a-early.service".to_string()));
+    let pushed = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
+    let said = said.into_inner();
+    let ms: u32 = said.iter().find_map(|l| l.strip_prefix("release: the store answered ")?.split(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("no store answered line: {said:?}"));
+    (pushed, f64::from(ms) / 1000.0)
+}
+
+#[test_id(thae9bk)]
+#[test]
+fn the_store_servers_figures_leave_out_the_restart_of_a_unit_restarted_after_it() {
+    let (pushed, reported) = store_figures_with_a_slow_later_unit(0);
+    let later = LATER_RESTART.as_secs_f64();
+    assert!(pushed < later && reported < later, "pushed {pushed} s, reported {reported} s, a later restart took {later} s");
+}
+
+#[test_id(thootif)]
+#[test]
+fn a_cold_stores_refused_reads_count_in_its_figures_and_a_later_units_restart_does_not() {
+    let (pushed, reported) = store_figures_with_a_slow_later_unit(20);
+    let (refused, later) = (0.04, LATER_RESTART.as_secs_f64());
+    assert!(pushed >= refused && reported >= refused, "twenty refused reads 2 ms apart: pushed {pushed} s, reported {reported} s");
+    assert!(pushed < later && reported < later, "pushed {pushed} s, reported {reported} s, a later restart took {later} s");
 }
 
 // ---------------------------------------------------------------- every activation restarts every service
