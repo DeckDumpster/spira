@@ -141,7 +141,7 @@ pub const PUBLISH: &str = "intake.gh.publish";
 pub const RETRY_MS: u64 = 60_000;
 /// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.
 pub const WAKE_GAP_MS: u64 = 0;
-pub const KEYS: &[&str] = &["SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
+pub const KEYS: &[&str] = &["SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN"];
 
 /// The departed issues one probe asks about: a mass close must not run the probe past its
 /// deadline, which would leave the carry, and so all of intake, where it was.
@@ -1013,7 +1013,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let held = DiskPages(e.world.run_dir.join(PAGES_DIR));
     let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
     let probed = probe(&targets, &http, &held, &api, &input, now, &now_secs, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()));
-    crate::api_budget::flush(Some(get(cfg, "SPIRA_METRICS_ENDPOINT")).filter(|u| !u.is_empty()));
+    e.forge.report_spend();
     let probed = probed?;
     serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline)).map_err(|e| e.to_string())
 }

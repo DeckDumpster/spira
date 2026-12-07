@@ -1153,6 +1153,11 @@ pub fn hold_lift(e: &Effects, input: &str) -> Result<String, String> {
     }
 }
 
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Row { family: "call", mark: "composition-call" }, drive: |hosted, _| run_with(hosted, METRIC, &serde_json::json!({ "rune": "composition-call", "result": "ok" })) }]
+}
+
 /// `sentinel-call.metric`: the `call` row of the metrics store, in-process.
 pub fn metric(e: &Effects, input: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(input).map_err(|e| format!("{METRIC}: {e}"))?;

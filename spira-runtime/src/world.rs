@@ -578,10 +578,10 @@ impl World {
     }
 
     /// Mails one comment of the operator's in the reader to the Concierge, read through the configured reader.
-    pub fn margin_deliver(&self, input: &str) -> Result<String, String> {
+    pub fn margin_deliver(&self, mail: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
         let cfg = &|k: &str| spira_config::process::cfg(k);
         let margin = margin_client::HttpMargin::configured(cfg)?;
-        let delivery = crate::sources::smtp::Delivery::of(&mail::env::Env::load()?);
+        let delivery = crate::sources::smtp::Delivery::of(mail.ok_or("no mail environment configured")?);
         self.margin_deliver_with(&margin, &margin.base, &delivery, input)
     }
 
@@ -596,10 +596,10 @@ impl World {
     }
 
     /// Runs `cr unseal` for the open review holding the published collection; `cr` refuses any other state, so a replay skips it.
-    pub fn margin_publish(&self, input: &str) -> Result<String, String> {
+    pub fn margin_publish(&self, mail: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
         self.margin_publish_with(&|| {
             let margin = margin_client::HttpMargin::configured(|k: &str| spira_config::process::cfg(k))?;
-            Ok((Box::new(margin), crate::sources::smtp::Delivery::of(&mail::env::Env::load()?)))
+            Ok((Box::new(margin), crate::sources::smtp::Delivery::of(mail.ok_or("no mail environment configured")?)))
         }, input)
     }
 
@@ -3500,7 +3500,7 @@ mod margin_deliver_tests {
         record::set_state(f.dir.path(), 1, State::Closed, 5).unwrap();
         let input = serde_json::to_string(&crate::watchers::margin_comments::Publish { collection: "col1".into(), seq: 2, batch: vec![2], through: 2 }).unwrap();
         let w = World { run_dir: f.dir.path().into(), ..World::default() };
-        assert_eq!(w.margin_publish(&input).unwrap(), "review 001 is closed; nothing to unseal");
+        assert_eq!(w.margin_publish(None, &input).unwrap(), "review 001 is closed; nothing to unseal");
     }
 
     #[test_id(t9q2xyo)]
@@ -3509,7 +3509,7 @@ mod margin_deliver_tests {
         let t = testkit::TempDir::new("margin-publish");
         let input = serde_json::to_string(&crate::watchers::margin_comments::Publish { collection: "other".into(), seq: 2, batch: vec![2], through: 2 }).unwrap();
         let w = World { run_dir: t.path().into(), ..World::default() };
-        assert_eq!(w.margin_publish(&input).unwrap(), "not a code review");
+        assert_eq!(w.margin_publish(None, &input).unwrap(), "not a code review");
         assert_eq!(crate::sources::margin_changed::resume_point(t.path()), 2);
     }
 

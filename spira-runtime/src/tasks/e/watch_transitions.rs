@@ -1475,6 +1475,15 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
     (next, acts)
 }
 
+/// An observe pushes how long each of its phases took.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric("spira_observe_phase_seconds_open"), drive: |hosted, drive| {
+        let releases = drive.settings.world.run_dir.join("release");
+        run_with(hosted, OBSERVE, &serde_json::json!({ "window_s": 3600, "certify_par": 1, "releases": releases, "release_repo": drive.settings.world.home_repo }))
+    } }]
+}
+
 pub struct WatchTransitions {
     pub config: Result<Config, String>,
 }

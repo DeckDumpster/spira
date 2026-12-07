@@ -1376,6 +1376,11 @@ pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
     units::UnitProps { runtime_max_ms: (w.max_secs > 0).then_some(w.max_secs * 1000), output_append: Some(run_dir.join("landing.log")), ..units::UnitProps::default() }
 }
 
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Row { family: "sentinel-phase", mark: "composition-phase" }, drive: |hosted, _| run_with(hosted, PHASE_METRIC, &serde_json::json!({ "phase": "composition-phase", "secs": 1 })) }]
+}
+
 /// `sentinel-pass.phase_metric`: one `sentinel-phase` row in the metrics store.
 pub fn phase_metric(e: &Effects, input: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(input).map_err(|e| format!("{PHASE_METRIC}: {e}"))?;
