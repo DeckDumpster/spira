@@ -79,7 +79,7 @@ fn block_in(text: &str, failed: &str) -> Option<String> {
             if inside {
                 break;
             }
-            inside = crate::unit_tier::nextest_red(line.trim()).is_some_and(|n| n == failed || id_of(n) == id_of(failed));
+            inside = crate::unit_tier::nextest_red(line).is_some_and(|n| n == failed || id_of(n) == id_of(failed));
         }
         if inside {
             block.push(line);

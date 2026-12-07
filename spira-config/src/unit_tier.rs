@@ -312,9 +312,18 @@ fn after_leak(rest: &str) -> &str {
     rest.strip_prefix("+ LEAK").map_or(rest, str::trim_start)
 }
 
+/// A status or summary line of a log some test printed, not of this run: nextest right-aligns a
+/// status so its `[` is at column 13, and prints a test's captured output four columns in.
+pub fn quoted(line: &str) -> bool {
+    line.find('[').is_some_and(|at| at > 13 && (at - 13) % 4 == 0)
+}
+
 /// `<STATUS> [ <secs>s] (<k>/<n>) <binary> <name>`; a skip has a blank time and a ruled counter.
 /// The counter is required: a failing test's captured output sits among these lines.
 fn test_line(line: &str) -> Option<TestLine> {
+    if quoted(line) {
+        return None;
+    }
     let (status, rest) = line.trim_start().split_once(' ')?;
     let outcome = outcome_of_status(status)?;
     let rest = after_leak(rest);
@@ -335,7 +344,7 @@ pub fn results(log: &str) -> Vec<TestLine> {
 }
 
 fn summary_rest(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix("Summary [")
+    line.trim_start().strip_prefix("Summary [").filter(|_| !quoted(line))
 }
 
 /// The test name of a nextest red status line: `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>]
@@ -346,7 +355,10 @@ pub fn nextest_red(l: &str) -> Option<&str> {
 
 /// [`nextest_red`] with the binary id ahead of the name.
 pub fn nextest_red_in(l: &str) -> Option<(&str, &str)> {
-    let (status, rest) = l.split_once(' ')?;
+    if quoted(l) {
+        return None;
+    }
+    let (status, rest) = l.trim().split_once(' ')?;
     if !matches!(status, "FAIL" | "TIMEOUT" | "LEAK-FAIL" | "EXEC-FAIL") && !status.starts_with("SIG") {
         return None;
     }
@@ -362,6 +374,9 @@ pub fn nextest_red_in(l: &str) -> Option<(&str, &str)> {
 
 /// Whether `l` is one of nextest's per-test status lines, of any status.
 pub fn nextest_status(l: &str) -> bool {
+    if quoted(l) {
+        return false;
+    }
     let Some((status, rest)) = l.trim_start().split_once(' ') else { return false };
     !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && after_leak(rest).starts_with('[') && rest.contains(']')
 }
@@ -378,7 +393,7 @@ pub const STALL_CAPTURE_TAG: &str = "stall-capture:";
 /// The capture lines nextest printed under `test`'s `TIMEOUT` status line, in order and one per
 /// line; `None` when `test` has no `TIMEOUT` line or its output carries none.
 pub fn stall_capture(log: &str, test: &str) -> Option<String> {
-    let mut lines = log.lines().skip_while(|l| !(l.trim_start().starts_with("TIMEOUT ") && nextest_red(l.trim_start()) == Some(test)));
+    let mut lines = log.lines().skip_while(|l| !(l.trim_start().starts_with("TIMEOUT ") && nextest_red(l) == Some(test)));
     lines.next()?;
     let kept: Vec<&str> = lines.take_while(|l| !nextest_status(l)).map(str::trim).filter(|l| l.starts_with(STALL_CAPTURE_TAG)).collect();
     (!kept.is_empty()).then(|| kept.join("\n"))
@@ -541,6 +556,14 @@ mod tests {
         assert_eq!(stall_capture(log, "t::a").as_deref(), Some("stall-capture: wchan: thread 7 a: pipe_read\nstall-capture: io: rchar: 5"));
         assert_eq!(stall_capture(log, "t::b"), None, "a pass has none");
         assert_eq!(stall_capture("     TIMEOUT [   2.0s] (1/1) tiny t::a\n    plain output\n", "t::a"), None, "no capture, no block");
+    }
+
+    #[test_id(titdlb1)]
+    #[test]
+    fn a_log_quoted_in_a_tests_output_gives_no_result_and_ends_no_run() {
+        let log = "        FAIL [   0.010s] (1/2) fx t::outer\n         TIMEOUT [   2.000s] (1/1) tiny t::hangs\n         Summary [   2.000s] 1 test run\n        PASS [   0.010s] (2/2) fx t::late\n     Summary [   3.000s] 2 tests run\n";
+        assert_eq!(results(log).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["t::outer", "t::late"]);
+        assert_eq!(timings(log).tests, 2);
     }
 
     #[test_id(tew858t)]

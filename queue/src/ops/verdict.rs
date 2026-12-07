@@ -304,7 +304,7 @@ fn test_red_csv(out: &str) -> String {
     let mut tier: Option<String> = None;
     let mut counted = false;
     for l in tagged(out, "step-log: ") {
-        let l = l.trim();
+        let (raw, l) = (l, l.trim());
         let pytest = l.strip_prefix("FAILED ").map(|rest| {
             rest.split("::")
                 .next()
@@ -313,7 +313,7 @@ fn test_red_csv(out: &str) -> String {
                 .next()
                 .unwrap_or("")
         });
-        if let Some(suite) = pytest.or_else(|| nextest_red_in(l).map(|(binary, _)| binary)) {
+        if let Some(suite) = pytest.or_else(|| nextest_red_in(raw).map(|(binary, _)| binary)) {
             if !suite.is_empty() && !seen.iter().any(|s| s == suite) {
                 seen.push(suite.to_string());
             }

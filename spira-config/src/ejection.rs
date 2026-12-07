@@ -46,32 +46,54 @@ fn location_of(line: &str) -> Option<String> {
     (line_no.bytes().all(|b| b.is_ascii_digit()) && !file.is_empty()).then(|| format!("{file}:{line_no}"))
 }
 
+fn block_name(line: &str) -> Option<&str> {
+    line.strip_prefix("---- ")?.strip_suffix(" stdout ----")
+}
+
+/// Where the block of `name` opened before `lines` ends. libtest does not indent captured output,
+/// so a quoted run's own `failures:` and block headers sit in it: only the list naming `name` closes
+/// it, or a header of another test that list names. Output with no such list ends at the first
+/// header, `failures:` or `test result:`.
+fn block_len(lines: &[&str], name: &str) -> usize {
+    let listed = |at: usize| lines[at + 1..].iter().map_while(|l| l.strip_prefix("    "));
+    match (0..lines.len()).find(|&i| lines[i] == "failures:" && listed(i).any(|n| n == name)) {
+        Some(list) => lines[..list].iter().position(|l| block_name(l).is_some_and(|m| listed(list).any(|n| n == m))).unwrap_or(list),
+        None => lines.iter().position(|l| block_name(l).is_some() || *l == "failures:" || l.starts_with("test result:")).unwrap_or(lines.len()),
+    }
+}
+
+/// `output` as its libtest `---- name stdout ----` blocks, and the lines outside every block.
+pub fn libtest_blocks(output: &str) -> (Vec<(&str, Vec<&str>)>, Vec<&str>) {
+    let lines: Vec<&str> = output.lines().collect();
+    let (mut blocks, mut outside) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(name) = block_name(lines[i]) {
+            let body = &lines[i + 1..];
+            let len = block_len(body, name);
+            blocks.push((name, body[..len].to_vec()));
+            i += 1 + len;
+        } else {
+            outside.push(lines[i]);
+            i += 1;
+        }
+    }
+    (blocks, outside)
+}
+
 /// The failing tests of a `cargo test` output: each `---- name stdout ----` block, its panic
 /// location, and the last lines of its output. A test listed as FAILED with no block keeps its name.
 pub fn failures(output: &str) -> Vec<Failure> {
+    let (blocks, outside) = libtest_blocks(output);
     let mut out: Vec<Failure> = Vec::new();
-    let mut cur: Option<(String, Vec<&str>)> = None;
-    let close = |cur: &mut Option<(String, Vec<&str>)>, out: &mut Vec<Failure>| {
-        if let Some((test, body)) = cur.take() {
-            let location = body.iter().find_map(|l| location_of(l));
-            let kept: Vec<&str> = body.iter().copied().filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with `RUST_BACKTRACE")).collect();
-            let tail = kept[kept.len().saturating_sub(TAIL_LINES)..].iter().map(|l| clip(l)).collect();
-            out.push(Failure { test, location, tail });
-        }
-    };
-    for line in output.lines() {
-        if let Some(name) = line.strip_prefix("---- ").and_then(|r| r.strip_suffix(" stdout ----")) {
-            close(&mut cur, &mut out);
-            cur = Some((name.to_string(), Vec::new()));
-        } else if line == "failures:" || line.starts_with("test result:") {
-            close(&mut cur, &mut out);
-        } else if let Some((_, body)) = cur.as_mut() {
-            body.push(line);
-        }
+    for (test, body) in blocks {
+        let location = body.iter().find_map(|l| location_of(l));
+        let kept: Vec<&str> = body.iter().copied().filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with `RUST_BACKTRACE")).collect();
+        let tail = kept[kept.len().saturating_sub(TAIL_LINES)..].iter().map(|l| clip(l)).collect();
+        out.push(Failure { test: test.to_string(), location, tail });
     }
-    close(&mut cur, &mut out);
-    nextest_failures(output, &mut out);
-    for name in output.lines().filter_map(|l| l.strip_prefix("test ")?.strip_suffix(" ... FAILED")) {
+    nextest_failures(&outside, &mut out);
+    for name in outside.iter().filter_map(|l| l.strip_prefix("test ")?.strip_suffix(" ... FAILED")) {
         if !out.iter().any(|f| f.test == name) {
             out.push(Failure { test: name.to_string(), location: None, tail: Vec::new() });
         }
@@ -80,13 +102,16 @@ pub fn failures(output: &str) -> Vec<Failure> {
 }
 
 fn is_rule_line(l: &str) -> bool {
+    if l.starts_with("    ") {
+        return false;
+    }
     let l = l.trim();
     l.chars().count() >= 3 && l.chars().all(|c| c == '─' || c == '-')
 }
 
 /// Each red nextest status line opens a block ended by the next status line, a rule line or
 /// `Summary [`; a name already listed, as at the end-of-run repeat, adds nothing.
-fn nextest_failures(output: &str, out: &mut Vec<Failure>) {
+fn nextest_failures(lines: &[&str], out: &mut Vec<Failure>) {
     let mut cur: Option<(&str, Vec<&str>)> = None;
     let mut close = |cur: &mut Option<(&str, Vec<&str>)>| {
         let Some((test, body)) = cur.take() else { return };
@@ -101,10 +126,11 @@ fn nextest_failures(output: &str, out: &mut Vec<Failure>) {
         let location = body.iter().find_map(|l| location_of(l));
         out.push(Failure { test: test.to_string(), location, tail: tail.iter().map(|l| clip(l)).collect() });
     };
-    for line in output.lines() {
-        if crate::unit_tier::nextest_status(line) || is_rule_line(line) || line.trim_start().starts_with("Summary [") {
+    for &line in lines {
+        let summary = line.trim_start().starts_with("Summary [") && !crate::unit_tier::quoted(line);
+        if crate::unit_tier::nextest_status(line) || is_rule_line(line) || summary {
             close(&mut cur);
-            cur = crate::unit_tier::nextest_red(line.trim()).map(|n| (n, Vec::new()));
+            cur = crate::unit_tier::nextest_red(line).map(|n| (n, Vec::new()));
         } else if let Some((_, body)) = cur.as_mut() {
             body.push(line);
         }
@@ -462,6 +488,29 @@ mod tests {
     }
 
     const SUMMARY: &str = "------------\n     Summary [  81.070s] 6077 tests run: 6075 passed, 2 failed\n";
+
+    /// A nested nextest run's log as nextest prints it back: every line four columns in.
+    const QUOTED_NEXTEST: &str = "    ────────────\n         TIMEOUT [   2.0s] (1/1) tiny t::hangs\n      stderr ───\n        stall-capture: blocked\n    ────────────\n         Summary [   2.0s] 1 test run: 0 passed, 1 timed out\n         TIMEOUT [   2.0s] tiny t::hangs";
+
+    #[test_id(td7qaiw)]
+    #[test]
+    fn a_nextest_log_quoted_in_a_failing_tests_output_adds_no_failure() {
+        let body = format!("    thread 't::outer' panicked at src/x.rs:12:9:\n    killed too late:\n{QUOTED_NEXTEST}");
+        let out = format!("{}{SUMMARY}", nextest_fail("t::outer", &body));
+        let f = failures(&out);
+        assert_eq!(f.iter().map(|f| f.test.as_str()).collect::<Vec<_>>(), ["t::outer"], "{f:?}");
+        assert_eq!(f[0].location.as_deref(), Some("src/x.rs:12"));
+    }
+
+    #[test_id(th3lb7o)]
+    #[test]
+    fn a_libtest_run_quoted_in_a_failing_tests_block_adds_no_failure() {
+        let quoted = "running 1 test\ntest t::hangs ... FAILED\n\nfailures:\n\n---- t::hangs stdout ----\nboom\n\nfailures:\n    t::hangs\n\ntest result: FAILED. 0 passed; 1 failed\n        TIMEOUT [   2.0s] (1/1) tiny t::hangs";
+        let out = format!("test t::outer ... FAILED\n\nfailures:\n\n---- t::outer stdout ----\nthread 't::outer' panicked at src/x.rs:12:9:\ninner run:\n{quoted}\n---- t::second stdout ----\nbad\n\nfailures:\n    t::outer\n    t::second\n\ntest result: FAILED. 0 passed; 2 failed\n");
+        let f = failures(&out);
+        assert_eq!(f.iter().map(|f| f.test.as_str()).collect::<Vec<_>>(), ["t::outer", "t::second"], "{f:?}");
+        assert_eq!(f[0].location.as_deref(), Some("src/x.rs:12"));
+    }
 
     #[test_id(t9vnxdg)]
     #[test]
