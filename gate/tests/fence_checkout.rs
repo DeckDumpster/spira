@@ -56,7 +56,9 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 /// Runs fence-run and SIGKILLs it, and the git it started, while that git is writing the tree.
 fn kill_mid_checkout(f: &Fixture) {
     let fifo = f.dir.join("checking-out");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let c_fifo = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
     let hold = f.dir.join("hold.sh");
     testkit::write_exe(&hold, &format!("#!{}\ncut -d' ' -f5 /proc/$$/stat > '{}'\nexec sleep 600\n", system_paths::BIN_SH, fifo.display()));
     std::fs::write(f.dir.join(".gitconfig"), format!("[filter \"hold\"]\n\tsmudge = {}\n", hold.display())).unwrap();
