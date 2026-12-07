@@ -37,6 +37,7 @@ Flags of `run`:
 | `--suites csv`, `--maxpar N`, `--toolchain V` | which suites (without it the round runs no suite batch), how many at once, which toolchain |
 | `--base REF` | the landing ref the round is judged against; enables lint and the tree's fences |
 | `--round-batch ID`, `--round-repo R` | the round this pass belongs to; boundaries are recorded on it live |
+| `--lint-batch ID` | the batch whose members the lint is told, when the caller records the pass itself |
 | `--deny-list FILE` | tests excused from this pass; parsed before any machine is taken |
 | `--attr-spool DIR [--no-corpus]` | stream results while the corpus runs and serve attribution reruns |
 | `--on-red CMD` | run CMD with a suite's name the moment that suite goes red |
@@ -215,7 +216,9 @@ is never moved. An anonymous read-only `git daemon` serves the mirror on `SPIRA_
 script checks out exactly the round's commit and fails, naming both, if it finds another.
 
 With `--base`, the landing ref is mirrored as `base` and two checks run before any test. The lint is the
-tree's own `spira-lint --base origin/base`; a hit leaves `spira-lint.result`, `spira-lint.out` and
+tree's own `spira-lint --base origin/base`, handed the round's deny list and one `--gate-bead` per member of
+the batch (`--round-batch`, else `--lint-batch`); with no readable members the lint is red and spira-lint is
+not run. A hit leaves `spira-lint.result`, `spira-lint.out` and
 `spira-lint.findings.jsonl` (one typed finding per line, which the caller attributes to members). The
 fences are the list `gate fences` printed on the host before a machine was taken; a tree whose fences
 cannot be listed is refused with exit 2. Each fence runs in the tree root against `origin/base`, appends

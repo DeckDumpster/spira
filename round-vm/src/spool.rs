@@ -184,12 +184,15 @@ integration)
     echo "ok 0 0 - - - 0" > "$SPIRA_BATCH_RESULTS/integration-tests.result"
     exit 0 ;;
 lint)
+    gated=()
+    for member in ${SPIRA_ROUND_MEMBERS:-}; do gated+=(--gate-bead "$member"); done
+    [ "${#gated[@]}" -ne 0 ] || { echo "round-vm: the round's members cannot be read: the lint probe does not judge without them" >&2; exit 2; }
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
     git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
     CARGO_TARGET_DIR="$HOME/attr-target" cargo build -j "$(nproc)" -q --profile release --locked -p spira-lint --config profile.release.incremental=false >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
-    "$HOME/attr-target/release/spira-lint" --root "$d" --base origin/base >&2
+    "$HOME/attr-target/release/spira-lint" --root "$d" --base origin/base --deny-list "$SPIRA_TEST_DENY_LIST" "${gated[@]}" >&2
     rc=$?
     cd "$HOME" && rm -rf "$d"
     [ "$rc" -eq 0 ] || exit 5
@@ -571,7 +574,7 @@ mod tests {
         let (bin, home) = (d.path().join("bin"), d.path().join("home"));
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&home).unwrap();
-        let launcher = launcher.unwrap_or("export CARGO_HOME={d}\n").replace("{d}", &d.path().display().to_string());
+        let launcher = launcher.unwrap_or("export CARGO_HOME={d}\nexport SPIRA_TEST_DENY_LIST={d}/deny\nexport SPIRA_ROUND_MEMBERS=sp-a\n").replace("{d}", &d.path().display().to_string());
         fs::write(home.join("round-launcher.env"), launcher).unwrap();
         fs::write(home.join("round-nextest.toml"), "").unwrap();
         let stub = |name: &str, body: &str| testkit::write_exe(bin.join(name), &format!("#!/bin/bash\n{body}\n"));
@@ -808,6 +811,26 @@ mod tests {
         assert!(ran.contains("-p spira-lint") && ran.contains("--locked"), "{ran}");
         assert_ne!(rc, 4, "a built linter is not a build failure");
         assert_eq!(attr_job_rc("lint", 101, "spira-lint.result"), (4, false), "a tree that does not build is a fault, not a lint verdict");
+    }
+
+    #[test_id(txthv5s)]
+    #[test]
+    fn the_lint_probe_judges_with_the_rounds_deny_list_and_members_and_not_at_all_without_them() {
+        let probe = |members: &str| {
+            let d = TempDir::new();
+            let release = d.path().join("home/attr-target/release");
+            fs::create_dir_all(&release).unwrap();
+            testkit::write_exe(release.join("spira-lint"), "#!/bin/bash\necho \"$*\" > \"$HOME/lint.argv\"\n");
+            let launcher = format!("export SPIRA_TEST_DENY_LIST=deny\nexport SPIRA_ROUND_MEMBERS='{members}'\n");
+            let (rc, made, _, _) = attr_job_env(&d, "lint", "spira-lint", 0, "spira-lint.result", Some(&launcher));
+            (rc, made, fs::read_to_string(d.path().join("home/lint.argv")).ok())
+        };
+        let (rc, made, argv) = probe("sp-a sp-b");
+        let argv = argv.expect("spira-lint ran");
+        assert!(argv.contains("--deny-list deny --gate-bead sp-a --gate-bead sp-b"), "{argv}");
+        assert_eq!((rc, made), (0, true));
+        assert_eq!(probe(""), (2, false, None), "a probe with no members is a fault, not a lint verdict");
+        assert!(crate::run::REMOTE_SCRIPT.contains(r#"SPIRA_ROUND_MEMBERS=%q\n' "$SPIRA_TEST_DENY_LIST" "$members" >> ~/round-launcher.env"#));
     }
 
     #[test_id(ta0ejib)]

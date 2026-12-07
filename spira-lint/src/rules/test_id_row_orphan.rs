@@ -1,7 +1,7 @@
 //! `test-id-row-orphan` — a tip does not remove the last `#[test_id(<id>)]` an active registry
 //! `test:<id>` row names. The rows come from the file the caller
 //! hands spira-lint with `--deny-list` (the gate's `SPIRA_TEST_DENY_LIST`), carried on the `Tree`.
-//! The gated item, which may delete its own disabled test, comes the same way from `--gate-bead`.
+//! Each gated item, which may delete its own disabled test, comes the same way from a `--gate-bead`.
 //!
 //! The checked count is registries read, not rows: a registry with no `test:` row is a check
 //! that ran. A tree handed no deny list is refused, unless its caller waived the registry, and
@@ -62,7 +62,6 @@ impl Rule for TestIdRowOrphan {
             return Ok(Vec::new());
         }
         let base = tree.base_commit()?;
-        let own_bead = tree.gate_bead();
         let mut carried = BTreeSet::new();
         for e in crate::scope(tree, self)? {
             if let Some(src) = tree.content(e) {
@@ -71,7 +70,7 @@ impl Rule for TestIdRowOrphan {
         }
         let mut out = Vec::new();
         for (state, id, bead) in rows {
-            if carried.contains(id) || own_bead == Some(bead) {
+            if carried.contains(id) || tree.is_gate_bead(bead) {
                 continue;
             }
             let path = self.file_at(tree, &base, id).unwrap_or_else(|| deny_path.clone());
@@ -173,6 +172,19 @@ mod tests {
         let r = TestIdRowOrphan::default();
         let own = tree(&t, "fn a() {}\n", Some(WITH_ID)).with_gate_bead(Some("sp-x".into()));
         assert!(r.check(&own).unwrap().is_empty());
+    }
+
+    #[test_id(tb6ah3i)]
+    #[test]
+    fn each_gated_item_may_delete_its_own_disabled_test_and_no_other() {
+        let t = TempDir::new("tidorphan-several");
+        t.write("deny", "disabled\ttest:t0aaaaa\tsp-a\t-\ndisabled\ttest:t0bbbbb\tsp-b\t-\ndisabled\ttest:t0ccccc\tsp-c\t-\n");
+        let argv = ["--gate-bead", "sp-a", "--gate-bead", "sp-b"].map(String::from);
+        let Ok(crate::args::Parsed::Run(a)) = crate::args::parse_args(argv.into_iter(), None) else { panic!() };
+        let base = "#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n#[test_id(t0ccccc)]\n";
+        let got = TestIdRowOrphan::default().check(&tree(&t, "fn a() {}\n", Some(base)).with_gate_bead(a.gate_bead)).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].message.starts_with("test:t0ccccc is disabled on sp-c "), "{got:?}");
     }
 
     #[test_id(tbdekdl)]

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: spira-lint [--root <dir>] [--only <rule>] [--base <rev> | --diff <rev>] [--emit-allow] [--findings <file>] [--deny-list <file>] [--gate-bead <id>]\n       spira-lint --only inventory --scan <file>";
+pub const USAGE: &str = "usage: spira-lint [--root <dir>] [--only <rule>] [--base <rev> | --diff <rev>] [--emit-allow] [--findings <file>] [--deny-list <file>] [--gate-bead <id>]…\n       spira-lint --only inventory --scan <file>";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
@@ -13,7 +13,7 @@ pub struct Args {
     pub findings_file: Option<PathBuf>,
     pub deny_list: Option<String>,
     pub registry_waived: bool,
-    pub gate_bead: Option<String>,
+    pub gate_bead: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -52,7 +52,7 @@ pub fn parse_args(
                 }
             },
             "--gate-bead" => match args.next() {
-                Some(v) => out.gate_bead = Some(v).filter(|v| !v.is_empty()),
+                Some(v) => out.gate_bead.extend(Some(v).filter(|v| !v.is_empty())),
                 None => return Err(format!("spira-lint: --gate-bead takes an item id, or an empty value for none\n{USAGE}")),
             },
             "-h" | "--help" => return Ok(Parsed::Help),
@@ -132,7 +132,7 @@ mod tests {
             let Ok(Parsed::Run(a)) = parse_args(argv(&["--gate-bead", value]), None) else {
                 panic!("{value:?}")
             };
-            assert_eq!(a.gate_bead.as_deref(), want);
+            assert_eq!(a.gate_bead, want.into_iter().collect::<Vec<_>>());
         }
         let e = parse_args(argv(&["--gate-bead"]), None).unwrap_err();
         assert!(e.contains("--gate-bead"), "{e}");
