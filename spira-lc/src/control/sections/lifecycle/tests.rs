@@ -727,7 +727,7 @@ fn a_read_held_up_inside_run_rows_names_its_family_and_step_as_open() {
                 let _tracking = state_store::phases::track_scoped(recorder.clone());
                 dir.rows(family).map(|_| ())
             });
-            while recorder.snapshot().open != Some("run_rows_lock_wait") {
+            while recorder.snapshot().open != Some("run_rows_lock_wait") && !reader.is_finished() {
                 std::thread::yield_now();
             }
             let open: Vec<&str> = recorder.snapshot().open_for.iter().map(|p| p.0).collect();
