@@ -1520,6 +1520,19 @@ mod tests {
         assert_eq!(heads.lock().unwrap().len(), 1, "and nothing was sent again");
     }
 
+    #[test_id(tndo00d)]
+    #[test]
+    fn a_callers_own_ceiling_ends_the_retries_before_the_configured_budget_does() {
+        let dir = testkit::TempDir::new("lc-call-ceiling");
+        let path = dir.join("sock");
+        let _heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
+        let clock = Arc::new(Virtual::default());
+        let declare = [("SPIRA_LC_RETRY_BUDGET_MS", "60000"), ("SPIRA_LC_RETRY_BACKOFF_MS", "100"), ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "100")];
+        let got = configured(&dir, &declare, || paced(clock.clone(), || LcClient::socket(&path).at_most(Duration::from_millis(300)).call(&["list"])));
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(clock.slept.lock().unwrap().iter().sum::<Duration>(), Duration::from_millis(300));
+    }
+
     #[test_id(tmkobyd)]
     #[test]
     fn a_read_is_never_sent_under_a_minted_id() {

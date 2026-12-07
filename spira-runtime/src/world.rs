@@ -2712,6 +2712,24 @@ mod bounded_store_tests {
         }
     }
 
+    #[test_id(tkwhqxl)]
+    #[test]
+    fn an_unbounded_store_read_cut_more_than_three_times_is_asked_until_it_answers() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("world-cut-read");
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            runtime::socket::answer(&listener, &|_| match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0..4 => Err(runtime::RuntimeError::cannot_tell(spira_store::lc_call::DEADLINE_ANSWER)),
+                _ => Ok(r#"[{"bead_id":"sp-a"}]"#.to_string()),
+            })
+        });
+        let world = super::super::World { lc_socket: sock, ..Default::default() };
+        assert_eq!(world.held_asks(), Ok(vec!["sp-a".to_string()]));
+    }
+
     #[test_id(t4brhmz)]
     #[test]
     fn an_observe_with_the_store_absent_past_its_bound_answers_unreadable_with_the_store_unavailable() {

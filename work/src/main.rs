@@ -299,7 +299,7 @@ fn send_to(socket: &std::path::Path, argv: &[String], wait: Duration) -> Result<
     retrying_resent(argv, socket, wait, Duration::MAX, |limit| exchange_once(connect_within(socket, limit)?, argv, None))
         .map(|r| (r.code, r.out))
         .map_err(|f| match f {
-            Fail::NotRunning(_) => Unsent::NotRunning { waited_secs: began.elapsed().as_secs() },
+            Fail::NotRunning(why) => Unsent::NotRunning { waited_secs: began.elapsed().as_secs(), why },
             f => Unsent::Other(f.into_text()),
         })
 }
@@ -307,14 +307,14 @@ fn send_to(socket: &std::path::Path, argv: &[String], wait: Duration) -> Result<
 /// Why a request got no answer: no store answered the socket (nothing was sent), or anything else.
 #[derive(Debug)]
 enum Unsent {
-    NotRunning { waited_secs: u64 },
+    NotRunning { waited_secs: u64, why: String },
     Other(String),
 }
 
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unsent::NotRunning { waited_secs } => write!(f, "store not running: nothing was sent; waited {waited_secs}s"),
+            Unsent::NotRunning { why, .. } => f.write_str(why),
             Unsent::Other(e) => f.write_str(e),
         }
     }
@@ -329,7 +329,7 @@ impl From<String> for Unsent {
 /// Reports an unanswered request and returns the exit code.
 fn report_unsent(e: Unsent) -> i32 {
     match e {
-        Unsent::NotRunning { waited_secs } => eprintln!("{}", refusal(R::StoreNotRunning, "", &[("secs", &waited_secs.to_string())])),
+        Unsent::NotRunning { waited_secs, why } => eprintln!("work: {why}\n{}", refusal(R::StoreNotRunning, "", &[("secs", &waited_secs.to_string())])),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
     }
     CANNOT_TELL
@@ -1129,6 +1129,8 @@ mod tests {
         let dir = testkit::TempDir::new("work-not-running");
         let e = configured(&dir, &[("SPIRA_LC_RETRY_BUDGET_MS", "200")], || send_to(&dir.join("sock"), &argv(&["work", "sp-a", "show"]), REPLY_WAIT)).unwrap_err();
         assert!(matches!(e, Unsent::NotRunning { .. }), "{e:?}");
+        let said = e.to_string();
+        assert!(said.contains("work:") && said.contains("attempt(s) over") && said.contains("retry budget spent"), "what was tried: {said}");
     }
 
     #[test_id(txuapu4)]
