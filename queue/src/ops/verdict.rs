@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use spira_config::unit_tier::nextest_red_in;
+use spira_config::unit_tier::{nextest_red_in, quoted};
 
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
@@ -303,8 +303,8 @@ fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut tier: Option<String> = None;
     let mut counted = false;
-    for l in tagged(out, "step-log: ") {
-        let (raw, l) = (l, l.trim());
+    for l in tagged(out, "step-log: ").into_iter().filter(|l| !quoted(l)) {
+        let l = l.trim();
         let pytest = l.strip_prefix("FAILED ").map(|rest| {
             rest.split("::")
                 .next()
@@ -313,7 +313,7 @@ fn test_red_csv(out: &str) -> String {
                 .next()
                 .unwrap_or("")
         });
-        if let Some(suite) = pytest.or_else(|| nextest_red_in(raw).map(|(binary, _)| binary)) {
+        if let Some(suite) = pytest.or_else(|| nextest_red_in(l).map(|(binary, _)| binary)) {
             if !suite.is_empty() && !seen.iter().any(|s| s == suite) {
                 seen.push(suite.to_string());
             }
@@ -383,6 +383,9 @@ fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
     // One block per `failed-step:`, after the lines that precede the first.
     let mut jobs: Vec<Vec<&str>> = vec![Vec::new()];
     for l in out.lines() {
+        if quoted(l.split_once(": ").map_or(l, |(_, line)| line)) {
+            continue;
+        }
         if l.starts_with("failed-step: ") {
             jobs.push(Vec::new());
         } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
@@ -2882,5 +2885,18 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
             ));
             FAIL
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tapgi7x)]
+    #[test]
+    fn a_log_quoted_in_a_jobs_step_log_names_no_red_suite_and_no_failed_test() {
+        let out = "failed-step: unit\nstep-log:         FAIL [   0.010s] (1/1) bin/x t::outer\nstep-log:          TIMEOUT [   2.000s] (1/1) tiny t::hangs\nstep-log:          Summary [   2.000s] 9 tests run: 0 passed, 9 failed\nfail-evidence:          TIMEOUT [   2.000s] (1/1) tiny t::hangs\n";
+        assert_eq!(test_red_csv(out), "bin/x");
+        assert_eq!(named_failures(out).unwrap().into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["bin/x t::outer"]);
     }
 }
