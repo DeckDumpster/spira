@@ -1621,6 +1621,18 @@ mod store_tests {
         assert_eq!(*s.seen.lock().unwrap(), vec!["content show sp-a --json", "show sp-a"]);
     }
 
+    #[test_id(t7rep2w)]
+    #[test]
+    fn the_stores_tip_and_deny_list_of_a_red_are_the_beads_red() {
+        let (_, c) = store(|a| match a.join(" ").as_str() {
+            "content show sp-a --json" => (0, "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into()),
+            "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"REWORK\",\"tip\":\"t1\",\"red_deny\":\"d1\"}}".into()),
+            _ => (1, String::new()),
+        });
+        let rows = beads(&c).show(&["sp-a".into()]).unwrap();
+        assert_eq!(rows[0].red, Some(crate::model::JudgedRed { tip: "t1".into(), deny: "d1".into() }));
+    }
+
     #[test_id(tys9soo)]
     #[test]
     fn a_read_of_many_beads_the_service_cuts_short_is_read_in_smaller_parts() {

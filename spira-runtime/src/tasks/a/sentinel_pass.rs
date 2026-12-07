@@ -687,10 +687,20 @@ fn landable_work(snap: &Snapshot) -> bool {
 }
 
 /// From `spira-lc list` rows and the deny list in force: the items to judge again, and the next
-/// time a row lapsing could add one. The list is read only when some REWORK item carries a red.
-pub fn rejudge_view(rows: &str, deny: impl FnOnce(u64) -> Result<String, String>, now_secs: u64) -> (Vec<String>, Option<u64>) {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(rows.trim()).unwrap_or_default();
-    let reds: Vec<(&str, &str)> = rows.iter().filter(|r| r["state"] == "REWORK").filter_map(|r| Some((r["bead_id"].as_str()?, r["red_deny"].as_str().filter(|d| !d.is_empty())?))).collect();
+/// time a row lapsing could add one. An item the landing pass would leave alone (held, or its
+/// branch off the red's tip) is not counted: it would start the pass with nothing to do.
+pub fn rejudge_view(listed: &str, at_tip: impl Fn(&str, &str) -> bool, deny: impl FnOnce(u64) -> Result<String, String>, now_secs: u64) -> (Vec<String>, Option<u64>) {
+    let raw: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
+    let held = |r: &sentinel::model::LcRow| {
+        let expired = r.reason.as_deref().is_some_and(|w| spira_store::lc_state::wait_expired(w, now_secs as i64));
+        r.holds.iter().filter(|h| !(expired && *h == "wait")).any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) != Some("manual"))
+    };
+    let rows = sentinel::model::parse_lc_rows(listed).unwrap_or_default();
+    let reds: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.state == "REWORK" && !held(r) && r.tip.as_deref().is_some_and(|t| at_tip(&r.bead_id, t)))
+        .filter_map(|r| Some((r.bead_id.as_str(), raw.iter().find(|v| v["bead_id"] == r.bead_id.as_str())?["red_deny"].as_str().filter(|d| !d.is_empty())?)))
+        .collect();
     if reds.is_empty() {
         return (vec![], None);
     }
@@ -998,6 +1008,11 @@ fn read_land_log_tail(run: &std::path::Path) -> String {
 }
 
 /// Whether `refs/heads/spira/<child>` is in `root`: the ref files when they say, else git; asked again only when a ref of `root` moves.
+fn branch_tip(root: &std::path::Path, id: &str) -> Option<String> {
+    let name = format!("refs/heads/spira/{id}");
+    git_refs::sha_of(root, &name).or_else(|| super::gate_worker::git_out(root, &["rev-parse", "--verify", "--quiet", &name], 10).ok().filter(|(code, _, _)| *code == Some(0)).map(|(_, out, _)| out.trim().to_string()))
+}
+
 fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
     let name = format!("refs/heads/spira/{child}");
     let ask = || Ok(git_refs::sha_of(root, &name).is_some() || super::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10).is_ok_and(|(code, _, _)| code == Some(0)));
@@ -1103,7 +1118,8 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let home = spira_config::resolve::locate_home_for_process().ok();
     let reg = home.as_ref().map(|h| held_registry(&run, "sentinel-pass", std::env::vars().chain(req.pinned.clone()).collect(), h));
     let listed = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok();
-    (snap.rejudge, snap.deny_expiry_ms) = rejudge_view(listed.as_deref().unwrap_or_default(), spira_config::unit_tier::registry_deny_list, snap.now_ms / 1000);
+    let at_tip = |id: &str, tip: &str| reg.as_ref().is_some_and(|reg| reg.names().into_iter().filter_map(|n| reg.root(&n)).any(|root| branch_tip(std::path::Path::new(&root), id).as_deref() == Some(tip)));
+    (snap.rejudge, snap.deny_expiry_ms) = rejudge_view(listed.as_deref().unwrap_or_default(), at_tip, spira_config::unit_tier::registry_deny_list, snap.now_ms / 1000);
     let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);
@@ -1717,23 +1733,30 @@ mod tests {
         }
 
         fn rows(state: &str, red: &str) -> String {
-            serde_json::json!([{ "bead_id": "sp-a", "state": state, "red_deny": red }]).to_string()
+            serde_json::json!([{ "bead_id": "sp-a", "state": state, "red_deny": red, "tip": "t1", "holds": "[]" }]).to_string()
+        }
+
+        fn view(listed: &str, list: &str) -> (Vec<String>, Option<u64>) {
+            rejudge_view(listed, |_, tip| tip == "t1", |_| Ok(list.into()), 100)
         }
 
         #[test_id(t52x69r)]
         #[test]
         fn a_rework_red_judged_under_another_list_is_due_and_a_row_lapsing_is_waited_for() {
-            let (due, expiry) = rejudge_view(&rows("REWORK", "someoldlist0"), |_| Ok(LIST.into()), 100);
-            assert_eq!((due, expiry), (vec!["sp-a".to_string()], Some(5_000_000)));
-            let (due, expiry) = rejudge_view(&rows("REWORK", &judged(LIST, "sp-a")), |_| Ok(LIST.into()), 100);
-            assert_eq!((due, expiry), (vec![], Some(5_000_000)), "the list in force is the one it was judged under");
+            assert_eq!(view(&rows("REWORK", "someoldlist0"), LIST), (vec!["sp-a".to_string()], Some(5_000_000)));
+            assert_eq!(view(&rows("REWORK", &judged(LIST, "sp-a")), LIST), (vec![], Some(5_000_000)), "the list in force is the one it was judged under");
         }
 
         #[test_id(thgv8cg)]
         #[test]
-        fn the_list_is_not_read_when_no_rework_item_carries_a_red() {
-            for listed in [rows("WORKING", "someoldlist0"), rows("REWORK", ""), "[]".into()] {
-                assert_eq!(rejudge_view(&listed, |_| panic!("read for {listed}"), 100), (vec![], None));
+        fn the_list_is_not_read_when_no_item_could_be_judged_again() {
+            let due = rows("REWORK", "someoldlist0");
+            let held = due.replace("\"[]\"", "\"[\\\"ask\\\"]\"");
+            let moved = due.replace("\"t1\"", "\"t0\"");
+            assert!(held != due && moved != due);
+            for listed in [rows("WORKING", "someoldlist0"), rows("REWORK", ""), held, moved, "[]".into()] {
+                let seen = rejudge_view(&listed, |_, tip| tip == "t1", |_| panic!("read for {listed}"), 100);
+                assert_eq!(seen, (vec![], None));
             }
         }
 

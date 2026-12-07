@@ -777,6 +777,17 @@ mod manual_hold_columns {
         assert_eq!(row(&rec, None, &Value::Null, SHOWN)["manual_hold"], want);
     }
 
+    #[test_id(tn9y8gy)]
+    #[test]
+    fn list_and_show_print_the_tip_and_deny_list_of_a_red_a_record_carries() {
+        let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
+        rec.row.tip = Some("t1".into());
+        rec.row.red_deny = Some("d1".into());
+        for v in [listed(&rec, None), row(&rec, None, &Value::Null, SHOWN)] {
+            assert_eq!((&v["tip"], &v["red_deny"]), (&Value::String("t1".into()), &Value::String("d1".into())));
+        }
+    }
+
     #[test_id(tn7w4xc)]
     #[test]
     fn list_and_show_print_builder_claims_and_session_ends_from_the_record() {
