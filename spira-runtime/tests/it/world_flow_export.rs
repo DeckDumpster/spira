@@ -136,7 +136,7 @@ fn a_pass_whose_exporter_completed_mails_no_export_failure() {
     assert_eq!(snap["export"], serde_json::json!({"Ok": null}), "{snap}");
     let mut snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
     assert!(snap.stage.is_ok(), "{:?}", snap.stage);
-    let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
+    let cfg = ReconcilerFlow { look_gap_ms: 300_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let blames_export = |mails: &[Mail]| mails.iter().any(|m| m.body.contains("bead-stage export failed"));
     let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
@@ -186,7 +186,7 @@ fn stalled_velocity_over(live: &'static str, waiting: u64) -> (String, Vec<Mail>
     let repos = snap["velocity"]["Ok"].as_array().unwrap_or_else(|| panic!("{snap}"));
     assert_eq!(repos.iter().map(|r| r["waiting"].as_u64().unwrap()).sum::<u64>(), waiting, "{snap}");
     let snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
-    let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
+    let cfg = ReconcilerFlow { look_gap_ms: 300_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
     let mails = pass.mails.into_iter().filter(|m| m.subject.ends_with("flow:velocity:queue")).collect();
     (pass.carry.words["flow:velocity:queue"].clone(), mails)
@@ -208,7 +208,7 @@ fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
     let (snap, _) = pass_over_live_rows(None, 0, 7, 60);
     assert!(snap["velocity"]["Err"].as_str().is_some_and(|e| e.contains("the lifecycle is unreadable")), "{snap}");
     let snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
-    let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
+    let cfg = ReconcilerFlow { look_gap_ms: 300_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let words = judge(&cfg, snap.now, &Carry::default(), &snap, None).carry.words;
     assert_eq!(words["flow:velocity:queue"], "unobservable");
     for key in ["flow:dwell:bead:submitted", "flow:round-health", "flow:rework"] {
@@ -220,7 +220,7 @@ const NOW: u64 = 1_700_000_000;
 const INCIDENT_PARAMS: &str = r#"{"now":1700000000,"window_hours":0.5,"baseline_hours":24.0,"rework_window_hours":24.0,"sentinel_timer_secs":300}"#;
 
 fn incident_cfg() -> ReconcilerFlow {
-    ReconcilerFlow { interval_ms: 1_800_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] }
+    ReconcilerFlow { look_gap_ms: 300_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] }
 }
 
 /// A freshly built world whose lifecycle holds one unheld CERTIFIED spira bead and answers `dwell` with `answer`.
@@ -367,4 +367,77 @@ fn passes_a_backstop_apart_on_an_unmoved_world_start_no_exporter_and_leave_one_s
     }
     let family = std::fs::read_to_string(run.join("tsd/backlog.jsonl")).unwrap();
     assert_eq!(family.lines().count(), 1, "{family}");
+}
+
+#[test_id(tagidyq)]
+#[test]
+fn the_snapshot_names_the_instant_the_next_landing_leaves_the_velocity_window() {
+    let dir = testkit::TempDir::new("world-flow-aging");
+    let snap = snapshot_at(&world_answering_dwell(&dir, "w", dwell_answer(&[NOW - 70_000, NOW - 1500, NOW - 780], true)), INCIDENT_PARAMS);
+    assert_eq!(snap.next_change, Some(NOW - 1500 + 1800 + 1), "{snap:?}");
+}
+
+fn metric_rows(rows: &[(&str, u64)]) -> spira_otel::fixture::FakeStore {
+    let store = spira_otel::fixture::FakeStore::start();
+    for (family, at) in rows {
+        let fields = [("machine", serde_json::Value::from("bead")), ("key", "sp-x".into()), ("pass", "p1".into()), ("secs", 5.into())].map(|(k, v)| (k.to_string(), v));
+        tsd::store::Pusher::new(Some(store.addr().to_string())).push(family, &tsd::iso_utc(*at), &fields).unwrap();
+    }
+    store
+}
+
+fn next_change_with_metrics(name: &str, rows: &[(&str, u64)]) -> Option<u64> {
+    let dir = testkit::TempDir::new(name);
+    let store = metric_rows(rows);
+    let w = World { metrics_endpoint: Some(store.addr().to_string()), ..world_answering_dwell(&dir, "w", dwell_answer(&[], true)) };
+    snapshot_at(&w, INCIDENT_PARAMS).next_change
+}
+
+#[test_id(tq3mwjr)]
+#[test]
+fn the_snapshot_names_the_instant_a_stage_row_leaves_the_flow_window() {
+    assert_eq!(next_change_with_metrics("world-flow-aging-stage", &[("bead-stage", NOW - 100)]), Some(NOW - 100 + 1800 + 1));
+}
+
+#[test_id(tf7fvf6)]
+#[test]
+fn the_snapshot_names_the_instant_the_last_sentinel_pass_leaves_its_window() {
+    assert_eq!(next_change_with_metrics("world-flow-aging-sentinel", &[("sentinel-phase", NOW - 3000)]), Some(NOW - 3000 + 3600 + 1));
+}
+
+#[test_id(td99m48)]
+#[test]
+fn the_snapshot_names_the_instant_the_newest_slots_sample_has_stood_for_two_cadences() {
+    spira_runtime::fixture::fixture_config_door();
+    let cadence: u64 = spira_config::process::cfg(spira_runtime::tasks::g::cockpit_tier_60s::CADENCE_KEY).unwrap().parse().unwrap();
+    let dir = testkit::TempDir::new("world-flow-aging-slots");
+    let w = world_answering_dwell(&dir, "w", dwell_answer(&[], true));
+    let fields = ["live=1", "ceiling=4", "ready=2", "capacity_paused=0"].map(|f| tsd::parse_field(f).unwrap());
+    tsd::append_line(&tsd::family_path(&w.run_dir, "slots"), &tsd::build_row(&tsd::iso_utc(NOW - 10), "host", "slots", &fields).unwrap()).unwrap();
+    assert_eq!(snapshot_at(&w, INCIDENT_PARAMS).next_change, Some(NOW - 10 + 2 * cadence));
+}
+
+#[test_id(t1mvz3w)]
+#[test]
+fn the_snapshot_names_the_instant_a_standing_backlog_becomes_a_gap_against_its_falling_mean() {
+    let dir = testkit::TempDir::new("world-flow-aging-backlog");
+    let sock = dir.path().join("lc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["list", "--live"] => Ok(r#"[{"bead_id":"sp-u1","state":"READY","holds":[]}]"#.into()),
+            ["plan", "items", ..] => Ok(r#"{"items":[{"id":"sp-u1","issue_type":"task","labels":[]}]}"#.into()),
+            _ => Err(RuntimeError::new("the double has no such verb")),
+        })
+    });
+    let w = World { lc_socket: sock, run_dir: dir.path().join("run"), ..World::default() };
+    std::fs::create_dir_all(w.run_dir.join("tsd")).unwrap();
+    for (at, count) in [(NOW - 90_000, 5), (NOW - 70_000, 0)] {
+        reconciler_flow::io::append_backlog_sample_in_process(&w.run_dir, at, count).unwrap();
+    }
+    let snap = snapshot_at(&w, INCIDENT_PARAMS);
+    let turns = snap.next_change.unwrap_or_else(|| panic!("{snap:?}"));
+    let gap = |at: u64| 1.0 > 1.25 * reconciler_flow::io::backlog_baseline_in_process(&w.run_dir, at, 24.0).unwrap();
+    assert_eq!(snap.backlog, Ok(1));
+    assert!(turns > NOW && !gap(turns - 1) && gap(turns), "{turns}");
 }

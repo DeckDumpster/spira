@@ -27,9 +27,10 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 `io` functions used by the scheduler: `stage_rows`, `dwell_metrics`,
 `round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `is_waiting_unheld`,
 `backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`,
-`sentinel_pass_wall_seconds`.
+`sentinel_pass_wall_seconds`; and, for the instant a reading next changes with nothing written, `ages_out_next`,
+`stage_ages_next`, `backlog_turns_at` and `slots_settle_at`.
 
-Config keys read by the task: `SPIRA_RUNTIME_RECONCILER_FLOW_SECS` (cadence), `SPIRA_FLOW_WINDOW_HOURS`,
+Config keys read by the task: `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` (the least time between looks), `SPIRA_FLOW_WINDOW_HOURS`,
 `SPIRA_FLOW_BASELINE_HOURS`, `SPIRA_FLOW_GRACE_SECS`, `SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS`,
 `SPIRA_FLOW_REWORK_WINDOW_HOURS`, `SPIRA_FLOW_SENTINEL_PERIOD_SECS`, `SPIRA_RECONCILER_SHADOW_KINDS`,
 `SPIRA_FLOW_VELOCITY_FLOOR` and `SPIRA_FLOW_DWELL_LIMIT_SECS` (the floor and limit).
@@ -41,6 +42,10 @@ The `backlog` time-series family under `<run>/tsd/`: one sample of the backlog c
 `reconciler-flow-alerted.json` in `reconciler-engine`'s `paths`) are carried by the task.
 
 ## How it works
+
+The task keeps no period. It looks when what it reads is written, when a grace ends, and at the first instant
+a reading can differ with nothing written: a row or landing leaving a window, the backlog's trailing mean
+crossing its ceiling, a slots sample having stood long enough.
 
 Each pass the scheduler builds a snapshot. `stage_rows` reads the `bead-stage` family, one row per lifecycle
 transition. The metric functions reduce those rows to a current window and a trailing baseline:

@@ -1146,7 +1146,7 @@ impl World {
     }
 
     /// Each repository's landings from the lifecycle's own landing record, with the unheld work waiting on it.
-    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<Vec<RepoVelocity>, String> {
+    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<(Vec<RepoVelocity>, Option<u64>), String> {
         use ::reconciler_flow::io as flow;
         let baseline_s = (p.baseline_hours * 3600.0) as u64;
         let window_s = (p.window_hours * 3600.0) as u64;
@@ -1160,9 +1160,11 @@ impl World {
         fn entry<'a>(repos: &'a mut BTreeMap<String, RepoVelocity>, repo: &str) -> &'a mut RepoVelocity {
             repos.entry(repo.to_string()).or_insert_with(|| RepoVelocity { repo: repo.to_string(), landed: 0, landed_baseline: 0, waiting: 0 })
         }
+        let mut counted = vec![];
         for (repo, landings) in answer["landed_after"].as_object().into_iter().flatten() {
             for at in landings.as_array().into_iter().flatten().filter_map(|l| l["at"].as_u64()) {
                 if at >= baseline_start && at <= p.now {
+                    counted.push(at);
                     entry(&mut repos, repo).landed_baseline += 1;
                     if at >= window_start {
                         entry(&mut repos, repo).landed += 1;
@@ -1174,7 +1176,7 @@ impl World {
         for row in live.iter().filter(|r| flow::is_waiting_unheld(r)) {
             entry(&mut repos, repo_of.get(row.bead_id.as_str()).copied().unwrap_or("-")).waiting += 1;
         }
-        Ok(repos.into_values().collect())
+        Ok((repos.into_values().collect(), flow::ages_out_next(p.now, counted, &[window_s, baseline_s])))
     }
 
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
@@ -1187,13 +1189,19 @@ impl World {
         let (velocity_floor, dwell_limit) = (self.velocity_floor, self.dwell_limit);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
         let live = self.flow_live();
-        let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p));
+        let (velocity, velocity_ages) = match live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p)) {
+            Ok((repos, ages)) => (Ok(repos), ages),
+            Err(e) => (Err(e), None),
+        };
         let backlog = live.and_then(|rows| self.flow_backlog(rows));
+        let mut backlog_turns = None;
         if let Ok(count) = &backlog {
             let _ = flow::record_backlog_in_process(&self.run_dir, p.now, *count, (p.baseline_hours * 1800.0) as u64);
+            backlog_turns = flow::backlog_turns_at(&self.run_dir, p.now, p.baseline_hours, *count).ok().flatten();
         }
         let endpoint = self.metrics_endpoint.as_deref();
-        let stage = flow::stage_rows(endpoint).map(|rows| Stage {
+        let mut stage_ages = None;
+        let stage = flow::stage_rows(endpoint).inspect(|rows| stage_ages = flow::stage_ages_next(rows, p.now, p.window_hours, p.baseline_hours, p.rework_window_hours)).map(|rows| Stage {
             dwell: flow::dwell_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             round_health: flow::round_health_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             rework: flow::rework_metrics(&rows, p.now, p.rework_window_hours),
@@ -1201,10 +1209,15 @@ impl World {
         });
         let cadence = spira_config::process::cfg(crate::tasks::g::cockpit_tier_60s::CADENCE_KEY)
             .and_then(|v| v.parse::<u64>().map_err(|e| format!("the slots sampling cadence: {e}")));
+        let slots_settle = cadence.as_ref().ok().and_then(|c| flow::slots_settle_at(&self.run_dir, p.now, *c));
         let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel_window = (p.sentinel_timer_secs * 3).max(3600);
-        let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window);
-        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel }).map_err(|e| e.to_string())
+        let (sentinel, sentinel_ages) = match flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window) {
+            Ok((wall, ages)) => (Ok(wall), ages),
+            Err(e) => (Err(e), None),
+        };
+        let next_change = [velocity_ages, backlog_turns, stage_ages, slots_settle, sentinel_ages].into_iter().flatten().min();
+        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel, next_change }).map_err(|e| e.to_string())
     }
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.

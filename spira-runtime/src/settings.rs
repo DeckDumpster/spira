@@ -226,7 +226,7 @@ impl Settings {
         };
         let hours = |key: &str| -> Result<f64, String> { get(key)?.trim().parse::<f64>().ok().filter(|h| h.is_finite() && *h > 0.0).ok_or_else(|| format!("{key} must be a positive number of hours")) };
         let reconciler_flow = ReconcilerFlow {
-            interval_ms: secs("SPIRA_RUNTIME_RECONCILER_FLOW_SECS")? * 1000,
+            look_gap_ms: secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")? * 1000,
             window_hours: hours("SPIRA_FLOW_WINDOW_HOURS")?,
             baseline_hours: hours("SPIRA_FLOW_BASELINE_HOURS")?,
             grace_secs: get("SPIRA_FLOW_GRACE_SECS")?.trim().parse().map_err(|_| "SPIRA_FLOW_GRACE_SECS must be a non-negative integer".to_string())?,
@@ -515,11 +515,11 @@ mod tests {
     #[test]
     fn each_reconciler_flow_key_reaches_its_own_field() {
         let base = lookup("7");
-        let keys = ["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_FLOW_VELOCITY_FLOOR", "SPIRA_FLOW_DWELL_LIMIT_SECS"];
+        let keys = ["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_FLOW_VELOCITY_FLOOR", "SPIRA_FLOW_DWELL_LIMIT_SECS"];
         let distinct = move |k: &str| keys.iter().position(|x| *x == k).map_or_else(|| base(k), |i| Ok(match i { 7 => "v7".to_string(), 8 => "8.5".to_string(), 9 => "90".to_string(), _ => (31 + i).to_string() }));
         let s = Settings::from_lookup(&distinct).unwrap();
         let f = &s.reconciler_flow;
-        assert_eq!((f.interval_ms, f.window_hours, f.baseline_hours, f.grace_secs, f.unobservable_grace_secs, f.rework_window_hours, f.sentinel_timer_secs), (31_000, 32.0, 33.0, 34, 35, 36.0, 37));
+        assert_eq!((f.look_gap_ms, f.window_hours, f.baseline_hours, f.grace_secs, f.unobservable_grace_secs, f.rework_window_hours, f.sentinel_timer_secs), (31_000, 32.0, 33.0, 34, 35, 36.0, 37));
         assert_eq!((s.world.scope_label.as_str(), s.world.velocity_floor, s.world.dwell_limit, s.world.export_bin.as_str()), ("v7", Some(8.5), Some(90), "tsd-lifecycle-export"));
     }
 

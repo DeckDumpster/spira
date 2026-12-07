@@ -284,4 +284,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_reconcile_content_full_secs", bead: "sp-n8cvdq.2" },
     RetiredKey { key: "runtime_reconcile_heimdall_secs", bead: "sp-n8cvdq.2" },
     RetiredKey { key: "runtime_mail_reconcile_secs", bead: "sp-n8cvdq.2" },
+    RetiredKey { key: "runtime_reconciler_flow_secs", bead: "sp-n8cvdq.1" },
 ];
