@@ -125,7 +125,7 @@ The commands you will use:
 | Command | What it does |
 |---|---|
 | `spira-config init [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. |
-| `spira-config validate [file]` | Strict validation; prints `ok`, with warnings on stderr. |
+| `spira-config validate [file]` | Strict validation, including that every required key is declared; prints `ok`, with warnings on stderr. |
 | `spira-config get <path> [file]` | Prints one value by dotted path, for example `spira.run` or `repo.<name>.mode`. |
 | `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |
 | `spira-config set <path> <value> <file>` | Sets one key, keeping comments. Reports whether the scheduler took the value. |
