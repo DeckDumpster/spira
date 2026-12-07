@@ -1116,7 +1116,8 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         }
 
         // A daemon row: several *.service rows were found
-        // disabled, not merely stopped. An inactive-but-wanted-active daemon is restarted; an
+        // disabled, not merely stopped. An inactive-but-wanted-active daemon is started, never
+        // restarted: it may be mid-job, and a restart would run that job's start a second time; an
         // active-but-not-enabled one wanted enabled is enabled WITHOUT --now, so a unit
         // already running is never bounced just to satisfy its enablement bit. Wanting a
         // daemon down is not a shape this bead's remedy list covers, so it always escalates.
@@ -1132,7 +1133,7 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         let remedy = if want_active && !is_active {
             Remedy::Command {
                 program: cfg.seams.systemctl.clone(),
-                args: vec!["--user".into(), "restart".into(), unit.to_string()],
+                args: vec!["--user".into(), "start".into(), unit.to_string()],
             }
         } else if want_enabled && !is_enabled {
             Remedy::Command {
@@ -3698,14 +3699,14 @@ mod tests {
 
     #[test_id(thn9jsr)]
     #[test]
-    fn an_activating_unit_no_activation_waits_on_still_gets_the_restart_remedy() {
+    fn an_activating_unit_no_activation_waits_on_still_gets_the_start_remedy() {
         for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
             let mut cfg = test_config();
             cfg.host = Some(Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) }));
             let checks = observe_units(&cfg);
             let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
             assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
-            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "restart", STARTING_UNIT]), "{check:?}");
+            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "start", STARTING_UNIT]), "{check:?}");
         }
     }
 

@@ -314,6 +314,17 @@ fn limiter_problem(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+const STORE_SERVERS: [&str; 2] = ["lc-serve.service", "spira-lc.service"];
+
+/// `Err` names why systemd could still refuse this unit a start for starting too often.
+fn unlimited_problem(text: &str) -> Result<(), String> {
+    let unit_section = code_lines(text).into_iter().skip_while(|l| *l != "[Unit]").skip(1).take_while(|l| !l.starts_with('['));
+    match unit_section.filter_map(|l| l.strip_prefix("StartLimitIntervalSec=")).last() {
+        Some("0") => Ok(()),
+        other => Err(format!("StartLimitIntervalSec under [Unit] is {other:?}, not 0")),
+    }
+}
+
 fn execstart_target(text: &str) -> String {
     setting(text, "ExecStart").map(|v| v.trim_start_matches('-').split(' ').next().unwrap_or("").to_string()).unwrap_or_default()
 }
@@ -352,9 +363,17 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
     assert!(limiter_problem("[Unit]\nStartLimitBurst=3\n[Service]\nRestart=always\nRestartSec=1\nStartLimitIntervalSec=60\n").is_err(), "limit directives under [Service] are ignored");
     let restarting: Vec<&(String, String)> = units.iter().filter(|(_, t)| matches!(setting(t, "Restart"), Some("always" | "on-failure"))).collect();
     assert!(!restarting.is_empty(), "positive control: a restarting unit exists");
+    // The store server alone has no limiter: every caller needs it, and a tripped limiter leaves it
+    // failed with nothing to start it, so it is redriven at RestartSec for as long as it fails.
     for (n, text) in restarting {
-        assert_eq!(limiter_problem(text), Ok(()), "{n}");
+        if STORE_SERVERS.contains(&n.as_str()) {
+            assert_eq!(unlimited_problem(text), Ok(()), "{n}");
+        } else {
+            assert_eq!(limiter_problem(text), Ok(()), "{n}");
+        }
     }
+    assert!(unlimited_problem("[Unit]\nStartLimitIntervalSec=60\n").is_err(), "positive control: a limited store server is caught");
+    assert!(unlimited_problem("[Service]\nStartLimitIntervalSec=0\n").is_err(), "positive control: a limiter switched off under [Service] is not switched off");
 
     assert!(execstart_target("[Service]\nExecStart=/usr/bin/bash /x.sh\nWatchdogSec=60\n").ends_with("bash"), "positive control: a shell target is extracted");
     assert_eq!(execstart_target("[Service]\nExecStart=bin/cockpit-collect x/collect.sh loop\n"), "bin/cockpit-collect", "arguments are not the target");

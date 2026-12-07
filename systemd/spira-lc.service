@@ -6,8 +6,9 @@
 # socket yet: the dwarf-facing semantic layer (a separate bead) is its first real client.
 Description=spira-lc — the lifecycle machine's system service (bead/delivery/batch state)
 After=dolt-beads.service
-StartLimitIntervalSec=30
-StartLimitBurst=5
+# No start limit: a store server left failed takes every caller's control store with it, so
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 # THE LAUNCHER'S PATH, SET OUTRIGHT (sp-31gtu): the release this unit runs, and PATH built

@@ -14,8 +14,9 @@ After=dolt-beads.service
 # Units that Wants= this one can pull it in before install has made the control store: that start
 # is skipped, not failed and retried. An empty value resets the list, so there is no condition.
 ConditionPathExists=@SPIRA_LC_STORE_PATH@
-StartLimitIntervalSec=60
-StartLimitBurst=5
+# No start limit: a store server left failed takes every caller's control store with it, so
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 # THE LAUNCHER'S PATH, SET OUTRIGHT (sp-31gtu), plus ~/.local/bin (%h) where install puts
