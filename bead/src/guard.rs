@@ -241,6 +241,7 @@ mod tests {
             since: None,
             ask_since: None,
             builder_claims: None,
+            ..Default::default()
         }
     }
 
