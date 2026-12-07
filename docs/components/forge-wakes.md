@@ -120,11 +120,12 @@ submitted and no local rule has settled the branch ("the network call, reached o
 
 Made by `publish::edge::observe` through `forge_call` (in process), and by its effects. The observe
 makes P1 to P3 and P7 only on a forge cause: a `pull_request` or `push` delivery,
-`queue.step.publish_wanted`, a moved land ref, a due the task armed (L14 to L16) or a process that has
-not read the repository yet. Every other wake decides from the last read, held in the process, and
-not at all once that read has been acted on or the publish record has changed under it. No `check`
-delivery wakes `publish`: it learns of a green PR from `publish_wanted`, and of any other CI result at
-its next forge cause.
+`queue.step.publish_wanted`, a moved land ref, a due the task armed (L14 to L16), a process that has
+not read the repository yet, or the lifting of a stop under which it was last read (such a read skips
+P3). Every other wake decides from the last read, held in the process, and not at all once that read
+has been acted on or the publish record has changed under it. No `check` delivery wakes `publish`
+itself: `queue.step`, which declares the kind, sends `publish_wanted` while the publish check is green
+and once when it turns red or untested.
 
 | # | Read | Where | Event announcing a change | If none, what the decision depends on |
 |---|---|---|---|---|
