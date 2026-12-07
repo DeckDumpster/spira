@@ -11,7 +11,7 @@ use spira_config::input_hash::sha256_hex;
 use crate::incident::{self, Finding};
 use crate::log::log;
 use crate::process::{getenv, getenv_i64};
-use spira_config::repos::{Column, Registry};
+use spira_config::repos::Registry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -235,7 +235,7 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
         let runs = built.map_or_else(|| cfg.release_bin.clone(), |r| r.join(head).join("bin/release").display().to_string());
         let identity = attempt_identity(cfg, &spec, &runs, head);
         let mut newly_failed = false;
-        let checkout = cfg.repos.field(&name, Column::Path).filter(|p| !p.is_empty()).ok_or_else(|| format!("the repo map names no checkout for repository {name:?}"));
+        let checkout = crate::seams::mapped_checkout(&cfg.repos, &name);
         // Why the last pass could not tell, so that a new reason is filed once.
         let blind = run_dir.join(format!("deploy-fault-blind.{name}"));
         let retried = match standing_of(&checkout, release_status(cfg, head), head) {

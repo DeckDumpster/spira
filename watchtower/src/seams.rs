@@ -7,6 +7,12 @@ pub fn registry() -> Result<spira_config::repos::Registry, String> {
     Ok(spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
 }
 
+/// `name`'s checkout as the repo map has it; `$SPIRA_REPO` is not consulted, and nothing stands
+/// in for a missing row.
+pub fn mapped_checkout(reg: &spira_config::repos::Registry, name: &str) -> Result<String, String> {
+    reg.field(name, spira_config::repos::Column::Path).filter(|p| !p.is_empty()).ok_or_else(|| format!("the repo map names no checkout for repository {name:?}"))
+}
+
 pub struct PipelineProbe {
     /// `(rune, dwarf_count)` for every `spira_runes` entry — the harness's own primitive
     /// for "how many dwarves are alive", counted from pidfiles/`/proc`, never a `pgrep -f`
