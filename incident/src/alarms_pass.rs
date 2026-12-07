@@ -36,8 +36,6 @@ pub const TARGET_LATENCY_S: u64 = 300;
 pub trait Primary {
     /// The id the alarm was delivered as.
     fn send(&self, m: &Message) -> Result<String, String>;
-    /// A note on the ask an earlier page opened.
-    fn note(&self, ask: &str, text: &str) -> Result<(), String>;
 }
 
 /// The fallback: a direct write into the mailbox.
@@ -96,13 +94,6 @@ impl Primary for MailPrimary {
         let out = mail::cmds::send(&self.bd, &self.env, &args, m.body.clone())?;
         Ok(out.x_bead.unwrap_or_else(|| out.delivered_path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()))
     }
-
-    fn note(&self, ask: &str, text: &str) -> Result<(), String> {
-        if ask.is_empty() || !ask.contains('-') {
-            return Ok(());
-        }
-        mail::bead::note(&self.bd, ask, text)
-    }
 }
 
 /// One store call over `client`, its answer as JSON: a call with no answer is exit -1 and an
@@ -136,7 +127,6 @@ pub struct Config {
 pub struct Report {
     /// References of the pages sent, whatever path reached someone.
     pub sent: Vec<String>,
-    pub noted: Vec<String>,
     /// The binding condition a floor ask was filed for.
     pub floor: Option<String>,
     pub undelivered_open: usize,
@@ -243,7 +233,7 @@ pub fn raised(seen: &[Seen], now: u64) -> Vec<Candidate> {
                 question: format!("{} is raised on {r}: what should be done?", c.type_),
                 default: "The Concierge works it from the runbook entry.".into(),
             };
-            let mut cand = Candidate::new(&r, Some(c.last_transition_time.clone()), vec![c.type_.clone()], decision);
+            let mut cand = Candidate::new(&r, c.last_transition_time.clone(), vec![c.type_.clone()], decision);
             cand.class = class_of(&r);
             cand.key = c.key.clone();
             cand.runbook = Some(c.runbook.clone()).filter(|b| !b.is_empty());
@@ -284,24 +274,12 @@ fn page_all(p: &Ports, cfg: &Config, cands: &[Candidate], now: u64, report: &mut
     let mut rows = read_rows(&path);
     let now_i = now as i64;
     for c in cands {
-        match page::decide(&rows, c, now_i) {
-            Verdict::Quiet => {}
-            Verdict::Send => {
-                // A send that reaches no one is still the page: the Alarms section counts it undelivered.
-                let ask = deliver(p, cfg, CALLER, PAGE, &c.reference(), &message_of(c), cfg.fallback);
-                if ask.is_ok() {
-                    report.sent.push(c.reference());
-                }
-                rows = page::sent(&rows, c, ask.as_deref().unwrap_or(""), now_i);
+        if page::decide(&rows, c) == Verdict::Send {
+            // A send that reaches no one is still the page: the Alarms section counts it undelivered.
+            if deliver(p, cfg, CALLER, PAGE, &c.reference(), &message_of(c), cfg.fallback).is_ok() {
+                report.sent.push(c.reference());
             }
-            Verdict::Note { ask } => {
-                let text = format!("Changed inside the page window, not re-sent:\n{}", c.body());
-                if let Err(e) = p.primary.note(&ask, &text) {
-                    eprintln!("incident: note on {ask} not written: {e}");
-                }
-                report.noted.push(c.reference());
-                rows = page::noted(&rows, c, now_i);
-            }
+            rows = page::sent(&rows, c, now_i);
         }
     }
     write_rows(&path, &rows);
@@ -323,8 +301,9 @@ fn floor(p: &Ports, cfg: &Config, seen: &[Seen], now: u64, report: &mut Report) 
     if rows.iter().any(|r| r.condition == binding) {
         return;
     }
-    let ask = deliver(p, cfg, CALLER, FLOOR, &format!("floor:{binding}"), &m, cfg.fallback);
-    let row = Row { section: FLOOR.into(), condition: binding.clone(), identity: String::new(), evidence: String::new(), ask: ask.unwrap_or_default(), sent: now as i64 };
+    // Asked once whether or not it reached anyone, which the attempt record holds.
+    let _ = deliver(p, cfg, CALLER, FLOOR, &format!("floor:{binding}"), &m, cfg.fallback);
+    let row = Row { section: FLOOR.into(), condition: binding.clone(), identity: String::new(), sent: now as i64 };
     write_rows(&path, &[row]);
     report.floor = Some(binding);
 }

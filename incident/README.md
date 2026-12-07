@@ -196,8 +196,8 @@ mailer, fixed clock).
   claim filed and a live one left; a raise the store cannot take refused and filing nothing; batches filed
   oldest first with the remainder reported; a capped long payload; two filers of one reference serialised
   into one creation and one recurrence; and the routing cases for product and harness references.
-- `decide` (29), `real` (17), `settle` (14), `settle_real` (7), `page` (6: one page per condition per
-  window, a changed one as a note, a raise paging once), `alarm` (4), `supersede` (3), `alarms_pass` (2),
+- `decide` (29), `real` (17), `settle` (14), `settle_real` (7), `page` (5: one page per raise, and a kept
+  row still quieting it), `alarm` (4), `supersede` (3), `alarms_pass` (2),
   `main` (2).
 
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing

@@ -25,12 +25,11 @@ struct Mail {
     id: RefCell<Option<String>>,
     n: Cell<u32>,
     sent: RefCell<Vec<Message>>,
-    notes: RefCell<Vec<(String, String)>>,
 }
 
 impl Mail {
     fn answering(id: Option<&str>) -> Mail {
-        Mail { id: RefCell::new(id.map(String::from)), n: Cell::new(0), sent: RefCell::new(vec![]), notes: RefCell::new(vec![]) }
+        Mail { id: RefCell::new(id.map(String::from)), n: Cell::new(0), sent: RefCell::new(vec![]) }
     }
 
     fn set(&self, id: Option<&str>) {
@@ -49,10 +48,6 @@ impl ap::Primary for Mail {
         }
     }
 
-    fn note(&self, ask: &str, text: &str) -> Result<(), String> {
-        self.notes.borrow_mut().push((ask.into(), text.into()));
-        Ok(())
-    }
 }
 
 struct World {

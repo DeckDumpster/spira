@@ -86,7 +86,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("content.close", &["content.close.observe", "content.close.skew_check", "content.close.close"]),
     ("heimdall.watch", &["heimdall.watch.observe", "heimdall.watch.raise", "heimdall.watch.clear", "heimdall.watch.refresh", "heimdall.watch.fallback", "heimdall.watch.alarms", "heimdall.watch.broker"]),
     ("incident.settle", &["incident.settle.observe", "incident.settle.close", "incident.settle.note", "incident.settle.label", "incident.settle.log"]),
-    ("incident.alarms", &["incident.alarms.observe", "incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.attempt", "incident.alarms.publish"]),
+    ("incident.alarms", &["incident.alarms.observe", "incident.alarms.page", "incident.alarms.floor_ask", "incident.alarms.attempt", "incident.alarms.publish"]),
     ("mail.answers", &["mail.answers.observe", "mail.answers.note", "mail.answers.close", "mail.answers.lift", "mail.answers.answer", "mail.answers.inbox", "mail.answers.mark", "mail.publish", "watch.publish"]),
     ("asks.verify", &["asks.verify.observe", "asks.verify.check", "asks.verify.close", "asks.verify.withdraw", "watch.publish"]),
     ("hel.sweep", &["hel.sweep.observe", "hel.sweep.pr_tip", "hel.sweep.send", "hel.sweep.content_on_base", "hel.sweep.close_on_land", "hel.sweep.archive", "hel.sweep.free_worktree", "hel.sweep.orphan_worktree", "hel.sweep.prune"]),

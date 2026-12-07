@@ -113,7 +113,6 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("inbox.notify.sop_match", Store),
     ("incident.alarms.attempt", Host),
     ("incident.alarms.floor_ask", Store),
-    ("incident.alarms.note", Store),
     ("incident.alarms.observe", Store),
     ("incident.alarms.page", Store),
     ("incident.alarms.publish", Store),

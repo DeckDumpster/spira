@@ -231,7 +231,7 @@ pub static TASKS: &[Task] = &[
         name: incident_alarms::NAME,
         reads: Reads::Only(&["telemetry/sections/"]),
         plane: runtime::Plane::Work,
-        signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK],
+        signal: &[incident_alarms::PAGE, incident_alarms::FLOOR_ASK],
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
@@ -241,7 +241,6 @@ pub static TASKS: &[Task] = &[
         runners: &[
             (incident_alarms::OBSERVE, |e, _, _| incident_alarms::observe_with(&lc(e), &e.world.run_dir, now_ms())),
             (incident_alarms::PAGE, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
-            (incident_alarms::NOTE, |e, _, s| incident_alarms::note(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
             (incident_alarms::FLOOR_ASK, |e, _, s| incident_alarms::send(&incident_alarms::Delivery::configured(&lc(e), &e.world.run_dir)?, &s.input)),
             (incident_alarms::ATTEMPT, |e, _, s| incident_alarms::attempt(&e.world.run_dir, &s.input)),
             (incident_alarms::PUBLISH, |e, _, s| incident_alarms::publish(&lc(e), &s.input)),

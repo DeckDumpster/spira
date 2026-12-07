@@ -1,7 +1,7 @@
 //! `incident.alarms`: the alarms pass as a scheduler task. Each tick reads the store's
 //! `section snapshot` and the attempt record, pages the page-on-raise conditions through
 //! `incident::page::decide` against the carried rows, files the floor's one standing ask, and
-//! publishes the Alarms section. The carry holds the page rows with their ask ids, the floor's
+//! publishes the Alarms section. The carry holds the page rows, the floor's
 //! binding and ask, and the last status asked for.
 
 use std::collections::BTreeMap;
@@ -18,11 +18,10 @@ pub const STATE: EventKindTag = "incident.alarms.state";
 
 pub const OBSERVE: &str = "incident.alarms.observe";
 pub const PAGE: &str = "incident.alarms.page";
-pub const NOTE: &str = "incident.alarms.note";
 pub const FLOOR_ASK: &str = "incident.alarms.floor_ask";
 pub const ATTEMPT: &str = "incident.alarms.attempt";
 pub const PUBLISH: &str = "incident.alarms.publish";
-pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, NOTE, FLOOR_ASK, ATTEMPT, PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, FLOOR_ASK, ATTEMPT, PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INCIDENT_ALARMS_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_RUN", "SPIRA_MAIL"];
@@ -38,17 +37,7 @@ pub struct Snapshot {
     pub attempts: incident::alarms_pass::AttemptReading,
 }
 
-/// The page rows and the floor rows each run a machine (T3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Page {
-    #[default]
-    Absent,
-    Sent,
-    Noted,
-    Quiet,
-}
-
+/// The floor rows run a machine (T3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Floor {
@@ -60,30 +49,26 @@ pub enum Floor {
     Cleared,
 }
 
-pub const PAGES: &[(Page, &str, Page)] = &[(Page::Absent, "send", Page::Sent), (Page::Sent, "note", Page::Noted), (Page::Noted, "quiet", Page::Quiet), (Page::Quiet, "window:expired", Page::Sent)];
 /// A second floor ask for an asked binding is refused, naming `asked`.
 pub const FLOORS: &[(Floor, &str, Floor)] = &[(Floor::None, "below_floor", Floor::Asking), (Floor::Asking, "asked", Floor::Asked), (Floor::Asked, "cleared", Floor::Cleared), (Floor::Cleared, "below_floor", Floor::Asking)];
 
-/// One page row, `incident::page::Row` carried: what was paged, under which identity and
-/// evidence, as which ask, and when.
+/// One page row, `incident::page::Row` carried: what was paged, under which identity, and when.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageRow {
     pub section: String,
     pub condition: String,
     pub identity: String,
-    pub evidence: String,
-    pub ask: String,
     pub sent: i64,
 }
 
 impl PageRow {
     fn of(r: &incident::page::Row) -> PageRow {
-        PageRow { section: r.section.clone(), condition: r.condition.clone(), identity: r.identity.clone(), evidence: r.evidence.clone(), ask: r.ask.clone(), sent: r.sent }
+        PageRow { section: r.section.clone(), condition: r.condition.clone(), identity: r.identity.clone(), sent: r.sent }
     }
 
     fn row(&self) -> incident::page::Row {
-        incident::page::Row { section: self.section.clone(), condition: self.condition.clone(), identity: self.identity.clone(), evidence: self.evidence.clone(), ask: self.ask.clone(), sent: self.sent }
+        incident::page::Row { section: self.section.clone(), condition: self.condition.clone(), identity: self.identity.clone(), sent: self.sent }
     }
 }
 
@@ -113,22 +98,7 @@ pub struct Send {
     pub reference: String,
     pub kind: String,
     pub message: tsd::alarm::Message,
-    /// The page's rows, `(section, condition)`, which take the ask id it is delivered as.
-    pub rows: Vec<(String, String)>,
     pub binding: Option<String>,
-}
-
-/// What a page's outcome says: the rows it fills and the ask it was delivered as.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sent {
-    pub rows: Vec<(String, String)>,
-    pub ask: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    pub ask: String,
-    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -186,20 +156,9 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
     let mut rows: Vec<incident::page::Row> = carry.pages.iter().map(PageRow::row).collect();
     let now_i = now as i64;
     for c in &cands {
-        match incident::page::decide(&rows, c, now_i) {
-            incident::page::Verdict::Quiet => {}
-            incident::page::Verdict::Send => {
-                rows = incident::page::sent(&rows, c, "", now_i);
-                let mine = rows.iter().filter(|r| r.section == c.section && r.sent == now_i && r.ask.is_empty()).map(|r| (r.section.clone(), r.condition.clone())).collect();
-                acts.push(act(PAGE, format!("{NAME}:page:{}", c.reference()), &Send { reference: c.reference(), kind: ap::PAGE.into(), message: ap::message_of(c), rows: mine, binding: None }, STORE_DEADLINE_MS, false)?);
-            }
-            incident::page::Verdict::Note { ask } => {
-                rows = incident::page::noted(&rows, c, now_i);
-                if !ask.is_empty() {
-                    let text = format!("Changed inside the page window, not re-sent:\n{}", c.body());
-                    acts.push(act(NOTE, format!("{NAME}:note:{ask}:{:016x}", runtime::event::fnv1a(&text)), &Note { ask, text }, 10_000, false)?);
-                }
-            }
+        if incident::page::decide(&rows, c) == incident::page::Verdict::Send {
+            rows = incident::page::sent(&rows, c, now_i);
+            acts.push(act(PAGE, format!("{NAME}:page:{}", c.reference()), &Send { reference: c.reference(), kind: ap::PAGE.into(), message: ap::message_of(c), binding: None }, STORE_DEADLINE_MS, false)?);
         }
     }
     next.pages = rows.iter().map(PageRow::of).collect();
@@ -212,7 +171,7 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
         Some((binding, message)) => {
             next.floors = BTreeMap::from([(binding.clone(), Floor::Asking)]);
             next.floor_asks.clear();
-            acts.push(act(FLOOR_ASK, format!("{NAME}:floor:{binding}"), &Send { reference: format!("floor:{binding}"), kind: ap::FLOOR.into(), message, rows: vec![], binding: Some(binding) }, STORE_DEADLINE_MS, false)?);
+            acts.push(act(FLOOR_ASK, format!("{NAME}:floor:{binding}"), &Send { reference: format!("floor:{binding}"), kind: ap::FLOOR.into(), message, binding: Some(binding) }, STORE_DEADLINE_MS, false)?);
         }
     }
     let prev = ap::previous(&seen);
@@ -233,14 +192,6 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
 
 fn outcome(carry: &Carry, effect: &str, ok: bool, body: &str) -> Decision<Carry> {
     match effect {
-        PAGE if ok => {
-            let sent: Sent = serde_json::from_str(body).map_err(|e| format!("{NAME}: a page's outcome does not decode: {e}"))?;
-            let mut next = carry.clone();
-            for r in next.pages.iter_mut().filter(|r| r.ask.is_empty() && sent.rows.iter().any(|(s, c)| *s == r.section && *c == r.condition)) {
-                r.ask = sent.ask.clone();
-            }
-            Ok((next, vec![]))
-        }
         FLOOR_ASK => {
             let (binding, ask) = body.split_once('\t').unwrap_or((body, ""));
             let binding = binding.trim();
@@ -264,7 +215,7 @@ fn outcome(carry: &Carry, effect: &str, ok: bool, body: &str) -> Decision<Carry>
                 _ => Err(format!("{NAME}: no floor ask for {binding} is in flight")),
             }
         }
-        PAGE | NOTE | PUBLISH | ATTEMPT => Ok((carry.clone(), vec![])),
+        PAGE | PUBLISH | ATTEMPT => Ok((carry.clone(), vec![])),
         other => Err(format!("{NAME}: no outcome of {other} is expected")),
     }
 }
@@ -283,7 +234,7 @@ pub fn observe(o: &Observed) -> Result<String, String> {
     serde_json::to_string(&Snapshot { section_snapshot, attempts }).map_err(|e| e.to_string())
 }
 
-/// The ports a page or note delivers through: the store, mail in-process with its
+/// The ports a page delivers through: the store, mail in-process with its
 /// mailbox fallback, the wall clock.
 pub struct Delivery {
     pub lc: reconciler_engine::lc::Socket,
@@ -314,22 +265,14 @@ pub fn observe_with(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Pa
 }
 
 /// The runner of [`PAGE`] and [`FLOOR_ASK`]: `deliver` (primary, then the fallback), which
-/// records each attempt itself. A page answers the rows and the ask; a floor ask answers
-/// `<binding>\t<ask>`.
+/// records each attempt itself. A page answers the ask; a floor ask answers `<binding>\t<ask>`.
 pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let ask = d.with(|p| incident::alarms_pass::deliver(p, &d.cfg, incident::alarms_pass::CALLER, &s.kind, &s.reference, &s.message, d.cfg.fallback))?;
     match s.binding {
         Some(b) => Ok(format!("{b}\t{ask}")),
-        None => serde_json::to_string(&Sent { rows: s.rows, ask }).map_err(|e| e.to_string()),
+        None => Ok(ask),
     }
-}
-
-/// The runner of [`NOTE`]: a note on the ask an earlier page opened.
-pub fn note(d: &Delivery, input: &str) -> Result<String, String> {
-    use incident::alarms_pass::Primary;
-    let n: Note = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    d.primary.note(&n.ask, &n.text).map(|()| n.ask)
 }
 
 /// The runner of [`PUBLISH`]: `section publish-status --expect-rev`.
@@ -350,34 +293,27 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("status")];
 
-/// What an observe showed that is owed at a time, the earlier of: a page's reminder window
-/// ending, the Alarms section reaching its target latency.
-fn due_on(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-    let Input::Observed(snap) = input else { return None };
-    dues(carry, snap, now_ms).into_iter().map(|(_, at)| at).filter(|at| *at > now_ms).min()
+/// An observe owes one wake: the Alarms section reaching its target latency.
+fn due_on(snap: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let Input::Observed(snap) = snap else { return None };
+    Some(republish_due(snap, now_ms)).filter(|at| *at > now_ms)
 }
 
-/// Each owed time and what it is for.
-fn dues(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Vec<(&'static str, u64)> {
+fn republish_due(snap: &Snapshot, now_ms: u64) -> u64 {
     use incident::alarms_pass as ap;
-    let at_s = |s: u64| s.saturating_add(1) * 1000;
-    let mut due: Vec<(&'static str, u64)> = carry.pages.iter().map(|r| ("reminder", at_s((r.sent.max(0) as u64) + incident::page::REMINDER_S as u64))).collect();
-    due.push(("republish", at_s(ap::republish_at(&ap::seen(&snap.section_snapshot), now_ms / 1000))));
-    due
+    ap::republish_at(&ap::seen(&snap.section_snapshot), now_ms / 1000).saturating_add(1) * 1000
 }
 
-super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_on(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(_cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_on(_cfg: &Cfg, _carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod due_tests {
     use super::*;
 
-    #[test_id(thvqqt5)]
+    #[test_id(tquo9gd)]
     #[test]
-    fn each_cause_names_its_own_time() {
-        let page = Carry { pages: vec![PageRow { sent: 50, ..PageRow::default() }], ..Carry::default() };
-        let all = dues(&page, &Snapshot::default(), 0).into_iter().collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(all["reminder"], (50 + 86_400 + 1) * 1_000, "a page reminds at its sent time plus the window");
-        assert_eq!(all["republish"], 301_000, "the section reaches its target latency");
+    fn the_only_wake_owed_is_the_sections_target_latency() {
+        assert_eq!(due_on(&Input::Observed(Snapshot::default()), 0), Some(301_000));
+        assert_eq!(due_on(&Input::Fire, 0), None);
     }
 }

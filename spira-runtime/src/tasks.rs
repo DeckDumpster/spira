@@ -514,7 +514,6 @@ pub const SIGNAL_SAFE: &[(&str, &str)] = &[
     (e::incident_probe::SEND, "mails the probe through the mail store (bdq); refuses any other mailbox"),
     (b::incident_alarms::PAGE, "pages: mail send of an operator ask, the maildir fallback when it fails"),
     (b::incident_alarms::FLOOR_ASK, "pages the floor ask through the same delivery"),
-    (b::incident_alarms::NOTE, "adds a note to the ask an earlier page opened (mail)"),
     (e::inbox_notify::ASK, "mails the operator a question (watchd send)"),
     (e::inbox_notify::CONCIERGE_NOTE, "mails the Concierge a note (watchd send)"),
     (deploy_verdict::OPERATOR_NOTE, "mails the operator a note (mail send)"),

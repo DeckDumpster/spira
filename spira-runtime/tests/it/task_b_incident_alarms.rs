@@ -99,7 +99,7 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_nothing() {
 
 #[test_id(tqyh2q5)]
 #[test]
-fn t5_a_raised_page_on_raise_condition_pages_once_inside_the_window() {
+fn t5_a_raised_page_on_raise_condition_pages_once_per_raise() {
     let h = t::handler::<H>(SET);
     let raised = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), wedged(NOW)] }), ..idle(NOW) };
     let (c, acts) = task::decide(&h.cfg, &idle_carry(), &Input::Observed(raised.clone()), NOW).unwrap();
@@ -119,7 +119,7 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 
 #[test_id(t4160o1)]
 #[test]
-fn a_boot_does_not_page_again_inside_the_page_window() {
+fn a_boot_does_not_page_a_raise_again() {
     let paged = json(&Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(0), wedged(0)] }), ..idle(0) });
     t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![paged.clone(), paged], |_| {});
 }
@@ -167,7 +167,7 @@ fn decide_asks_a_lost_floor_ask_again_and_still_reads_a_failed_one_as_asked() {
     let floor = |f| Carry { floors: BTreeMap::from([(FLOOR_BINDING.to_string(), f)]), ..idle_carry() };
     let asking = floor(Floor::Asking);
     assert_eq!(task::decide(&h.cfg, &asking, &lost(task::FLOOR_ASK, "in"), NOW).unwrap(), (asking.clone(), asked_again(task::FLOOR_ASK, "in")));
-    for effect in [task::PAGE, task::NOTE, task::PUBLISH, task::ATTEMPT] {
+    for effect in [task::PAGE, task::PUBLISH, task::ATTEMPT] {
         assert_eq!(task::decide(&h.cfg, &asking, &lost(effect, "in"), NOW).unwrap(), (asking.clone(), vec![]), "{effect}");
     }
     let (next, acts) = task::decide(&h.cfg, &asking, &failed(task::FLOOR_ASK, "Lifecycle/all: why"), NOW).unwrap();
