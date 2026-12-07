@@ -256,6 +256,13 @@ impl Lc {
 
     /// Starts the service and returns what it wrote to stderr before it said ready.
     fn serve_said(&mut self) -> String {
+        let (said, mut stderr) = self.serve_listening();
+        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+        said
+    }
+
+    /// [`Lc::serve_said`], handing back the rest of stderr for the caller to read.
+    fn serve_listening(&mut self) -> (String, BufReader<std::process::ChildStderr>) {
         let mut child = self.command().arg("serve").stderr(Stdio::piped()).spawn().expect("spira-lc serve runs");
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let (mut line, mut said) = (String::new(), String::new());
@@ -264,11 +271,10 @@ impl Lc {
             assert!(stderr.read_line(&mut line).unwrap() > 0, "the server stopped before it said ready: {said}");
             said.push_str(&line);
         }
-        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
         self.child = Some(child);
         // the scheduler's stand-in: the service records a `work` request and a runner runs it
         self.runner = Some(self.command().arg("work-run").stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spira-lc work-run runs"));
-        said
+        (said, stderr)
     }
 
     /// The children counted by every span of `method` among `posts`.
@@ -1398,6 +1404,77 @@ fn a_fully_provisioned_writer_says_nothing_and_pages_nobody_at_start() {
     assert_eq!(verdict["missing"], serde_json::json!([]));
     assert!(verdict["error"].is_null());
     assert_eq!(store.sql_said("SHOW GRANTS FOR 'spira_lc'@'%'"), before);
+}
+
+/// A port in front of the store that refuses every connection until it is opened.
+struct Gate {
+    port: u16,
+    store: String,
+    open: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>,
+}
+
+impl Gate {
+    fn shut(store: &Store) -> Gate {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        Gate { port, store: format!("127.0.0.1:{}", store.port), open: None }
+    }
+
+    fn open(&mut self) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port)).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, store) = (stop.clone(), self.store.clone());
+        let accepting = std::thread::spawn(move || {
+            for client in listener.incoming() {
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let (client, server) = (client.unwrap(), std::net::TcpStream::connect(&store).unwrap());
+                for (mut from, mut to) in [(client.try_clone().unwrap(), server.try_clone().unwrap()), (server, client)] {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        self.open = Some((stop, accepting));
+    }
+
+    fn close(&mut self) {
+        let Some((stop, accepting)) = self.open.take() else { return };
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        accepting.join().unwrap();
+    }
+}
+
+#[test_id(to5saz1)]
+#[test]
+fn a_verdict_taken_while_the_content_store_refused_is_taken_again_once_it_answers() {
+    let Some(store) = Store::up() else { return };
+    let id = store.create_bead();
+    let mut gate = Gate::shut(&store);
+    let mut lc = Lc::with_keys(&store, "rg", &store.dir.join("rg.writer").display().to_string(), &[("SPIRA_BEADS_SQL_PORT", &gate.port.to_string())]);
+    gate.open();
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    gate.close();
+    let (said, mut stderr) = lc.serve_listening();
+    assert!(said.contains("cannot check the content writer's grants"), "{said}");
+    let refused: serde_json::Value = serde_json::from_str(&lc.settled(&["writer-grants"], None).1).unwrap();
+    assert!(refused["error"].as_str().is_some_and(|e| e.contains("Connection refused")), "{refused}");
+    gate.open();
+    lc.shows(&id);
+    let (mut line, mut after) = (String::new(), String::new());
+    while !line.contains("writer grants checked again") {
+        line.clear();
+        assert!(stderr.read_line(&mut line).unwrap() > 0, "the server never checked again: {after}");
+        after.push_str(&line);
+    }
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    let verdict: serde_json::Value = serde_json::from_str(&lc.settled(&["writer-grants"], None).1).unwrap();
+    assert!(verdict["error"].is_null(), "{verdict}");
+    assert_eq!((&verdict["writer"], &verdict["missing"]), (&serde_json::json!(true), &serde_json::json!([])), "{verdict}");
 }
 
 #[test_id(tp7wq2k)]

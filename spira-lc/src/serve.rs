@@ -548,7 +548,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: content reads are refused until this is fixed: {e}");
     }
     startup.mark("content-check");
-    record_writer_grants();
+    crate::admin_writer::record_check();
     startup.mark("writer-grants");
     // A content write's guard gives the policy one step of its deadline: a cold load does not fit.
     if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
@@ -1886,13 +1886,3 @@ pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
-
-/// Runs the writer's grant check once, says on stderr what it found, and keeps the verdict for
-/// the `writer-grants` verb. Starts no process and changes no grant.
-fn record_writer_grants() {
-    match crate::admin_writer::record_check() {
-        Some(Ok(missing)) if !missing.is_empty() => eprintln!("spira-lc serve: the content writer lacks write grants on {}: run spira-lc admin-provision-writer", missing.join(", ")),
-        Some(Err(e)) => eprintln!("spira-lc serve: cannot check the content writer's grants: {e}"),
-        _ => {}
-    }
-}

@@ -113,6 +113,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `alarm/watchdog` | `watchdog` | yes, cleared on each healthy pass | `text`, `since`, `at` |
 | `host/pressure` | `watchtower` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
+| `serve/writer-grants` | `spira-lc serve`, when a content store that did not answer its writer-grant check answers | yes | `at` |
 
 The store also listens to everything: its topic tap subscribes to `#` and records, per family, which
 resident publishers feed it. `spira-lc topics` serves that record, and `spira-sub` reads it to know which

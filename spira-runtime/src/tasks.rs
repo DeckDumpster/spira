@@ -336,6 +336,11 @@ fn publish_backlog_files(s: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// The store server's socket, made anew by its restart, and the release's activation lock, closed when an activation ends.
+fn writer_grants_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    vec![s.lc_socket.clone(), s.world.run_dir.join("release").join(release::waiting::RECORD)]
+}
+
 /// The files an override pass depends on: the declared specs and each config layer.
 fn overrides_files(s: &Settings) -> Vec<std::path::PathBuf> {
     let layers = spira_config::process::spec().unwrap_or_default();
@@ -372,7 +377,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.brain_dirty_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]], build: |s| s.brain_dirty.clone().registration() },
-    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: |s| vec![s.lc_socket.clone()], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
+    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: writer_grants_files, units: |_| vec![], forge: &[], topics: &[spira_pub::topics::WRITER_GRANTS], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
@@ -1425,6 +1430,15 @@ mod tests {
         assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, None);
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
+    }
+
+    #[test_id(tzeu8r1)]
+    #[test]
+    fn the_writer_grants_row_wakes_when_an_activation_ends_and_when_the_store_server_retakes_its_verdict() {
+        let s = crate::settings::fixture();
+        let wake = crate::registrations(&s).into_iter().find(|r| r.name == writer_grants::NAME).unwrap().wake.unwrap();
+        assert!(wake.files.contains(&s.world.run_dir.join("release/activating")), "{:?}", wake.files);
+        assert_eq!(wake.topics, ["serve/writer-grants"]);
     }
 
     #[test_id(tjcbvgc)]

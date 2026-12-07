@@ -914,9 +914,11 @@ impl World {
         overrides_apply(&self.overrides_dir, input.trim().parse().ok(), held)
     }
 
-    /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it.
+    /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it,
+    /// and whether an activation is under way when it holds an error.
     pub fn writer_grants_snapshot(&self) -> Result<String, String> {
-        lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())
+        let answer = lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())?;
+        beside_activation(answer, &self.run_dir)
     }
 
     /// The control store's newest revision and its oldest unshipped one, as lc-serve's
@@ -2139,6 +2141,32 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
         priority: b["priority"].as_i64().unwrap_or(2),
         title: b["title"].as_str().unwrap_or("").to_string(),
     })
+}
+
+/// `answer` with `activating` set from the release component's activation record. An answer that
+/// is no snapshot, or holds no error, is passed on as it is.
+fn beside_activation(answer: String, run_dir: &Path) -> Result<String, String> {
+    use crate::watchers::writer_grants::Snapshot;
+    let Some(mut snap) = serde_json::from_str::<Snapshot>(&answer).ok().filter(|s| s.error.is_some()) else { return Ok(answer) };
+    snap.activating = release::waiting::query(&run_dir.join("release"))?.is_some();
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod writer_grants_tests {
+    #[test_id(tvxsbrm)]
+    #[test]
+    fn a_grant_error_carries_whether_the_release_records_an_activation_under_way() {
+        let run = testkit::TempDir::new("grants-activating");
+        let state = run.path().join("release");
+        std::fs::create_dir_all(&state).unwrap();
+        let error = r#"{"checked_at":1,"writer":true,"missing":[],"error":"refused"}"#;
+        let activating = || serde_json::from_str::<serde_json::Value>(&crate::world::beside_activation(error.into(), run.path()).unwrap()).unwrap()["activating"].clone();
+        let held = release::waiting::begin(&state, "abc", &["lc-serve.service".into()]).unwrap();
+        assert_eq!(activating(), serde_json::json!(true));
+        drop(held);
+        assert_eq!(activating(), serde_json::json!(false));
+    }
 }
 
 #[cfg(test)]

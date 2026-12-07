@@ -96,6 +96,14 @@ pub enum DbError {
     CannotTell(String),
 }
 
+impl DbError {
+    /// The failure is the server's own error packet, so the server was reached.
+    pub(crate) fn server_answered(&self) -> bool {
+        let DbError::CannotTell(m) = self;
+        m.starts_with("Error ")
+    }
+}
+
 pub fn now_epoch() -> i64 {
     spira_config::vtime::now_epoch() as i64
 }
@@ -146,6 +154,9 @@ impl Conn {
                 |wire| {
                     let mut tx = WireTx { wire, healthy: true };
                     let out = f(&mut tx);
+                    if tx.healthy {
+                        crate::admin_writer::content_answered();
+                    }
                     (out, tx.healthy)
                 },
             )
@@ -241,7 +252,7 @@ impl Conn {
     }
 
     fn run(&self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
-        self.sessions.run(|| self.connect(), script)
+        self.sessions.run(|| self.connect(), script).inspect(|_| crate::admin_writer::content_answered())
     }
 }
 
@@ -464,6 +475,8 @@ mod connect_tests {
         assert!(refused_for_good(&ScriptFailure::CannotTell("Error 1045 (28000): Access denied".into())));
         assert!(refused_for_good(&ScriptFailure::CannotTell("Error 1049 (42000): Unknown database".into())));
         assert!(!refused_for_good(&ScriptFailure::CannotTell("Connection refused".into())));
+        assert!(DbError::CannotTell("Error 1045 (28000): Access denied".into()).server_answered());
+        assert!(!DbError::CannotTell("connecting to 127.0.0.1:3307: Connection refused".into()).server_answered());
     }
 
     #[test_id(tsyfa4h)]
