@@ -50,7 +50,7 @@ impl EffectRunner for Doubles {
 pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
     ("forge-hook", &["forge-hook.funnel-returned", "watch.publish"]),
-    ("topic-feed", &["watch.publish"]),
+    ("topic-feed", &["topic-feed.activating", "watch.publish"]),
     ("margin-comments", &["margin.deliver", "margin.publish", "watch.publish"]),
     ("deploy.verdict", &["deploy.verdict.observe", "operator.note", "watch.publish"]),
     ("cr-cadence", &["cr-cadence.observe", "cr-cadence.open", "watch.publish"]),

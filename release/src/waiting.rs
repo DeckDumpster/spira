@@ -28,7 +28,8 @@ fn lock(file: &File, op: libc::c_int) -> std::io::Result<()> {
     }
 }
 
-fn record_path(state: &Path) -> PathBuf {
+/// The record's file, for a reader that wakes when it is closed.
+pub fn record_path(state: &Path) -> PathBuf {
     state.join(RECORD)
 }
 
@@ -55,9 +56,18 @@ pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> 
     Ok(Held(file))
 }
 
+impl Held {
+    #[cfg(test)]
+    pub(crate) fn file(&self) -> &File {
+        &self.0
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         let _ = self.0.set_len(0);
+        // The kernel reports a close before it drops the lock, and a reader woken by it asks at once.
+        let _ = lock(&self.0, libc::LOCK_UN);
     }
 }
 

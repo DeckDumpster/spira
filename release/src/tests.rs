@@ -4010,3 +4010,14 @@ fn polls_of_the_running_oneshot(oneshot_changes: bool) -> usize {
 fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
     assert_eq!(polls_of_the_running_oneshot(true), polls_of_the_running_oneshot(false), "a changed oneshot is read as often as an unchanged one: nothing waits on it");
 }
+
+#[test_id(t6d49gl)]
+#[test]
+fn the_activation_record_is_unlocked_before_its_file_is_closed() {
+    let d = testkit::TempDir::new("waiting-unlock");
+    let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
+    let still_open = held.file().try_clone().unwrap();
+    drop(held);
+    assert_eq!(crate::waiting::query(d.path()), Ok(None), "a watcher woken by the close would still read an activation");
+    drop(still_open);
+}
