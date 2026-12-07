@@ -78,7 +78,13 @@ struct Step {
     judged: Judged,
 }
 
+/// A quiet answer is applied here, with no pool job: it moves a revision and reads nothing.
 async fn step(views: &Arc<Projection>, held: &Held, prev: Prev) -> Result<Step, String> {
+    if let Prev::Answer(Some(Ok(text))) = &prev {
+        if let Some(polled) = views.apply_quiet(text) {
+            return Ok(Step { polled: Some(Ok(polled)), argv: views.watch_argv(), judged: Judged::default() });
+        }
+    }
     let (views, held, prev) = (views.clone(), held.clone(), Arc::new(Mutex::new(Some(prev))));
     let done = on_pool(NAME, Arc::new(move || {
         let prev = prev.lock().unwrap_or_else(|e| e.into_inner()).take().expect("a step runs once");
@@ -214,6 +220,7 @@ mod tests {
 
     enum Served {
         Out(String),
+        After(Arc<tokio::sync::Notify>, String),
         Hold,
         CloseMidReply,
     }
@@ -243,7 +250,13 @@ mod tests {
                     let request: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
                     let argv: Vec<String> = serde_json::from_value(request.get("argv").cloned().unwrap_or(request)).unwrap();
                     let nth = if argv[0] == "watch" { counted.fetch_add(1, Ordering::SeqCst) } else { 0 };
-                    match script(nth, &argv) {
+                    let mut served = script(nth, &argv);
+                    if let Served::After(gate, out) = served {
+                        gate.notified().await;
+                        served = Served::Out(out);
+                    }
+                    match served {
+                        Served::After(..) => unreachable!("opened above"),
                         Served::Out(out) => {
                             write.write_all(format!("{}\n{out}", json!({ "exit_code": 0, "len": out.len() })).as_bytes()).await.unwrap();
                             let _ = tokio::io::copy(&mut tokio::io::empty(), &mut write).await;
@@ -342,6 +355,52 @@ mod tests {
         }
         server.reached_hold.recv().await.unwrap();
         assert_eq!(unmoved, [vec![], vec![key.to_string()], vec![]], "the first sight is a change, a reading under the spec is not, crossing it is");
+    }
+
+    /// The views' own reads, each reading a file as it answers.
+    struct FromDisk;
+
+    impl spira_store::lc_call::Transport for FromDisk {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<spira_store::lc_call::Reply, String> {
+            std::fs::read(std::path::Path::new(system_paths::PROC_SELF).join("comm")).map_err(|e| e.to_string())?;
+            let out = if argv[0] == "rc" { json!({ "ok": { "items": [], "list_rev": 7 } }).to_string() } else { "[]".into() };
+            Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+        }
+    }
+
+    #[test_id(t2ss54j)]
+    #[tokio::test]
+    async fn a_store_that_only_reports_progress_submits_no_pool_job_and_a_change_submits_one_that_is_metered() {
+        let lists = AtomicUsize::new(0);
+        let change = Arc::new(tokio::sync::Notify::new());
+        let gate = change.clone();
+        let mut server = serve("quiet", move |nth, argv| {
+            load_script(&lists, argv).unwrap_or_else(|| match nth {
+                0..20 => Served::Out(json!({ "progress_rev": 8 + nth }).to_string()),
+                20 => Served::After(gate.clone(), json!({ "events": [{ "key": "lifecycle/sp-a", "rev": 40, "value": {} }], "through": 40 }).to_string()),
+                _ => Served::Hold,
+            })
+        });
+        let views = Arc::new(Projection::new(LcClient::over(Arc::new(FromDisk), true), Duration::from_secs(30), Arc::new(Instant::now)));
+        load(&views).await;
+        let table = Arc::new(ChangeTable::default());
+        let (tx, mut rx) = mpsc::channel(4);
+        let source = Box::new(StoreChanged { views, table: table.clone(), socket: server.path.clone() });
+        let running = tokio::spawn(source.run(tx));
+        while server.watches.load(Ordering::SeqCst) <= 20 {
+            tokio::task::yield_now().await;
+        }
+        let idle = runtime::offload::pool_jobs(NAME);
+        assert_eq!(idle, 1, "jobs submitted over 20 quiet answers: the first step's alone");
+        let spent = runtime::offload::pool_spent(NAME).0;
+        change.notify_one();
+        assert!(rx.recv().await.is_some(), "the change is announced");
+        server.reached_hold.recv().await.unwrap();
+        assert_eq!(table.rev(), Some(40));
+        assert_eq!(runtime::offload::pool_jobs(NAME), idle + 1);
+        assert!(runtime::offload::pool_spent(NAME).0 > spent, "the job's reads are on its totals");
+        drop(rx);
+        running.await.unwrap();
     }
 
     #[test_id(trhwkl6)]
