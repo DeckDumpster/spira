@@ -8,14 +8,14 @@
 //! A transcript idle longer than that, appended to only while the runtime is stopped, is not
 //! found: nothing short of a stat of every source can see it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
+use inotify::{EventMask, Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
 use super::archive::{self, Paths};
@@ -47,7 +47,7 @@ struct Heard {
 
 struct Queue {
     inotify: Inotify,
-    dirs: HashMap<WatchDescriptor, PathBuf>,
+    dirs: BTreeMap<i32, PathBuf>,
     heard: Heard,
     log: PathBuf,
     /// What the log holds since the last pass took the events.
@@ -97,10 +97,10 @@ impl Queue {
                     self.heard.lost = true;
                 }
                 if ev.mask.contains(EventMask::IGNORED) {
-                    self.dirs.remove(&ev.wd);
+                    self.dirs.remove(&ev.wd.get_watch_descriptor_id());
                     continue;
                 }
-                let (Some(dir), Some(name)) = (self.dirs.get(&ev.wd), ev.name) else { continue };
+                let (Some(dir), Some(name)) = (self.dirs.get(&ev.wd.get_watch_descriptor_id()), ev.name) else { continue };
                 self.heard.touched.insert(dir.clone());
                 if ev.mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM) {
                     continue;
@@ -143,7 +143,7 @@ impl Watcher {
     fn new(log: PathBuf) -> Result<Watcher, String> {
         let inotify = Inotify::init().map_err(|e| format!("inotify: {e}"))?;
         let events = inotify.as_raw_fd();
-        let queue = Arc::new(Mutex::new(Queue { inotify, dirs: HashMap::new(), heard: Heard::default(), log, logged: BTreeSet::new(), taken: false }));
+        let queue = Arc::new(Mutex::new(Queue { inotify, dirs: BTreeMap::new(), heard: Heard::default(), log, logged: BTreeSet::new(), taken: false }));
         let (stop, stopped) = UnixStream::pair().map_err(|e| e.to_string())?;
         let held = queue.clone();
         let thread = std::thread::Builder::new()
@@ -168,7 +168,7 @@ impl Watcher {
         let mask = WatchMask::MODIFY | WatchMask::CLOSE_WRITE | WatchMask::CREATE | WatchMask::MOVED_TO | WatchMask::MOVED_FROM | WatchMask::DELETE | WatchMask::ONLYDIR;
         match q.inotify.watches().add(dir, mask) {
             Ok(wd) => {
-                q.dirs.insert(wd, dir.to_path_buf());
+                q.dirs.insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
