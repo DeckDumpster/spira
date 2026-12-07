@@ -194,6 +194,13 @@ answer in a `Held`, so a source that fails shows its last good value with the er
 write apart from clock fields. The log tails go to `tails.json`, so a dwarf's growing log rewrites only that
 small file. The document's age is that of the later write of the two.
 
+A WORKING row's heartbeat (its `lease_until` and `updated_at`) and a probe that reads the same week again (its
+`observed_at`) do not rewrite the document by themselves. It is rewritten when the written lease has under half
+its length left, or the written observation is two thirds of the way to stale; `write_document` returns that
+time and the scheduler runs the tier again by then. So the written lease is never later than the store's, and
+never runs out while the store's is live. A heartbeat never changes the written `updated_at`, so it does not
+reorder RECENT.
+
 `lcpane::run` is the pane's loop. It waits up to one second for input, then repaints when the inode or length
 of either file changed, when `secs` have passed, or after a key, click or resize. Each repaint reads the
 document, ages it against the clock (`aged`), derives a `View` (`lcview::view`: every count, grouping and

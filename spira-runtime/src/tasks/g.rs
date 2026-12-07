@@ -414,21 +414,31 @@ pub mod cockpit {
         let read_again_in_ms = if supervised { read_again_in_ms(&fragments, cockpit_collect::io::now(), cockpit_collect::probes::inputs::settle_until(), live_hold) } else { None };
         let mut snap = Snapshot { supervised, unpublished, fragments, read_again_in_ms };
         if supervised {
-            every_pass(e, tier, &mut snap);
+            let due = every_pass(e, tier, &mut snap);
+            snap.read_again_in_ms = no_later_than(snap.read_again_in_ms, due, cockpit_collect::io::now());
         }
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
+    /// `wait_ms` from `now`, or the shorter wait until `due`.
+    fn no_later_than(wait_ms: Option<u64>, due: Option<i64>, now: i64) -> Option<u64> {
+        let due = due.map(|at| u64::try_from(at - now).unwrap_or(0) * 1000);
+        wait_ms.into_iter().chain(due).min()
+    }
+
     /// What every pass does whether or not it publishes: the ops document, written only when it
-    /// shows something new, and the in-flight segment on the status line files.
-    fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
+    /// shows something new, and the in-flight segment on the status line files. The answer is when
+    /// the document must be written again though nothing moves.
+    fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) -> Option<i64> {
+        let mut due = None;
         if snap.fragments.contains_key(view::FAST_PROBE) && !e.world.cockpit_view_dir.as_os_str().is_empty() {
-            if let Err(why) = view::publish(&e.world.cockpit_view_dir) {
-                eprintln!("cockpit: the ops document was not written: {why}");
+            match view::publish(&e.world.cockpit_view_dir) {
+                Ok(at) => due = at,
+                Err(why) => eprintln!("cockpit: the ops document was not written: {why}"),
             }
         }
         if e.world.run_dir.as_os_str().is_empty() {
-            return;
+            return due;
         }
         if tier == Some(super::cockpit_tier_5s::NAME) {
             cockpit_collect::tiers::apply_inflight(&e.world.run_dir, &e.world.ctx_status_dir);
@@ -438,6 +448,7 @@ pub mod cockpit {
                 eprintln!("cockpit: the slots sample was not written: {why}");
             }
         }
+        due
     }
 
     /// The tier a `<tier>.publish` effect belongs to.
@@ -686,13 +697,13 @@ pub mod cockpit {
         }
 
         /// The tiers' two groups, written by [`lcgather::write_document`].
-        pub fn publish(dir: &Path) -> Result<(), String> {
+        pub fn publish(dir: &Path) -> Result<Option<i64>, String> {
             if dir.as_os_str().is_empty() {
                 return Err(NO_RUNTIME_DIR.into());
             }
             let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
-            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(()) };
-            lcgather::write_document(dir, fast, slow)
+            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(None) };
+            lcgather::write_document(dir, fast, slow, now())
         }
     }
 
@@ -753,6 +764,15 @@ pub mod cockpit {
         fn t5_parity_an_ok_slots_fragment_samples_live_and_ceiling() {
             let kv = [("SP_SLOTS_LIVE", "3"), ("SP_SLOTS_CEILING", "4")].map(|(k, v)| (k.to_string(), v.to_string())).into();
             assert_eq!(sampled(&kv), "live=3\nceiling=4\ncapacity_paused=?\n", "ready is the claim view's, read when the sample runs");
+        }
+
+        #[test_id(tmj0lmp)]
+        #[test]
+        fn a_document_that_must_be_written_again_shortens_the_wait_and_never_lengthens_it() {
+            assert_eq!(no_later_than(Some(3_600_000), Some(1_300), 1_000), Some(300_000));
+            assert_eq!(no_later_than(Some(5_000), Some(1_300), 1_000), Some(5_000));
+            assert_eq!(no_later_than(Some(5_000), None, 1_000), Some(5_000));
+            assert_eq!(no_later_than(None, Some(990), 1_000), Some(0));
         }
 
         #[test_id(ttkswdi)]

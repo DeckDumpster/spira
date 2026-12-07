@@ -71,7 +71,7 @@ impl Week {
 }
 
 /// One lifecycle row, as `spira-lc list` prints it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
     pub state: String,

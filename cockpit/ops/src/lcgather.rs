@@ -4,8 +4,9 @@
 //! a source that fails shows what it last read and names the error. Nothing here is time-dependent
 //! but `now`, which the caller passes in.
 
+use crate::health::sections::RATELIM_STALE_SECS;
 use crate::lcview::{
-    apply_claim_views, Closed24h, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
+    FullAt, apply_claim_views, Closed24h, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
@@ -158,25 +159,93 @@ fn written() -> std::sync::MutexGuard<'static, Written> {
 /// both alone, so their age is the age of what they show; whether their writer runs is the
 /// scheduler's to say ([`crate::lcview::read_document_of`]). Neither is read back. Nothing is
 /// written until both groups have read.
-pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), String> {
-    let Some(mut doc) = Held::document(fast, slow) else { return Ok(()) };
+///
+/// A heartbeat's lease and a probe's observation time are also left unwritten while the written
+/// copy is good for a reader at `now`. The answer is then the time by which the caller must call
+/// again, though nothing else moved.
+pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held, now: i64) -> Result<Option<i64>, String> {
+    let Some(mut doc) = Held::document(fast, slow) else { return Ok(None) };
     let tails = std::mem::take(&mut doc.tails);
     let mut written = written();
     // The tails first: a reader woken by the new document finds the output of the rows it names.
     write_when_changed(&mut written.tails, crate::lcview::tails_path(view_dir), tails, PartialEq::eq)?;
-    write_when_changed(&mut written.documents, crate::lcview::document_path(view_dir), doc, same_but_clock)
+    let path = crate::lcview::document_path(view_dir);
+    let mut due = None;
+    if let Some((old, _)) = written.documents.get(&path) {
+        due = refresh_due(old, &doc);
+        keep_heartbeat_places(old, &mut doc);
+    }
+    let same = |old: &Snapshot, new: &Snapshot| due.is_none_or(|at| now < at) && same_but_renewals(old, new);
+    let wrote = write_when_changed(&mut written.documents, path, doc, same)?;
+    Ok(due.filter(|_| !wrote))
 }
 
-fn write_when_changed<T: serde::Serialize>(written: &mut HashMap<PathBuf, (T, Left)>, path: PathBuf, new: T, same: fn(&T, &T) -> bool) -> Result<(), String> {
+/// Whether the file was written.
+fn write_when_changed<T: serde::Serialize>(written: &mut HashMap<PathBuf, (T, Left)>, path: PathBuf, new: T, same: impl Fn(&T, &T) -> bool) -> Result<bool, String> {
     let now = crate::lcpane::stamp(&path);
     if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same(old, &new)) {
-        return Ok(());
+        return Ok(false);
     }
     let body = serde_json::to_string(&new).map_err(|e| e.to_string())?;
     ctx_meter::files::try_write_by_rename(&path, &body).map_err(|e| format!("{}: {e}", path.display()))?;
     let left = crate::lcpane::stamp(&path);
     written.insert(path, (new, left));
-    Ok(())
+    Ok(true)
+}
+
+/// The WORKING row of `old` that `new` is, when only a heartbeat can tell them apart: the lease is
+/// no earlier, and nothing but it and `updated_at` differs.
+fn before_heartbeat<'a>(old: &'a Snapshot, new: &Row) -> Option<&'a Row> {
+    old.rows.iter().find(|o| {
+        o.state == "WORKING" && o.lease_until.is_some() && new.lease_until >= o.lease_until && Row { lease_until: o.lease_until, updated_at: o.updated_at, ..new.clone() } == **o
+    })
+}
+
+/// `new` is a later probe of the window `old` shows: the same percent, reset and time to full.
+fn probed_again(old: &Week, new: &Week) -> bool {
+    let (Some(was), Some(is)) = (old.observed_at, new.observed_at) else { return false };
+    let full = match old.full {
+        FullAt::At(at) => FullAt::At(at + (is - was)),
+        other => other,
+    };
+    is >= was && *new == Week { full, observed_at: new.observed_at, ..old.clone() }
+}
+
+/// A heartbeat is not a transition: it must not move its row among the recent ones.
+fn keep_heartbeat_places(old: &Snapshot, new: &mut Snapshot) {
+    for r in &mut new.rows {
+        if let Some(o) = before_heartbeat(old, r) {
+            r.updated_at = o.updated_at;
+        }
+    }
+}
+
+/// When the written `old` stops standing in for `new`'s renewals: with under half a lease left on
+/// a renewed row, or under a third of the stale bound before the week would read stale. Taken before
+/// [`keep_heartbeat_places`], as the lease's length runs from the heartbeat's `updated_at`.
+fn refresh_due(old: &Snapshot, new: &Snapshot) -> Option<i64> {
+    let leases = new.rows.iter().filter_map(|r| {
+        let (was, is) = (before_heartbeat(old, r)?.lease_until?, r.lease_until?);
+        (is > was).then(|| was - (is - r.updated_at).max(0) / 2 + 1)
+    });
+    let week = old.week.observed_at.filter(|_| old.week != new.week && probed_again(&old.week, &new.week));
+    leases.chain(week.map(|at| at + RATELIM_STALE_SECS * 2 / 3 + 1)).min()
+}
+
+/// [`same_but_clock`], a heartbeat's lease and a probe's observation aside.
+fn same_but_renewals(old: &Snapshot, new: &Snapshot) -> bool {
+    let mut o = old.clone();
+    for r in &new.rows {
+        if before_heartbeat(old, r).is_some() {
+            for row in o.rows.iter_mut().filter(|row| row.id == r.id && row.state == r.state) {
+                row.lease_until = r.lease_until;
+            }
+        }
+    }
+    if probed_again(&old.week, &new.week) {
+        o.week = new.week.clone();
+    }
+    same_but_clock(&o, new)
 }
 
 /// Both groups read once at `now` and written to `view_dir`, for a caller with no tiers of its own.
@@ -184,7 +253,7 @@ pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> 
     let mut held = Held::default();
     gather_fast(env, now, &mut held);
     gather_slow(env, now, &mut held);
-    write_document(view_dir, &held, &held)
+    write_document(view_dir, &held, &held, now).map(drop)
 }
 
 /// Whether `new` shows what `old` shows, the clock fields aside.
@@ -1118,16 +1187,16 @@ mod tests {
         let view = dir.path().join("spira-cockpit");
         let path = crate::lcview::document_path(&view);
         let held = |now: i64, world: &str| Held { fast: Some(Snapshot { now, world: world.into(), ..Default::default() }), slow: Some(Snapshot { now, ..Default::default() }), ..Default::default() };
-        write_document(&view, &held(10, "running"), &held(10, "running")).unwrap();
+        write_document(&view, &held(10, "running"), &held(10, "running"), 10).unwrap();
         let long_ago = UNIX_EPOCH + Duration::from_secs(1_000);
         std::fs::File::open(&path).unwrap().set_modified(long_ago).unwrap();
         let before = file_stamp(&path);
-        write_document(&view, &held(15, "running"), &held(15, "running")).unwrap();
+        write_document(&view, &held(15, "running"), &held(15, "running"), 15).unwrap();
         assert_eq!(file_stamp(&path), before, "neither rewritten nor touched");
-        write_document(&view, &held(20, "halted"), &held(20, "halted")).unwrap();
+        write_document(&view, &held(20, "halted"), &held(20, "halted"), 20).unwrap();
         assert_ne!(file_stamp(&path), before);
         std::fs::remove_file(&path).unwrap();
-        write_document(&view, &held(25, "halted"), &held(25, "halted")).unwrap();
+        write_document(&view, &held(25, "halted"), &held(25, "halted"), 25).unwrap();
         assert!(path.is_file(), "a document that is gone is written again");
     }
 
@@ -1155,7 +1224,7 @@ mod tests {
         let mut pass = |now: i64| {
             gather_fast(&e, now, &mut held);
             gather_slow(&e, now, &mut held);
-            write_document(&view, &held, &held).unwrap();
+            write_document(&view, &held, &held, now).unwrap();
         };
         let drawn = |now: i64| {
             let v = crate::lcpane::read_view(&view, now).unwrap();
@@ -1181,6 +1250,161 @@ mod tests {
         assert_ne!(file_stamp(&path), before, "a row's state changed");
     }
 
+    /// Gather and write as the scheduler's tier does, over a stub store, counting the writes.
+    struct Passes<'a> {
+        env: Env<'a>,
+        view: PathBuf,
+        held: Held,
+        writes: usize,
+    }
+
+    impl<'a> Passes<'a> {
+        fn new(env: Env<'a>) -> Self {
+            let view = env.run_dir.join("spira-cockpit");
+            Passes { env, view, held: Held::default(), writes: 0 }
+        }
+
+        fn at(&mut self, now: i64) -> Option<i64> {
+            gather_fast(&self.env, now, &mut self.held);
+            gather_slow(&self.env, now, &mut self.held);
+            self.write(now)
+        }
+
+        /// A pass that only writes: what the scheduler's timed wake does when nothing moved.
+        fn write(&mut self, now: i64) -> Option<i64> {
+            let path = crate::lcview::document_path(&self.view);
+            if let Ok(f) = std::fs::File::open(&path) {
+                f.set_modified(UNIX_EPOCH).unwrap();
+            }
+            let before = file_stamp(&path);
+            let due = write_document(&self.view, &self.held, &self.held, now).unwrap();
+            self.writes += usize::from(file_stamp(&path) != before);
+            due
+        }
+
+        fn view(&self, now: i64) -> crate::lcview::View {
+            crate::lcpane::read_view(&self.view, now).unwrap()
+        }
+    }
+
+    fn live_json(id: &str, state: &str, holder: &str, holds: &str, updated_at: i64, lease_until: i64) -> String {
+        serde_json::json!({"bead_id": id, "state": state, "holder": holder, "holds": holds, "repo": "spira", "title": id, "since": 900, "updated_at": updated_at, "lease_until": lease_until}).to_string()
+    }
+
+    fn working(v: &crate::lcview::View) -> &str {
+        &v.machine.iter().find(|m| m.name == "WORKING").unwrap().detail
+    }
+
+    #[test_id(t7ex4qq)]
+    #[test]
+    fn heartbeats_rewrite_the_document_rarely_and_never_let_a_live_holder_read_as_dead() {
+        let dir = testkit::TempDir::new("lcgather-heartbeat");
+        let beat = std::cell::Cell::new(1_000);
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => format!("[{}]", live_json("sp-w", "WORKING", "dwarf-x@7.1", "[]", beat.get(), beat.get() + 600)),
+                _ => "[]".into(),
+            })
+        };
+        let mut passes = Passes::new(env(dir.path(), &lc));
+        let mut due = None;
+        for now in (1_000..=1_600).step_by(30) {
+            beat.set(now);
+            due = passes.at(now);
+            let v = passes.view(now);
+            let note = &v.now_items[0].note;
+            assert!(note.starts_with("lease ") && note != "lease EXPIRED", "{now}: {note}");
+            assert!(!working(&v).contains("dead holder"), "{now}: {}", working(&v));
+        }
+        assert_eq!(passes.writes, 2, "the first write and one renewal, where every pass wrote before");
+
+        let last = beat.get() + 600;
+        let due = due.expect("a held-back lease names when to write it");
+        assert!(due < last, "before the written lease can run out");
+        passes.at(due);
+        assert_eq!(passes.view(last - 1).now_items[0].note, format!("lease {}", crate::lcview::age(1)), "the store's lease, once its holder stops");
+        let dead = passes.view(last + 1);
+        assert_eq!(dead.now_items[0].note, "lease EXPIRED");
+        assert!(working(&dead).contains("dead holder 1"), "{}", working(&dead));
+    }
+
+    #[test_id(tq0vpuj)]
+    #[test]
+    fn a_probe_that_reads_the_same_week_rewrites_rarely_and_a_stopped_one_goes_stale_on_time() {
+        let dir = testkit::TempDir::new("lcgather-probes");
+        let lc = answered;
+        let mut passes = Passes::new(env(dir.path(), &lc));
+        let probe = |at: i64, pct: i64| {
+            let path = dir.path().join("cockpit.env");
+            std::fs::write(&path, format!("SP_RATELIM_7D_PCT='{pct}'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='900000'\nSP_RATELIM_AGE='{at}'\n")).unwrap();
+            std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at as u64)).unwrap();
+        };
+        let line = |passes: &Passes, now: i64| crate::lctui::week_clause(&passes.view(now), 0);
+        let mut due = None;
+        for now in (1_000..=2_200).step_by(60) {
+            probe(now, 13);
+            due = passes.at(now);
+            assert!(!line(&passes, now).contains("ago"), "{now}: {}", line(&passes, now));
+        }
+        assert_eq!(passes.writes, 2, "the first write and one renewal, where every pass wrote before");
+
+        let last = 2_200;
+        // Nothing but the wake the writer asked for follows a stopped probe.
+        while let Some(at) = due {
+            assert!(at < last + RATELIM_STALE_SECS, "{at}");
+            due = passes.write(at);
+        }
+        assert!(!line(&passes, last + RATELIM_STALE_SECS - 1).contains("ago"), "{}", line(&passes, last + RATELIM_STALE_SECS - 1));
+        assert!(line(&passes, last + RATELIM_STALE_SECS).contains("(15m ago)"), "{}", line(&passes, last + RATELIM_STALE_SECS));
+
+        let writes = passes.writes;
+        probe(last + 960, 14);
+        passes.at(last + 960);
+        assert_eq!(passes.writes, writes + 1, "a moved percent is written on the pass that reads it");
+    }
+
+    #[test_id(tnxb3gd)]
+    #[test]
+    fn a_heartbeat_leaves_its_row_where_it_was_among_the_recent_and_any_other_change_is_written_at_once() {
+        let dir = testkit::TempDir::new("lcgather-recent");
+        let w = std::cell::RefCell::new(("dwarf-x@7.1", "[]", 1_000));
+        let other = std::cell::Cell::new(("SUBMITTED", 1_010));
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            let (holder, holds, beat) = *w.borrow();
+            let (state, moved) = other.get();
+            Ok(match args {
+                ["list", "--live"] => format!("[{},{}]", live_json("sp-w", "WORKING", holder, holds, beat, beat + 600), live_json("sp-o", state, "", "[]", moved, 0)),
+                _ => "[]".into(),
+            })
+        };
+        let mut passes = Passes::new(env(dir.path(), &lc));
+        let recent = |passes: &Passes, now: i64| passes.view(now).recent.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        passes.at(1_020);
+        assert_eq!(recent(&passes, 1_020), ["sp-o", "sp-w"]);
+
+        w.borrow_mut().2 = 1_030;
+        passes.at(1_030);
+        assert_eq!((passes.writes, recent(&passes, 1_030)), (1, vec!["sp-o".to_string(), "sp-w".to_string()]));
+
+        other.set(("CERTIFIED", 1_040));
+        w.borrow_mut().2 = 1_060;
+        passes.at(1_060);
+        assert_eq!((passes.writes, recent(&passes, 1_060)), (2, vec!["sp-o".to_string(), "sp-w".to_string()]), "a rewrite for another row carries no heartbeat into the order");
+
+        w.borrow_mut().1 = r#"["ask"]"#;
+        w.borrow_mut().2 = 1_090;
+        passes.at(1_090);
+        assert_eq!((passes.writes, recent(&passes, 1_090)), (3, vec!["sp-w".to_string(), "sp-o".to_string()]), "a hold is a change to the row");
+
+        w.borrow_mut().0 = "dwarf-y@8.1";
+        passes.at(1_095);
+        assert_eq!(passes.writes, 4, "a new holder");
+
+        other.set(("WORKING", 1_100));
+        passes.at(1_100);
+        assert_eq!(passes.writes, 5, "a new state");
+    }
+
     #[test_id(tj3ps3i)]
     #[test]
     fn two_gathers_of_the_same_beads_show_the_same_thing_whatever_order_their_maps_iterate_in() {
@@ -1195,13 +1419,13 @@ mod tests {
         let view = dir.path().join("spira-cockpit");
         let path = crate::lcview::document_path(&view);
         let held = |world: &str| Held { fast: Some(Snapshot { world: world.into(), ..Default::default() }), slow: Some(Snapshot::default()), ..Default::default() };
-        write_document(&view, &held("running"), &held("running")).unwrap();
+        write_document(&view, &held("running"), &held("running"), 0).unwrap();
         // A directory where the sibling is written fails the write and leaves the old document.
         let sibling = PathBuf::from(format!("{}.{}", path.display(), std::process::id()));
         std::fs::create_dir(&sibling).unwrap();
-        assert!(write_document(&view, &held("halted"), &held("halted")).is_err());
+        assert!(write_document(&view, &held("halted"), &held("halted"), 0).is_err());
         std::fs::remove_dir(&sibling).unwrap();
-        write_document(&view, &held("halted"), &held("halted")).unwrap();
+        write_document(&view, &held("halted"), &held("halted"), 0).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("halted"));
     }
 }
