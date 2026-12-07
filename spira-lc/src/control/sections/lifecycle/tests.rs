@@ -708,7 +708,7 @@ fn a_publish_times_each_of_its_steps_on_the_request_recorder() {
     let timed: Vec<&str> = recorder.snapshot().phases.iter().map(|p| p.0).collect();
     let within_run_rows = ["run_rows_land", "run_rows_loop_stop", "run_rows_cert_pass", "run_rows_round_attribution", "run_rows_open", "run_rows_lock_wait", "run_rows_read", "run_rows_parse"];
     for step in ["section_read", "run_rows", "loop_transitions", "records_page", "section_publish"].iter().chain(&within_run_rows) {
-        assert!(timed.contains(&step), "{step} is not timed: {timed:?}");
+        assert!(timed.contains(step), "{step} is not timed: {timed:?}");
     }
 }
 
