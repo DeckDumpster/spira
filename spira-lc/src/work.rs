@@ -636,7 +636,7 @@ fn held_stack(
     if held.stack.len() < row.stack.len() {
         held.stack_depth = 0;
         for id in held.stack.keys() {
-            let prereq = read(id).map_err(&cannot)?;
+            let prereq = read(id).map_err(cannot)?;
             held.stack_depth = held.stack_depth.max(prereq.map_or(0, |p| p.stack_depth) + 1);
         }
     }
