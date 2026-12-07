@@ -43,6 +43,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "blocked" => cmd_blocked(bead_id, rest),
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
+        "verdict" => cmd_verdict(bead_id, rest),
         "superseded-by" => match crate::cutover::row_prefix() {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -1531,11 +1532,52 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
             );
         }
     }
+    if actor != "groomer" {
+        if let Some(refusal) = steward_done_refusal(bead_id) {
+            return refusal;
+        }
+    }
     let delivers = match flag(args, "--after-ask") {
         Some(settled) => format!("{delivers} (after ask: {settled})"),
         None => delivers,
     };
     crate::plane::apply(bead_id, &actor, BeadEventKind::Done { delivers })
+}
+
+fn cmd_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
+    let call = split_reserved(rest);
+    match crate::steward_pass::verdict(
+        bead_id,
+        &call.args,
+        call.stdin.as_deref(),
+        &mut crate::steward_pass::Live,
+    ) {
+        Ok(text) => (0, text),
+        Err(refusal) => refusal,
+    }
+}
+
+/// What a Done owes the steward: a Skuld request with a brief dispatches its pass first, and a
+/// pass ends only with every verdict recorded.
+fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
+    let read = crate::bd::labels(bead_id).and_then(|l| {
+        Ok((
+            l,
+            spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
+            spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,
+        ))
+    });
+    let (labels, skuld, steward) = match read {
+        Ok(r) => r,
+        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+    };
+    if labels.contains(&skuld) {
+        return crate::steward_pass::dispatch(bead_id, &mut crate::steward_pass::Live).err();
+    }
+    if labels.contains(&steward) {
+        return crate::steward_pass::unjudged(bead_id, &crate::steward_pass::Live);
+    }
+    None
 }
 
 /// A bead leaves WORKING only by an exit its claiming rune declares (`RUNE_WORKING_EXITS`);
@@ -3031,6 +3073,7 @@ const BOUND_VERBS: &[&str] = &[
     "ack",
     "logs",
     "cite-check",
+    "verdict",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -3062,7 +3105,10 @@ pub fn is_tool(verb: &str) -> bool {
 pub fn brokers_tool(verb: &str) -> bool {
     is_tool(verb)
         || LANE_VERBS.contains(&verb)
-        || matches!(verb, "file-followup" | "split" | "submit" | "ack")
+        || matches!(
+            verb,
+            "file-followup" | "split" | "submit" | "ack" | "verdict"
+        )
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
@@ -3278,6 +3324,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("ack", ANY),
     ("logs", ANY),
     ("cite-check", ANY),
+    ("verdict", &["steward"]),
     // Reads and the operator mailbox.
     ("ask", ANY),
     ("read", ANY),
@@ -3444,6 +3491,12 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
     let call = split_reserved(rest);
     if call.actors > 1 {
         return Err((REFUSED, format!("refused: work {verb}: more than one --actor — the persona is the client's to send, never the caller's")));
+    }
+    if call.actor.as_deref() == Some(::bead::steward::RUNE)
+        && matches!(verb, "file" | "file-followup" | "split")
+    {
+        crate::bd::record_event("spira_steward_filing_refusals", "work");
+        return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or put the question to the operator with `work ask`")));
     }
     let op = op_key(verb, &call.args);
     permitted(&op, call.actor.as_deref())

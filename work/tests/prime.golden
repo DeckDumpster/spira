@@ -52,6 +52,19 @@ Arguments:
 Checks:
   - the citation rule is the one `work submit` and the gate apply
 
+### work verdict
+The steward's: `show` prints the request as filed, its drafts and the product brief; otherwise records one verdict against a draft of the pass's request, or against its express item. A return files a redraft request for Skuld with the return as its input.
+Use when: Steward persona only, once for each draft.
+Arguments:
+  show
+  "<draft title>" fits|fits-with|return [-]   (fits-with and return read their text on stdin)
+  [--quote "<the draft's words objected to>"]   (return)
+  [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because "<why>"]   (the home repository)
+Checks:
+  - each citation resolves: brief: "<a whole line of the brief>" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`
+  - each `- ` item of a fits-with cites a brief line; a return cites at least one of the three and quotes the draft, never words that are the request's own
+  - a draft's text takes one verdict
+
 ### work blocked
 Holds your bead and files the ask in one step.
 Use when: You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.
