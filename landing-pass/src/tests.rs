@@ -3847,6 +3847,8 @@ fn under_queue_forge_a_text_only_tip_whose_lint_is_red_is_reopened_and_not_certi
     assert!(tree_cert(&h).is_none());
     assert!(h.tools.gate_calls.borrow().is_empty());
     assert!(h.lib.has("reopen sp-a"), "{:?}", h.lib.calls.borrow());
+    assert!(h.mailbox().contains("failed the compile-and-lint check"), "{}", h.mailbox());
+    assert!(!spira_config::gate_death::ledger_gate_runs(&h.s.run).exists(), "no gate ran, so none is recorded");
 }
 
 #[test_id(tzspeb2)]
@@ -3878,4 +3880,19 @@ fn under_queue_local_the_pass_still_gates_a_text_only_tip() {
     h.run();
     assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
     assert!(h.lc.certified.borrow().is_empty());
+}
+
+#[test_id(toasgfi)]
+#[test]
+fn a_lint_that_keeps_failing_to_run_files_one_incident_and_waits_out_the_window() {
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.s.noverdict_max = 2;
+    h.tools.lints.borrow_mut().insert("t1".into(), (2, "lint: the check could not run".into()));
+    for _ in 0..3 {
+        h.run();
+        h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+    }
+    let filed = h.lib.calls.borrow().iter().filter(|c| c.starts_with("incident lint-unrunnable ")).count();
+    assert_eq!(filed, 1, "{:?}", h.lib.calls.borrow());
+    assert_eq!(h.tools.lint_calls.borrow().len(), 2, "{:?}", h.out.lines());
 }

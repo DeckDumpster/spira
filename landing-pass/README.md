@@ -118,7 +118,8 @@ What happens next depends on the land mode.
 | `hold` | rebases, checks confinement, gates, and records "gated and held"; the base is not touched |
 
 A `queue.forge` tip whose whole diff is on `SPIRA_QUEUE_TEXT_ONLY` is not gated: the pass records it
-certified on its lint. A red lint sends it back as a red gate does; a lint that could not run records nothing.
+certified on its lint. A red lint sends it back to rework; a lint that could not run records nothing, and one
+that fails to run `SPIRA_NOVERDICT_MAX` times in a row files one `lint-unrunnable` incident.
 
 Gates run through the gate queue, a directory of request files that worker slots claim. The order is: base
 fixes first, then beads marked express, then by priority, then the repository with the fewest gates

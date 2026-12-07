@@ -77,9 +77,7 @@ pub fn load_context(home: &Path, out: &Reporter) -> Result<(Settings, Vec<RepoRo
     if rc != 0 {
         return Err(format!("the context seam exited {rc} (is {}/lib.sh loadable?)", home.display()));
     }
-    let (mut s, repos) = parse_context(&answer, home)?;
-    s.text_only = crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?);
-    Ok((s, repos))
+    parse_context(&answer, home)
 }
 
 /// The repo registry, in-process (sp-o88bx, "wave 4.12": family W — `spira_landref`/
@@ -193,7 +191,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
         repo_map_ok: g("repo_map_ok") == "1",
-        text_only: Vec::new(),
+        text_only: crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?),
     };
     Ok((s, repos))
 }
@@ -1232,6 +1230,18 @@ impl RealTools {
     }
 }
 
+/// `testenv lint [--verify] <tip> <repo>`, as both the pass and `queue` run it.
+pub fn lint_command(tip: &str, repo: &Path, verify: bool) -> Result<std::process::Command, String> {
+    // FORK-EDGE: machine leg testenv (lint)
+    let mut c = std::process::Command::new(spira_config::release_env::tool("testenv")?);
+    c.arg("lint");
+    if verify {
+        c.arg("--verify");
+    }
+    c.arg(tip).arg(repo);
+    Ok(c)
+}
+
 pub fn executable(p: &Path) -> bool {
     fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
 }
@@ -1270,15 +1280,13 @@ impl Tools for RealTools {
         }
     }
     fn lint(&self, tip: &str, repo: &Path) -> (i32, String) {
-        let testenv = match spira_config::release_env::tool("testenv") {
-            Ok(t) => t,
-            Err(e) => return (2, e),
-        };
-        // FORK-EDGE: machine leg testenv (lint)
-        let mut c = std::process::Command::new(testenv);
-        c.arg("lint").arg(tip).arg(repo);
-        self.with_env(&mut c);
-        combined(c)
+        match lint_command(tip, repo, false) {
+            Ok(mut c) => {
+                self.with_env(&mut c);
+                combined(c)
+            }
+            Err(e) => (2, e),
+        }
     }
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String) {
         combined(self.gate_command(branch, repo, lock_wait, bead))
@@ -1979,5 +1987,29 @@ mod arm_answer_tests {
         assert_eq!(arm_answer(0, b""), Ok(()));
         assert_eq!(arm_answer(3, "unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports\n".as_bytes()), Err("unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports".into()));
         assert_eq!(arm_answer(1, b""), Err(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test_id(tpp9ap3)]
+    #[test]
+    fn the_pass_reads_the_declared_text_only_paths() {
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let dir = testkit::TempDir::new("landing-pass-text-only");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_QUEUE_TEXT_ONLY", "notes/ X.txt")]);
+        let release = dir.path().join("release");
+        fs::create_dir_all(release.join("bin")).unwrap();
+        testkit::write_exe(release.join("bin/queue"), "#!/bin/sh\n");
+        let _g = testkit::env(&[
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+            ("SPIRA_LC_BIN", release.join("bin/queue").to_str()),
+        ]);
+        let (s, _) = parse_context("run=/nonexistent\0", &home).unwrap();
+        assert_eq!(s.text_only, ["notes/", "X.txt"]);
     }
 }
