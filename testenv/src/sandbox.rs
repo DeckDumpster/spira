@@ -55,6 +55,8 @@ pub struct Profile {
     pub home: PathBuf,
     /// The git directory the worktree's `.git` file names, read-only inside.
     pub gitdir: Option<PathBuf>,
+    /// Object stores the repository borrows ([`odb_alternates`]), read-only inside.
+    pub odb_alternates: Vec<PathBuf>,
     /// Read-only paths under `home` the build needs back: the rustup toolchains, cargo's
     /// proxies, the pinned tool env.
     pub ro_under_home: Vec<PathBuf>,
@@ -113,6 +115,7 @@ impl Profile {
             target: target.to_path_buf(),
             home: home.to_path_buf(),
             gitdir: worktree_gitdir(tree),
+            odb_alternates: odb_alternates(tree),
             ro_under_home: ro.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             rw_under_home: rw.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             path,
@@ -195,6 +198,9 @@ impl Profile {
         if let Some(g) = &self.gitdir {
             a.extend(["--ro-bind".into(), s(g), s(g)]);
         }
+        for p in &self.odb_alternates {
+            a.extend(["--ro-bind".into(), s(p), s(p)]);
+        }
         // The tree at one path whatever the host's worktree is called (sp-a2thtg): a branch's target
         // is shared by every run of that branch, and the source paths cargo compiles in must still
         // name a real file when the next run's worktree lives somewhere else.
@@ -255,6 +261,24 @@ pub fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
     // `<repo>/.git/worktrees/<name>` → `<repo>/.git`, which the worktree's objects live in.
     let common = dir.parent().filter(|p| p.ends_with("worktrees")).and_then(Path::parent).map(Path::to_path_buf);
     Some(common.unwrap_or(dir))
+}
+
+fn alternates_file(tree: &Path) -> PathBuf {
+    let gitdir = worktree_gitdir(tree).map_or_else(|| tree.join(".git"), |g| tree.join(g));
+    gitdir.join("objects/info/alternates")
+}
+
+/// The object stores `tree`'s repository borrows (`git clone --reference`): without them git
+/// cannot read the tree's own HEAD. A relative entry resolves against `objects`, as git does; a
+/// missing one is returned as written, for [`run`] to refuse.
+pub fn odb_alternates(tree: &Path) -> Vec<PathBuf> {
+    let file = alternates_file(tree);
+    let (Some(objects), Ok(text)) = (file.parent().and_then(Path::parent), fs::read_to_string(&file)) else { return Vec::new() };
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| objects.join(l))
+        .map(|p| fs::canonicalize(&p).unwrap_or(p))
+        .collect()
 }
 
 /// This branch's target under `root`, keyed as the container's volume is.
@@ -496,8 +520,16 @@ fn supervisor_command() -> Result<Command, String> {
 
 /// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`,
 /// which does not count what `compile` holds.
-/// Err: the sandbox could not be started at all (no bwrap, a refused namespace).
+/// Err: the sandbox could not be started at all (no bwrap, a refused namespace, a borrowed
+/// object store that is not there).
 pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>, compile: Option<&crate::unit::CompileTime>) -> Result<Ran, String> {
+    if let Some(missing) = profile.odb_alternates.iter().find(|p| !p.is_dir()) {
+        return Err(format!(
+            "{} names {}, which does not exist; repair that line, or restore the store and dissociate the clone (git repack -ad, then remove the alternates file)",
+            alternates_file(&profile.tree).display(),
+            missing.display()
+        ));
+    }
     fs::create_dir_all(&profile.target).map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
     if let Some(c) = &profile.cache {
         fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
@@ -606,6 +638,7 @@ mod tests {
             target: "r/t/spira-unit-cargo-target-b".into(),
             home: "h/u".into(),
             gitdir: Some("h/u/repo/.git".into()),
+            odb_alternates: Vec::new(),
             ro_under_home: vec!["h/u/.rustup".into()],
             rw_under_home: vec!["h/u/.cargo/registry".into()],
             path: "h/u/.cargo/bin:/usr/bin".into(),

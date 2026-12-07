@@ -125,6 +125,13 @@ fn git_common_dir() -> Option<PathBuf> {
     })
 }
 
+/// The object stores the checkout's repository borrows, as its alternates file names them.
+fn borrowed_stores() -> Vec<PathBuf> {
+    let objects = git_common_dir().unwrap_or_else(|| workspace().join(".git")).join("objects");
+    let text = fs::read_to_string(objects.join("info/alternates")).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| objects.join(l)).collect()
+}
+
 /// Every path under `dir` a test can see, except the way down to each of `keep` and the kept
 /// paths themselves.
 fn visible_beyond(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
@@ -142,14 +149,15 @@ fn visible_beyond(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// What the runner binds back on purpose: the git common dir (read-only), the workspace and
-/// CARGO_TARGET_DIR. When a checkout or its target lives under $HOME/spira (a worktree under
+/// What the runner binds back on purpose: the git common dir and the object stores it borrows
+/// (read-only), the workspace and CARGO_TARGET_DIR. When a checkout or its target lives under $HOME/spira (a worktree under
 /// run/worktree/, a gate's own target under run/), the way down to it is mount scaffolding,
 /// not the installation.
 fn bound_back() -> Vec<PathBuf> {
     let canon = |p: PathBuf| fs::canonicalize(&p).unwrap_or(p);
     let mut keep: Vec<PathBuf> = git_common_dir().into_iter().map(canon).collect();
     keep.push(canon(workspace()));
+    keep.extend(borrowed_stores().into_iter().map(canon));
     if let Some(t) = std::env::var_os("CARGO_TARGET_DIR") {
         keep.push(canon(PathBuf::from(t)));
     }
@@ -654,4 +662,166 @@ fn spira_runtime_links_one_integration_binary_beside_only_its_named_standalone_t
     let mut files: Vec<String> = fs::read_dir(ws.join("spira-runtime/tests")).unwrap().filter_map(|e| e.unwrap().file_name().into_string().ok()).filter_map(|n| n.strip_suffix(".rs").map(str::to_owned)).collect();
     files.sort();
     assert_eq!(files, allowed, "every tests/*.rs file is a declared standalone target");
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git spawns");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+const LENT_FILE: &str = "lent.txt";
+
+/// A home holding a repository at `round-work` and, at `attr/b1`, a clone that borrowed its
+/// objects (`git clone --reference`). Returns the home and the clone, which carries a copy of the
+/// runner and so is its own workspace.
+fn borrowed_objects_fixture(name: &str) -> (testkit::TempDir, PathBuf, PathBuf) {
+    let tmp = testkit::TempDir::new(name);
+    let home = fs::canonicalize(tmp.path()).unwrap().join("home");
+    let lent = home.join("round-work");
+    fs::create_dir_all(lent.join("tools/test-sandbox")).unwrap();
+    fs::create_dir_all(lent.join(".cargo")).unwrap();
+    let ws = workspace();
+    testkit::write_exe(lent.join("tools/test-sandbox/runner"), &fs::read_to_string(ws.join("tools/test-sandbox/runner")).unwrap());
+    for rel in ["tools/test-sandbox/cargo-config.toml", ".cargo/config.toml"] {
+        fs::copy(ws.join(rel), lent.join(rel)).unwrap();
+    }
+    fs::write(lent.join(LENT_FILE), "borrowed content\n").unwrap();
+    git_in(&lent, &["init", "-q", "-b", "main"]);
+    git_in(&lent, &["add", "-A"]);
+    git_in(&lent, &["commit", "-qm", "first"]);
+    let clone = home.join("attr/b1");
+    let from = format!("file://{}", lent.display());
+    git_in(&home, &["clone", "--quiet", "--reference", lent.to_str().unwrap(), "--branch", "main", &from, clone.to_str().unwrap()]);
+    assert_eq!(
+        fs::read_to_string(clone.join(".git/objects/info/alternates")).unwrap().trim(),
+        lent.join(".git/objects").display().to_string(),
+        "the clone borrowed the lender's object store, or this fixture proves nothing"
+    );
+    (tmp, home, clone)
+}
+
+/// `tree`'s own runner, with `home` as the only home it knows of.
+fn runner_of(tree: &Path, home: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(tree.join("tools/test-sandbox/runner"))
+        .args(args)
+        .current_dir(tree)
+        .env_clear()
+        .env("PATH", format!("{}:{}", system_paths::USR_BIN, system_paths::BIN))
+        .env("HOME", home)
+        .output()
+        .expect("the runner spawns")
+}
+
+fn bound_after_shadow(args: &[String], shadowed: &Path, bound: &Path) -> bool {
+    let (shadowed, bound) = (shadowed.display().to_string(), bound.display().to_string());
+    let shadow = args.windows(2).position(|w| w[0] == "--tmpfs" && w[1] == shadowed).unwrap_or_else(|| panic!("{shadowed} is shadowed: {args:?}"));
+    args.windows(3).position(|w| w[0] == "--ro-bind" && w[1] == bound && w[2] == bound).is_some_and(|at| at > shadow)
+}
+
+fn runner_args(tree: &Path, home: &Path) -> Vec<String> {
+    let out = runner_of(tree, home, &["--print-args", "--around", system_paths::USR_BIN_TRUE]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect()
+}
+
+fn unit_profile(tree: &Path, home: &Path) -> testenv::sandbox::Profile {
+    let target = home.join("target");
+    fs::create_dir_all(&target).unwrap();
+    testenv::sandbox::Profile::for_run(tree, &target, &home.join("targets"), home, 1)
+}
+
+#[test_id(tp4m8kd)]
+#[test]
+fn around_binds_a_borrowed_object_store_back_over_the_hidden_home() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("around-borrowed-odb");
+    let args = runner_args(&clone, &home);
+    let odb = home.join("round-work/.git/objects");
+    assert!(
+        bound_after_shadow(&args, &home.join("round-work"), &odb),
+        "{} is not bound back over the hidden home, so git inside cannot read the workspace's HEAD: {args:?}",
+        odb.display()
+    );
+}
+
+#[test_id(tr7q2vn)]
+#[test]
+fn the_unit_sandbox_binds_a_borrowed_object_store_back_over_the_hidden_home() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("profile-borrowed-odb");
+    let args = unit_profile(&clone, &home).bwrap_args();
+    let odb = home.join("round-work/.git/objects");
+    assert!(bound_after_shadow(&args, &home, &odb), "{} is not bound back over the hidden home: {args:?}", odb.display());
+}
+
+#[test_id(tte98ko)]
+#[test]
+fn both_sandboxes_resolve_a_relative_alternate_against_objects_and_skip_blank_and_comment_lines() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("relative-borrowed-odb");
+    fs::write(clone.join(".git/objects/info/alternates"), "# lent\n\n../../../../round-work/.git/objects\n").unwrap();
+    let odb = home.join("round-work/.git/objects");
+    let args = runner_args(&clone, &home);
+    assert!(bound_after_shadow(&args, &home.join("round-work"), &odb), "{args:?}");
+    assert!(!args.iter().any(|a| a.contains('#')), "{args:?}");
+    let profile = unit_profile(&clone, &home);
+    assert!(bound_after_shadow(&profile.bwrap_args(), &home, &odb), "{:?}", profile.bwrap_args());
+}
+
+#[test_id(tnqmcnk)]
+#[test]
+fn both_sandboxes_read_a_worktrees_alternates_from_its_common_git_dir() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("worktree-borrowed-odb");
+    let tree = home.join("attr/wt");
+    git_in(&clone, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    let odb = home.join("round-work/.git/objects");
+    let args = runner_args(&tree, &home);
+    assert!(bound_after_shadow(&args, &home.join("round-work"), &odb), "{args:?}");
+    assert!(bound_after_shadow(&unit_profile(&tree, &home).bwrap_args(), &home, &odb));
+}
+
+fn assert_names_the_dangling_alternate(refusal: &str, clone: &Path, missing: &Path) {
+    for want in [clone.join(".git/objects/info/alternates").display().to_string(), missing.display().to_string(), "dissociate".into()] {
+        assert!(refusal.contains(&want), "the refusal does not name {want}: {refusal}");
+    }
+}
+
+#[test_id(tqtjyn0)]
+#[test]
+fn around_refuses_a_dangling_alternate_while_print_args_still_prints() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("around-dangling-odb");
+    fs::remove_dir_all(home.join("round-work")).unwrap();
+    runner_args(&clone, &home);
+    let out = runner_of(&clone, &home, &["--around", system_paths::USR_BIN_TRUE]);
+    assert_eq!(out.status.code(), Some(2), "the run is not refused: {}", String::from_utf8_lossy(&out.stderr));
+    assert_names_the_dangling_alternate(&String::from_utf8_lossy(&out.stderr), &clone, &home.join("round-work/.git/objects"));
+}
+
+#[test_id(tz7ei4j)]
+#[test]
+fn the_unit_sandbox_refuses_a_dangling_alternate_before_it_starts() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("profile-dangling-odb");
+    fs::remove_dir_all(home.join("round-work")).unwrap();
+    let profile = unit_profile(&clone, &home);
+    let out = home.join("out");
+    let refusal = testenv::sandbox::run("bwrap", &profile, Path::new("probe.sh"), &out, None, None).expect_err("the run is not refused");
+    assert_names_the_dangling_alternate(&refusal, &clone, &home.join("round-work/.git/objects"));
+    assert!(!out.exists(), "the refusal comes before the run starts");
+}
+
+#[test_id(txerd78)]
+#[test]
+fn git_inside_the_real_sandbox_reads_a_file_from_a_borrowed_object_store() {
+    // A kernel that confines bwrap's children refuses the nested sandbox; the testenv container does not.
+    if testenv::sandbox::usable("bwrap").is_err() {
+        eprintln!("skipped: no nested sandbox can be made here");
+        return;
+    }
+    let (_tmp, home, clone) = borrowed_objects_fixture("e2e-borrowed-odb");
+    let out = runner_of(&clone, &home, &["--around", "git", "show", &format!("HEAD:{LENT_FILE}")]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "borrowed content\n");
 }
