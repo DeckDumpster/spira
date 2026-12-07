@@ -862,9 +862,10 @@ impl Scripts for FScripts {
         deny_list: Option<&Path>,
         host_only: bool,
         only: Option<&str>,
+        lint_batch: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}",
+            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}",
             tree.display(),
             round.0,
             round.1,
@@ -872,7 +873,8 @@ impl Scripts for FScripts {
                 .map(|d| format!(" deny-list={}", d.display()))
                 .unwrap_or_default(),
             if host_only { " place=host" } else { "" },
-            only.map(|o| format!(" only={o}")).unwrap_or_default()
+            only.map(|o| format!(" only={o}")).unwrap_or_default(),
+            lint_batch.map(|b| format!(" lint-batch={b}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {

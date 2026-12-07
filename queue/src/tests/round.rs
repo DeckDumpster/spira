@@ -5353,6 +5353,30 @@ fn a_staged_round_whose_pass_was_red_is_not_attested() {
     );
 }
 
+#[test_id(tv72e3f)]
+#[test]
+fn a_promotion_that_is_not_attested_certifies_under_a_fresh_deny_list() {
+    let (t, n, s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at the staged pass\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "red 1 2 fp p e 1".into())];
+    assert_eq!(t.run(&["round", "stage-test"]), 1);
+    assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(n, ("LANDED".into(), "9".into()));
+    assert_eq!(t.run(&["round", "promote"]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(s.clone(), ("CI_RUNNING".into(), "1".into()));
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at certify\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "ok 3 1 fp p e 0".into())];
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "certify", &s]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().clone();
+    let deny = calls
+        .iter()
+        .find(|c| c.starts_with("round-vm "))
+        .and_then(|vm| vm.split_whitespace().find_map(|w| w.strip_prefix("deny-list=")))
+        .expect("certify ran a VM under a deny list");
+    assert_eq!(fs::read_to_string(deny).unwrap(), "# at certify\n");
+}
+
 #[test_id(tg7jszi)]
 #[test]
 fn a_red_round_discards_the_stage_behind_it() {
@@ -12029,6 +12053,35 @@ fn certify_on_a_tree_with_no_suite_judges_an_integration_red_red_naming_integrat
     assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}{}", t.out(), t.err());
     assert!(t.out().contains("unit-tests-cause=integration-tests: exit status 101"), "{}", t.out());
     assert!(!certified_tree_exists(&t));
+}
+
+#[test_id(t5swmvp)]
+#[test]
+fn a_staged_pass_runs_under_the_registry_snapshot_and_names_the_round_it_is_stacked_on() {
+    let (t, n, s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# the staged snapshot\n".into()));
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "stage-test"]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().clone();
+    let vm = calls.iter().find(|c| c.starts_with("round-vm ")).expect("a VM ran");
+    assert!(vm.contains(&format!("round={s}/spira")), "{vm}");
+    assert!(vm.ends_with(&format!(" lint-batch={n}")), "{vm}");
+    let deny = vm.split_whitespace().find_map(|w| w.strip_prefix("deny-list=")).expect("a deny list");
+    assert_eq!(fs::read_to_string(deny).unwrap(), "# the staged snapshot\n");
+}
+
+#[test_id(tu9h086)]
+#[test]
+fn a_staged_pass_takes_no_vm_when_the_deny_list_cannot_be_resolved() {
+    let (t, _n, _s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Err("registry unreadable".into()));
+    let before = vm_runs(&t);
+    assert_ne!(t.run(&["round", "stage-test"]), 0);
+    assert_eq!(vm_runs(&t), before);
+    assert!(t.err().contains("registry unreadable") && t.err().contains("queue round stage-test"), "{}", t.err());
+    let rec = kv_of(&t, "round-staged");
+    assert_eq!(rec["phase"], "fault");
+    assert!(!rec.contains_key("tested_tree"), "{rec:?}");
 }
 
 #[test_id(t9f2m8d)]

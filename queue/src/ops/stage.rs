@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use super::round::{
     assemble, certify, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
-    phase_of, phase_reds, record_of, rounds_dir, set, suite_statuses, tail, unjudgeable, Ride,
-    BLOCKING, BUILD_RED, LC_ACTOR, UNIT_RED,
+    phase_of, phase_reds, record_of, rounds_dir, set, snapshot_deny_list, suite_statuses, tail,
+    unjudgeable, Ride, BLOCKING, BUILD_RED, DENY_LIST, LC_ACTOR, UNIT_RED,
 };
 use super::{
     actor, idents, lc_cas, read_text, require_lc, round_event, Ctx, World, FAIL, OK, USAGE,
@@ -393,7 +393,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
     if require_lc(w, label).is_err() {
         return FAIL;
     }
-    let (batch, head, wt) = {
+    let (batch, parent, head, wt) = {
         let _g = match lock(w, label, &c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -439,7 +439,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
             ));
             return FAIL;
         }
-        (kv.get("batch_id").unwrap_or("").to_string(), head, wt)
+        (kv.get("batch_id").unwrap_or("").to_string(), parent, head, wt)
     };
 
     let Some(base) = c.r.landref.clone() else {
@@ -452,17 +452,21 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
     let results = results_dir(&c, &batch);
     let _ = fs::remove_dir_all(&results);
     let _ = fs::create_dir_all(rounds_dir(&c));
-    let out = w.scripts.round_vm(
-        &wt,
-        &results,
-        &base,
-        (&batch, &c.r.name),
-        c.s.round_wall_secs,
-        &handle_of(&c, &batch),
-        None,
-        false,
-        None,
-    );
+    let out = match snapshot_deny_list(w, &c, &batch, &results, None) {
+        Ok(deny_path) => w.scripts.round_vm(
+            &wt,
+            &results,
+            &base,
+            (&batch, &c.r.name),
+            c.s.round_wall_secs,
+            &handle_of(&c, &batch),
+            Some(&deny_path),
+            false,
+            None,
+            Some(&parent),
+        ),
+        Err(e) => return unsnapshotted(w, &c, &batch, &head, &e),
+    };
     let _ = fs::remove_file(handle_of(&c, &batch));
     let mut found = Vec::new();
     suite_statuses(&results, &mut found, 0);
@@ -501,17 +505,10 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
         Err(rc) => return rc,
     };
-    let Some(mut kv) = staged_record(&c) else {
-        w.err(format!("queue {label}: the staged round {batch} was promoted or discarded while it was tested — the result is dropped"));
-        return FAIL;
+    let mut kv = match under_test(w, &c, &batch, &head) {
+        Ok(kv) => kv,
+        Err(rc) => return rc,
     };
-    if kv.get("batch_id") != Some(batch.as_str())
-        || kv.get("phase") != Some("testing")
-        || kv.get("head") != Some(head.as_str())
-    {
-        w.err(format!("queue {label}: the staged round {batch} changed while it was tested — the result is dropped"));
-        return FAIL;
-    }
     if let Some(why) = fault {
         set_staged_phase(w, &mut kv, "fault");
         let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
@@ -559,6 +556,42 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         "queue {label}: staged round {batch} is GREEN at {head} (tree {tree})"
     ));
     OK
+}
+
+/// The staged record still testing `batch` at `head`; the caller holds the lock.
+fn under_test(w: &World, c: &Ctx, batch: &str, head: &str) -> Result<Kv, i32> {
+    let label = "round stage-test";
+    let Some(kv) = staged_record(c) else {
+        w.err(format!("queue {label}: the staged round {batch} was promoted or discarded while it was tested — the result is dropped"));
+        return Err(FAIL);
+    };
+    if kv.get("batch_id") != Some(batch)
+        || kv.get("phase") != Some("testing")
+        || kv.get("head") != Some(head)
+    {
+        w.err(format!("queue {label}: the staged round {batch} changed while it was tested — the result is dropped"));
+        return Err(FAIL);
+    }
+    Ok(kv)
+}
+
+/// No staged pass may take a VM without the deny list: an attested promotion never judges it again.
+fn unsnapshotted(w: &World, c: &Ctx, batch: &str, head: &str, e: &str) -> i32 {
+    let label = "round stage-test";
+    let _g = match lock(w, label, c) {
+        Ok(g) => g,
+        Err(rc) => return rc,
+    };
+    let mut kv = match under_test(w, c, batch, head) {
+        Ok(kv) => kv,
+        Err(rc) => return rc,
+    };
+    set_staged_phase(w, &mut kv, "fault");
+    let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
+    w.err(format!(
+        "queue {label}: the deny list could not be resolved: {e}; the staged round is not judged and took no VM — make `test-registry deny-list` answer, then run `queue {label}` again"
+    ));
+    super::round::FAULT
 }
 
 /// Drop the staged round: its spira-lc row, record, worktree and fence branch. The caller holds
@@ -837,6 +870,11 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
                 kv.get("ran").and_then(|r| r.parse().ok()).unwrap_or(1usize),
             )
         });
+
+        // certify keeps a deny list it finds in the results; an unattested round takes its own.
+        if attested_from.is_none() {
+            let _ = fs::remove_file(results_dir(&c, &batch).join(DENY_LIST));
+        }
 
         if ride.save_rest(w, label, &c, &round).is_err() {
             w.err(format!("queue {label}: {batch} is OPEN on spira-lc but its round record cannot be written"));
