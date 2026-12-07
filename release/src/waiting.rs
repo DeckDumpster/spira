@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-const RECORD: &str = "activating";
+/// The record's file name under the release state directory; its holder closes it when it ends.
+pub const RECORD: &str = "activating";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -72,17 +73,22 @@ pub fn query(state: &Path) -> Result<Option<Waiting>, String> {
     };
     match lock(&file, libc::LOCK_SH) {
         Ok(()) => Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&path),
+        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&file, &path),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
-fn held_record(path: &Path) -> Result<Option<Waiting>, String> {
+/// An empty record is one still being written, or one whose holder is closing it: the close is
+/// heard before the lock is gone.
+fn held_record(file: &File, path: &Path) -> Result<Option<Waiting>, String> {
     let mut text = String::new();
     for _ in 0..SETTLE_TRIES {
         text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !text.is_empty() {
             break;
+        }
+        if lock(file, libc::LOCK_SH).is_ok() {
+            return Ok(None);
         }
         std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
     }
