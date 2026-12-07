@@ -441,3 +441,41 @@ fn the_snapshot_names_the_instant_a_standing_backlog_becomes_a_gap_against_its_f
     assert_eq!(snap.backlog, Ok(1));
     assert!(turns > NOW && !gap(turns - 1) && gap(turns), "{turns}");
 }
+
+/// The backlog a pass counts over 37 items under a manual hold with review-by `date` and 5 unheld ones.
+fn backlog_with_37_held_until(date: &str) -> FlowSnapshot {
+    let mut rows = vec![];
+    for i in 0..37 {
+        let reason = format!("review-by:{date} the concierge lifts it");
+        // Half keep the date only on the raise: a later write replaced the row's own reason.
+        rows.push(match i % 2 {
+            0 => serde_json::json!({"bead_id": format!("sp-h{i}"), "state": "READY", "holds": ["manual"], "reason": reason}),
+            _ => serde_json::json!({"bead_id": format!("sp-h{i}"), "state": "REWORK", "holds": ["manual"], "reason": "gate red", "manual_hold": {"at": 1, "detail": reason}}),
+        });
+    }
+    rows.extend((0..5).map(|i| serde_json::json!({"bead_id": format!("sp-u{i}"), "state": "READY", "holds": []})));
+    let live = serde_json::Value::Array(rows).to_string();
+    let dir = testkit::TempDir::new("world-flow-parked");
+    let sock = dir.path().join("lc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["list", "--live"] => Ok(live.clone()),
+            ["plan", "items", "--ids", ids] => Ok(serde_json::json!({"items": ids.split(',').map(|id| serde_json::json!({"id": id, "issue_type": "task", "labels": []})).collect::<Vec<_>>()}).to_string()),
+            _ => Err(RuntimeError::new("the double has no such verb")),
+        })
+    });
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(run.join("tsd")).unwrap();
+    snapshot_at(&World { lc_socket: sock, run_dir: run, ..World::default() }, PARAMS)
+}
+
+#[test_id(tz6zt3f)]
+#[test]
+fn work_held_inside_its_review_time_is_not_backlog_until_that_time_passes() {
+    let parked = backlog_with_37_held_until("2023-12-01");
+    assert_eq!(parked.backlog, Ok(5));
+    // 2023-12-02T00:00:00Z, the end of the review day.
+    assert_eq!(parked.next_change, Some(1_701_475_200), "the pass looks again when the holds fall due");
+    assert_eq!(backlog_with_37_held_until("2023-11-01").backlog, Ok(42));
+}
