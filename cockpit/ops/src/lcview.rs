@@ -178,19 +178,36 @@ pub fn document_path(view_dir: &std::path::Path) -> std::path::PathBuf {
     view_dir.join("snapshot.json")
 }
 
+/// The log tails the document's writer keeps beside it: a working dwarf's log moves continuously,
+/// and the rest of the document does not move with it.
+pub fn tails_path(view_dir: &std::path::Path) -> std::path::PathBuf {
+    view_dir.join("tails.json")
+}
+
 /// The document's seconds since its last write or quiet touch at `now`; `None` when it cannot be stat'd.
 pub fn document_age(path: &std::path::Path, now: i64) -> Option<i64> {
     let m = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(now - m.as_secs() as i64)
 }
 
-/// The document in `view_dir` and its age at `now`: the age of its last write or touch, which
-/// a publish with nothing changed keeps current.
+/// The document in `view_dir`, with the tails kept beside it, and its age at `now`: that of the
+/// writer's latest write or touch of either file.
 pub fn read_document(view_dir: &std::path::Path, now: i64) -> Result<(Snapshot, i64), String> {
     let path = document_path(view_dir);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let snap = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((snap, document_age(&path, now).unwrap_or(i64::MAX)))
+    let mut snap: Snapshot = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut age = document_age(&path, now).unwrap_or(i64::MAX);
+    let tails = tails_path(view_dir);
+    match std::fs::read_to_string(&tails) {
+        Ok(text) => {
+            snap.tails = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", tails.display()))?;
+            age = age.min(document_age(&tails, now).unwrap_or(i64::MAX));
+        }
+        // No writer has made one: the tails are those the document carries.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read {}: {e}", tails.display())),
+    }
+    Ok((snap, age))
 }
 
 /// [`read_document`] for a reader that judges whether the document is current. The scheduler
@@ -356,7 +373,7 @@ pub struct Meta {
 }
 
 /// The tail of one dwarf's session log: its last meaningful lines and the log's mtime.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tail {
     pub lines: Vec<String>,
     pub mtime: i64,

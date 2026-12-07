@@ -105,15 +105,15 @@ program that parses `cockpit.env`.
    sweep, the status line and `lcgather`.
 3. In the same 5-second and 60-second tiers, `cockpit_ops::lcgather` reads the control store (lifecycle
    rows, the round in flight, the asks) and the live dwarves, and writes the ops document, `snapshot.json`,
-   in the runtime directory.
-4. `lc-view` in the ops pane repaints when that file is replaced. It derives a `View` from the document and
+   in the runtime directory, with the working beads' log tails beside it in `tails.json`.
+4. `lc-view` in the ops pane repaints when either file is replaced. It derives a `View` from the document and
    draws it as a foldable tree. `loom` draws the same `View` as a web page.
    `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
    the pane's saved fold state.
 
-A reader always knows how old its data is: the document is touched on every pass even when unchanged, and
-the pane marks it stale after five minutes without a touch. A value that could not be read is shown as `?`,
-never as zero.
+A reader always knows how old its data is: each file is written only when what it shows changes, and one
+gone unwritten is as old as the scheduler says its writer is overdue. The pane says so after five minutes. A
+value that could not be read is shown as `?`, never as zero.
 
 ## The status line
 

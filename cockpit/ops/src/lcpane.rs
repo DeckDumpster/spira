@@ -1,11 +1,11 @@
 //! The interactive ops pane over an injected terminal and clock. It reads the one document the
-//! scheduler keeps (`lcview::document_path`) on each repaint and draws it; for one gone unwritten
+//! scheduler keeps (`lcview::read_document`) on each repaint and draws it; for one gone unwritten
 //! it asks the scheduler whether the writer runs. It starts no program, thread or store
 //! connection, and writes only the operator's own view state (`ui.json`) on a key
 //! or a click.
 
 use crate::lctui::{layout, parent_key, Frame, Mode, Ui};
-use crate::lcview::{aged, document_path, read_document_of, scheduler_writer_age, view, View};
+use crate::lcview::{aged, document_path, read_document_of, scheduler_writer_age, tails_path, view, View};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -130,17 +130,17 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
 }
 
 /// Draws the document in `view_dir` every `secs`, and at once on a key, a click, a resize or
-/// a replaced document, until `q`. `ui_path` holds the operator's folds and selection.
+/// a replaced document or tails file, until `q`. `ui_path` holds the operator's folds and selection.
 pub fn run(term: &mut dyn Terminal, clock: &dyn Clock, view_dir: &Path, ui_path: Option<PathBuf>, secs: u64) -> io::Result<()> {
-    let path = document_path(view_dir);
+    let paths = [document_path(view_dir), tails_path(view_dir)];
     let mut ui = load_ui(ui_path.as_deref());
     let mut frame = Frame::default();
-    let mut seen: Option<Option<(u64, u64)>> = None;
+    let mut seen = None;
     let mut painted_at = i64::MIN;
     let mut dirty = true;
     loop {
         let now = clock.now();
-        let at = stamp(&path);
+        let at = paths.each_ref().map(|p| stamp(p));
         if seen != Some(at) || now - painted_at >= secs as i64 {
             dirty = true;
         }
