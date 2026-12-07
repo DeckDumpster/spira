@@ -570,7 +570,7 @@ mod tests {
     /// `packed-refs`, or is a git dir, whose entries `packed-refs` is one of.
     fn watches_refs(path: &std::path::Path) -> bool {
         let text = path.to_string_lossy();
-        text.contains("/.git/refs") || text.ends_with("/packed-refs") || text.ends_with("/.git")
+        text.contains("/.git/refs") || text.ends_with("/packed-refs") || text.ends_with("/.git") // not a path: fragments of one
     }
 
     #[test_id(t7f5awu)]
