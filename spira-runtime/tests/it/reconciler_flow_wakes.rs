@@ -17,7 +17,7 @@ use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const DAY_MS: u64 = 86_400_000;
-/// The fixture's `SPIRA_RUNTIME_RECONCILER_FLOW_SECS`, `SPIRA_FLOW_GRACE_SECS` and `SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS`.
+/// The fixture's `SPIRA_FLOW_GRACE_SECS` and `SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS`.
 const FIXTURE_SECS: u64 = 5;
 
 struct World {
@@ -25,6 +25,8 @@ struct World {
     backlog: u64,
     /// From this instant unheld work waits and nothing lands: a gap only time creates.
     gap_from: u64,
+    /// Every reading has something else about to age out of its window.
+    always_aging: bool,
     asked: Mutex<Vec<(u64, String)>>,
 }
 
@@ -54,6 +56,7 @@ impl EffectRunner for World {
             stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((slots, slots)),
             sentinel: Ok(10),
+            next_change: if self.always_aging { Some(now / 1000 + 1) } else { (now < self.gap_from && self.gap_from != u64::MAX).then_some(self.gap_from / 1000) },
         };
         Ok(serde_json::to_string(&snap).unwrap())
     }
@@ -64,12 +67,18 @@ fn store_write(id: &str, key: &str) -> Submit {
 }
 
 fn drive(backlog: u64, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
-    drive_gapping_from(backlog, u64::MAX, writes, until)
+    drive_world(World { backlog, ..World::quiet() }, writes, until)
 }
 
-fn drive_gapping_from(backlog: u64, gap_from: u64, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
-    let clock = VirtualClock::new(NOW);
-    let world = Arc::new(World { clock: clock.clone(), backlog, gap_from, asked: Mutex::new(vec![]) });
+impl World {
+    fn quiet() -> World {
+        World { clock: VirtualClock::new(NOW), backlog: 10, gap_from: u64::MAX, always_aging: false, asked: Mutex::new(vec![]) }
+    }
+}
+
+fn drive_world(world: World, writes: Vec<(u64, Submit)>, until: u64) -> Arc<World> {
+    let clock = world.clock.clone();
+    let world = Arc::new(world);
     let changes = Arc::new(ScriptedChanges::default());
     changes.set(1);
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(3_600_000, changes);
@@ -87,26 +96,29 @@ fn backstop_ms() -> u64 {
     fixture().reconciler_backstop_secs * 1000
 }
 
-#[test_id(tf9k2mx)]
+#[test_id(tt0essp)]
 #[test]
-fn a_day_with_no_store_change_and_no_gap_looks_once_per_backstop() {
-    let world = drive(10, vec![], NOW + DAY_MS - 1);
-    let looks = world.times(flow::OBSERVE);
-    assert_eq!(looks.len() as u64, DAY_MS.div_ceil(backstop_ms()), "the boot look and one per backstop: {looks:?}");
-    assert!(looks.windows(2).all(|w| w[1] - w[0] == backstop_ms()), "{looks:?}");
+fn a_day_with_no_store_change_and_nothing_aging_looks_only_at_boot() {
+    let looks = drive(10, vec![], NOW + DAY_MS).times(flow::OBSERVE);
+    assert_eq!(looks.len(), 1, "{looks:?}");
 }
 
-#[test_id(tq3w8rn)]
+#[test_id(t0hitjo)]
 #[test]
-fn a_lifecycle_write_is_looked_at_within_the_minimum_gap_and_restarts_the_backstop() {
+fn a_lifecycle_write_is_looked_at_within_the_minimum_gap_and_arms_no_period() {
     let at = NOW + backstop_ms() / 2;
-    let world = drive(10, vec![(at, store_write("w1", "lifecycle/sp-x"))], NOW + backstop_ms());
+    let looks = drive(10, vec![(at, store_write("w1", "lifecycle/sp-x"))], NOW + DAY_MS).times(flow::OBSERVE);
+    assert_eq!(looks.len(), 2, "the boot look and the write's: {looks:?}");
+    assert!(looks[1] >= at && looks[1] - looks[0] == backstop_ms(), "{looks:?}");
+}
+
+#[test_id(trlkkbm)]
+#[test]
+fn a_reading_that_ages_on_and_on_is_looked_at_no_oftener_than_the_look_gap() {
+    let world = drive_world(World { always_aging: true, ..World::quiet() }, vec![], NOW + 4 * backstop_ms());
     let looks = world.times(flow::OBSERVE);
-    let after = looks.iter().find(|l| **l >= at).copied().unwrap_or_else(|| panic!("no look after the write: {looks:?}"));
-    assert!(after - at <= FIXTURE_SECS * 1000, "looked {} ms after the write", after - at);
-    assert_eq!(looks.len(), 2, "the boot look and the write's, and no backstop look at the boot's period: {looks:?}");
-    let world = drive(10, vec![(at, store_write("w1", "lifecycle/sp-x"))], after + backstop_ms());
-    assert_eq!(world.times(flow::OBSERVE).last(), Some(&(after + backstop_ms())));
+    assert!(looks.len() >= 4, "{looks:?}");
+    assert!(looks.windows(2).all(|w| w[1] - w[0] == backstop_ms()), "{looks:?}");
 }
 
 #[test_id(tz6p1dh)]
@@ -124,8 +136,19 @@ fn a_gap_inside_its_grace_is_mailed_at_first_seen_plus_grace_with_nothing_else_w
 #[test]
 fn a_gap_only_time_creates_is_mailed_within_one_backstop_and_the_grace_of_first_reading_as_a_gap() {
     let gap_from = NOW + 2 * backstop_ms() + 1_000;
-    let world = drive_gapping_from(10, gap_from, vec![], NOW + 4 * backstop_ms());
+    let world = drive_world(World { gap_from, ..World::quiet() }, vec![], NOW + 4 * backstop_ms());
     let mails = world.times(flow::MAIL);
     assert_eq!(mails.len(), 1, "{mails:?} from {:?}", world.times(flow::OBSERVE));
     assert!(mails[0] > gap_from && mails[0] - gap_from <= backstop_ms() + FIXTURE_SECS * 1000, "mailed at {} for a gap from {gap_from}", mails[0]);
+}
+
+#[test_id(toroe7e)]
+#[test]
+fn a_gap_far_ahead_is_looked_at_when_it_forms_and_mailed_one_grace_later_with_no_look_between() {
+    let gap_from = NOW + 20 * backstop_ms() + 1_000;
+    let world = drive_world(World { gap_from, ..World::quiet() }, vec![], gap_from + 4 * backstop_ms());
+    let looks = world.times(flow::OBSERVE);
+    let mailed = gap_from + FIXTURE_SECS * 1000;
+    assert_eq!(world.times(flow::MAIL), vec![mailed], "looks {looks:?}");
+    assert_eq!(looks[1..], [gap_from, mailed], "{looks:?}");
 }

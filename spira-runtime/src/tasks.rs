@@ -407,7 +407,7 @@ pub static CORE: &[Task] = &[
     Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| spira_branch_files(s).into_iter().chain([spira_config::hold_diagnosis::dir(&s.world.run_dir)]).collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
     Task { name: standing::suspension_reminders::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
-    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], topics: &[], period: Some(Period::new(Duty::Backstop, "finds a velocity, dwell or backlog gap that only time creates and a store write never reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.look_gap_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json"), tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -859,22 +859,20 @@ mod tests {
     }
 
     fn backstop_violations<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
-        const HOLDERS: [&str; 2] = [reconciler::NAME, reconciler_flow::NAME];
+        const HOLDERS: [&str; 1] = [reconciler::NAME];
         rows.filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop) != HOLDERS.contains(&t.name)).map(|t| format!("{}: {}", t.name, if HOLDERS.contains(&t.name) { "no backstop duty" } else { "a backstop duty it may not hold" })).collect()
     }
 
     #[test_id(tufb38m)]
     #[test]
-    fn only_the_reconciler_rows_hold_the_backstop_duty_and_a_planted_third_is_refused() {
+    fn only_the_engines_row_holds_the_backstop_duty_and_a_planted_second_is_refused() {
         let s = crate::settings::fixture();
         assert_eq!(backstop_violations(all()), Vec::<String>::new());
-        for name in [reconciler::NAME, reconciler_flow::NAME] {
-            let row = all().find(|t| t.name == name).unwrap();
-            assert_eq!(row.period.map(|p| (p.duty, (p.every)(&s))), Some((Duty::Backstop, s.reconciler_backstop_secs * 1000)), "{name}");
-        }
+        let engine = all().find(|t| t.name == reconciler::NAME).unwrap();
+        assert_eq!(engine.period.map(|p| (p.duty, (p.every)(&s))), Some((Duty::Backstop, s.reconciler_backstop_secs * 1000)));
         let base = all().find(|t| t.name == heartbeat::NAME).expect("heartbeat is a row");
         let planted = Task { period: Some(Period::new(Duty::Backstop, "a second row wanting the duty", |_| 1)), ..*base };
-        assert_eq!(backstop_violations([&planted].into_iter()), [format!("{}: a backstop duty it may not hold", base.name)], "the check must see a third holder");
+        assert_eq!(backstop_violations([&planted].into_iter()), [format!("{}: a backstop duty it may not hold", base.name)], "the check must see a second holder");
         let stripped = Task { period: None, ..*all().find(|t| t.name == reconciler::NAME).unwrap() };
         assert_eq!(backstop_violations([&stripped].into_iter()), [format!("{}: no backstop duty", reconciler::NAME)]);
     }
@@ -891,7 +889,7 @@ mod tests {
         let shared: Vec<_> = owners.iter().filter(|(_, o)| o.len() > 1).collect();
         assert!(shared.is_empty(), "an effect with two actuators: {shared:?}");
         let holders: Vec<&str> = all().filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop)).map(|t| t.name).collect();
-        assert_eq!(holders, [reconciler::NAME, reconciler_flow::NAME], "the engine's row, and the flow monitor until it is a row");
+        assert_eq!(holders, [reconciler::NAME], "only the engine's row");
         let named: Vec<&str> = all().flat_map(|t| t.effects.iter().copied()).filter(|e| e.starts_with("reconcil")).collect();
         assert_eq!(named, [reconciler_rows::PASS], "only the engine's row acts under the reconciler's name");
     }
@@ -1427,6 +1425,17 @@ mod tests {
         assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, None);
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
+    }
+
+    #[test_id(tjcbvgc)]
+    #[test]
+    fn the_flow_monitor_wakes_on_the_slot_samples_and_the_halt_flag_it_reads() {
+        let s = crate::settings::fixture();
+        let wake = crate::registrations(&s).into_iter().find(|r| r.name == reconciler_flow::NAME).unwrap().wake.unwrap();
+        for file in [tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")] {
+            assert!(wake.files.contains(&file), "{} is read and not watched: {:?}", file.display(), wake.files);
+        }
+        assert_eq!((wake.period_ms, wake.backstop_ms), (None, None));
     }
 
     #[test_id(trbl2p7)]
