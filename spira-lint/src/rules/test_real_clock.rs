@@ -68,6 +68,7 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
     }
     let word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut in_pattern = keyword == b"for";
+    let mut in_let = false;
     // `if` and `match` in the header, each still owed the brace that follows its operand.
     let mut owed = 0usize;
     let mut i = from;
@@ -78,7 +79,7 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
                 let close = matching(code, i)?;
                 if in_pattern {
                     let after = code[close + 1..].trim_ascii_start();
-                    if keyword == b"for" && !(after.starts_with(b"in") || after.starts_with(b"|")) {
+                    if keyword == b"for" && !in_let && !(after.starts_with(b"in") || after.starts_with(b"|")) {
                         return None;
                     }
                 } else if !opens_an_operand(&kept[from..i]) {
@@ -91,12 +92,12 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
             }
             b';' | b'}' | b')' | b']' => return None,
             // The `=` of `..=` belongs to the pattern; the other one ends it.
-            b'=' if keyword == b"while" && code[i - 1] != b'.' => in_pattern = false,
+            b'=' if in_let && code[i - 1] != b'.' => (in_pattern, in_let) = (false, false),
             b if word_byte(b) => {
                 let end = i + code[i..].iter().position(|b| !word_byte(*b)).unwrap_or(code.len() - i);
                 match &code[i..end] {
                     b"in" => in_pattern = false,
-                    b"let" => in_pattern = true,
+                    b"let" => (in_pattern, in_let) = (true, true),
                     b"if" | b"match" => owed += 1,
                     _ => {}
                 }
@@ -459,6 +460,8 @@ mod tests {
             "for n in [a(), b()].map(|x| { x })",
             "for n in { all() }",
             "for n in 0..",
+            "for n in if let Some(S { v }) = o { v } else { d() }",
+            "for n in if let S { v } = o { v } else { d() }",
         ] {
             let inside = one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}"));
             assert_eq!(inside, Vec::<String>::new(), "{header}");
