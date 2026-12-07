@@ -15,7 +15,7 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 
 | Function | Invariant key in the task | Gap when |
 |---|---|---|
-| `backlog_trend_raw` | `flow:backlog` | the backlog exceeds 1.25 times its trailing average |
+| `backlog_trend_raw` | `flow:backlog` | the backlog (work not under a manual hold inside its review-by time) exceeds 1.25 times its trailing average |
 | `velocity_raw`, `velocity_of_repos` | `flow:velocity:queue` | a repo has unheld work waiting and its lifecycle landings (from `spira-lc dwell`) are below a configured floor or below a fraction of its own baseline |
 | `dwell_raw` | `flow:dwell:bead:<state>`, `flow:dwell:batch:<state>` | the p95 of stays that ended in the window exceeds the limit, or twice the baseline when no limit is set |
 | `round_health_raw` | `flow:round-health` | transitions back to red after CERTIFIED or LANDED are too frequent |
