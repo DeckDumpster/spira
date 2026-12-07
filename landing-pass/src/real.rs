@@ -249,7 +249,8 @@ impl<'a> RealLib<'a> {
         match self.lc().and_then(|c| content_on_base_on(&c, id, proof, "landing-pass")) {
             Ok(LandedRecord::Recorded) => true,
             Ok(LandedRecord::Nothing { state }) => {
-                self.seam.out.log(&format!("landing-pass: {id}: already {state} — no ContentOnBase sent"));
+                let why = if spira_store::lc_state::is_terminal(&state) { format!("already {state}") } else { format!("{state} and holding an ask") };
+                self.seam.out.log(&format!("landing-pass: {id}: {why} — no ContentOnBase sent"));
                 false
             }
             Err(e) => {

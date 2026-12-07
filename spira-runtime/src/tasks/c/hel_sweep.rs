@@ -974,7 +974,7 @@ pub fn send(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: 
     if s.proof {
         let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", s.repo))?;
         let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
-        record_content_on_base(lc, &s.id, &sha)?;
+        evidence_before_delete(lc, &s.id, &sha)?;
     }
     let started = start_leg(units, release, &real.run(), &root, &s)?;
     mark_handled(real, &s.repo, &s.br);
@@ -1008,11 +1008,21 @@ pub fn content_on_base(real: &hel::real::Real, lc: &spira_store::lc_call::LcClie
     let root = root_of(real, &t.repo)?;
     let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
     let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
-    record_content_on_base(lc, &t.id, &sha).map(|()| String::new())
+    record_content_on_base(lc, &t.id, &sha).map(|_| String::new())
 }
 
-fn record_content_on_base(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<(), String> {
-    spira_store::lifecycle_row::content_on_base_on(lc, id, &format!("merge-tree:{land_sha}"), "hel").map(|_| ())
+fn record_content_on_base(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<spira_store::lifecycle_row::LandedRecord, String> {
+    spira_store::lifecycle_row::content_on_base_on(lc, id, &format!("merge-tree:{land_sha}"), "hel")
+}
+
+/// The branch is what brings the sweep back: deleted while its row holds an ask, the landing is never recorded.
+fn evidence_before_delete(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<(), String> {
+    match record_content_on_base(lc, id, land_sha)? {
+        spira_store::lifecycle_row::LandedRecord::Nothing { state } if !spira_store::lc_state::is_terminal(&state) => {
+            Err(format!("{id}: {state} and holding an ask — branch kept until it is lifted"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn record_landed(lc: &spira_store::lc_call::LcClient, id: &str, sha: &str) -> Result<String, String> {
@@ -1288,6 +1298,23 @@ mod tests {
                 r#"event bead sp-a --expect SUBMITTED --version 3 --actor hel --kind {"ContentOnBase":{"proof":"merge-tree:abc"}}"#.to_string()
             ]
         );
+    }
+
+    #[test_id(tk9lss4)]
+    #[test]
+    fn a_branch_whose_row_holds_an_ask_is_kept_and_its_row_is_sent_nothing() {
+        struct Asking(std::sync::Mutex<Vec<String>>);
+        impl spira_store::lc_call::Transport for Asking {
+            fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+                self.0.lock().unwrap().push(argv.join(" "));
+                let out = r#"{"bead":{"state":"READY","version":3,"holds":["ask"]}}"#.to_string();
+                Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+            }
+        }
+        let store = std::sync::Arc::new(Asking(Default::default()));
+        let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
+        assert!(evidence_before_delete(&lc, "sp-a", "abc").unwrap_err().contains("holding an ask"));
+        assert_eq!(*store.0.lock().unwrap(), vec!["show sp-a".to_string()]);
     }
 
     #[test_id(t9dskua)]
