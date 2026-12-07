@@ -613,6 +613,25 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
     serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
+/// The two marks move a duty in the lifecycle store.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![
+        Declared { delivers: Delivery::Store { write: "marks a duty due", read: &["list-duties", "--state", "DUE"], holds: "composition-due" }, drive: |hosted, drive| open_and_mark(hosted, drive, MARK_DUE, "composition-due") },
+        Declared { delivers: Delivery::Store { write: "marks a duty overdue", read: &["list-duties", "--overdue"], holds: "composition-overdue" }, drive: |hosted, drive| open_and_mark(hosted, drive, MARK_OVERDUE, "composition-overdue") },
+    ]
+}
+
+/// A duty opened at the store the composition's settings name, then marked by `effect`.
+fn open_and_mark(hosted: &crate::compose::Hosted, drive: &crate::compose::Drive, effect: &str, owner: &str) -> Result<(), String> {
+    let store = LcClient::socket(drive.settings.lc_socket.clone());
+    let opened = store.call(&["create-duty", "--owner", owner, "--text", "a duty to mark", "--deadline", "1"]).map_err(|e| e.to_string())?;
+    if opened.code != 0 {
+        return Err(opened.why().to_string());
+    }
+    hosted.run(effect, &opened.out).map(|_| ())
+}
+
 /// The runner of [`MARK_DUE`]: the duty as the machine now holds it, and whether this call moved it.
 pub fn mark_due(lc: &LcClient, input: &str) -> Result<String, String> {
     mark(lc, input, "due")

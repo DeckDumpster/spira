@@ -10,7 +10,7 @@ use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::d::watch_runtime::*;
 
 fn config() -> Config {
-    Config { metrics_endpoint: "127.0.0.1:9".into(), run: "r".into(), persona: PERSONA.into(), max_files: MAX_FILES }
+    Config { run: "r".into(), persona: PERSONA.into(), max_files: MAX_FILES }
 }
 
 /// One repo pinning rust `pin`, with upstream stable `stable`; no node or python pin.

@@ -1182,14 +1182,14 @@ pub fn store(p: &archive::Paths, proc: &dyn runtime::ports::Proc, input: &str, m
     let job: Store = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let done = archive::store(p, proc, &job, now);
-    push_written(metrics);
+    push_written(metrics, archive::take_written());
     done
 }
 
 /// The runner of [`INDEX`].
 pub fn index(p: &archive::Paths, metrics: Option<&str>) -> Result<String, String> {
     let done = archive::index(p);
-    push_written(metrics);
+    push_written(metrics, archive::take_written());
     done
 }
 
@@ -1198,9 +1198,22 @@ pub const WRITTEN: &str = "spira_archive_bytes_written";
 
 static WRITTEN_TOTALS: std::sync::Mutex<BTreeMap<&'static str, u64>> = std::sync::Mutex::new(BTreeMap::new());
 
-fn push_written(endpoint: Option<&str>) {
+/// Where the runners of [`STORE`] and [`INDEX`] push what they wrote.
+pub fn metrics_edge(e: &crate::Effects) -> Option<&str> {
+    e.world.metrics_endpoint.as_deref()
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric(WRITTEN), drive: |hosted, _| {
+        push_written(metrics_edge(&hosted.effects), [("composition", 1)]);
+        Ok(())
+    } }]
+}
+
+fn push_written(endpoint: Option<&str>, written: impl IntoIterator<Item = (&'static str, u64)>) {
     let sink = spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-runtime");
-    for (kind, bytes) in archive::take_written() {
+    for (kind, bytes) in written {
         let total = {
             let mut totals = WRITTEN_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
             let t = totals.entry(kind).or_default();

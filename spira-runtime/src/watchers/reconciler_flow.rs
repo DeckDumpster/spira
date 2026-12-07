@@ -386,6 +386,15 @@ impl Handler for ReconcilerFlow {
     }
 }
 
+/// A flow verdict is recorded as a `reconciler-status` row.
+pub fn status_declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Row { family: reconciler_engine::io::STATUS_FAMILY, mark: "composition-flow" }, drive: |hosted, _| {
+        let statuses = Statuses { ts: tsd::now_iso(), rows: vec![serde_json::json!({ "invariant": "composition-flow", "status": "ok" })] };
+        run_with(hosted, STATUS, &statuses)
+    } }]
+}
+
 /// A flow alert is delivered to the Concierge's mailbox.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};

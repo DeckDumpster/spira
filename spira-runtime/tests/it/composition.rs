@@ -2,6 +2,7 @@
 //! at each edge, and requires every effect a hosted component declares to arrive at its edge.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,8 +10,9 @@ use reconciler_engine::table::MemIncidents;
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, SeededRng, VirtualClock};
 use runtime::units::{Backend, ScriptedUnits};
-use runtime::{EffectSpec, MemJournal, NullMarker};
+use runtime::{EffectSpec, Mark, Marker, MemJournal};
 use spira_lc::door::MemoryDoor;
+use spira_store::lc_call::LcClient;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::fixture::Capture;
 use spira_pub::{Options, Publisher};
@@ -29,6 +31,28 @@ struct Doubles {
     broker: Broker,
     clock: VirtualClock,
     units: Arc<ScriptedUnits>,
+    marks: Arc<Marks>,
+}
+
+/// Counts the handler calls the engine marked and cleared.
+#[derive(Default)]
+struct Marks {
+    set: AtomicUsize,
+    cleared: AtomicUsize,
+}
+
+impl Marker for Marks {
+    fn set(&self, _: &Mark) -> runtime::Result<()> {
+        self.set.fetch_add(1, SeqCst);
+        Ok(())
+    }
+    fn clear(&self) -> runtime::Result<()> {
+        self.cleared.fetch_add(1, SeqCst);
+        Ok(())
+    }
+    fn take(&self) -> runtime::Result<Option<Mark>> {
+        Ok(None)
+    }
 }
 
 impl Doubles {
@@ -37,13 +61,19 @@ impl Doubles {
         let door = MemoryDoor::serve_file(&dir.path().join("lc.sock"), &dir.path().join("control.db")).expect("the control store opens");
         let clock = VirtualClock::new(NOW);
         let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
-        Doubles { dir, _door: door, metrics: Capture::start(), broker: Broker::up(), clock, units }
+        Doubles { dir, _door: door, metrics: Capture::start(), broker: Broker::up(), clock, units, marks: Arc::default() }
     }
 
     fn settings(&self) -> spira_runtime::Settings {
         let mut s = fixture();
         s.lc_socket = self.dir.path().join("lc.sock");
+        s.world.lc_socket = s.lc_socket.clone();
         s.metrics_endpoint = Some(self.metrics.addr.clone());
+        s.world.metrics_endpoint = s.metrics_endpoint.clone();
+        s.forge.metrics_endpoint = s.metrics_endpoint.clone();
+        s.run_dir = self.dir.path().join("run");
+        std::fs::create_dir_all(&s.run_dir).expect("the run directory");
+        s.world.run_dir = s.run_dir.clone();
         s
     }
 
@@ -60,6 +90,7 @@ impl Doubles {
             debug: false,
             incidents: Box::new(MemIncidents::default()),
             vm_pool: None,
+            marker: self.marks.clone(),
             clock: Arc::new(self.clock.clone()),
         }
     }
@@ -71,7 +102,11 @@ impl Doubles {
                 Delivery::Metric(name) => self.metrics.samples(0).iter().any(|s| s.name == *name),
                 Delivery::Topic { sample, .. } => !self.broker.retained(sample).is_empty(),
                 Delivery::Unit(call) => self.units.calls().iter().any(|c| c == call),
-                Delivery::Mail { mailbox } => has_file(&self.dir.path().join("mail").join(mailbox)),
+                Delivery::Mail { mailbox } => any_file(&self.dir.path().join("mail").join(mailbox), &|_| true),
+                Delivery::Alert { mailbox, subject } => any_file(&self.dir.path().join("mail").join(mailbox), &|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(subject))),
+                Delivery::Row { family, mark } => self.metrics.samples(0).iter().any(|s| (s.name == tsd::store::VALUE || s.name == tsd::store::ROW) && s.label("tsd_family") == Some(family) && s.labels.iter().any(|(_, v)| v == mark)),
+                Delivery::Store { read, holds, .. } => LcClient::socket(self.dir.path().join("lc.sock")).call(read).is_ok_and(|r| r.code == 0 && r.out.contains(holds)),
+                Delivery::Mark => self.marks.set.load(SeqCst) > 0 && self.marks.cleared.load(SeqCst) > 0,
             };
             if there || Instant::now() >= until { // clock-safe: caps the wait for the declared effect to reach its edge double
                 return there;
@@ -90,8 +125,8 @@ impl EffectRunner for Quiet {
     }
 }
 
-fn has_file(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.path().is_file() || has_file(&e.path())))
+fn any_file(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().map(|e| e.path()).any(|p| if p.is_file() { wanted(&p) } else { any_file(&p, wanted) }))
 }
 
 fn name_of(delivery: &Delivery) -> String {
@@ -100,6 +135,10 @@ fn name_of(delivery: &Delivery) -> String {
         Delivery::Topic { family, .. } => format!("publishes {family} to the broker"),
         Delivery::Unit(call) => format!("asks the unit backend to {call}"),
         Delivery::Mail { mailbox } => format!("delivers mail to the {mailbox} mailbox"),
+        Delivery::Alert { mailbox, subject } => format!("delivers the alert '{subject}' to the {mailbox} mailbox"),
+        Delivery::Row { family, .. } => format!("pushes a {family} row to the metrics endpoint"),
+        Delivery::Store { write, .. } => format!("{write} in the lifecycle store"),
+        Delivery::Mark => "marks a handler call at the marker".into(),
     }
 }
 
@@ -110,7 +149,7 @@ fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Set
     let advance = move |ms: u64| clock.advance(ms);
     let turns = |hosted: &Hosted| {
         let startup = Arc::new(spira_runtime::Startup::new(Duration::from_secs(10)));
-        let (engine, _) = hosted.boot(settings, MemJournal::new(), Arc::new(NullMarker), &startup)?;
+        let (engine, _) = hosted.boot(settings, MemJournal::new(), &startup)?;
         let mut driver = VirtualDriver::new(engine, doubles.clock.clone(), Arc::new(Quiet));
         driver.run_until(doubles.clock.now_ms() + 60_000).map_err(|e| e.to_string())
     };

@@ -94,12 +94,27 @@ pub const REFUSED: &str = "spira_forge_changed_refused";
 pub const DROPPED: &str = "spira_forge_changed_dropped";
 pub const CAUGHT_UP: &str = "spira_forge_changed_caught_up";
 
+/// A received delivery is counted at the metrics endpoint.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric(RECEIVED), drive: |hosted, _| {
+        hosted.forge_counts.received();
+        Ok(())
+    } }]
+}
+
 /// Refusals and drops, counted by reason, and every count pushed as OTLP when a sink is held.
 #[derive(Default)]
 pub struct Counts {
     by_reason: Mutex<BTreeMap<&'static str, u64>>,
     pushed: Mutex<BTreeMap<String, u64>>,
     metrics: Option<QueuedMetrics>,
+}
+
+impl std::fmt::Debug for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Counts").field("by_reason", &self.by_reason).finish_non_exhaustive()
+    }
 }
 
 impl Counts {
@@ -361,6 +376,7 @@ pub struct Admit {
     pub repos: BTreeSet<String>,
     pub kinds: BTreeSet<ForgeKind>,
     pub catchup: Handles,
+    pub counts: Arc<Counts>,
 }
 
 /// Every registered repository with a forge remote, and `SPIRA_GH_INTAKE_REPO`, as lowercase `owner/name` slugs. Reads git config: blocking.
@@ -623,7 +639,7 @@ pub struct ForgeHook {
 
 impl ForgeHook {
     pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>, admit: Admit, clock: Arc<dyn Clock>) -> Result<Self, String> {
-        let Admit { repos, kinds, catchup: handles } = admit;
+        let Admit { repos, kinds, catchup: handles, counts } = admit;
         let num = |k: &str| -> Result<u64, String> { cfg(k)?.trim().parse::<u64>().map_err(|_| format!("{k}: not a number")) };
         let port = match cfg("SPIRA_FORGE_HOOK_PORT")?.trim() {
             "" => None,
@@ -643,7 +659,7 @@ impl ForgeHook {
             max_bytes: num("SPIRA_FORGE_HOOK_MAX_BYTES")? as usize,
             io,
             max_conns: (num("SPIRA_FORGE_HOOK_MAX_CONNS")? as usize).max(1),
-            counts: Arc::new(Counts::pushing_to(MetricsSink::for_component(Some(cfg("SPIRA_METRICS_ENDPOINT")?.as_str()), "spira-runtime"))),
+            counts,
             catchup,
         })
     }
