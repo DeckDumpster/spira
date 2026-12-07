@@ -1,4 +1,4 @@
-//! `incident.alarms`: the alarms pass as a scheduler task. Each tick reads the store's
+//! `incident.alarms`: the alarms pass as a scheduler task. Each pass reads the store's
 //! `section snapshot` and the attempt record, pages the page-on-raise conditions through
 //! `incident::page::decide` against the carried rows, files the floor's one standing ask, and
 //! publishes the Alarms section. The carry holds the page rows, the floor's
@@ -309,7 +309,7 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("status")];
 
-/// An observe owes one wake: the Alarms section reaching its target latency.
+/// An observe arms one deadline: the Alarms section reaching its target latency.
 fn due_on(snap: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
     let Input::Observed(snap) = snap else { return None };
     Some(republish_due(snap, now_ms)).filter(|at| *at > now_ms)
@@ -320,7 +320,12 @@ fn republish_due(snap: &Snapshot, now_ms: u64) -> u64 {
     ap::republish_at(&ap::seen(&snap.section_snapshot), now_ms / 1000).saturating_add(1) * 1000
 }
 
-super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_on(_cfg: &Cfg, _carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(input, now_ms) } }, failure = super::kit::plain_failure);
+/// With no period, nothing else retries a publish the store refused before the next deadline.
+fn retry_at(cfg: &Cfg, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+    (effect == PUBLISH && !ok).then(|| super::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap)).flatten()
+}
+
+super::hosted!(IncidentAlarms, extra = { const RETRY_PROBE: bool = true; const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_after_outcome(cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> { retry_at(cfg, effect, ok, now_ms) } fn due_on(_cfg: &Cfg, _carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod due_tests {

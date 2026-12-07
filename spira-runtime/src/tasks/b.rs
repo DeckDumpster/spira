@@ -8,7 +8,7 @@
 //! [`kit`] is the shape every family B and C task shares: the tick, the observe probe, the
 //! carried state and the acceptance helpers T1–T6 are written against.
 
-use super::{Duty, Period, Reads, Task};
+use super::{Reads, Task};
 
 /// `Stub` and `Handler` for a stub module's handler struct `$ty`, which has fields `cadence`
 /// and `cfg`, beside the module's `SPEC`, `KEYS`, `CADENCE_KEY`, `TICK`, `Snapshot`, `Carry`,
@@ -236,7 +236,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
         forge: &[], topics: &[],
-        period: Some(Period::new(Duty::Heartbeat, "the Alarms section goes stale unless it is observed again inside its maximum age", cadence_ms::<IncidentAlarms>)),
+        period: None,
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, _| incident_alarms::observe_with(&lc(e), &e.world.run_dir, now_ms())),
@@ -964,16 +964,15 @@ pub mod kit {
         fn an_idle_hour_of_family_b_runs_none_of_its_observes() {
             use runtime::Executor;
             let s = crate::settings::fixture();
-            let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.period.is_none()).collect();
-            let kept: Vec<&str> = b_rows().iter().filter(|row| row.period.is_some()).map(|row| row.name).collect();
-            assert_eq!(kept, [crate::tasks::b::incident_alarms::NAME], "only the row whose published section ages keeps a period");
+            // `incident.alarms` owes its section a republish deadline; its own tests cover its idle hour.
+            let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.name != crate::tasks::b::incident_alarms::NAME).collect();
             let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
             let clock = runtime::ports::VirtualClock::new(0);
             let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
             let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
             changes.set(1);
             for row in &rows {
-                assert!(row.period.is_none(), "{} still has a period", row.name);
+                assert!(row.period.is_none(), "{} has a period", row.name);
                 let (_, stream, kind) = (row.boot)();
                 e.start(stream, kind);
             }
@@ -1003,7 +1002,6 @@ pub mod kit {
         fn every_declared_cause_of_a_family_b_row_wakes_it_once() {
             let s = crate::settings::fixture();
             for row in b_rows() {
-                let row = &Task { period: None, ..*row };
                 let causes: Vec<(String, bool)> = row.reads.prefixes().iter().map(|p| (format!("{p}x"), false)).chain((row.files)(&s).iter().map(|f| (f.display().to_string(), true))).collect();
                 for (cause, is_file) in causes {
                     let mut r = row_rig_answering(row, &s, |effect| quiet(effect).into());
