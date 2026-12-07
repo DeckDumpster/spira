@@ -926,6 +926,25 @@ pub(crate) mod observe_store_calls {
         });
     }
 
+    #[test_id(tvr5hc3)]
+    #[test]
+    fn an_observed_hold_whose_review_date_survives_only_on_its_raise_is_not_judged_stalled() {
+        in_own_process(module_path!(), |dir| {
+            let fake = Arc::new(Fake::default());
+            fake.more_rows.lock().unwrap().push(json!({ "bead_id": "sp-held", "state": "REWORK", "version": "1", "holds": "[\"manual\"]", "stack": "{}", "reason": "gate red", "manual_hold": { "at": 1, "detail": "review-by:2999-01-01 the concierge lifts it" } }));
+            let sock = dir.join("lc.sock");
+            serve(&sock, fake);
+            let e = spira_runtime::Effects { world: spira_runtime::world::World { lc_socket: sock, run_dir: dir.join("run"), ..Default::default() }, units: Some(Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)))), ..Default::default() };
+            let observed: sp::Snapshot = serde_json::from_str(&sp::observe(&e, "{}").expect("the observe answers")).unwrap();
+            let held: Vec<sp::Row> = observed.rows.iter().flatten().filter(|r| r.id == "sp-held").cloned().collect();
+            assert_eq!(held.len(), 1, "{observed:?}");
+            let plan = sp::Bead { id: "sp-held".into(), labels: vec!["plan".into()], status: "open".into(), ..Default::default() };
+            let snap = sp::Snapshot { beads: Some(vec![plan]), rows: Some(held), plan_ready: Some(0), now_ms: observed.now_ms, ..Default::default() };
+            let (_, acts) = sp::decide(&Default::default(), &snap);
+            assert!(!acts.iter().any(|a| a.effect == sp::REFLECT), "{acts:?}");
+        });
+    }
+
     #[test_id(t9w6hz3)]
     #[test]
     fn an_observe_names_the_rework_red_the_deny_list_has_left_behind_and_the_next_expiry() {

@@ -126,6 +126,7 @@
 //! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
 //! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
 //! `sentinel::reflect`, started as a unit appending to `reflect.log`).
+//! CHECK 2d's starvation and CHECK 8 leave out work `bead_sweep::parked_until` calls parked.
 //!
 //! The label and note writes go through the store's doors; `recompute-blocked`
 //! has no door yet, so CHECK 3's act refuses naming the verb rather than fork bd. CHECK 1's
@@ -153,6 +154,7 @@ use super::kit::{self, Act, Shape};
 use crate::held_inputs::{held_registry, stamp};
 use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
+use crate::watchers::bead_sweep;
 use crate::Effects;
 
 pub const NAME: &str = "sentinel-pass";
@@ -281,6 +283,9 @@ pub struct Row {
     /// The session that reserved the row for a directed claim.
     #[serde(default)]
     pub takeover_owner: Option<String>,
+    /// The detail the row's manual hold was raised with.
+    #[serde(default)]
+    pub hold_review: Option<String>,
 }
 
 /// The landing leg's last status, as its `unit.ran` body or the `landing` task's carry reports it.
@@ -459,6 +464,11 @@ fn lc_row(r: &Row) -> sentinel::model::LcRow {
     }
 }
 
+/// The epoch second until which `r` is deliberately parked at `now`.
+fn parked_until(r: &Row, now: i64) -> Option<i64> {
+    bead_sweep::parked_until(&r.holds, r.reason.as_deref().unwrap_or_default(), r.hold_review.as_deref(), now as f64)
+}
+
 fn model_bead(b: &Bead) -> sentinel::model::Bead {
     let dep = |t: &String, kind: &str| sentinel::model::Dep { depends_on_id: Some(t.clone()), r#type: Some(kind.into()), ..sentinel::model::Dep::default() };
     sentinel::model::Bead {
@@ -614,7 +624,9 @@ fn check2d(next: &mut Carry, rows: &[Row], v: &sentinel::pass_checks::View, snap
         let title = format!("{subject}, {age}s old");
         announce(&next.starved_asked, &mut standing, finding(&bead, &subject), &title, "the marker lapses on its own; the next claim attempt re-records it if the conflict stands", acts);
     }
-    let (held, ready, starved) = pc::starvation(v.rows);
+    let parked: HashSet<&str> = rows.iter().filter(|r| parked_until(r, now).is_some()).map(|r| r.id.as_str()).collect();
+    let unparked: Vec<sentinel::model::LcRow> = v.rows.iter().filter(|r| !parked.contains(r.bead_id.as_str())).cloned().collect();
+    let (held, ready, starved) = pc::starvation(&unparked);
     if starved {
         let title = format!("{held} of {ready} READY beads are held — the builder queue is starved");
         announce(&next.starved_asked, &mut standing, finding("-", &title), &title, "withdraw holds whose cause is gone: spira-lc list --hold ask", acts);
@@ -794,10 +806,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         acts.push(Act::new(CALL_WANTED, format!("plan_ready:{now}")).with_input(serde_json::json!({"plan_ready": snap.plan_ready}).to_string()));
     }
     // CHECK 8: judgement, when the plan is starved and nothing moved, once per cooldown.
+    let parked: HashSet<&str> = snap.rows.iter().flatten().filter(|r| parked_until(r, now).is_some()).map(|r| r.id.as_str()).collect();
+    let stuck: Vec<&String> = open_plan.iter().filter(|id| !parked.contains(id.as_str())).collect();
     let last = carry.inference_last_ms.map_or(0, |ms| (ms / 1000) as i64);
-    if snap.rows.is_some() && pc::should_judge(plan_ready, plan_inprog, open_plan.len(), progress(&acts), last, now, snap.inference_every_secs as i64) == Judge::Yes {
+    if snap.rows.is_some() && pc::should_judge(plan_ready, plan_inprog, stuck.len(), progress(&acts), last, now, snap.inference_every_secs as i64) == Judge::Yes {
         next.inference_last_ms = Some(snap.now_ms);
-        let ids: Vec<String> = open_plan.iter().take(pc::REFLECT_IDS).cloned().collect();
+        let ids: Vec<String> = stuck.into_iter().take(pc::REFLECT_IDS).cloned().collect();
         acts.push(act(REFLECT, format!("reflect:{now}"), Write { ids, ..Write::default() }));
     }
     next.state = if landing { State::AwaitingLanding } else if acts.is_empty() { State::Idle } else { State::Acting };
@@ -903,6 +917,7 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
         if row.holds.iter().any(|h| h == "ask") {
             at.extend(row.updated_at_ms.map(|t| t + grace_ms));
         }
+        at.extend(parked_until(row, (now / 1000) as i64).map(|due| due as u64 * 1000));
     }
     if let Some(age) = snap.land_age_secs.filter(|_| !snap.landing_active && landable_work(snap)) {
         at.push(match next.land_escalated_at_ms {
@@ -1120,6 +1135,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let listed = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok();
     let at_tip = |id: &str, tip: &str| reg.as_ref().is_some_and(|reg| reg.names().into_iter().filter_map(|n| reg.root(&n)).any(|root| branch_tip(std::path::Path::new(&root), id).as_deref() == Some(tip)));
     (snap.rejudge, snap.deny_expiry_ms) = rejudge_view(listed.as_deref().unwrap_or_default(), at_tip, spira_config::unit_tier::registry_deny_list, snap.now_ms / 1000);
+    let listed_raises = crate::world::manual_raises(listed.as_deref().unwrap_or_default());
     let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);
@@ -1185,9 +1201,10 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
             }
         }
     }
+    let mut raised = listed_raises;
     snap.rows = rows.map(|v| {
         v.into_iter()
-            .map(|r| Row { version: r.version.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0), lease_until_ms: r.lease_until.map(|s| s.max(0) as u64 * 1000), updated_at_ms: r.updated_at.map(|s| s.max(0) as u64 * 1000), id: r.bead_id, state: r.state, holds: r.holds, holder: r.holder, stack: r.stack, reason: r.reason, tip: r.tip, stack_tips: r.stack_tips, known_red: r.known_red, takeover_owner: r.takeover_owner })
+            .map(|r| Row { hold_review: raised.remove(&r.bead_id), version: r.version.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0), lease_until_ms: r.lease_until.map(|s| s.max(0) as u64 * 1000), updated_at_ms: r.updated_at.map(|s| s.max(0) as u64 * 1000), id: r.bead_id, state: r.state, holds: r.holds, holder: r.holder, stack: r.stack, reason: r.reason, tip: r.tip, stack_tips: r.stack_tips, known_red: r.known_red, takeover_owner: r.takeover_owner })
             .collect()
     });
     let plan = plan_labels(&snap.labels).join(",");
@@ -1595,7 +1612,7 @@ mod fact_effect_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, Bead, Carry, Row, Snapshot, CADENCE_MS, INCIDENT_EVENT, RECOMPUTE_BLOCKED, ROW_PARTS};
+    use super::{decide, next_due, Bead, Carry, Row, Snapshot, CADENCE_MS, INCIDENT_EVENT, RECOMPUTE_BLOCKED, REFLECT, ROW_PARTS};
     use crate::tasks::a::kit::Act;
 
     const NOW: u64 = 1_793_000_000_000;
@@ -1643,6 +1660,49 @@ mod tests {
             now_ms: NOW,
             ..Snapshot::default()
         }
+    }
+
+    /// Three open plan items, nothing ready or working, each under a manual hold.
+    fn all_held(reason: &str) -> Snapshot {
+        let held = |id: &str| Row { holds: vec!["manual".into()], reason: Some(reason.into()), ..ready(id, false) };
+        Snapshot {
+            beads: Some(vec![bead("sp-0", &[]), bead("sp-1", &[]), bead("sp-2", &[])]),
+            rows: Some(vec![held("sp-0"), held("sp-1"), held("sp-2")]),
+            plan_ready: Some(0),
+            now_ms: NOW,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test_id(thuyqoq)]
+    #[test]
+    fn a_plan_held_inside_its_review_time_is_not_judged_stalled() {
+        let dated = "review-by:2027-01-01 the concierge lifts it";
+        let mut replaced = all_held("gate red");
+        replaced.rows.iter_mut().flatten().for_each(|r| r.hold_review = Some(dated.into()));
+        for snap in [all_held(dated), replaced] {
+            let (carry, acts) = decide(&Carry::default(), &snap);
+            assert!(of(&acts, REFLECT).is_empty(), "{acts:?}");
+            assert_eq!(next_due(&snap, &carry), Some(1_798_848_000_000), "the pass looks again when the holds fall due");
+        }
+    }
+
+    #[test_id(tsgrk0a)]
+    #[test]
+    fn a_plan_held_past_its_review_time_or_with_none_is_judged() {
+        for reason in ["review-by:2026-01-01 the concierge lifts it", "the concierge lifts it"] {
+            let (_, acts) = decide(&Carry::default(), &all_held(reason));
+            assert_eq!(of(&acts, REFLECT).len(), 1, "{reason}: {acts:?}");
+        }
+    }
+
+    #[test_id(tz241fw)]
+    #[test]
+    fn work_held_inside_its_review_time_does_not_starve_the_builder_queue() {
+        let (_, parked) = decide(&Carry::default(), &all_held("review-by:2027-01-01 the concierge lifts it"));
+        assert!(of(&parked, INCIDENT_EVENT).is_empty(), "{parked:?}");
+        let (_, overdue) = decide(&Carry::default(), &all_held("review-by:2026-01-01 the concierge lifts it"));
+        assert_eq!(of(&overdue, INCIDENT_EVENT).len(), 1, "{overdue:?}");
     }
 
     fn later(snap: Snapshot) -> Snapshot {

@@ -1130,8 +1130,17 @@ impl World {
         tsd_lifecycle_export::check(&lc, &metrics)
     }
 
-    fn flow_live(&self) -> Result<Vec<spira_store::lc_state::Row>, String> {
-        spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))
+    /// The live rows, and when each one parked inside its review time at `now` falls due.
+    fn flow_live(&self, now: u64) -> Result<(Vec<spira_store::lc_state::Row>, BTreeMap<String, i64>), String> {
+        let listed = self.lc_listed(&["list", "--live"])?;
+        let rows = spira_store::lc_state::parse_rows(&listed).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+        let raw: Vec<Value> = serde_json::from_str(listed.trim()).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+        let raised = manual_raises(&listed);
+        let parked = raw.iter().filter_map(sweep_row).filter_map(|r| {
+            let until = bead_sweep::parked_until(&r.holds, &r.reason, raised.get(&r.id).map(String::as_str), now as f64)?;
+            Some((r.id, until))
+        });
+        Ok((rows, parked.collect()))
     }
 
     /// Each repository's landings from the lifecycle's own landing record, with the unheld work waiting on it.
@@ -1177,12 +1186,13 @@ impl World {
         let export = self.flow_export();
         let (velocity_floor, dwell_limit) = (self.velocity_floor, self.dwell_limit);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
-        let live = self.flow_live();
-        let (velocity, velocity_ages) = match live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p)) {
+        let live = self.flow_live(p.now);
+        let (velocity, velocity_ages) = match live.as_ref().map_err(String::clone).and_then(|(rows, _)| self.flow_velocity(rows, &p)) {
             Ok((repos, ages)) => (Ok(repos), ages),
             Err(e) => (Err(e), None),
         };
-        let backlog = live.and_then(|rows| self.flow_backlog(rows));
+        let hold_falls_due = live.as_ref().ok().and_then(|(_, parked)| parked.values().min()).map(|at| *at as u64);
+        let backlog = live.and_then(|(rows, parked)| self.flow_backlog(rows.into_iter().filter(|r| !parked.contains_key(&r.bead_id)).collect()));
         let mut backlog_turns = None;
         if let Ok(count) = &backlog {
             let _ = flow::record_backlog_in_process(&self.run_dir, p.now, *count, (p.baseline_hours * 1800.0) as u64);
@@ -1205,7 +1215,7 @@ impl World {
             Ok((wall, ages)) => (Ok(wall), ages),
             Err(e) => (Err(e), None),
         };
-        let next_change = [velocity_ages, backlog_turns, stage_ages, slots_settle, sentinel_ages].into_iter().flatten().min();
+        let next_change = [velocity_ages, backlog_turns, hold_falls_due, stage_ages, slots_settle, sentinel_ages].into_iter().flatten().min();
         serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel, next_change }).map_err(|e| e.to_string())
     }
 
@@ -2098,6 +2108,12 @@ fn strings(v: &Value) -> Vec<String> {
 /// The raise of the manual hold a listed row stands under; `None` when its record has none.
 fn manual_hold_of(r: &Value) -> Option<&Value> {
     Some(&r["manual_hold"]).filter(|m| m.is_object())
+}
+
+/// The detail each row of a lifecycle `list` had its manual hold raised with, by bead id.
+pub fn manual_raises(listed: &str) -> BTreeMap<String, String> {
+    let rows: Vec<Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), manual_hold_of(r)?["detail"].as_str()?.to_string()))).collect()
 }
 
 fn sweep_row(r: &Value) -> Option<Row> {
