@@ -29,7 +29,7 @@ The scheduler's cadence key is `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, the lon
 | File | Format |
 |---|---|
 | `<run>/reconciler.log` | One line per decision. |
-| `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output and cached verdicts. |
+| `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-deny-list`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output, the registry snapshot lint reads (`test-registry deny-list`) and cached verdicts. A cached lint verdict stands only while the registry rows are unchanged. |
 
 The hold sweep and the reminders carry their own state in their tasks' journaled books (`hold-sweep.json` for a shell reader of the sweep's last run).
 

@@ -11,6 +11,10 @@ pub fn main_health_log(run: &Path, class: &str) -> PathBuf {
     run.join(format!("main-health-{class}.log"))
 }
 
+pub fn main_health_deny_list(run: &Path) -> PathBuf {
+    run.join("main-health-deny-list")
+}
+
 pub fn main_health_cache(run: &Path) -> PathBuf {
     run.join("main-health-verdicts.json")
 }
