@@ -28,6 +28,12 @@ enum Scene {
     RoundStays,
     /// An open PR that the forge reports merged from `MERGED_AT`.
     Merged,
+    /// A green PR whose settle finds the queue lock busy.
+    LockBusy,
+    /// The forge answers nothing about the record's PR.
+    Unanswered,
+    /// The fetch of the forge branch fails.
+    FetchFails,
 }
 
 const RELEASED_AT: u64 = NOW + 200_000;
@@ -61,7 +67,8 @@ impl EffectRunner for Forge {
             return Err("the forge refused".into());
         }
         if spec.name != publish::OBSERVE {
-            return Ok(String::new());
+            let busy = matches!(self.scene, Scene::LockBusy) && spec.name == publish::SETTLE;
+            return Ok(if busy { r#"{"settled":false,"busy":true}"#.into() } else { String::new() });
         }
         let rec = publish::PublishRec { pr: 55, head: "h1".into(), branch: "spira/publish/1".into(), opened: OPENED_S, ..publish::PublishRec::default() };
         let (pr, pr_word, head_sha, holds) = match self.scene {
@@ -69,6 +76,9 @@ impl EffectRunner for Forge {
             Scene::RoundHolds => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() }, "", "h2", now < RELEASED_AT),
             Scene::RoundStays => (publish::Pr::Open { ci: "red".into(), behind: true, tries: 0, fail: String::new() }, "", "h2", true),
             Scene::Merged if now >= MERGED_AT => (publish::Pr::Gone, "MERGED", "h1", false),
+            Scene::LockBusy => (publish::Pr::Open { ci: "green".into(), behind: false, tries: 0, fail: String::new() }, "", "h1", false),
+            Scene::Unanswered => (publish::Pr::Unknown, "", "h1", false),
+            Scene::FetchFails => (publish::Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() }, "", "h1", false),
             Scene::Merged => (publish::Pr::Open { ci: "pending".into(), behind: false, tries: 0, fail: String::new() }, "", "h1", false),
         };
         let repo = publish::Repo {
@@ -84,6 +94,8 @@ impl EffectRunner for Forge {
             round_holds_hypervisor: holds,
             observed_at: now / 1000,
             kept,
+            unanswered: matches!(self.scene, Scene::Unanswered),
+            fetch_error: matches!(self.scene, Scene::FetchFails).then(|| "no route".to_string()),
             ..publish::Repo::default()
         };
         Ok(serde_json::to_string(&publish::Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true }).unwrap())
@@ -187,4 +199,15 @@ fn the_retry_after_a_failed_effect_reads_the_forge_though_another_wake_came_betw
     let deliveries = vec![(MERGED_AT + 500, pull_request("merged")), (MERGED_AT + 600_000, round_released())];
     let forge = run_failing(Scene::Merged, publish::RETIRE, deliveries, MERGED_AT + publish::CADENCE_MS + 60_000);
     assert_eq!(*forge.told_to_read.lock().unwrap(), [false, true, false, true], "{:?}", forge.asked.lock().unwrap());
+}
+
+#[test_id(tgnj2l8)]
+#[test]
+fn a_busy_lock_or_a_read_the_forge_did_not_answer_is_read_again_and_not_before() {
+    for (scene, after) in [(Scene::LockBusy, publish::MIN_GAP_MS), (Scene::Unanswered, publish::CADENCE_MS), (Scene::FetchFails, publish::CADENCE_MS)] {
+        let forge = run(scene, vec![], NOW + after + 20_000);
+        let looks = forge.times(publish::OBSERVE);
+        assert_eq!(*forge.told_to_read.lock().unwrap(), [false, true], "after {after} ms: {looks:?}");
+        assert!((after..after + 1_000).contains(&(looks[1] - looks[0])), "read again {} ms later", looks[1] - looks[0]);
+    }
 }

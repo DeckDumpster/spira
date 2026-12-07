@@ -1627,13 +1627,18 @@ impl Engine {
                     settled.push(name.clone());
                 }
             }
+            // Overflow says "any store key"; a forge delivery still waiting is not one and stays.
+            let overflow = |keys: &mut BTreeSet<String>| {
+                keys.retain(|k| k.starts_with(FORGE_KIND_PREFIX));
+                keys.insert(STORE_KEYS_OVERFLOW.to_string());
+            };
             if t.wake.keys && delay.is_some() {
                 if change.reload {
-                    t.pending_keys = BTreeSet::from([STORE_KEYS_OVERFLOW.to_string()]);
+                    overflow(&mut t.pending_keys);
                 } else if !t.pending_keys.contains(STORE_KEYS_OVERFLOW) {
                     t.pending_keys.extend(moved.clone().filter(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map(|k| format!("{STORE_KEY_PREFIX}{k}")));
                     if t.pending_keys.len() > WINDOW {
-                        t.pending_keys = BTreeSet::from([STORE_KEYS_OVERFLOW.to_string()]);
+                        overflow(&mut t.pending_keys);
                     }
                 }
             }
@@ -3352,6 +3357,23 @@ mod tests {
         forge_changed(&mut e, "d3", "acme/widgets", ForgeKind::Check, None);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "pr"), 2, "a kind no row declares wakes nothing");
+    }
+
+    #[test_id(tc1wcud)]
+    #[test]
+    fn a_store_reload_before_the_tick_keeps_the_forge_delivery_still_waiting() {
+        let (clock, changes) = quiet();
+        let seen = Seen::default();
+        let wake = crate::event::Wake { reads: vec!["lifecycle/"], forge: vec![ForgeKind::PullRequest], keys: true, min_gap_ms: 30_000, ..Default::default() };
+        let mut e = started(vec![Registration::new("a", Looker { tag: "a", seen: seen.clone() }).with_wake(wake)], &clock, &changes).with_forge_repos(["acme/widgets".to_string()].into());
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::PullRequest, Some(3));
+        let reload = StoreChanged { rev: 2, reload: true, ..Default::default() };
+        e.submit("c1", STORE_STREAM, reload.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(30_000);
+        e.run_until_idle().unwrap();
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert!(last.contains(&format!("{FORGE_KIND_PREFIX}pull_request")) && last.contains(&STORE_KEYS_OVERFLOW.to_string()), "{last:?}");
     }
 
     struct Acting(&'static str);

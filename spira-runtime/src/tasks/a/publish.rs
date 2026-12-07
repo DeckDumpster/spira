@@ -18,7 +18,8 @@
 //! - No period. Woken by `queue.step.publish_wanted{repo}` (replacing `ops/simple.rs:522`), by the
 //!   pull-request and push kinds of `forge.changed`, by a change under its reads, and at the moment an open PR goes stale.
 //! - The forge is read, and its branch fetched, only on `publish_wanted`, a delivery, a land-ref move, a due this
-//!   task armed (deferral, no-run bound, retry) or in a process that has not read the repo yet. Any other wake
+//!   task armed (deferral, no-run bound, retry), in a process that has not read the repo yet, or once a stop under
+//!   which it was last read is lifted. Any other wake
 //!   decides from the last read, and not at all once that read has been acted on or the record has changed.
 //! - Single-flight per repo; today the queue lock (`ops/publish.rs:474`, `lock.rs:142`); a busy lock
 //!   is "retry next tick", not a failure (`:477`).
@@ -273,6 +274,9 @@ pub struct Repo {
     pub red_marker: Option<String>,
     pub fix_forward_live: bool,
     pub round_holds_hypervisor: bool,
+    /// The forge did not answer `pr-state`, `check-status` or `pr-list-open`.
+    #[serde(default)]
+    pub unanswered: bool,
     /// The forge half is the last read's, not asked again.
     #[serde(default)]
     pub kept: bool,
@@ -861,6 +865,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
 pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let (mut next, mut acts) = (carry.clone(), vec![]);
     if !snap.world_running {
+        // A new read is not the one that was acted on, halted or not.
+        for (name, _) in snap.repos.iter().filter(|(_, r)| !r.kept) {
+            if let Some(rc) = next.repos.get_mut(name) {
+                rc.spent = false;
+            }
+        }
         return (next, acts);
     }
     for (name, repo) in &snap.repos {
@@ -935,7 +945,7 @@ impl Handler for Publish {
                     let mut rc = next.repos.get(name).cloned().unwrap_or_default();
                     rc.look_at_ms = look_in_s(&self.policy, &rc, repo).map_or(0, |s| ev.at + s * 1000);
                     if !repo.kept {
-                        let unanswered = repo.fetch_error.is_some() || (repo.publish_rec.is_some() && repo.pr == Pr::Unknown);
+                        let unanswered = repo.unanswered || repo.fetch_error.is_some();
                         rc.retry_at_ms = if unanswered { ev.at + CADENCE_MS } else { 0 };
                     }
                     store(&mut next, name, rc);
@@ -1039,6 +1049,9 @@ pub mod edge {
         pr: Pr,
         pr_word: String,
         open_publish_prs: Vec<u64>,
+        unanswered: bool,
+        /// A stopped lane's read skips the open PRs, so it does not serve the lane once released.
+        stopped: bool,
     }
 
     /// The last read of each repo, in this process only: a restart reads again.
@@ -1059,14 +1072,19 @@ pub mod edge {
             None => (None, None),
         };
         let diverged = forge_sha.as_ref().map(|f| !at_forge && git(dir, &["merge-base", "--is-ancestor", f, head_sha], Duration::from_secs(10)).is_err());
-        let mut pr_word = String::new();
+        let (mut pr_word, mut unanswered) = (String::new(), false);
+        let mut answer = |reply: forge::client::Reply| {
+            let out = reply.stdout();
+            unanswered |= out.is_none();
+            out
+        };
         let pr = match rec {
             None => Pr::Unknown,
             Some(rec) => {
                 let n = rec.pr.to_string();
-                match forge_call(dir, "pr-state", &[&n], None)?.stdout().map(|s| s.trim().to_ascii_uppercase()) {
+                match answer(forge_call(dir, "pr-state", &[&n], None)?).map(|s| s.trim().to_ascii_uppercase()) {
                     Some(s) if s == "OPEN" => {
-                        let status = forge_call(dir, "check-status", &[&n, &rec.branch], None)?.stdout().unwrap_or_default();
+                        let status = answer(forge_call(dir, "check-status", &[&n, &rec.branch], None)?).unwrap_or_default();
                         let ci = ci_label(&status);
                         Pr::Open { ci: ci.into(), behind: rec.head != head_sha, tries: u32::from(rec.rerun) + u32::from(rec.alarmed), fail: if ci == "red" { queue::ops::verdict::red_suites_csv(&status) } else { String::new() } }
                     }
@@ -1081,9 +1099,9 @@ pub mod edge {
         let open_publish_prs = if !asks_open_prs(target.is_some(), stopped, rec.is_some(), at_forge) {
             Vec::new()
         } else {
-            forge_call(dir, "pr-list-open", &[], None)?.stdout().unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).filter(|(_, b)| b.starts_with("spira/publish/")).filter_map(|(n, _)| n.trim_start_matches('#').parse().ok()).collect()
+            answer(forge_call(dir, "pr-list-open", &[], None)?).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).filter(|(_, b)| b.starts_with("spira/publish/")).filter_map(|(n, _)| n.trim_start_matches('#').parse().ok()).collect()
         };
-        Ok(Seen { head_sha: head_sha.to_string(), rec_pr: rec.map(|r| r.pr), forge_sha, fetch_error, diverged, pr, pr_word, open_publish_prs })
+        Ok(Seen { head_sha: head_sha.to_string(), rec_pr: rec.map(|r| r.pr), forge_sha, fetch_error, diverged, pr, pr_word, open_publish_prs, unanswered, stopped })
     }
 
     /// The probe: per `queue.local` repo, its record, its PR on the forge, the two heads and
@@ -1119,7 +1137,7 @@ pub mod edge {
             let at_forge = target.as_ref().is_some_and(|(remote, branch)| crate::unpublished::published(std::path::Path::new(&dir), &landref, remote, branch));
             let publish_rec = queue_kv(e, &name, "publish").as_ref().and_then(publish_rec);
             let stopped = spira_config::scoped_stop::stop_for(&e.world.run_dir, &name, "publish").is_some();
-            let last = kept().get(&name).filter(|s| s.head_sha == head_sha).cloned();
+            let last = kept().get(&name).filter(|s| s.head_sha == head_sha && (stopped || !s.stopped)).cloned();
             let reused = last.is_some();
             let mut seen = match last {
                 // The record moved or the read was acted on: what it said is no longer the forge.
@@ -1134,12 +1152,12 @@ pub mod edge {
             if at_forge {
                 (seen.forge_sha, seen.fetch_error, seen.diverged) = (Some(head_sha.clone()), None, Some(false));
             }
-            let Seen { forge_sha, fetch_error, diverged, pr, pr_word, open_publish_prs, .. } = seen;
+            let Seen { forge_sha, fetch_error, diverged, pr, pr_word, open_publish_prs, unanswered, .. } = seen;
             let red_marker = queue_kv(e, &name, "publish-red").and_then(|kv| kv.get("head").cloned());
             let fix_forward_live = queue_kv(e, &name, "publish-red").and_then(|kv| kv.get("bead").cloned()).is_some_and(|bead| {
                 super::super::queue_step::edge::lc(e).answer(&["show", &bead]).ok().is_some_and(|o| super::fix_forward_live(&o))
             });
-            snap.repos.insert(name.clone(), Repo { mode: "queue.local".into(), publish_mode: publish_mode.into(), unpublished: target.is_none(), stopped, publish_rec, pr, pr_word, open_publish_prs, forge_sha, fetch_error, head_sha, diverged, red_marker, fix_forward_live, round_holds_hypervisor: holds, kept: reused, observed_at: spira_config::vtime::now_epoch(), in_flight: None });
+            snap.repos.insert(name.clone(), Repo { mode: "queue.local".into(), publish_mode: publish_mode.into(), unpublished: target.is_none(), stopped, publish_rec, pr, pr_word, open_publish_prs, forge_sha, fetch_error, head_sha, diverged, red_marker, fix_forward_live, round_holds_hypervisor: holds, unanswered, kept: reused, observed_at: spira_config::vtime::now_epoch(), in_flight: None });
         }
         json(&snap)
     }
@@ -1492,5 +1510,13 @@ mod due_tests {
         let (idle, _) = on_outcome(&acted, SETTLE, true, "{}", &Pub::on("spira"), 1_001);
         assert_eq!(settles(&idle, Repo { kept: true, ..green.clone() }), 0);
         assert_eq!(settles(&idle, green), 1, "a new read is acted on");
+    }
+
+    #[test_id(tglipbg)]
+    #[test]
+    fn a_read_made_while_the_world_is_halted_is_still_a_new_one() {
+        let carry = Carry { repos: [("spira".to_string(), RepoCarry { spent: true, ..RepoCarry::default() })].into() };
+        let halted = |kept: bool| decide(&carry, &Snapshot { repos: [("spira".to_string(), Repo { kept, ..Repo::default() })].into(), world_running: false }).0.repos["spira"].spent;
+        assert_eq!((halted(false), halted(true)), (false, true));
     }
 }

@@ -86,6 +86,10 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
     let again = runtime::EffectSpec::probe("publish.observe", r#"{"read":true}"#, 1000);
     spira_config::process::with_fresh(|| edge::observe(&e, "", &again)).unwrap().expect("the second observe answers");
     assert_eq!(lists(), [at("ahead"), at("settled")], "a record is asked about at the forge; a stopped lane is not");
+
+    spira_config::scoped_stop::unpause_repo(&run, "ahead", &["publish".to_string()]).unwrap();
+    spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the third observe answers");
+    assert_eq!(lists(), [at("ahead"), at("settled"), at("ahead")], "the read made under the stop does not serve the released lane");
 }
 
 /// A repo with a bare origin and a planted `refs/remotes/origin/main.lock` of the given age, run
