@@ -4687,9 +4687,9 @@ mod tests {
             assert!(lag <= REARM_SLACK_MS, "run {seq}: the saved last run lags by {lag} ms");
         }
         assert_eq!(runs(&e, "a") - ran, 30, "each delivery ran the task");
+        assert_eq!(wake_row_writes(&journal, "p"), others, "another row's wake row rode a turn that only saved a run time");
         let writes = wake_row_writes(&journal, "a") - before;
         assert!(writes <= 300_000 / REARM_SLACK_MS as usize, "thirty runs over five minutes stored the wake row {writes} times");
-        assert_eq!(wake_row_writes(&journal, "p"), others, "another row's wake row rode a turn that only saved a run time");
     }
 
     #[test_id(tm4l1fg)]
