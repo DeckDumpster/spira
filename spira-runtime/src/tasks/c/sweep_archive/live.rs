@@ -1,12 +1,15 @@
 //! The incremental probe: which transcripts to look at, without walking the roots or reading the index.
 //!
-//! A [`Sweeper`] watches every directory under the transcript roots itself, so a pass looks at
-//! what was written since the last one. Across a restart it looks at [`State::live`] (the
-//! transcripts written in the last [`LIVE_SECS`]) and at the names a changed directory has gained.
-//! A transcript idle longer than that, appended to while the runtime is stopped and never again,
-//! is not found: nothing short of a stat of every source can see it.
+//! A [`Sweeper`] watches every project directory, and the session directories of the transcripts
+//! written, so a pass looks at what was written since the last one. What the watch hears between
+//! passes is appended to [`heard_log`], which wakes the task wherever the write was and survives a
+//! stop. Across a restart it looks at that, at [`State::live`] (the transcripts written in the last
+//! [`LIVE_SECS`]) and at the names a changed project directory has gained.
+//! A transcript idle longer than that, appended to only while the runtime is stopped, is not
+//! found: nothing short of a stat of every source can see it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,9 +49,36 @@ struct Queue {
     inotify: Inotify,
     dirs: HashMap<WatchDescriptor, PathBuf>,
     heard: Heard,
+    log: PathBuf,
+    /// What the log holds since the last pass took the events.
+    logged: BTreeSet<PathBuf>,
+    /// A pass has taken everything the log holds, so the next line replaces it. Only this thread writes the log: a pass writing it would wake itself.
+    taken: bool,
+}
+
+/// The paths heard between passes: a file the task declares, so a write anywhere watched wakes it.
+pub fn heard_log(p: &Paths) -> PathBuf {
+    p.archive.join("heard.log")
 }
 
 impl Queue {
+    fn record(&mut self) {
+        let fresh: Vec<PathBuf> = self.heard.files.iter().chain(&self.heard.dirs).filter(|p| !self.logged.contains(*p)).cloned().collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let lines: String = fresh.iter().map(|p| format!("{}\n", p.display())).collect();
+        let _ = std::fs::create_dir_all(self.log.parent().unwrap_or(Path::new(".")));
+        let wrote = std::fs::OpenOptions::new().create(true).write(true).append(!self.taken).truncate(self.taken).open(&self.log).and_then(|mut f| f.write_all(lines.as_bytes()));
+        match wrote {
+            Ok(()) => {
+                self.taken = false;
+                self.logged.extend(fresh);
+            }
+            Err(e) => eprintln!("spira-runtime: sweep.archive: {}: {e}", self.log.display()),
+        }
+    }
+
     fn drain(&mut self) {
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -89,10 +119,20 @@ impl Queue {
     }
 }
 
-/// The watch, and the thread that empties the kernel's bounded queue between passes. Dropping `_stop` ends the thread.
+/// The watch, and the thread that empties the kernel's bounded queue between passes. Dropping it ends the thread.
 struct Watcher {
     queue: Arc<Mutex<Queue>>,
-    _stop: UnixStream,
+    stop: Option<UnixStream>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
@@ -100,13 +140,13 @@ fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
 }
 
 impl Watcher {
-    fn new() -> Result<Watcher, String> {
+    fn new(log: PathBuf) -> Result<Watcher, String> {
         let inotify = Inotify::init().map_err(|e| format!("inotify: {e}"))?;
         let events = inotify.as_raw_fd();
-        let queue = Arc::new(Mutex::new(Queue { inotify, dirs: HashMap::new(), heard: Heard::default() }));
+        let queue = Arc::new(Mutex::new(Queue { inotify, dirs: HashMap::new(), heard: Heard::default(), log, logged: BTreeSet::new(), taken: false }));
         let (stop, stopped) = UnixStream::pair().map_err(|e| e.to_string())?;
         let held = queue.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("sweep-archive-watch".into())
             .spawn(move || loop {
                 let mut fds = [libc::pollfd { fd: events, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: stopped.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
@@ -115,10 +155,12 @@ impl Watcher {
                 if fds[1].revents != 0 || (ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
                     return;
                 }
-                lock(&held).drain();
+                let mut q = lock(&held);
+                q.drain();
+                q.record();
             })
             .map_err(|e| format!("sweep.archive watch thread: {e}"))?;
-        Ok(Watcher { queue, _stop: stop })
+        Ok(Watcher { queue, stop: Some(stop), thread: Some(thread) })
     }
 
     fn add(&self, dir: &Path) -> Result<(), String> {
@@ -137,6 +179,8 @@ impl Watcher {
     fn take(&self) -> Heard {
         let mut q = lock(&self.queue);
         q.drain();
+        q.logged.clear();
+        q.taken = true;
         std::mem::take(&mut q.heard)
     }
 }
@@ -158,6 +202,8 @@ pub struct Sweeper {
     /// Rels carried over a restart, whose bodies are looked for once.
     unverified: BTreeSet<String>,
     worktrees: BTreeMap<String, Worktree>,
+    /// Session directories already watched.
+    followed: BTreeSet<PathBuf>,
     missing_roots: BTreeSet<PathBuf>,
 }
 
@@ -167,6 +213,15 @@ fn state_path(p: &Paths) -> PathBuf {
 
 fn roots(p: &Paths) -> Vec<(Option<&str>, &Path)> {
     std::iter::once((None, p.projects.as_path())).chain(p.extra.iter().map(|(label, root)| (Some(label.as_str()), root.as_path()))).collect()
+}
+
+/// The directory of the session a transcript belongs to: `<project>/<session>`, beside `<project>/<session>.jsonl`.
+fn session_dir(p: &Paths, path: &Path) -> Option<PathBuf> {
+    roots(p).into_iter().find_map(|(_, root)| {
+        let mut under = path.strip_prefix(root).ok()?.components();
+        let (project, session) = (under.next()?, under.next()?);
+        Some(root.join(project).join(Path::new(session.as_os_str()).with_extension("")))
+    })
 }
 
 /// Every rel `path` is a source or a directory under: one per root that holds it.
@@ -210,17 +265,27 @@ impl Sweeper {
         Ok(snapshot)
     }
 
-    fn mark(&mut self, rel: String) {
-        self.changed |= !self.state.live.contains_key(&rel);
-        self.state.live.entry(rel.clone()).or_insert(0);
-        self.dirty.insert(rel);
+    /// Overflows the watch, as a burst the kernel could not hold does.
+    pub fn lose_events(&self) {
+        if let Some(w) = &self.watcher {
+            lock(&w.queue).heard.lost = true;
+        }
     }
 
-    /// Watches `dir` and everything below, then lists it, so a write between the two is heard or listed.
-    fn adopt(&mut self, p: &Paths, dir: &Path, since: Option<u128>) -> Result<(), String> {
+    fn mark(&mut self, p: &Paths, rel: String) -> Result<(), String> {
+        self.changed |= !self.state.live.contains_key(&rel);
+        self.state.live.entry(rel.clone()).or_insert(0);
+        let session = p.source(&rel).and_then(|path| session_dir(p, &path));
+        self.dirty.insert(rel);
+        match session {
+            Some(dir) if !self.followed.contains(&dir) && archive::is_dir(&dir) => self.tree(p, &dir),
+            _ => Ok(()),
+        }
+    }
+
+    fn watch(&mut self, p: &Paths, dir: &Path) -> Result<(), String> {
         let Some(w) = &self.watcher else { return Ok(()) };
         w.add(dir)?;
-        let Some(entries) = archive::list(dir) else { return Ok(()) };
         if roots(p).iter().any(|(_, root)| dir.parent() == Some(root)) {
             let prefix = archive::prefix(&p.worktree_root);
             let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -230,27 +295,47 @@ impl Sweeper {
                 }
             }
         }
-        let gained = since.is_none_or(|s| archive::stat(dir).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_none_or(|t| t.as_nanos() + SLACK_NS >= s));
-        let mut names = vec![];
+        Ok(())
+    }
+
+    /// A directory new to the watch: it and everything below is watched, then listed, so a write between the two is heard or listed.
+    fn tree(&mut self, p: &Paths, dir: &Path) -> Result<(), String> {
+        self.watch(p, dir)?;
+        self.followed.insert(dir.to_path_buf());
+        let Some(entries) = archive::list(dir) else { return Ok(()) };
         for e in entries {
             match e.file_type() {
-                Ok(t) if t.is_dir() => self.adopt(p, &e.path(), since)?,
-                Ok(_) if gained && e.path().extension().is_some_and(|x| x == "jsonl") => names.push(e.path()),
+                Ok(t) if t.is_dir() => self.tree(p, &e.path())?,
+                Ok(_) if e.path().extension().is_some_and(|x| x == "jsonl") => {
+                    for rel in rels_of(p, &e.path()) {
+                        self.mark(p, rel)?;
+                    }
+                }
                 _ => {}
             }
         }
-        if names.is_empty() {
+        Ok(())
+    }
+
+    /// A project directory at a start: watched, and listed only if it changed since `since`, for the names no record knows. Its session directories are followed from their transcripts.
+    fn project(&mut self, p: &Paths, dir: &Path, since: u128) -> Result<(), String> {
+        self.watch(p, dir)?;
+        let changed = archive::stat(dir).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_none_or(|t| t.as_nanos().saturating_add(SLACK_NS) >= since);
+        if !changed {
             return Ok(());
         }
+        if rels_of(p, dir).iter().all(|key| !archive::is_dir(&p.records().join(key)) && !archive::is_dir(&p.pending().join(key))) {
+            return self.tree(p, dir);
+        }
+        let Some(entries) = archive::list(dir) else { return Ok(()) };
+        let names: Vec<std::ffi::OsString> = entries.map(|e| e.file_name()).filter(|n| Path::new(n).extension().is_some_and(|x| x == "jsonl")).collect();
         for key in rels_of(p, dir) {
-            let known: BTreeSet<std::ffi::OsString> = match since {
-                Some(_) => [p.records(), p.pending()].iter().filter_map(|r| archive::list(&r.join(&key))).flatten().map(|e| e.file_name()).collect(),
-                None => BTreeSet::new(),
-            };
-            for path in &names {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if !known.contains(std::ffi::OsStr::new(&format!("{name}.json"))) {
-                    self.mark(if key.is_empty() { name.into_owned() } else { format!("{}/{name}", key.trim_end_matches('/')) });
+            let known: BTreeSet<std::ffi::OsString> = [p.records(), p.pending()].iter().filter_map(|r| archive::list(&r.join(&key))).flatten().map(|e| e.file_name()).collect();
+            for name in &names {
+                let mut record = name.clone();
+                record.push(".json");
+                if !known.contains(&record) {
+                    self.mark(p, Path::new(&key).join(name).to_string_lossy().into_owned())?;
                 }
             }
         }
@@ -260,34 +345,53 @@ impl Sweeper {
     fn start(&mut self, p: &Paths) -> Result<(), String> {
         let held: Option<State> = archive::read(&state_path(p)).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let Some(held) = held else { return self.reconcile(p) };
-        self.watcher = Some(Watcher::new()?);
+        self.watcher = Some(Watcher::new(heard_log(p))?);
         self.state = held;
-        self.dirty = self.state.live.keys().cloned().collect();
-        self.unverified = self.dirty.clone();
         for (_, root) in roots(p) {
             let known = self.state.roots.iter().any(|r| r == root);
             self.changed |= !known;
-            self.root(p, root, known.then_some(self.state.since_ns))?;
+            self.root(p, root, if known { self.state.since_ns } else { 0 })?;
+        }
+        for rel in self.state.live.keys().cloned().collect::<Vec<_>>() {
+            self.mark(p, rel)?;
+        }
+        self.unverified = self.state.live.keys().cloned().collect();
+        let log = archive::read(&heard_log(p)).unwrap_or_default();
+        for path in String::from_utf8_lossy(&log).lines().map(PathBuf::from) {
+            if path.extension().is_some_and(|x| x == "jsonl") {
+                for rel in rels_of(p, &path) {
+                    self.mark(p, rel)?;
+                }
+            } else if archive::is_dir(&path) {
+                self.tree(p, &path)?;
+            }
         }
         Ok(())
     }
 
-    fn root(&mut self, p: &Paths, root: &Path, since: Option<u128>) -> Result<(), String> {
-        if archive::is_dir(root) {
-            self.missing_roots.remove(root);
-            self.adopt(p, root, since)
-        } else {
+    fn root(&mut self, p: &Paths, root: &Path, since: u128) -> Result<(), String> {
+        if !archive::is_dir(root) {
             self.missing_roots.insert(root.to_path_buf());
-            Ok(())
+            return Ok(());
         }
+        self.missing_roots.remove(root);
+        self.watch(p, root)?;
+        for e in archive::list(root).into_iter().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                self.project(p, &e.path(), since)?;
+            }
+        }
+        Ok(())
     }
 
     /// The one whole walk, for an archive with no live set yet and a watch that lost events:
     /// every source is compared with the index, and each is given its record.
     fn reconcile(&mut self, p: &Paths) -> Result<(), String> {
-        *self = Sweeper { watcher: Some(Watcher::new()?), changed: true, ..Sweeper::default() };
+        *self = Sweeper::default();
+        self.watcher = Some(Watcher::new(heard_log(p))?);
+        self.changed = true;
         for (_, root) in roots(p) {
-            self.root(p, root, Some(u128::MAX))?;
+            self.root(p, root, u128::MAX)?;
         }
         let all = archive::observe(p);
         archive::record_all(p, &all.sources)?;
@@ -295,8 +399,9 @@ impl Sweeper {
         for src in &all.sources {
             let current = all.index.get(&src.rel).is_some_and(|r| r.bytes == src.size && r.mtime == src.mtime && r.body_exists);
             if !current {
-                self.mark(src.rel.clone());
+                self.mark(p, src.rel.clone())?;
             } else if src.mtime >= horizon {
+                self.mark(p, src.rel.clone())?;
                 self.state.live.insert(src.rel.clone(), src.mtime);
             }
         }
@@ -305,14 +410,17 @@ impl Sweeper {
 
     fn hear(&mut self, p: &Paths, heard: Heard) -> Result<(), String> {
         for root in self.missing_roots.clone() {
-            self.root(p, &root, None)?;
+            if archive::is_dir(&root) {
+                self.missing_roots.remove(&root);
+                self.tree(p, &root)?;
+            }
         }
         for dir in heard.dirs {
-            self.adopt(p, &dir, None)?;
+            self.tree(p, &dir)?;
         }
         for file in heard.files {
             for rel in rels_of(p, &file) {
-                self.mark(rel);
+                self.mark(p, rel)?;
             }
         }
         for dir in heard.touched {
@@ -396,6 +504,9 @@ impl Sweeper {
             }
             sources.push(Source { rel, size, mtime });
         }
+        let examined: BTreeSet<&str> = sources.iter().map(|s| s.rel.as_str()).collect();
+        let waiting: Vec<&String> = self.dirty.iter().filter(|rel| !examined.contains(rel.as_str())).collect();
+        let dirs: Vec<WorktreeDir> = dirs.into_iter().filter(|d| !waiting.iter().any(|rel| rel.strip_prefix(&d.key).is_some_and(|r| r.starts_with('/')))).collect();
         let unindexed = archive::list(&p.pending()).is_some_and(|mut l| l.next().is_some());
         Snapshot { sources, index, projects_dir_exists: exists, projects_dir_configured: p.projects != p.default_projects, live, prefix, dirs, now, unindexed }
     }

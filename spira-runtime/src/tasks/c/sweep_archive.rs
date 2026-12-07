@@ -6,7 +6,8 @@
 //! ## Tick
 //!
 //! - No period. A change to a transcript root or a project directory under it wakes the task, as
-//!   does a start of the runtime (the boot pass); `SPIRA_RUNTIME_SWEEP_ARCHIVE_SECS` is the minimum
+//!   does a line in `$SPIRA_ARCHIVE/heard.log` (the probe's own watch, for directories made since
+//!   the start) and a start of the runtime (the boot pass); `SPIRA_RUNTIME_SWEEP_ARCHIVE_SECS` is the minimum
 //!   gap between two passes.
 //! - This task is the archive's only writer on a cause: no session-end hook archives anything.
 //!   `archive.sh sweep` is the operator's, and takes the same `flock` on `$SPIRA_ARCHIVE/.lock`.
@@ -1384,7 +1385,7 @@ fn push_written(endpoint: Option<&str>) {
     }
 }
 
-/// The transcript directories and each one's subdirectories at build: a session closing writes its file there.
+/// The transcript directories and each one's subdirectories at build, and [`live::heard_log`] for a write anywhere else.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
     let Ok(spec) = spira_config::process::spec() else { return vec![] };
@@ -1399,6 +1400,7 @@ fn files_of(p: &archive::Paths) -> Vec<std::path::PathBuf> {
         files.push(root.clone());
         files.extend(subdirs);
     }
+    files.push(live::heard_log(p));
     files
 }
 

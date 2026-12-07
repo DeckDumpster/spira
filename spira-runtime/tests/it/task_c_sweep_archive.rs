@@ -468,7 +468,7 @@ mod incremental {
 
     use runtime::ports::{Proc, ProcOutput, ProcSpec};
     use spira_runtime::tasks::b::kit::{testing as t, Input};
-    use spira_runtime::tasks::c::sweep_archive::{self as task, archive, live::Sweeper, Carry, Store, SweepArchive as H};
+    use spira_runtime::tasks::c::sweep_archive::{self as task, archive, live, live::Sweeper, Carry, Store, SweepArchive as H};
 
     /// Stands in for the compressor, so a world of a thousand transcripts spawns nothing.
     struct Echo;
@@ -512,6 +512,7 @@ mod incremental {
             let p = archive::Paths { archive: d.join("archive"), projects: d.join("projects"), default_projects: d.join("home"), extra: vec![], worktree_root: d.join("run/worktree") };
             let w = World { _tmp: tmp, p };
             for i in 0..n {
+                std::fs::create_dir_all(w.source(&rel(i)).with_extension("").join("subagents")).unwrap();
                 append(&w.source(&rel(i)), "{\"type\":\"assistant\"}\n");
                 age(&w.source(&rel(i)), if i == 0 { 3600 } else { 10 * DAY });
             }
@@ -568,6 +569,18 @@ mod incremental {
 
         fn len(&self, rel: &str) -> u64 {
             std::fs::metadata(self.source(rel)).unwrap().len()
+        }
+
+        /// Blocks until the sweeper's watch has written `rel` to the log the task is woken by.
+        fn await_heard(&self, rel: &str) {
+            let mut inotify = inotify::Inotify::init().unwrap();
+            std::fs::create_dir_all(&self.p.archive).unwrap();
+            inotify.watches().add(&self.p.archive, inotify::WatchMask::CLOSE_WRITE).unwrap();
+            let line = self.source(rel).display().to_string();
+            let log = live::heard_log(&self.p);
+            while !std::fs::read_to_string(&log).is_ok_and(|t| t.lines().any(|l| l == line)) {
+                inotify.read_events_blocking(&mut [0; 4096]).unwrap();
+            }
         }
     }
 
@@ -715,5 +728,68 @@ mod incremental {
         assert!(!w.source(&name).exists(), "reclaimed once stored");
         assert!(s.observe(&w.p).unwrap().dirs.is_empty());
         assert_eq!(w.archived_bytes(&gone), 3, "its row stays");
+    }
+
+    #[test_id(t7abofl)]
+    #[test]
+    fn a_write_in_a_directory_made_after_the_start_reaches_the_log_the_task_declares() {
+        let (w, mut s) = World::archived(3);
+        std::fs::create_dir_all(w.source("-made")).unwrap();
+        append(&w.source("-made/a.jsonl"), "{}\n");
+        assert_eq!(w.pass(&mut s), ["-made/a.jsonl"]);
+        append(&w.source("-made/a.jsonl"), "{}\n");
+        w.await_heard("-made/a.jsonl");
+    }
+
+    #[test_id(ty2kswx)]
+    #[test]
+    fn an_old_transcript_heard_but_not_yet_passed_when_the_runtime_stops_is_stored_after_the_start() {
+        let (w, s) = World::archived(3);
+        append(&w.source(&rel(2)), "{}\n");
+        w.await_heard(&rel(2));
+        drop(s);
+        assert_eq!(w.pass(&mut Sweeper::default()), [rel(2)]);
+    }
+
+    #[test_id(tsokgu4)]
+    #[test]
+    fn an_old_session_resumed_is_followed_into_its_subagents() {
+        let (w, mut s) = World::archived(3);
+        let agent = "-d-e/00002/subagents/agent.jsonl";
+        append(&w.source(&rel(2)), "{}\n");
+        assert_eq!(w.pass(&mut s), [rel(2)]);
+        append(&w.source(agent), "{}\n");
+        assert_eq!(w.pass(&mut s), [agent]);
+    }
+
+    #[test_id(tndv8c3)]
+    #[test]
+    fn a_watch_that_lost_events_compares_every_source_again() {
+        let (w, mut s) = World::archived(3);
+        let link = w._tmp.path().join("elsewhere");
+        std::fs::hard_link(w.source(&rel(2)), &link).unwrap();
+        append(&link, "{}\n");
+        assert!(w.pass(&mut s).is_empty(), "nothing was heard");
+        s.lose_events();
+        assert_eq!(w.pass(&mut s), [rel(2)]);
+    }
+
+    #[test_id(t18xx5e)]
+    #[test]
+    fn a_retired_directory_with_transcripts_beyond_this_pass_is_not_named_for_reclaim() {
+        let w = World::unarchived(1);
+        let name = format!("{}sp-gone", archive::prefix(&w.p.worktree_root));
+        std::fs::create_dir_all(w.source(&name)).unwrap();
+        for i in 0..task::PASS_MAX + 5 {
+            let file = w.source(&format!("{name}/{i:04}.jsonl"));
+            append(&file, "{}\n");
+            age(&file, 10 * DAY);
+        }
+        let mut s = Sweeper::default();
+        let snapshot = s.observe(&w.p).unwrap();
+        assert!(snapshot.dirs.is_empty(), "{:?}", snapshot.dirs);
+        while !w.pass(&mut s).is_empty() {}
+        w.pass(&mut s);
+        assert!(!w.source(&name).exists(), "reclaimed once every one is stored");
     }
 }
