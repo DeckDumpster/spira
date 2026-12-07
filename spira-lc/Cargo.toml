@@ -27,6 +27,11 @@ path = "tests/lc_backup_drill.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "retry_overdue"
+path = "tests/retry_overdue.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "serve_memory"
 path = "tests/serve_memory.rs"
 required-features = ["integration"]

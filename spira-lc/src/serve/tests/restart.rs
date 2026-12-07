@@ -45,7 +45,7 @@ fn a_write_cut_by_a_restart_is_answered_by_the_restarted_server_and_applied_once
             serve_and_cut(&listener, &before);
             serve_next(&listener, &after);
         });
-        crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_secs(5), Duration::from_secs(2))
+        crate::client::configured(&[], || crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_secs(5), Duration::from_secs(2)))
     });
     assert_eq!(answer.0, 0, "{answer:?}");
     assert_eq!(r.notes.mutations(), ["note sp-a x"], "the store holds the write once");
@@ -67,7 +67,7 @@ fn a_store_event_cut_by_a_restart_is_answered_and_advances_the_bead_once() {
             serve_and_cut(&listener, &before);
             serve_next(&listener, &after);
         });
-        crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_secs(5), Duration::from_secs(2))
+        crate::client::configured(&[], || crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_secs(5), Duration::from_secs(2)))
     });
     assert_eq!(answer.0, 0, "{answer:?}");
     assert_eq!(history_rows(&r, "sp-a"), rows + 1);
@@ -88,7 +88,7 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
             drop(listener);
             std::fs::remove_file(&path).unwrap();
         });
-        crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_millis(400), Duration::from_millis(400))
+        crate::client::configured(&[], || crate::client::forward_within(path.to_str().unwrap(), &argv, None, Duration::from_millis(400), Duration::from_millis(400)))
     });
     assert_eq!(answer.0, 2, "{answer:?}");
     assert!(answer.2.contains("whether the write landed"), "{answer:?}");

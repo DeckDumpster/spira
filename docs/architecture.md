@@ -145,7 +145,8 @@ Notes on the path:
 - Landing a round archives its head under `refs/archive/rounds/<n>` in the repository, which is what
   `queue rollback-local` returns to.
 - Every request to the store server carries a deadline, `spira.lc_request_deadline_ms`. A request that
-  cannot finish inside it answers "cannot tell", which is safe to retry.
+  cannot finish inside it answers "cannot tell", which is safe to retry: the store client sends it again,
+  as it does through a restart, backing off until `spira.lc_retry_budget_ms` is spent.
 
 Read more: [dwarves and work](components/dwarves-and-work.md), [gates and tests](components/gates-and-tests.md),
 [rounds and landing](components/rounds-and-landing.md),

@@ -53,7 +53,10 @@ impl Running for Sockets {
             if let Some(a) = after.as_deref() {
                 argv.extend(["--after", a]);
             }
-            let body = runtime::socket::lc_call_within(socket, &argv, STORE_READ)
+            let body = spira_store::lc_call::LcClient::socket(socket)
+                .at_most(RECORD_READ.saturating_sub(began.elapsed()))
+                .within(STORE_READ)
+                .answer(&argv)
                 .map_err(|e| e.to_string())?;
             let page: serde_json::Value = serde_json::from_str(&body)
                 .map_err(|e| format!("`spira-lc topics` answered {:?}: {e}", body.trim()))?;

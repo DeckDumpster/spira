@@ -26,7 +26,7 @@ The crate is a library of six modules.
 |---|---|
 | `LcClient::configured()` / `for_bin(bin)` | The route the configuration declares (see below). |
 | `LcClient::socket(path)` / `over(transport, is_socket)` | A given socket, or a caller-supplied `Transport` (tests, and [`store-view`](../store-view/README.md)'s wrapper). |
-| `.within(d)` / `.not_running_wait(d)` | Bound every call at `d`; bound only the wait for an absent server. |
+| `.within(d)` / `.at_most(d)` / `.not_running_wait(d)` | Bound each attempt at `d`; bound the whole call, retries and all, at `d`; cap only the wait for an absent server. |
 | `.call(argv)` / `.call_stdin(argv, body)` | One request. Any exit code is an answer (`Reply`); `Err(LcError)` only when there is none. |
 | `.answer(argv)` | The standard output when the call applied; a refusal or anything else is an error. |
 
@@ -36,6 +36,7 @@ Configuration and environment read:
 |---|---|
 | `SPIRA_LC_SOCKET` | The server's Unix socket. Declared empty selects direct mode: the `spira-lc` program is run per call. A key that does not resolve is refused. |
 | `SPIRA_LC_BIN` (environment) | A stand-in program for fixtures; when set, every call runs it. Otherwise the binary is `spira-lc` in the release. |
+| `SPIRA_LC_RETRY_BACKOFF_MS`, `SPIRA_LC_RETRY_BACKOFF_MAX_MS`, `SPIRA_LC_RETRY_BUDGET_MS` | A call cut, dropped or refused is sent again, read or write: the pause starts at the first, doubles up to the second, and the whole call ends at the third. Read only once a retry is wanted; a missing key is refused by name. |
 | `SPIRA_LC_IDEMPOTENT_RETRY_SECS` | How long `Retry::configured()` keeps resending an idempotent write the store could not answer. |
 | `SPIRA_RUNE`, `SPIRA_CZAR_CLASS`, `SPIRA_CZAR_TRIGGER_BEAD`, `SPIRA_CZAR_STAGE_*`, `BEAD_*_CONSIDERED` | Carried to the server with a `content` request, so the server judges the write on the caller's guard variables. |
 
@@ -98,10 +99,11 @@ these functions.
 
 | What the caller sees | Trigger | What clears it |
 |---|---|---|
-| `store not running: nothing was sent; waited N s for <socket>` (`LcError::NotRunning`) | No server on the socket for the whole wait. | Start the store server. |
+| `store not running: nothing was sent to <socket>; <verb>: N attempt(s) over M ms…` (`LcError::NotRunning`) | No server on the socket for the whole retry budget (or the caller's shorter cap). | Start the store server. |
+| `cannot tell: <verb>: N attempt(s) over M ms, the retry budget spent; the last: …` | Every attempt was cut or dropped. For a write it adds that it is not known whether it landed, with the request id. | Read the state, or resend under that id. |
 | `cannot tell: the lifecycle service is not answering on <socket>: …` | The connect failed for another reason. | Check the socket path and permissions. |
 | `cannot tell: the lifecycle service took the request but its reply was lost (…)` | The connection dropped, or the reply was malformed, after the request was sent. | For a write, do not assume it failed: read the state, or resend under the same request id. |
-| `cannot tell: deadline` (exit 2) | The server cut the call at its own deadline. | The client resends a write itself; a read may be retried. |
+| `cannot tell: deadline` (exit 2) | The server cut the call at its own deadline. | The client resends it itself, within the budget. |
 | `cannot tell: the lifecycle service socket (SPIRA_LC_SOCKET) does not resolve: …` | The configuration does not declare the key. | Fix the configuration. |
 | `cannot tell: request wr-N had not finished after 330s; …` | A recorded request is still queued or running. | `spira-lc work-request show wr-N`. |
 | `<bin> <argv> timed out after Ns` | Direct mode: the program ran past the deadline. | Retry; check the store. |

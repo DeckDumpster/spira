@@ -16,18 +16,15 @@
 #[macro_use]
 extern crate spira_test_id;
 use work::help::{refusal, R};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::Duration;
 
 const CANNOT_TELL: i32 = work::CANNOT_TELL;
 const REFUSED: i32 = work::REFUSED;
-const TIMEOUT: Duration = Duration::from_secs(5);
-// batch-job: a reply under batch load can lag seconds; the read retries in slices up to this total.
+// batch-job: a reply under batch load can lag seconds.
 const REPLY_WAIT: Duration = Duration::from_secs(30);
-const READ_SLICE: Duration = Duration::from_secs(2);
 // batch-job: a lane verb's broker-run tool is bounded at 300 s by the broker; wait just past it.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
 
@@ -290,27 +287,34 @@ fn owned_build_dir() -> Option<String> {
     spira_config::build_dir::owned(std::env::var_os("CARGO_TARGET_DIR"), &spira_config::build_dir::configured_bases()).map(|p| p.to_string_lossy().into_owned())
 }
 
-/// The exact wire protocol spira-lc's own CLI speaks to its socket (client.rs): one JSON
-/// line in (the argv array), one header line out (`{exit_code, len}`) then `len` raw stdout bytes. No same-user
-/// fallback exists here — see this file's module doc for why that absence is the point.
+/// One request through the store's shared client, which sends it again through a restart. No
+/// same-user fallback exists here — see this file's module doc for why that absence is the point.
 fn send(argv: &[String], wait: Duration) -> Result<(i32, String), Unsent> {
-    let socket_path = spira_config::process::cfg("SPIRA_LC_SOCKET")?;
+    send_to(std::path::Path::new(&spira_config::process::cfg("SPIRA_LC_SOCKET")?), argv, wait)
+}
+
+fn send_to(socket: &std::path::Path, argv: &[String], wait: Duration) -> Result<(i32, String), Unsent> {
+    use spira_store::lc_call::{connect_within, exchange_once, retrying_resent, Fail};
     let began = std::time::Instant::now();
-    let stream = connect_waiting(&socket_path, REPLY_WAIT)?;
-    send_on(stream, argv, wait.saturating_sub(began.elapsed()).max(Duration::from_secs(1))).map_err(Unsent::Other)
+    retrying_resent(argv, socket, wait, Duration::MAX, |limit| exchange_once(connect_within(socket, limit)?, argv, None))
+        .map(|r| (r.code, r.out))
+        .map_err(|f| match f {
+            Fail::NotRunning(why) => Unsent::NotRunning { waited_secs: began.elapsed().as_secs(), why },
+            f => Unsent::Other(f.into_text()),
+        })
 }
 
 /// Why a request got no answer: no store answered the socket (nothing was sent), or anything else.
 #[derive(Debug)]
 enum Unsent {
-    NotRunning { waited_secs: u64 },
+    NotRunning { waited_secs: u64, why: String },
     Other(String),
 }
 
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unsent::NotRunning { waited_secs } => write!(f, "store not running: nothing was sent; waited {waited_secs}s"),
+            Unsent::NotRunning { why, .. } => f.write_str(why),
             Unsent::Other(e) => f.write_str(e),
         }
     }
@@ -322,74 +326,13 @@ impl From<String> for Unsent {
     }
 }
 
-/// Connects, trying again while no store answers the socket, for at most `wait`.
-fn connect_waiting(socket_path: &str, wait: Duration) -> Result<UnixStream, Unsent> {
-    use spira_store::lc_call::{connect_failure, retrying, Fail};
-    let path = std::path::Path::new(socket_path);
-    let began = std::time::Instant::now();
-    retrying(&[], path, wait, wait, |_| {
-        let stream = UnixStream::connect(path).map_err(|e| connect_failure(path, &e))?;
-        stream.set_read_timeout(Some(TIMEOUT)).and_then(|_| stream.set_write_timeout(Some(TIMEOUT))).map_err(|e| Fail::Final(e.to_string()))?;
-        Ok(stream)
-    }).map_err(|f| match f {
-        Fail::NotRunning(_) => Unsent::NotRunning { waited_secs: began.elapsed().as_secs() },
-        f => Unsent::Other(f.into_text()),
-    })
-}
-
 /// Reports an unanswered request and returns the exit code.
 fn report_unsent(e: Unsent) -> i32 {
     match e {
-        Unsent::NotRunning { waited_secs } => eprintln!("{}", refusal(R::StoreNotRunning, "", &[("secs", &waited_secs.to_string())])),
+        Unsent::NotRunning { waited_secs, why } => eprintln!("work: {why}\n{}", refusal(R::StoreNotRunning, "", &[("secs", &waited_secs.to_string())])),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
     }
     CANNOT_TELL
-}
-
-fn send_on(stream: UnixStream, argv: &[String], wait: Duration) -> Result<(i32, String), String> {
-    stream.set_read_timeout(Some(READ_SLICE.min(wait))).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
-
-    let request = serde_json::to_string(argv).map_err(|e| e.to_string())?;
-    let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
-    writeln!(writer, "{request}").map_err(|e| e.to_string())?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    // The request is already sent and may mutate, so only the read is retried: a slow socket
-    // under load answers late (EAGAIN on the slice), it must not be resent.
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match reader.read_line(&mut line) {
-            Ok(0) => return Err("spira-lc closed the connection with no reply".to_string()),
-            Ok(_) => break,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("no reply from spira-lc within {}s: {e}", wait.as_secs()));
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let resp: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("malformed reply: {e}"))?;
-    let code = resp.get("exit_code").and_then(|v| v.as_i64()).ok_or("reply had no exit_code")? as i32;
-    let len = resp.get("len").and_then(|v| v.as_u64()).ok_or("reply had no len")? as usize;
-    let mut body = vec![0u8; len];
-    let mut at = 0;
-    while at < len {
-        match reader.read(&mut body[at..]) {
-            Ok(0) => return Err("spira-lc closed the connection mid-reply".to_string()),
-            Ok(n) => at += n,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("no reply from spira-lc within {}s: {e}", wait.as_secs()));
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let out = String::from_utf8(body).map_err(|e| format!("reply was not UTF-8: {e}"))?;
-    Ok((code, out))
 }
 
 /// `work statute-check -` (plan on stdin) or `work statute-check "<plan>"`: runs the statute
@@ -1169,12 +1112,47 @@ fn unresolved_programs() -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// `f` with this thread's config read from a fixture declaring `declare`.
+    fn configured<T>(dir: &testkit::TempDir, declare: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+        let toml = spira_config::process::fixture_toml(dir.path(), declare);
+        let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
+        spira_config::process::with_fresh(f).expect("the fixture resolves")
+    }
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
     #[test_id(t8iwu51)]
     #[test]
     fn an_absent_store_socket_is_not_running_after_the_wait_and_nothing_was_sent() {
         let dir = testkit::TempDir::new("work-not-running");
-        let e = connect_waiting(dir.join("sock").to_str().unwrap(), Duration::from_millis(200)).unwrap_err();
+        let e = configured(&dir, &[("SPIRA_LC_RETRY_BUDGET_MS", "200")], || send_to(&dir.join("sock"), &argv(&["work", "sp-a", "show"]), REPLY_WAIT)).unwrap_err();
         assert!(matches!(e, Unsent::NotRunning { .. }), "{e:?}");
+        let said = e.to_string();
+        assert!(said.contains("work:") && said.contains("attempt(s) over") && said.contains("retry budget spent"), "what was tried: {said}");
+    }
+
+    #[test_id(txuapu4)]
+    #[test]
+    fn a_verb_the_store_cut_at_its_deadline_is_sent_again_under_one_id() {
+        use std::io::{BufRead, Write};
+        let dir = testkit::TempDir::new("work-cut");
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
+        let server = std::thread::spawn(move || {
+            let answers = [(2, spira_store::lc_call::DEADLINE_ANSWER), (0, "noted")];
+            answers.map(|(code, body)| {
+                let (stream, _) = listener.accept().unwrap();
+                let mut head = String::new();
+                std::io::BufReader::new(&stream).read_line(&mut head).unwrap();
+                write!(&stream, "{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len()).unwrap();
+                serde_json::from_str::<serde_json::Value>(&head).unwrap()["request_id"].as_str().map(str::to_string)
+            })
+        });
+        let got = configured(&dir, &[], || send_to(&dir.join("sock"), &argv(&["work", "sp-a", "note", "x"]), REPLY_WAIT)).unwrap();
+        assert_eq!(got, (0, "noted".to_string()));
+        let [first, second] = server.join().unwrap();
+        assert!(first.is_some() && first == second, "{first:?} {second:?}");
     }
 
     #[test_id(taeb2w3)]
@@ -1182,7 +1160,7 @@ mod tests {
     fn a_socket_that_cannot_be_a_store_stays_a_fault_not_a_wait() {
         let dir = testkit::TempDir::new("work-not-a-store");
         std::fs::write(dir.join("a-file"), "").unwrap();
-        let e = connect_waiting(dir.join("a-file").join("sock").to_str().unwrap(), Duration::from_secs(30)).unwrap_err();
+        let e = send_to(&dir.join("a-file").join("sock"), &argv(&["work", "sp-a", "show"]), REPLY_WAIT).unwrap_err();
         assert!(matches!(e, Unsent::Other(_)), "{e:?}");
     }
 

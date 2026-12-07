@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=lc
+DOC=Milliseconds a store call may take over all its attempts before the client gives up and says what it tried; 0 makes one attempt. It bounds the retries, not any one attempt.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LC_RETRY_BUDGET_MS:=30000}"
+SPIRA_CONF_DEFAULT_EOF

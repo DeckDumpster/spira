@@ -48,7 +48,8 @@ fn a_submit_touching_the_round_image_setup_sends_the_forge_nothing() {
             if BufReader::new(&stream).read_line(&mut line).unwrap() == 0 {
                 break;
             }
-            let argv = serde_json::from_str::<Vec<String>>(&line).unwrap();
+            let head: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let argv: Vec<String> = serde_json::from_value(if head.is_array() { head } else { head["argv"].clone() }).unwrap();
             let body = if argv.iter().any(|a| a == "ami-at") { "success 9 cand\n" } else { "ok" };
             sent.push(argv.join(" "));
             write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{body}", body.len()).unwrap();

@@ -892,3 +892,6 @@ reconciler_cancel_wait_secs
 reconciler_hold_sweep_secs
 hold_diagnosis_deadline_secs
 hold_diagnosis_fallback
+lc_retry_backoff_ms
+lc_retry_backoff_max_ms
+lc_retry_budget_ms

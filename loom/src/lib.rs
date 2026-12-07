@@ -473,7 +473,7 @@ async fn lc_json(loom: &Loom, args: &[&str]) -> Result<Value, String> {
 async fn lc_answer_json(client: spira_store::lc_call::LcClient, args: &[&str], budget: Duration) -> Result<Value, String> {
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let shown = args.join(" ");
-    let call = tokio::task::spawn_blocking(move || client.within(budget).call(&argv));
+    let call = tokio::task::spawn_blocking(move || client.at_most(budget).call(&argv));
     let reply = tokio::time::timeout(budget, call)
         .await
         .map_err(|_| format!("spira-lc {shown} over its {} ms budget", budget.as_millis()))?
