@@ -1119,13 +1119,12 @@ sampler_pid=$!
 set +e
 # THE ROUND'S LINT: the full spira-lint on the merged tree against the landing ref, before the suites.
 # A hit is a red round; its typed findings record goes to the host, which attributes it. Recorded as a suite result after the suites, so a certifier reading results sees it.
-# The registry is empty: a member may delete its own disabled test, which its own gate judged with its id.
 phase lint
 lint_rc=0
 lint_secs=0
 if [ -n "$lint" ]; then
     t_lint=$(date +%s)
-    "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --deny-list /dev/null --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
+    "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
     lint_rc=$?
     lint_secs=$(( $(date +%s) - t_lint ))
     if [ "$lint_rc" -ne 0 ]; then

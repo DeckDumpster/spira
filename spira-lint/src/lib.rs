@@ -56,6 +56,7 @@ pub struct Tree {
     /// and such a rule refuses rather than compare against nothing.
     pub base: Option<String>,
     deny_list: Option<String>,
+    registry_waived: bool,
     gate_bead: Option<String>,
     reader: Option<GitReader>,
 }
@@ -127,6 +128,7 @@ impl Tree {
             entries,
             base: None,
             deny_list: None,
+            registry_waived: false,
             gate_bead: None,
             reader: None,
         }
@@ -142,6 +144,16 @@ impl Tree {
     pub fn with_deny_list(mut self, path: Option<String>) -> Tree {
         self.deny_list = path;
         self
+    }
+
+    /// The same tree, whose caller is allowed to hand no deny list ([`args`]).
+    pub fn with_registry_waived(mut self, waived: bool) -> Tree {
+        self.registry_waived = waived;
+        self
+    }
+
+    pub fn registry_waived(&self) -> bool {
+        self.registry_waived
     }
 
     pub fn deny_list(&self) -> Option<&str> {

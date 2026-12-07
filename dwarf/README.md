@@ -25,7 +25,7 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 | `dwarf --escape <rune> [--dry-run]` | Start a dwarf of a rune directly, skipping the pool and lane arithmetic of the call planner. |
 | `dwarf stop <bead> [--why <text>]` | Ask the live dwarf on a bead to stop at its next heartbeat. Exit 0 requested, 1 refused, 2 usage. |
 | `dwarf capacity <verb>` | Read or write the account capacity pause: `paused`, `pause-set`, `pause-until`, `pause-why`, `reset-at`, `log-fingerprint`, `withdrawn-fp`, `withdrawn-mark`. |
-| `dwarf fast-tier <repo> <work> <branch> <base>` | Run the pre-handoff checks on a checkout. Exit 0 green, 1 red, 2 usage, 3 a tool failure that judges nothing. |
+| `dwarf fast-tier <repo> <work> <branch> <base>` | Run the pre-handoff checks on a checkout; a `spira/<id>` branch names the item. Exit 0 green, 1 red, 2 usage, 3 a tool failure that judges nothing. |
 | `dwarf search-fence [--run <dir> --worktree <dir>]` | PreToolUse hook: reads the hook payload on stdin, prints a block decision or nothing. Always exits 0. |
 | `dwarf bash-stdin` | PreToolUse hook for shell calls: prints a rewrite of the command or nothing. Always exits 0. |
 | `dwarf dwarf-named <pidfile>` | Print the name of the dwarf that owns an identity file, or `?`. |

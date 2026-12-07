@@ -4,7 +4,8 @@
 //! The gated item, which may delete its own disabled test, comes the same way from `--gate-bead`.
 //!
 //! The checked count is registries read, not rows: a registry with no `test:` row is a check
-//! that ran. A tree handed no deny list is refused.
+//! that ran. A tree handed no deny list is refused, unless its caller waived the registry, and
+//! then 0 is counted.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -50,6 +51,10 @@ impl Rule for TestIdRowOrphan {
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
+        if tree.deny_list().is_none() && tree.registry_waived() {
+            *self.read.lock().unwrap() = None;
+            return Ok(Vec::new());
+        }
         let (deny_path, list) = Self::deny_list(tree)?;
         let rows = list.test_rows();
         *self.read.lock().unwrap() = Some(Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
@@ -249,6 +254,16 @@ mod tests {
         let r = TestIdRowOrphan::default();
         assert!(matches!(r.check(&tree(&t, "fn a() {}\n", None)), Err(LintError::Refused(_))));
         assert_eq!(r.checked().unwrap(), (0, "registry (none read)".to_string()));
+    }
+
+    #[test_id(t2bm14f)]
+    #[test]
+    fn a_waived_registry_judges_nothing_and_counts_zero() {
+        let t = TempDir::new("tidorphan-waived");
+        let r = TestIdRowOrphan::default();
+        let tr = tree(&t, "fn a() {}\n", None).with_registry_waived(true);
+        assert!(r.check(&tr).unwrap().is_empty());
+        assert_eq!(r.checked().unwrap().0, 0);
     }
 
     #[test_id(tbdv8ky)]

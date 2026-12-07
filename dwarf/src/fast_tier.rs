@@ -14,8 +14,7 @@ fn run_git(git: &dyn Git, repo: &Path, args: &[&str]) -> (i32, String) {
 }
 
 /// The fast tier's commands, in order. The lint is the gate's own step with the gate's inputs
-/// (`gate lint-run`), judging only the branch's own diff, so a finding already on the base never
-/// reds a bead; the round lints the whole tree. The build fence gets the base through
+/// (`gate lint-run`), which charges the branch only what the base does not already carry. The build fence gets the base through
 /// SPIRA_GATE_BASE.
 pub fn steps(base_fq: &str, bead: &str, lint_from_tree: bool) -> Vec<(&'static str, Vec<String>)> {
     let base = format!("SPIRA_GATE_BASE={base_fq}");

@@ -56,9 +56,12 @@ pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String
         .collect())
 }
 
-/// The environment a row gets naming the item it is run for, as the gate names it to its steps.
-pub fn item_env(bead: &str) -> (String, String) {
-    (gate::engine::BEAD_ENV.to_string(), bead.to_string())
+/// The variables every row runs under: the dev shell's own, and the item it is run for, named
+/// as the gate names it to its steps.
+pub fn row_vars(shell: Option<&repo_contract::shell::ShellEnv>, bead: &str) -> Vec<(String, String)> {
+    let mut vars: Vec<(String, String)> = shell.map(|s| s.row_vars().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    vars.push((gate::engine::BEAD_ENV.to_string(), bead.to_string()));
+    vars
 }
 
 /// The `[[check]]` rows the repository declares, those that apply changes first, then one per fence
@@ -1170,14 +1173,25 @@ mod tests {
             }
             row.write("spira/testlib/complete.toml", "[spira]\nffx_vocabulary_mode = \"enforce\"\n");
             row.write("caller.toml", "[spira]\nffx_vocabulary_mode = \"report\"\n");
+            row.write("c/src/lib.rs", "#[test_id(t0cdpux)]\nfn a() {}\n");
+            let git = |args: &[&str]| testkit::git(row.t.path(), args);
+            git(&["init", "-q", "-b", "local/main"]);
+            git(&["add", "gate.steps", "spira", "c"]);
+            git(&["commit", "-q", "-m", "base"]);
+            git(&["checkout", "-q", "-b", "tip"]);
             row.write("c/src/lib.rs", "fn the_test_is_gone() {}\n");
+            git(&["commit", "-q", "-a", "-m", "tip"]);
             testkit::write_exe(row.bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
             testkit::write_exe(row.bin.join("cargo"), "#!/bin/bash\nexit 0\n");
-            testkit::write_exe(row.bin.join("test-registry"), "#!/bin/bash\nprintf 'disabled\\ttest:t0cdpux\\tsp-j3y84g\\t-\\n'\n");
+            std::fs::create_dir_all(row.t.path().join("release/bin")).unwrap();
+            row.registry("printf 'disabled\\ttest:t0cdpux\\tsp-j3y84g\\t-\\n'\n");
             row.linter(concat!(
-                "while [ $# -gt 0 ]; do case $1 in --deny-list) deny=$2;; --gate-bead) bead=$2;; esac; shift; done\n",
+                "while [ $# -gt 0 ]; do case $1 in --deny-list) deny=$2;; --gate-bead) bead=$2;; --findings) out=$2;; esac; shift; done\n",
                 "if [ -n \"${deny:-}\" ]; then read -r state id owner _ < \"$deny\"\n",
-                "  [ \"$owner\" = \"${bead:-}\" ] || { echo \"test-id-row-orphan: c/src/lib.rs: $id is $state on $owner and no test carries it any more\"; exit 1; }\n",
+                "  if ! grep -q \"test_id(${id#test:})\" c/src/lib.rs && [ \"$owner\" != \"${bead:-}\" ]; then\n",
+                "    m=\"$id is $state on $owner and no test carries it any more\"\n",
+                "    echo \"test-id-row-orphan: c/src/lib.rs: $m\"\n",
+                "    printf '{\"rule\":\"test-id-row-orphan\",\"path\":\"c/src/lib.rs\",\"message\":\"%s\"}\\n' \"$m\" > \"$out\"; exit 1; fi\n",
                 "  n=1; else n=0; fi\n",
                 "for f in plan-matrix lockfile-lint spira-lint; do echo \"fence: $f checked 1 x\" >&2; done\n",
                 "echo \"fence: test-id-row-orphan checked $n registry\" >&2\n",
@@ -1189,6 +1203,10 @@ mod tests {
             let p = self.t.path().join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
+        }
+
+        fn registry(&self, body: &str) {
+            testkit::write_exe(self.t.path().join("release/bin/test-registry"), &format!("#!/bin/bash\n{body}"));
         }
 
         fn linter(&self, body: &str) {
@@ -1205,10 +1223,11 @@ mod tests {
                 ("PATH", format!("{}:{}", self.bin.display(), system_paths::SYSTEM_PATH_MIN)),
                 ("SPIRA_TOML", self.t.path().join("caller.toml").display().to_string()),
                 ("CARGO_TARGET_DIR", self.t.path().join("target").display().to_string()),
+                ("SPIRA_RELEASE", self.t.path().join("release").display().to_string()),
             ]
             .map(|(k, v)| (k.to_string(), v))
             .to_vec();
-            env.push(item_env(item));
+            env.extend(row_vars(None, item));
             gate::lint_run::run(&argv[2..], self.t.path(), &env)
         }
     }
@@ -1233,11 +1252,32 @@ mod tests {
         assert_eq!(code, 0, "{out}");
     }
 
+    #[test_id(t5i4gcg)]
+    #[test]
+    fn the_spira_lint_row_fails_a_finding_the_branch_causes_in_a_file_it_never_touched_and_passes_an_inherited_one() {
+        let row = LintRow::new("work-lint-inherited");
+        // `kept` is in both commits; the tip's edit of c/ is what makes `untouched` a finding.
+        row.linter(concat!(
+            "while [ $# -gt 0 ]; do [ \"$1\" != --findings ] || out=$2; shift; done\n",
+            "say() { echo \"r: $1: bad\"; printf '{\"rule\":\"r\",\"path\":\"%s\",\"message\":\"bad\"}\\n' \"$1\" >> \"$out\"; }\n",
+            "say kept\n",
+            "grep -q test_id c/src/lib.rs || say untouched\n",
+            "exit 1\n",
+        ));
+        let (code, out) = row.run("sp-a");
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("1 finding(s) are on the base too, so inherited; 1 are this branch's\nr: untouched: bad\n"), "{out}");
+        row.write("c/src/lib.rs", "#[test_id(t0cdpux)]\nfn a() {}\n");
+        let (code, out) = row.run("sp-a");
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("0 are this branch's"), "{out}");
+    }
+
     #[test_id(ts40yl7)]
     #[test]
     fn the_spira_lint_row_refuses_naming_the_deny_list_when_the_registry_cannot_be_read() {
         let row = LintRow::new("work-lint-noreg");
-        testkit::write_exe(row.bin.join("test-registry"), "#!/bin/bash\necho 'registry cannot be opened' >&2; exit 3\n");
+        row.registry("echo 'registry cannot be opened' >&2; exit 3\n");
         let (code, out) = row.run("sp-j3y84g");
         assert_eq!(code, gate::lint_run::NOT_LINTED, "{out}");
         assert!(out.contains("deny list") && out.contains("registry cannot be opened"), "{out}");

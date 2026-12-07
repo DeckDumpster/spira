@@ -1669,7 +1669,8 @@ pub(crate) mod verdict_run {
         let bin = dir.path().join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         testkit::write_exe(bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
-        testkit::write_exe(bin.join("test-registry"), "#!/bin/bash\nprintf 'disabled\\ttest:t0cdpux\\tsp-other\\t-\\n'\n");
+        std::fs::create_dir_all(dir.path().join("release/bin")).unwrap();
+        testkit::write_exe(dir.path().join("release/bin/test-registry"), "#!/bin/bash\nprintf 'disabled\\ttest:t0cdpux\\tsp-other\\t-\\n'\n");
         testkit::write_exe(
             bin.join("spira-lint"),
             concat!(
@@ -1680,7 +1681,10 @@ pub(crate) mod verdict_run {
                 "echo \"test-id-row-orphan: c/src/lib.rs: $id is $state on $owner and no test carries it any more\"; exit 1\n",
             ),
         );
-        let env = vec![("PATH".to_string(), format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN))];
+        let env = vec![
+            ("PATH".to_string(), format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)),
+            ("SPIRA_RELEASE".to_string(), dir.path().join("release").display().to_string()),
+        ];
         let exec = LintStep { work: work.clone(), env };
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().join("run").display().to_string());

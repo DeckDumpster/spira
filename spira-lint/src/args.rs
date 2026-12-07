@@ -12,6 +12,7 @@ pub struct Args {
     pub emit_allow: bool,
     pub findings_file: Option<PathBuf>,
     pub deny_list: Option<String>,
+    pub registry_waived: bool,
     pub gate_bead: Option<String>,
 }
 
@@ -56,11 +57,10 @@ pub fn parse_args(
             _ => return Err(format!("spira-lint: unknown argument {a}\n{USAGE}")),
         }
     }
-    // A round of a release older than its --deny-list names none, and only a round passes
-    // --findings: refusing it would turn every round red. It gets the empty registry.
-    if out.deny_list.is_none() && out.findings_file.is_some() {
-        out.deny_list = Some(system_paths::DEV_NULL.to_string());
-    }
+    // A round of a release older than this refusal names no deny list, and only a round and
+    // `gate lint-run` (which names one) pass --findings. Refusing it would red every round. The
+    // orphan rule then reports `checked 0`, which the gate and `gate lint-run` read as a failure.
+    out.registry_waived = out.deny_list.is_none() && out.findings_file.is_some();
     Ok(Parsed::Run(out))
 }
 
@@ -98,14 +98,14 @@ mod tests {
 
     #[test_id(tkkonvj)]
     #[test]
-    fn a_findings_run_that_names_no_deny_list_gets_the_empty_registry_and_no_other_run_does() {
-        let deny = |a: &[&str]| match parse_args(argv(a), None) {
-            Ok(Parsed::Run(a)) => a.deny_list,
+    fn only_a_findings_run_that_names_no_deny_list_waives_the_registry() {
+        let waived = |a: &[&str]| match parse_args(argv(a), None) {
+            Ok(Parsed::Run(a)) => a.registry_waived,
             other => panic!("{other:?}"),
         };
-        assert_eq!(deny(&["--findings", "f"]).as_deref(), Some(system_paths::DEV_NULL));
-        assert_eq!(deny(&["--findings", "f", "--deny-list", "d"]).as_deref(), Some("d"));
-        assert_eq!(deny(&["--diff", "b"]), None);
+        assert!(waived(&["--findings", "f"]));
+        assert!(!waived(&["--findings", "f", "--deny-list", "d"]));
+        assert!(!waived(&["--diff", "b"]));
     }
 
     #[test_id(tsd5s6w)]

@@ -14,8 +14,8 @@
 //! line, for a reader that attributes a red without parsing the text on stdout.
 //!
 //! `--deny-list <file>` is the registry `test-id-row-orphan` reads (the gate passes its `SPIRA_TEST_DENY_LIST`); an empty
-//! or missing value exits 2. Without the flag the rule refuses (exit 3). The one exception is a `--findings` run, an older
-//! round's call, which is given an empty registry.
+//! or missing value exits 2. Without the flag the rule refuses (exit 3). The one exception is a `--findings` run, a
+//! round's call, where it reports `checked 0` and judges nothing.
 //!
 //! `--gate-bead <id>` is the item the gate is judging (it passes its `SPIRA_GATE_BEAD`); `test-id-row-orphan` lets that
 //! item delete its own disabled test. An empty value names no item (a gate run by hand); a missing value exits 2.
@@ -86,6 +86,7 @@ fn real_main() -> ExitCode {
         emit_allow,
         findings_file,
         deny_list,
+        registry_waived,
         gate_bead,
     } = parsed;
     if let Some(file) = scan {
@@ -139,6 +140,7 @@ fn real_main() -> ExitCode {
         Ok(t) => t
             .with_base(base)
             .with_deny_list(deny_list)
+            .with_registry_waived(registry_waived)
             .with_gate_bead(gate_bead),
         Err(e) => {
             eprintln!("spira-lint: {e}");
