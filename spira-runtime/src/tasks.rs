@@ -1261,6 +1261,30 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[test_id(tpvqg8u)]
+    #[tokio::test]
+    async fn a_write_in_the_run_directory_wakes_hel_sweep_only_when_it_is_a_holder_record() {
+        let (s, _tree) = settings_over_a_tree();
+        let run = s.world.run_dir.clone();
+        std::fs::create_dir_all(&run).unwrap();
+        let declared = c::hel_sweep::files(&s);
+        let mut watch = crate::sources::watch::platform().unwrap();
+        watch.add_all(&run).unwrap();
+        // Written before the source starts, so all four are in its first batch.
+        for name in ["cockpit.env", "dwarf-builder-x.lease", "hold-x.pid"] {
+            std::fs::write(run.join(name), "1").unwrap();
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let watched = declared.clone();
+        let running = tokio::spawn(async move { crate::sources::files::run(&watched, watch, tx).await });
+        let heard = runtime::FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        running.abort();
+        assert_eq!(heard.paths, [run.join("hold-x.pid").to_string_lossy().into_owned()]);
+        for (name, wakes) in [("cockpit.env", 0), ("dwarf-builder-x.lease", 0), ("hold-x.pid", 1), ("hold-x.unit", 1), ("dwarf-builder-x.pid", 1)] {
+            assert_eq!(observes_after_a_file_change(c::hel_sweep::NAME, &s, &run.join(name)), wakes, "{name}");
+        }
+    }
+
     fn landing_rig(merged: std::sync::Arc<std::sync::atomic::AtomicBool>, reads: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> (runtime::taskrig::TaskRig, &'static Task) {
         use a::landing::{Branch, BeadRow, PrState, Repo, Snapshot};
         use std::sync::atomic::Ordering;

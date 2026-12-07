@@ -197,6 +197,20 @@ pub fn sha_of(repo: &Path, name: &str) -> Option<String> {
     }
 }
 
+/// The stamps of the config files [`remotes`] reads, moved by any write to either.
+pub fn config_stamp(repo: &Path) -> Option<String> {
+    let (gitdir, common) = git_dirs(repo)?;
+    let of = |p: PathBuf| match fs::metadata(&p) {
+        Ok(m) => {
+            let (s, _) = Stamp::of(&m);
+            Some(format!("{}:{}:{:?}:{:?}", s.ino, s.len, s.mtime, s.ctime))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("-".into()),
+        Err(_) => None,
+    };
+    Some(format!("{}|{}", of(common.join("config"))?, of(gitdir.join("config.worktree"))?))
+}
+
 /// The `[remote "…"]` names in the common dir's `config` and, under `extensions.worktreeConfig`,
 /// in this checkout's own `config.worktree` (which may be missing); `None` when either cannot be
 /// read or pulls in another by `include`, which this does not follow: git answers then.
@@ -306,9 +320,49 @@ pub fn remote_url(repo: &Path, remote: &str) -> Option<String> {
 /// Seconds a write stays recent: two writes inside one coarse kernel timestamp leave the same mtime.
 const RACY_SECS: u64 = 2;
 
+/// A path's identity and write times; `None` fields never compare equal across a write git makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    /// The stamp, and whether the write it dates is old enough that a later one must move it.
+    fn of(m: &fs::Metadata) -> (Stamp, bool) {
+        use std::os::unix::fs::MetadataExt;
+        let settled = m.modified().is_ok_and(|t| t <= std::time::SystemTime::now() - std::time::Duration::from_secs(RACY_SECS));
+        (Stamp { ino: m.ino(), len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()) }, settled)
+    }
+}
+
+type Listing = std::sync::Arc<Vec<(std::ffi::OsString, fs::FileType)>>;
+
+/// `dir`'s entries in name order, opening it only when `m`, its metadata, moved since a settled
+/// listing: an unmoved directory costs the caller's one stat.
+fn listing(dir: &Path, m: &fs::Metadata) -> std::io::Result<Listing> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (Stamp, Listing)>>> = std::sync::OnceLock::new();
+    let held = HELD.get_or_init(Default::default);
+    let (stamp, settled) = Stamp::of(m);
+    if let Some((_, l)) = held.lock().unwrap_or_else(|e| e.into_inner()).get(dir).filter(|(s, _)| *s == stamp) {
+        return Ok(l.clone());
+    }
+    let mut entries: Vec<_> = fs::read_dir(dir)?.map(|e| e.and_then(|e| Ok((e.file_name(), e.file_type()?)))).collect::<Result<_, _>>()?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let l: Listing = std::sync::Arc::new(entries);
+    let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+    match settled {
+        true => held.insert(dir.to_path_buf(), (stamp, l.clone())),
+        false => held.remove(dir),
+    };
+    Ok(l)
+}
+
 /// A digest of every ref the checkout has: the metadata of `packed-refs`, `HEAD` and each directory
 /// under `refs/`, and each entry's name. What changed within [`RACY_SECS`] is also read, so an
-/// untouched checkout costs no read of a ref file. It moves when git moves any ref, and may move
+/// untouched checkout opens neither a ref file nor a ref directory. It moves when git moves any ref, and may move
 /// once more as a recent write settles; `None` when what must be read cannot be.
 pub fn refs_digest(repo: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
@@ -343,16 +397,14 @@ pub fn refs_digest(repo: &Path) -> Option<u64> {
         let m = fs::metadata(dir).ok()?;
         (dir.strip_prefix(root).ok()?, m.mtime(), m.mtime_nsec()).hash(h);
         let recent = m.modified().ok()? > settled;
-        let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            e.file_name().hash(h);
-            let kind = e.file_type().ok()?;
-            if kind.is_dir() || (kind.is_symlink() && e.path().is_dir()) {
-                loose(root, &e.path(), settled, h)?;
+        for (name, kind) in listing(dir, &m).ok()?.iter() {
+            name.hash(h);
+            let path = dir.join(name);
+            if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
+                loose(root, &path, settled, h)?;
             } else if recent || kind.is_symlink() {
                 // A symlink's target can change without touching this directory.
-                content(&e.path(), h)?;
+                content(&path, h)?;
             }
         }
         Some(())
@@ -362,30 +414,69 @@ pub fn refs_digest(repo: &Path) -> Option<u64> {
     Some(h.finish())
 }
 
+/// The registration files read so far, by common dir then path, each under the stamp it was read at.
+type Registrations = std::collections::HashMap<PathBuf, std::collections::HashMap<PathBuf, (Stamp, Vec<u8>)>>;
+
 /// A digest of every worktree registration: each name under `worktrees/` in the common dir with its
-/// `gitdir`, `HEAD` and `locked` files, by content. `None` when any of it cannot be read.
+/// `gitdir`, `HEAD` and `locked` files, by content. A file is opened only when its stamp moved since
+/// a settled read, so unmoved registrations cost stats alone. `None` when any of it cannot be read.
 pub fn registrations_digest(repo: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     use std::io::ErrorKind::NotFound;
+    static HELD: std::sync::OnceLock<std::sync::Mutex<Registrations>> = std::sync::OnceLock::new();
+    let held = HELD.get_or_init(Default::default);
     let dir = git_dirs(repo)?.1.join("worktrees");
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut entries: Vec<_> = match fs::read_dir(&dir) {
-        Ok(e) => e.collect::<Result<_, _>>().ok()?,
-        Err(e) if e.kind() == NotFound => vec![],
+    let entries = match fs::metadata(&dir) {
+        Ok(m) => listing(&dir, &m).ok()?,
+        Err(e) if e.kind() == NotFound => Default::default(),
         Err(_) => return None,
     };
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        e.file_name().hash(&mut h);
+    let before = held.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).cloned().unwrap_or_default();
+    let mut now = std::collections::HashMap::new();
+    for (name, _) in entries.iter() {
+        name.hash(&mut h);
         for file in ["gitdir", "HEAD", "locked"] {
-            match fs::read(e.path().join(file)) {
-                Ok(b) => Some(b).hash(&mut h),
+            let path = dir.join(name).join(file);
+            let (stamp, settled) = match fs::metadata(&path) {
+                Ok(m) => Stamp::of(&m),
+                Err(e) if e.kind() == NotFound => {
+                    None::<Vec<u8>>.hash(&mut h);
+                    continue;
+                }
+                Err(_) => return None,
+            };
+            if let Some((_, bytes)) = before.get(&path).filter(|(s, _)| *s == stamp) {
+                Some(bytes).hash(&mut h);
+                now.insert(path, (stamp, bytes.clone()));
+                continue;
+            }
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    Some(&bytes).hash(&mut h);
+                    if settled {
+                        now.insert(path, (stamp, bytes));
+                    }
+                }
                 Err(e) if e.kind() == NotFound => None::<Vec<u8>>.hash(&mut h),
                 Err(_) => return None,
             }
         }
     }
+    held.lock().unwrap_or_else(|e| e.into_inner()).insert(dir, now);
     Some(h.finish())
+}
+
+/// The checkout whose refs and registrations a linked worktree at `path` shares, told from its
+/// `.git` file alone; `path` itself when it is no linked worktree of a `.git` directory.
+pub fn owning_checkout(path: &Path) -> PathBuf {
+    let owner = || {
+        let text = fs::read_to_string(path.join(".git")).ok()?;
+        let gitdir = path.join(text.strip_prefix("gitdir:")?.trim());
+        let worktrees = gitdir.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
+        worktrees.parent().filter(|c| c.file_name().is_some_and(|n| n == ".git"))?.parent().map(Path::to_path_buf)
+    };
+    owner().unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A digest of what every ref says: `packed-refs`, `HEAD` and each ref file under `refs/`, by name

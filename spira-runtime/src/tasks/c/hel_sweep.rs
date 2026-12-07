@@ -92,9 +92,9 @@
 //!
 //! A repository's snapshot is held under its [`skip_key`]: while no ref, worktree registration,
 //! store row, holder, registry entry or resume cursor moves, the observe answers it with no git,
-//! store or forge read. One that plans nothing is walked past in the same run; one whose acts
-//! `refused` holds back is answered. A read git, the store or the forge did not answer is not held. A repository with `spira/*` branches and a remote is fetched
-//! first and the key taken after. Without a store revision to key on, nothing is skipped; the
+//! store or forge read, and opens none of its ref or registration files. One that plans nothing is walked past in the same run; one whose acts
+//! `refused` holds back is answered. A read git, the store or the forge did not answer is not held. A repository with `spira/*` branches and a remote that
+//! misses is fetched and the key taken again. Without a store revision to key on, nothing is skipped; the
 //! repository-wide git reads are held all the same ([`hel::sweep::scan_repo_held`]).
 //!
 //! A pass writes its `pass` row when it opens and when it closes. A restart mid-pass walks again
@@ -645,22 +645,24 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             let mut jobs = BTreeMap::new();
             let (acts, held_back) = plan_labelled(cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str), s, &next.refused, &mut jobs)?;
             next.tally.refused += held_back;
+            // A cut observe is continued by the walk itself: the cursor it parked wakes nobody.
+            let left: Vec<String> = (!s.cut_at.is_empty()).then(|| s.repo.clone()).into_iter().chain(s.repos.iter().cloned()).collect();
             if continuing {
-                next.walk = Walk { repos_left: s.repos.clone(), live: true };
+                next.walk = Walk { repos_left: left.clone(), live: true };
             }
             if acts.is_empty() {
                 if continuing {
                     return settle(next, "", vec![]);
                 }
                 // Nothing here; the remaining repositories are observed in turn, unjournaled.
-                return Ok(match s.repos.first() {
+                return Ok(match left.first() {
                     Some(r) => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![observe_next(r)]),
                     None => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![]),
                 });
             }
             if !continuing {
                 next.pass = Some(Pass { started: now_ms });
-                next.walk = Walk { repos_left: s.repos.clone(), live: true };
+                next.walk = Walk { repos_left: left, live: true };
                 next.last_fired = Some(now_ms);
             }
             next.phase = Phase::Acting;
@@ -743,10 +745,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// What the observe reads off the disk: the halt stamp, each repository's land refs and its worktree directory.
+/// What the observe reads off the disk: the halt stamp, the holder records, each repository's land refs and its worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
-    files.push(s.world.run_dir.clone());
+    files.extend(hel::reap::HOLDER_RECORDS.iter().map(|p| s.world.run_dir.join(p)));
     files.extend(crate::tasks::land_ref_files(s));
     files.extend(crate::tasks::spira_branch_files(s));
     files.extend(crate::tasks::worktree_dirs(s));
@@ -849,19 +851,26 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
     // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
     let unread = || Snapshot { repo: r.name.clone(), unread: true, ..Snapshot::default() };
     let Some(root) = r.root.as_deref() else { return Ok(Some(unread())) };
+    let base = real.base(root);
+    // Taken before the reads, so a change that lands during them is read again.
+    let take = || skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
+    // A miss reads nothing here and holds nothing.
+    let held_at = |key: &Option<String>| key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok());
+    let answer = |held: Snapshot| Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
+    let mut key = take();
+    if let Some(held) = held_at(&key) {
+        return answer(held);
+    }
     // Told from the ref files; where they cannot say, the scan lists and fetches itself.
     let tips = spira_config::git_refs::spira_tips(root);
-    let base = real.base(root);
     if let Some(remote) = base.as_ref().and_then(|b| b.remote.as_deref()) {
         if tips.as_ref().is_some_and(|t| !t.is_empty()) {
             hel::git::Git(root).fetch(remote);
+            key = take();
+            if let Some(held) = held_at(&key) {
+                return answer(held);
+            }
         }
-    }
-    // Taken before the reads, so a change that lands during them is read again.
-    let key = skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
-    // A miss reads nothing here and holds nothing.
-    if let Some(held) = key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok()) {
-        return Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
     }
     let cursor = real.resume_after(&r.name);
     let hel::sweep::Scan { base, branches, orphans, cut, complete } = match hel::sweep::scan_repo_held(real, root, &p.submitted_label, tips.is_none(), cursor.as_deref(), OBSERVE_SLICE) {

@@ -176,11 +176,25 @@ pub fn declares_calls() -> usize {
     DECLARES_CALLS.with(|c| c.get())
 }
 
-/// Whether `path` is the declared `file` itself or a file directly in it, the rule a `file.changed` is matched by.
+fn is_pattern(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|n| n.to_string_lossy().contains('*'))
+}
+
+/// Whether the declared `file`, whose name holds one `*`, names `path` in the same directory.
+fn names(file: &std::path::Path, path: &std::path::Path) -> bool {
+    let (Some(pattern), Some(name)) = (file.file_name().and_then(|n| n.to_str()), path.file_name().and_then(|n| n.to_str())) else { return false };
+    let Some((head, tail)) = pattern.split_once('*') else { return false };
+    path.parent() == file.parent() && name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail)
+}
+
+/// Whether `path` is the declared `file` itself, a file directly in it, or a name its `*` takes: the rule a `file.changed` is matched by.
 /// [`FileIndex`] answers the same question by lookup; this is the one-pair rule it is tested against.
 pub fn declares(file: &std::path::Path, path: &str) -> bool {
     DECLARES_CALLS.with(|c| c.set(c.get() + 1));
     let path = std::path::Path::new(path);
+    if is_pattern(file) {
+        return names(file, path);
+    }
     path == file || path.parent() == Some(file)
 }
 
@@ -189,23 +203,32 @@ pub fn declares(file: &std::path::Path, path: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct FileIndex<T = ()> {
     by_path: std::collections::HashMap<std::path::PathBuf, Vec<(std::path::PathBuf, T)>>,
+    /// The entries whose name holds a `*`, by the directory they are in.
+    by_pattern: std::collections::HashMap<std::path::PathBuf, Vec<(std::path::PathBuf, T)>>,
 }
 
 impl<T> FileIndex<T> {
     pub fn new(entries: impl IntoIterator<Item = (std::path::PathBuf, T)>) -> Self {
         let mut by_path: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+        let mut by_pattern: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
         for (file, t) in entries {
-            by_path.entry(file.clone()).or_default().push((file, t));
+            match file.parent().filter(|_| is_pattern(&file)) {
+                Some(dir) => by_pattern.entry(dir.to_path_buf()).or_default().push((file, t)),
+                None => by_path.entry(file.clone()).or_default().push((file, t)),
+            }
         }
-        FileIndex { by_path }
+        FileIndex { by_path, by_pattern }
     }
 
-    /// The declared entries covering `path`: those declaring it, then those declaring its parent.
+    /// The declared entries covering `path`: those declaring it, then its parent, then a pattern taking its name.
     pub fn matches<'a>(&'a self, path: &str) -> impl Iterator<Item = (&'a std::path::Path, &'a T)> {
         let path = std::path::Path::new(path);
         let own = self.by_path.get(path);
         let parent = path.parent().and_then(|p| self.by_path.get(p));
-        own.into_iter().chain(parent).flatten().map(|(f, t)| (f.as_path(), t))
+        let patterned = path.parent().and_then(|p| self.by_pattern.get(p)).into_iter().flatten();
+        let asked = path.to_path_buf();
+        let patterned = patterned.filter(move |(f, _)| names(f, &asked));
+        own.into_iter().chain(parent).flatten().chain(patterned).map(|(f, t)| (f.as_path(), t))
     }
 }
 
@@ -831,6 +854,16 @@ mod tests {
         }
         assert!(index.matches("run/world.halted").next().is_some() && index.matches("run/world.halted/x").next().is_some(), "the matcher must be able to find something");
         assert!(!index.covers("zzz/q/r"));
+    }
+
+    #[test_id(tq9zy16)]
+    #[test]
+    fn a_declared_name_pattern_covers_only_the_names_it_takes_in_its_own_directory() {
+        let declared = ["run/hold-*.pid"];
+        let index = FileIndex::of(declared.iter().map(PathBuf::from));
+        for (path, want) in [("run/hold-x.pid", true), ("run/hold-.pid", true), ("run/hold-x.lease", false), ("run/hold.pid", false), ("run/x.pid", false), ("run/sub/hold-x.pid", false), ("hold-x.pid", false), ("run", false), ("run/hold-x.pid/y", false)] {
+            assert_eq!((index.covers(path), declares(std::path::Path::new(declared[0]), path)), (want, want), "path {path:?}");
+        }
     }
 
     fn local_event(n: usize, stream: &str, tag: &str) -> Event {
