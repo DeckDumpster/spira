@@ -5,7 +5,6 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod attrib;
 pub mod buildattr;
 pub mod core;
 pub mod drive;

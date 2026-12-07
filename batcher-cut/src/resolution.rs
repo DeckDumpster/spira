@@ -44,13 +44,6 @@ pub fn entered_at(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Optio
     Some(batcher::pathattr::ResolutionPaths { sha, onto_label: label, paths: listed.lines().map(str::to_string).collect() })
 }
 
-/// The lines the resolution itself wrote, as git's combined diff shows them, bounded for a note.
-pub fn hunks_of(env: &Env, wt: &std::path::Path, sha: &str) -> String {
-    let git = Git::new(wt, &env.git_name, &env.git_email);
-    let diff = git.out(["show", "--cc", "--format=", sha]).unwrap_or_default();
-    diff.chars().take(4000).collect()
-}
-
 pub enum Attempt {
     Resolved(merge_into::Resolved),
     Unresolved(Vec<rebase_stale::resolve::ConflictFile>),

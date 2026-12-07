@@ -20,7 +20,7 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
 | `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |
 | `paths <spec>` | Per member, the changed paths the failure's output names, marking a match that is only the failing test's own file or the panic location. Recorded on the failure. |
-| `attribution <spec>` | What each of the batcher's attribution rules finds for the failure, as every match in round order: compiler errors with touching and providing members, image recipe and runner changes, config key changes, assertion lines, lint findings, suite touches, resolution members. Evidence, not a verdict. Recorded on the failure. |
+| `attribution <spec>` | What each attribution tool finds for the failure, as every match in round order: compiler errors with touching and providing members, image recipe and runner changes, config key changes, assertion lines, lint findings, suite touches, resolution members. Evidence, not a verdict. Recorded on the failure. |
 | `rerun <spec> --without <id>[,<id>…]` | Asks the round to run the failing tests without those members (and members stacked on them): green, red or no verdict, with the kept output. Waits for the answer or the mender's deadline; a rerun already made in the pass answers from it. Recorded on the failure. |
 | `triaged <spec>` | Stamps the end of triage. |
 | `diagnose <spec>` | Stores a diagnosis from stdin, kept in case the deadline returns the row. |
