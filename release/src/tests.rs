@@ -205,6 +205,8 @@ struct FakeSystemctl {
     exes: RefCell<BTreeMap<String, PathBuf>>,
     restart_lands: Option<PathBuf>,
     pinned: BTreeSet<String>,
+    /// Restarts of a unit that leave its process where it was, before one that moves it.
+    stays_for: RefCell<BTreeMap<String, usize>>,
     /// Restarts of a unit that leave it `activating`, as a slow boot does, before one that comes up.
     slow_starts: RefCell<BTreeMap<String, usize>>,
     start_budgets: BTreeMap<String, std::time::Duration>,
@@ -251,6 +253,7 @@ impl FakeSystemctl {
             exes: RefCell::new(BTreeMap::new()),
             restart_lands: None,
             pinned: BTreeSet::new(),
+            stays_for: RefCell::new(BTreeMap::new()),
             slow_starts: RefCell::new(BTreeMap::new()),
             start_budgets: BTreeMap::new(),
             holds: BTreeMap::new(),
@@ -338,7 +341,8 @@ impl Systemctl for FakeSystemctl {
         if let Some(took) = self.restart_takes.get(unit) {
             self.clock.advance(took.as_millis() as u64);
         }
-        if let (Some(to), false) = (&self.restart_lands, self.pinned.contains(unit)) {
+        let stays = self.stays_for.borrow_mut().get_mut(unit).is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+        if let (Some(to), false) = (&self.restart_lands, stays || self.pinned.contains(unit)) {
             self.exes.borrow_mut().insert(unit.into(), to.clone());
         }
         if let Some(p) = &self.on_restart {
@@ -3843,6 +3847,47 @@ fn the_store_servers_figures_leave_out_the_restart_of_a_unit_restarted_after_it(
 fn a_cold_stores_refused_reads_count_in_its_figures_and_a_later_units_restart_does_not() {
     let refused = (REFUSAL_TAKES * 20).as_secs_f64();
     assert_eq!(store_figures_with_a_slow_later_unit(20), (refused, refused));
+}
+
+#[test_id(tdf6dx4)]
+#[test]
+fn a_store_restarted_again_to_clear_a_superseded_binary_is_timed_from_that_restart() {
+    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
+    sc.stays_for.borrow_mut().insert("lc-serve.service".into(), 1);
+    sc.restart_takes.insert("lc-serve.service".into(), Duration::from_secs(5));
+    lc_serve_running(&sc, &old_bin);
+    let (nix, reads) = (FakeNix::default(), FakeReads::serving());
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let said = RefCell::new(Vec::<String>::new());
+    let report = |l: &str| said.borrow_mut().push(l.to_string());
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx { downtime: Some(&d), report: &report, now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    assert_eq!(sc.restarts.borrow().len(), 2);
+    let said: Vec<String> = said.into_inner().into_iter().filter(|l| l.contains("the store")).collect();
+    assert_eq!(said, vec!["release: the store answered 5000 ms after its restart (bound 60 s)".to_string(); 2]);
+    assert_eq!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service"), Some(5.0));
+}
+
+#[test_id(thhe5py)]
+#[test]
+fn a_restarted_store_that_never_answers_is_waited_for_once_not_again_by_the_warm_reads() {
+    let w = world_activating_the_store_server_among_others();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_the_three(&sc);
+    let nix = FakeNix::default();
+    let reads = FakeReads { clock: sc.clock.clone(), ..FakeReads::serving() };
+    reads.cold_dwells.set(u32::MAX);
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx { now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    let dwells = reads.asked.borrow().iter().filter(|a| *a == "dwell").count();
+    assert_eq!(dwells, 60 + 1, "a warm_wait of 60 s of 1 s refusals, then the one ask the warm reads still make");
 }
 
 // ---------------------------------------------------------------- every activation restarts every service

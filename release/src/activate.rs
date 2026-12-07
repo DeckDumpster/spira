@@ -110,17 +110,17 @@ fn first_answer(ctx: &Ctx, rel: &Path, restarted: Instant, timings: &mut Timings
 /// `spent` already waiting for the store's first answer. A server that stays slow is reported, not
 /// rolled back: the release served its reads, and another restart would only make it cold again.
 fn warmed(ctx: &Ctx, rel: &Path, spent: Duration) -> Result<(), String> {
-    let give_up = Instant::now() + ctx.warm_wait.saturating_sub(spent);
+    let give_up = (ctx.now)() + ctx.warm_wait.saturating_sub(spent);
     for args in WARM_READS {
         loop {
-            let began = Instant::now();
+            let began = (ctx.now)();
             let said = ctx.reads.lc(rel, args);
-            let took = began.elapsed();
+            let took = (ctx.now)().duration_since(began);
             if said.is_ok() && took <= ctx.steady {
                 eprintln!("release: warm read through {}: spira-lc {} in {} ms", rel.display(), args.join(" "), took.as_millis());
                 break;
             }
-            if Instant::now() >= give_up {
+            if (ctx.now)() >= give_up {
                 return Err(format!("spira-lc {} still not answering inside {} ms after {} s ({})", args.join(" "), ctx.steady.as_millis(), ctx.warm_wait.as_secs(), said.err().unwrap_or_else(|| format!("took {} ms", took.as_millis()))));
             }
             std::thread::sleep(ctx.warm_pause);
@@ -147,7 +147,7 @@ pub struct Ctx<'a> {
     pub warm_wait: Duration,
     /// The pause between warm-up attempts.
     pub warm_pause: Duration,
-    /// The clock every restart downtime is stamped on.
+    /// The clock restart downtimes and the warm-up wait are measured on.
     pub now: &'a dyn Fn() -> Instant,
     /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
