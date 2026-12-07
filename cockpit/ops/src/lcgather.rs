@@ -132,37 +132,50 @@ struct CockpitEnv {
 
 type FileStamp = (u64, u64, Option<SystemTime>);
 
-/// By path, the document last written there and the file's inode and length as the write left it.
-type Written = HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>;
+/// A file's inode and length: a replaced or truncated one no longer matches what its write left.
+type Left = Option<(u64, u64)>;
+
+/// By path, what was last written there and the file as the write left it.
+#[derive(Default)]
+struct Written {
+    documents: HashMap<PathBuf, (Snapshot, Left)>,
+    tails: HashMap<PathBuf, (HashMap<String, Tail>, Left)>,
+}
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.modified().ok()))
 }
 
-/// The document this process last wrote at each path, and the file as the write left it.
+/// What this process last wrote at each path.
 fn written() -> std::sync::MutexGuard<'static, Written> {
     static WRITTEN: std::sync::OnceLock<std::sync::Mutex<Written>> = std::sync::OnceLock::new();
     WRITTEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Writes the document the two groups make into `view_dir` when it shows something other than
-/// what this process last wrote there, or the file is no longer that write. A pass where only the
-/// clock moved leaves the file alone, so its age is the age of what it shows; whether its writer
-/// runs is the scheduler's to say ([`crate::lcview::read_document_of`]). The file is never read
-/// back. Nothing is written until both groups have read.
+/// Writes the document the two groups make into `view_dir`, its log tails to their own file
+/// ([`crate::lcview::tails_path`]), each only when it shows something other than what this process
+/// last wrote there, or the file is no longer that write. A pass where only the clock moved leaves
+/// both alone, so their age is the age of what they show; whether their writer runs is the
+/// scheduler's to say ([`crate::lcview::read_document_of`]). Neither is read back. Nothing is
+/// written until both groups have read.
 pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), String> {
-    let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
-    let path = crate::lcview::document_path(view_dir);
+    let Some(mut doc) = Held::document(fast, slow) else { return Ok(()) };
+    let tails = std::mem::take(&mut doc.tails);
     let mut written = written();
-    // The file by identity and length: a replaced or truncated one is written again.
+    // The tails first: a reader woken by the new document finds the output of the rows it names.
+    write_when_changed(&mut written.tails, crate::lcview::tails_path(view_dir), tails, PartialEq::eq)?;
+    write_when_changed(&mut written.documents, crate::lcview::document_path(view_dir), doc, same_but_clock)
+}
+
+fn write_when_changed<T: serde::Serialize>(written: &mut HashMap<PathBuf, (T, Left)>, path: PathBuf, new: T, same: fn(&T, &T) -> bool) -> Result<(), String> {
     let now = crate::lcpane::stamp(&path);
-    if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same_but_clock(old, &doc)) {
+    if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same(old, &new)) {
         return Ok(());
     }
-    let body = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string(&new).map_err(|e| e.to_string())?;
     ctx_meter::files::try_write_by_rename(&path, &body).map_err(|e| format!("{}: {e}", path.display()))?;
     let left = crate::lcpane::stamp(&path);
-    written.insert(path, (doc, left));
+    written.insert(path, (new, left));
     Ok(())
 }
 
@@ -1116,6 +1129,56 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         write_document(&view, &held(25, "halted"), &held(25, "halted")).unwrap();
         assert!(path.is_file(), "a document that is gone is written again");
+    }
+
+    #[test_id(tab8p5s)]
+    #[test]
+    fn a_working_beads_growing_log_reaches_the_pane_without_rewriting_the_document() {
+        let dir = testkit::TempDir::new("lcgather-tails");
+        let view = dir.path().join("spira-cockpit");
+        let path = crate::lcview::document_path(&view);
+        let log = dir.path().join("sp-w.log");
+        let said = |lines: &[&str], mtime: u64| {
+            let body: String = lines.iter().map(|l| format!("{}\n", serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": l}]}}))).collect();
+            std::fs::write(&log, body).unwrap();
+            std::fs::File::open(&log).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)).unwrap();
+        };
+        let state = std::cell::Cell::new("WORKING");
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => format!(r#"[{{"bead_id":"sp-w","state":"{}","holder":"dwarf-x@7.1","repo":"spira","title":"t","since":900,"updated_at":900}}]"#, state.get()),
+                _ => "[]".into(),
+            })
+        };
+        let e = env(dir.path(), &lc);
+        let mut held = Held::default();
+        let mut pass = |now: i64| {
+            gather_fast(&e, now, &mut held);
+            gather_slow(&e, now, &mut held);
+            write_document(&view, &held, &held).unwrap();
+        };
+        let drawn = |now: i64| {
+            let v = crate::lcpane::read_view(&view, now).unwrap();
+            let it = &v.now_items[0];
+            (it.out.clone(), it.out_age.clone(), it.out_level.clone())
+        };
+
+        said(&["first line"], 1_000);
+        pass(1_010);
+        assert_eq!(drawn(1_010), (vec!["first line".to_string()], crate::lcview::age(10), "ok".to_string()));
+        std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_010)).unwrap();
+        let before = file_stamp(&path);
+
+        said(&["first line", "second line"], 1_020);
+        pass(1_025);
+        assert_eq!(file_stamp(&path), before, "only the log moved: the document is neither rewritten nor touched");
+        assert_eq!(drawn(1_027), (vec!["first line".to_string(), "second line".to_string()], crate::lcview::age(7), "ok".to_string()));
+        let (_, untouched) = crate::lcview::read_document(&view, 2_000_000_000).unwrap();
+        assert!(untouched < 2_000_000_000 - 1_010, "output written since keeps a quiet document current: {untouched}");
+
+        state.set("SUBMITTED");
+        pass(1_030);
+        assert_ne!(file_stamp(&path), before, "a row's state changed");
     }
 
     #[test_id(tj3ps3i)]
