@@ -156,7 +156,7 @@ mod tests {
         t.step(2_200, false);
         let (dirs, rd) = builder_and_other(&d);
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
-        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(50.0));
+        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(50.0 / ((FAR - 2_200) as f64 / 3600.0)));
         assert_eq!(p.index, 1);
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
         assert_eq!((r.held_at, r.seven_day.unwrap().observed_at), (Some(2_200), 1_000));
@@ -174,7 +174,7 @@ mod tests {
         let dirs = vec![PathBuf::from("acc/builder"), PathBuf::from("acc/other")];
         let rd = |p: &Path| claude_usage::read(d.path(), p);
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 3_000 + 901);
-        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(0.0));
+        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(f64::INFINITY));
     }
 
     #[test_id(tsk4m2c)]
