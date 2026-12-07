@@ -58,6 +58,24 @@ pub struct Cert {
     pub suites: String,
 }
 
+impl Cert {
+    /// The certificate of a declared-text tip: its lint passed on it and no gate or round ran.
+    pub fn lint_only(repo: &str, tree: String, tip: &str, bead: &str, by: String, at: u64) -> Cert {
+        Cert {
+            source: Source::LintOnly,
+            tree,
+            repo: repo.into(),
+            rev: tip.into(),
+            branch: format!("spira/{bead}"),
+            by,
+            when: at.to_string(),
+            at,
+            harness: "-".into(),
+            suites: "lint".into(),
+        }
+    }
+}
+
 /// `${SPIRA_VERDICTS:-<run>/verdicts}` — the gate's own resolution of the verdict directory.
 pub fn verdicts_dir(spira_verdicts: Option<&str>, run: &Path) -> PathBuf {
     match spira_verdicts.filter(|v| !v.is_empty()) {

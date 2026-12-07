@@ -376,6 +376,9 @@ struct FakeTools {
     /// The `image_check` answer, and the revs it was asked about.
     image: RefCell<ImageCheck>,
     image_checks: RefCell<Vec<String>>,
+    /// tip → what `lint` answers (default: passed), and the tips it was asked about.
+    lints: RefCell<HashMap<String, (i32, String)>>,
+    lint_calls: RefCell<Vec<String>>,
 }
 
 
@@ -389,6 +392,10 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn lint(&self, tip: &str, _: &Path) -> (i32, String) {
+        self.lint_calls.borrow_mut().push(tip.into());
+        self.lints.borrow().get(tip).cloned().unwrap_or((0, String::new()))
+    }
     fn pressure(&self) -> String {
         self.pressure.borrow().clone()
     }
@@ -2261,6 +2268,9 @@ struct Injecting<'a> {
 }
 
 impl Tools for Injecting<'_> {
+    fn lint(&self, tip: &str, repo: &Path) -> (i32, String) {
+        self.t.lint(tip, repo)
+    }
     fn pressure(&self) -> String {
         self.t.pressure()
     }
@@ -3778,4 +3788,111 @@ fn the_pr_pass_fetches_a_shared_checkout_once_and_asks_about_an_unmoved_branch_o
     h.git.calls.borrow_mut().clear();
     pr_run(&h, &FakePr::default());
     assert_eq!(asked(&h, "content_on_base"), Vec::<String>::new());
+}
+
+// ── queue.forge text-only: certified by lint ──
+
+const TEXT_TREE: &str = "4444444444444444444444444444444444444444";
+
+fn forge_text_tip(gate_worker: bool, paths: &[&str]) -> H {
+    let mut h = H::new(LandMode::Queue);
+    h.s.gate_worker = gate_worker;
+    h.s.text_only = vec![".spira/product.md".into()];
+    h.closed("sp-a", "t1");
+    h.git.changed.borrow_mut().insert("t1".into(), paths.iter().map(|p| p.to_string()).collect());
+    h.git.shas.borrow_mut().insert("t1^{tree}".into(), TEXT_TREE.into());
+    let word = spira_config::gate_source::CERTIFIES_NOTHING;
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, format!("gate: VERDICT=NO_VERDICT reason={word} branch=b repo=spira suite=- (x)\n")));
+    h
+}
+
+fn tree_cert(h: &H) -> Option<gate::cert::Cert> {
+    let p = gate::cert::path(&h.s.verdicts, "spira", TEXT_TREE).unwrap();
+    gate::cert::certifies(&fs::read_to_string(p).ok()?, "spira", TEXT_TREE)
+}
+
+#[test_id(tbs5sgk)]
+#[test]
+fn under_queue_forge_a_submitted_text_only_tip_is_certified_by_lint_and_never_gated() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.run();
+    assert!(h.tools.gate_calls.borrow().is_empty(), "{:?}", h.tools.gate_calls.borrow());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+    assert_eq!(tree_cert(&h).map(|c| c.source), Some(gate::cert::Source::LintOnly));
+    assert_eq!(*h.tools.lint_calls.borrow(), ["t1"]);
+}
+
+#[test_id(t9ipxrg)]
+#[test]
+fn under_queue_forge_a_text_only_tip_is_not_queued_for_gate_worker_or_started_beside_others() {
+    let h = forge_text_tip(true, &[".spira/product.md"]);
+    h.run();
+    assert!(crate::gateq::GateQueue::new(&h.s.run).queued().is_empty(), "{:?}", h.out.lines());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.s.certify_par = 4;
+    h.run();
+    assert!(h.tools.gate_calls.borrow().is_empty(), "{:?}", h.tools.gate_calls.borrow());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+}
+
+#[test_id(t7qox75)]
+#[test]
+fn under_queue_forge_a_text_only_tip_whose_lint_is_red_is_reopened_and_not_certified() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.tools.lints.borrow_mut().insert("t1".into(), (1, "refused: t1 failed its compile-and-lint check at x.md:1".into()));
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 red"]);
+    assert!(tree_cert(&h).is_none());
+    assert!(h.tools.gate_calls.borrow().is_empty());
+    assert!(h.lib.has("reopen sp-a"), "{:?}", h.lib.calls.borrow());
+    assert!(h.mailbox().contains("failed the compile-and-lint check"), "{}", h.mailbox());
+    assert!(!spira_config::gate_death::ledger_gate_runs(&h.s.run).exists(), "no gate ran, so none is recorded");
+}
+
+#[test_id(tzspeb2)]
+#[test]
+fn under_queue_forge_a_lint_that_could_not_run_records_nothing_and_waits_out_the_back_off() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.tools.lints.borrow_mut().insert("t1".into(), (2, "lint: the check could not run".into()));
+    h.run();
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(h.tools.gate_calls.borrow().is_empty());
+    assert_eq!(h.tools.lint_calls.borrow().len(), 1, "{:?}", h.out.lines());
+}
+
+#[test_id(tzqax9z)]
+#[test]
+fn under_queue_forge_a_tip_with_one_path_off_the_text_list_is_gated() {
+    let h = forge_text_tip(false, &[".spira/product.md", "src/x.rs"]);
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1);
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 nothing"]);
+}
+
+#[test_id(thnj8wa)]
+#[test]
+fn under_queue_local_the_pass_still_gates_a_text_only_tip() {
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.repos = vec![repo_row(&h.dir, "spira", LandMode::QueueLocal)];
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+    assert!(h.lc.certified.borrow().is_empty());
+}
+
+#[test_id(toasgfi)]
+#[test]
+fn a_lint_that_keeps_failing_to_run_files_one_incident_and_waits_out_the_window() {
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.s.noverdict_max = 2;
+    h.tools.lints.borrow_mut().insert("t1".into(), (2, "lint: the check could not run".into()));
+    for _ in 0..3 {
+        h.run();
+        h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+    }
+    let filed = h.lib.calls.borrow().iter().filter(|c| c.starts_with("incident lint-unrunnable ")).count();
+    assert_eq!(filed, 1, "{:?}", h.lib.calls.borrow());
+    assert_eq!(h.tools.lint_calls.borrow().len(), 2, "{:?}", h.out.lines());
 }

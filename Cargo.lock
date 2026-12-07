@@ -1067,6 +1067,7 @@ name = "landing-pass"
 version = "2.0.0"
 dependencies = [
  "bead",
+ "gate",
  "hel",
  "incident",
  "libc",

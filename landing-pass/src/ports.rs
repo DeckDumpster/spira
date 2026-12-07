@@ -149,6 +149,9 @@ pub trait Tools {
     fn pressure(&self) -> String;
     /// `round-vm image-check --tree <tree> --rev <rev>`: is the testenv image `rev` needs in this host's store.
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck;
+    /// `testenv lint <tip> <repo>` → (status, output): 0 passed (or on record), 1 red, else
+    /// the check could not run.
+    fn lint(&self, tip: &str, repo: &Path) -> (i32, String);
     /// gate.sh <branch> <repo> with SPIRA_GATE_LOCK_WAIT / SPIRA_GATE_BEAD → (status, transcript).
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String);
     /// Start gate.sh exactly as [`Tools::gate`] runs it, without waiting (DESIGN.md §8 D14).
