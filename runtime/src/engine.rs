@@ -269,6 +269,15 @@ pub struct SchedulerStatus {
 
 pub use crate::status_board::StatusBoard;
 
+/// See [`Engine::restorable`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restorable {
+    /// (task, key) to what the carry holds under it.
+    pub carries: BTreeMap<(String, String), String>,
+    /// (task, timer or schedule id, or `due`) to the time it is armed for.
+    pub deadlines: BTreeMap<(String, String), u64>,
+}
+
 /// The longest effect input, in bytes: a journal turn must commit inside spira-lc's 3 s service
 /// deadline, and a bigger payload goes by path.
 pub const EFFECT_INPUT_MAX: usize = 1 << 20;
@@ -341,6 +350,11 @@ struct WakeRow {
 }
 
 impl WakeRow {
+    /// Whether a restart at the store's revision `now` would refuse this row's revision: it has none, or is ahead.
+    fn stalls_against(&self, now: Option<u64>) -> bool {
+        now.is_some_and(|now| self.rev.is_none_or(|saved| saved > now))
+    }
+
     /// Whether `other` arms the same things; a changed body, a timer that fired, or one re-armed no more than `slack_ms` later is the same, and so is a due time moved no more than `slack_ms` later: a fire rides the next commit, and a restart before it re-fires the timer or the due time once.
     fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
         let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
@@ -489,10 +503,7 @@ pub struct Engine {
     /// The wake rows the journal held at boot, applied once the store's revision is known.
     saved_wake: BTreeMap<String, String>,
     dirty_wake: BTreeSet<String>,
-    /// Tasks a change under their reads woke: the revision they run at is written at once.
-    read_woken: BTreeSet<String>,
-    rev_now: BTreeSet<String>,
-    /// Tasks whose last revision moved on a timer or a boot: it rides the next turn that commits anything.
+    /// Tasks whose last revision moved: it rides the next turn that commits anything.
     rev_pending: BTreeSet<String>,
     /// Tasks a timer or a due time fired for: their row is judged once the handler has run, when it has had its say on re-arming.
     fired_wake: BTreeSet<String>,
@@ -712,9 +723,7 @@ impl Engine {
             ticking,
             saved_wake: BTreeMap::new(),
             dirty_wake: BTreeSet::new(),
-            read_woken: BTreeSet::new(),
             rev_pending: BTreeSet::new(),
-            rev_now: BTreeSet::new(),
             fired_wake: BTreeSet::new(),
             restore_line: None,
             file_index,
@@ -921,6 +930,27 @@ impl Engine {
         if let Some(owner) = self.owners.get(key) {
             self.tracks.entry(owner.clone()).or_default().outcome = Some(LastOutcome::Deferred);
         }
+    }
+
+    /// What a restart is to hand back: each task's carry and its armed deadlines.
+    pub fn restorable(&self) -> Restorable {
+        let mut out = Restorable::default();
+        for (task, events) in &self.carries {
+            for ((stream, tag), ev) in events {
+                match self.codecs.get(task) {
+                    Some(codec) => out.carries.extend((codec.split)(&ev.kind.body).into_iter().map(|(k, v)| ((task.clone(), k), v))),
+                    None => {
+                        out.carries.insert((task.clone(), format!("{stream}/{tag}")), ev.kind.body.clone());
+                    }
+                }
+            }
+        }
+        for (name, t) in &self.ticking {
+            let timers = t.armed.iter().filter_map(|id| self.timers.get(id)).map(|r| ((name.clone(), r.id.clone()), r.at));
+            out.deadlines.extend(timers.chain(t.due_at.map(|at| ((name.clone(), "due".to_string()), at))));
+        }
+        out.deadlines.extend(self.scheduler.rows().map(|r| ((SCHEDULER_TASK.to_string(), r.id.clone()), r.at)));
+        out
     }
 
     pub fn status(&self) -> SchedulerStatus {
@@ -1586,9 +1616,8 @@ impl Engine {
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
             t.stalled = None;
             t.heard.clear();
-            if moved || self.read_woken.remove(name) {
+            if moved {
                 self.dirty_wake.insert(name.to_string());
-                self.rev_now.insert(name.to_string());
             } else {
                 self.rev_pending.insert(name.to_string());
             }
@@ -1777,9 +1806,6 @@ impl Engine {
         let Some(t) = self.ticking.get_mut(name) else { return };
         let Some(stream) = t.stream.clone() else { return };
         let (tag, body) = (t.tag.clone(), t.body.clone());
-        if matches!(cause.kind, CauseKind::Store | CauseKind::Sweep) {
-            self.read_woken.insert(name.into());
-        }
         if t.due_at.take().is_some() {
             self.fired_wake.insert(name.into());
         }
@@ -2242,15 +2268,21 @@ impl Engine {
             let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
             let saved = self.kept.get(&key).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
             match saved {
-                Some(saved) if (saved.rev == row.rev || !self.rev_now.contains(&name)) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
+                // The pass that took the due time has not had its say on re-arming it.
+                Some(saved) if saved.due_at.is_some() && row.due_at.is_none() && self.requesters.values().any(|t| *t == name) => {
+                    self.dirty_wake.insert(name);
+                }
+                Some(saved) if !saved.stalls_against(row.rev) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
                 _ => rows.push((key, row)),
             }
         }
-        self.rev_now.clear();
         let busy = !self.turn.is_empty() || !changed.is_empty() || !rows.is_empty();
         if busy {
             for name in std::mem::take(&mut self.rev_pending) {
-                if let Some(row) = self.wake_row_of(&name) {
+                // Still dirty here is a disarm held back for its pass.
+                if self.dirty_wake.contains(&name) {
+                    self.rev_pending.insert(name);
+                } else if let Some(row) = self.wake_row_of(&name) {
                     moved_only.push(((SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}")), row));
                 }
             }
@@ -4535,25 +4567,103 @@ mod tests {
         assert!(e.status().tasks[0].stalled.as_deref().is_some_and(|why| why.contains("revision is unreadable")));
     }
 
-    #[test_id(tpxa76w)]
+    #[test_id(twlugii)]
     #[test]
-    fn a_task_that_ran_at_a_later_revision_does_not_run_again_after_a_restart_while_the_store_is_there() {
+    fn a_change_that_leaves_a_task_as_it_was_commits_no_turn_and_its_revision_rides_the_next_one() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
         let regs = || vec![woken("a", &["a/"], false, 0, &[], false)];
         let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1).unwrap().with_sweep(60_000, changes.clone());
         first.start("a", EventKind::new("a", ""));
         first.run_until_idle().unwrap();
+        let committed = journal.commits().len();
         changes.set(2);
         changed_at(&mut first, "c2", 2, &["a/x"], false);
         first.run_until_idle().unwrap();
-        assert_eq!(runs(&first, "a"), 2);
+        assert_eq!((runs(&first, "a"), journal.commits().len()), (2, committed), "the task ran and stored nothing");
+        first.halt_at_boot("stop").unwrap();
+        first.run_until_idle().unwrap();
         clock.advance(10_000);
         let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
         e.run_until_idle().unwrap();
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(runs(&e, "a"), 0);
+        assert_eq!(runs(&e, "a"), 0, "the halt's turn carried the revision the task ran at");
+    }
+
+    /// Takes its due time away on each tick and arms it again `rearm` later, once its probe answers.
+    struct Rearming {
+        rearm: Option<u64>,
+    }
+
+    impl Handler for Rearming {
+        fn interests(&self) -> &[EventKindTag] {
+            &["a", EFFECT_SUCCEEDED]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            if ev.kind.tag == "a" {
+                let first = (ctx.now() == 0).then_some(Command::Due { at: 600_000 });
+                return first.into_iter().chain([Command::Probe(EffectSpec::probe("look", "", 1_000))]).collect();
+            }
+            self.rearm.filter(|_| ctx.now() > 0).map(|at| Command::Due { at }).into_iter().collect()
+        }
+    }
+
+    /// The wake rows committed by one change that wakes a task holding a due time at 600 s.
+    fn writes_of_a_woken_pass(rearm: Option<u64>) -> Vec<Option<u64>> {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let reg = Registration::new("a", Rearming { rearm }).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() });
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
+        e.start("a", EventKind::new("a", ""));
+        let answer = |e: &mut Engine| {
+            e.run_until_idle().unwrap();
+            for p in e.pending_effects() {
+                e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
+            }
+            e.run_until_idle().unwrap();
+        };
+        answer(&mut e);
+        let committed = journal.commits().len();
+        clock.advance(10_000);
+        changes.set(2);
+        changed_at(&mut e, "c2", 2, &["a/x"], false);
+        answer(&mut e);
+        assert_eq!(runs(&e, "a"), 2, "the change ran the task");
+        journal.commits_from(committed).iter().flat_map(|t| &t.state).map(|r| serde_json::from_str::<WakeRow>(&r.value).unwrap().due_at).collect()
+    }
+
+    #[test_id(t92yun7)]
+    #[test]
+    fn a_pass_that_re_arms_the_due_time_it_took_commits_no_turn() {
+        assert_eq!(writes_of_a_woken_pass(Some(600_000)), Vec::<Option<u64>>::new());
+    }
+
+    #[test_id(tue2ymm)]
+    #[test]
+    fn a_pass_that_drops_the_due_time_it_took_commits_the_disarm_once() {
+        assert_eq!(writes_of_a_woken_pass(None), [None]);
+    }
+
+    #[test_id(t4p29fx)]
+    #[test]
+    fn a_task_stalled_by_a_revision_ahead_of_the_stores_stores_one_a_restart_accepts() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let regs = || vec![woken("a", &["a/"], false, 0, &[], false)];
+        first_life(&journal, regs(), &clock, &changes);
+        let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
+        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut row: WakeRow = serde_json::from_str(&saved.value).unwrap();
+        row.rev = Some(9);
+        saved.value = serde_json::to_string(&row).unwrap();
+        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        e.start("a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        let mut again = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        again.run_until_idle().unwrap();
+        assert_eq!(again.status().tasks[0].stalled, None);
     }
 
     #[test_id(tx0w5nc)]

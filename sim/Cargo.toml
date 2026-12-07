@@ -46,6 +46,11 @@ path = "tests/idle_registry.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "working_dwarf"
+path = "tests/working_dwarf.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "git_idle"
 path = "tests/git_idle.rs"
 required-features = ["integration"]
