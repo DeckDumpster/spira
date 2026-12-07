@@ -426,8 +426,8 @@ pub enum BeadEventKind {
     /// carries (the whole stack, replacing any recorded one) and `stack_depth` is the caller's, as
     /// for `Claim`. Refused above `stack_max_depth`, with an empty stack, or naming the row itself.
     StackOn { stack: Stack, stack_depth: u32, stack_max_depth: u32 },
-    /// The branch no longer carries some prerequisites of a WORKING, SUBMITTED or CERTIFIED row:
-    /// `stack` is what remains. It only removes: every entry is one the row records, at the same
+    /// The branch of a WORKING row no longer carries some of its prerequisites: `stack` is what
+    /// remains. It only removes: every entry is one the row records, at the same
     /// tip, fewer than it records, and `stack_depth` is 0 exactly when none remain.
     Unstack { stack: Stack, stack_depth: u32 },
     /// The prerequisite `prereq`, whose `tip` this SUBMITTED or CERTIFIED row's stack names, was
@@ -1306,11 +1306,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            Unstack { stack, stack_depth } => unstack(row, kind, stack, *stack_depth),
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -1350,11 +1349,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            Unstack { stack, stack_depth } => unstack(row, kind, stack, *stack_depth),
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | HolderDead | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
                 illegal(row, kind)
             }
         },
@@ -2397,7 +2395,7 @@ mod tests {
 
     #[test_id(tyjsldv)]
     #[test]
-    fn unstack_only_removes_recorded_prerequisites_from_a_row_that_can_still_submit() {
+    fn unstack_only_removes_recorded_prerequisites_and_only_from_a_working_row() {
         let held = ("sp-a".to_string(), "a1".to_string());
         let both = Stack::from([held.clone(), ("sp-b".to_string(), "b1".to_string())]);
         let one = Stack::from([held]);
@@ -2406,7 +2404,7 @@ mod tests {
             r.stack = both.clone();
             r.stack_depth = 1;
             let go = |stack: &Stack, stack_depth| apply(&r, &ev(state, 0, BeadEventKind::Unstack { stack: stack.clone(), stack_depth }));
-            if !matches!(state, BeadState::Working | BeadState::Submitted | BeadState::Certified) {
+            if state != BeadState::Working {
                 assert!(!go(&one, 1).applied, "{state:?} must keep its stack");
                 continue;
             }

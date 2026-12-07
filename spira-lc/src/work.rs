@@ -615,7 +615,8 @@ fn submit_tip(ports: SubmitPorts<'_>, row: &bead::LifecycleRow, tip: &str, gates
 
 /// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
 /// left: a branch that does not carry a prerequisite is not stacked on it. An ancestry that
-/// cannot be read drops nothing and answers cannot tell.
+/// cannot be read drops nothing and answers cannot tell. Only a WORKING row is narrowed: a
+/// waiting row whose submit then failed would keep its old tip with the prerequisite unnamed.
 fn held_stack(
     row: &bead::LifecycleRow,
     tip: &str,
@@ -623,7 +624,7 @@ fn held_stack(
     read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
 ) -> Result<bead::LifecycleRow, (i32, String)> {
     let mut held = row.clone();
-    if row.stack.is_empty() {
+    if row.state != bead::BeadState::Working || row.stack.is_empty() {
         return Ok(held);
     }
     let cannot = |why: String| (CANNOT_TELL, format!("cannot tell: whether {tip} holds the stack {} recorded: {why}", row.bead_id));
@@ -638,11 +639,9 @@ fn held_stack(
         }
     }
     if held.stack.len() < row.stack.len() {
-        held.stack_depth = 0;
-        for id in held.stack.keys() {
-            let prereq = read(id).map_err(cannot)?;
-            held.stack_depth = held.stack_depth.max(prereq.map_or(0, |p| p.stack_depth) + 1);
-        }
+        // A prerequisite with no row counts as unstacked here; `stack_evidence` refuses it.
+        let depths = held.stack.keys().map(|id| read(id).map(|p| p.map_or(0, |p| p.stack_depth))).collect::<Result<Vec<_>, _>>().map_err(cannot)?;
+        held.stack_depth = depth_over(depths);
     }
     Ok(held)
 }
@@ -1903,6 +1902,11 @@ fn base_withdrawn_refusal(bead_id: &str, stale: &[String]) -> String {
     format!("refused: base_withdrawn on {} — the stack {bead_id} recorded names a tip it no longer stands behind; {fix}, or rebase {bead_id} onto the landing ref", stale.join(", "))
 }
 
+/// One deeper than the deepest prerequisite; 0 with none.
+fn depth_over(prereq_depths: impl IntoIterator<Item = u32>) -> u32 {
+    prereq_depths.into_iter().max().map_or(0, |deepest| deepest + 1)
+}
+
 /// The stack a WORKING row has after adopting `sibling` at its current tip, and its depth: the
 /// recorded stack with the sibling's entry set, one deeper than the deepest prerequisite in it.
 /// Refused when the sibling cannot be stacked on or the depth passes `max`.
@@ -1922,14 +1926,14 @@ fn stack_after_adopting(
     };
     let mut stack = row.stack.clone();
     stack.insert(sibling.bead_id.clone(), tip);
-    let mut deepest = 0;
+    let mut depths = Vec::new();
     for id in stack.keys() {
         match if *id == sibling.bead_id { Some(sibling.stack_depth) } else { depth_of(id) } {
-            Some(d) => deepest = deepest.max(d),
+            Some(d) => depths.push(d),
             None => return Err((CANNOT_TELL, format!("cannot tell: work stack-on: the row of {id}, already in the stack, is unreadable"))),
         }
     }
-    let depth = deepest + 1;
+    let depth = depth_over(depths);
     if depth > max {
         return Err((REFUSED, format!("refused: work stack-on: the stack would be {depth} deep and the cap is {max}; wait for {} to land, or finish this item unstacked", sibling.bead_id)));
     }
@@ -3907,6 +3911,10 @@ mod tests {
         }
 
         fn submit(&self, held: &[char], ancestry_exit: Option<i32>) -> (i32, String) {
+            self.submit_gated(held, ancestry_exit, None)
+        }
+
+        fn submit_gated(&self, held: &[char], ancestry_exit: Option<i32>, gate: Option<(i32, String)>) -> (i32, String) {
             let calls = self.git_calls.clone();
             let held: Vec<String> = held.iter().map(|c| tip_of(*c)).collect();
             let git = move |a: &[&str]| -> (i32, String) {
@@ -3934,7 +3942,7 @@ mod tests {
                 known: &mut |ids| Ok(ids.to_vec()),
                 apply: &|kind| plane.apply(SIB_OWN, "dwarf-1", &kind),
             };
-            submit_tip(ports, &self.row(SIB_OWN), SUBMITTED_TIP, || None).0
+            submit_tip(ports, &self.row(SIB_OWN), SUBMITTED_TIP, || gate).0
         }
 
         fn recorded(&self) -> (bead::BeadState, Vec<(String, String)>, u32) {
@@ -3968,6 +3976,27 @@ mod tests {
         assert!(!w.merge_checked(), "a stack remains");
         let log = w.git_calls.borrow().iter().find(|c| c[0] == "log").cloned().unwrap();
         assert!(log.contains(&format!("^{}", tip_of('c'))) && !log.contains(&format!("^{}", tip_of('a'))), "{log:?}");
+    }
+
+    #[test_id(t5c8izq)]
+    #[test]
+    fn the_recorded_depth_is_one_over_the_deepest_prerequisite_kept() {
+        let mut own = stacked_row(SIB_OWN, bead::BeadState::Working, "t", 3);
+        own.stack = bead::Stack::from([("sp-kept".to_string(), tip_of('c')), ("sp-sib".to_string(), tip_of('a'))]);
+        let read = |id: &str| Ok(Some(stacked_row(id, bead::BeadState::Submitted, "t", 1)));
+        let git = |a: &[&str]| (i32::from(a[2] != tip_of('c')), String::new());
+        let held = held_stack(&own, SUBMITTED_TIP, Some(&git), &read).unwrap();
+        assert_eq!((held.stack.len(), held.stack_depth), (1, 2));
+    }
+
+    #[test_id(ttejc6m)]
+    #[test]
+    fn a_submit_a_later_check_refuses_keeps_the_recorded_stack() {
+        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let before = w.row(SIB_OWN);
+        let refusal = (REFUSED, "refused: lint".to_string());
+        assert_eq!(w.submit_gated(&[], None, Some(refusal.clone())), refusal);
+        assert_eq!(w.row(SIB_OWN), before);
     }
 
     #[test_id(tdnm8yj)]
