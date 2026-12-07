@@ -25,6 +25,9 @@ const MINUTE_MS: u64 = 60_000;
 const SETTLE_MS: u64 = 600_000;
 /// One poison read per five minutes.
 const POISON_READS_AN_HOUR: usize = 12;
+/// The one row that owes a standing deadline: it republishes a section on its target latency.
+const REPUBLISHER: &str = spira_runtime::tasks::b::incident_alarms::NAME;
+const REPUBLISHES_AN_HOUR: usize = (HOUR_MS / ((incident::alarms_pass::TARGET_LATENCY_S + 1) * 1000) + 1) as usize;
 
 #[derive(Default)]
 struct Asked {
@@ -345,7 +348,9 @@ fn an_idle_hour_reads_poison_at_most_twelve_times_and_runs_no_store_only_task() 
     let hour_reads = w.journal.reads() - reads;
     assert!(hour_reads <= POISON_READS_AN_HOUR, "an idle hour read poison {hour_reads} times");
     let asked = w.asked.take();
-    let ran: Vec<&(String, String)> = asked.iter().filter(|(task, _)| only.contains(task.as_str())).collect();
+    let republishes = asked.iter().filter(|(task, effect)| task == REPUBLISHER && effect == spira_runtime::tasks::b::incident_alarms::OBSERVE).count();
+    assert!((1..=REPUBLISHES_AN_HOUR).contains(&republishes), "{REPUBLISHER} looked {republishes} times");
+    let ran: Vec<&(String, String)> = asked.iter().filter(|(task, _)| only.contains(task.as_str()) && task != REPUBLISHER).collect();
     assert!(ran.is_empty(), "a store-only task ran with no store change: {ran:?}");
     let per_task = turns_by_task(&w.journal.inner.commits()[turns..]);
     println!("journaled turns per task in one idle hour (poison reads: boot and settle {reads}, hour {hour_reads}):");
@@ -425,7 +430,7 @@ fn an_idle_hour_runs_a_task_only_on_a_period_with_a_stated_duty_or_a_timer_it_ar
             assert_eq!(*cause, "timer", "{task} ran on {cause} with no period");
         }
     }
-    let often: Vec<String> = timed.iter().filter(|(_, n)| **n > 1).map(|(t, n)| format!("{t} x{n}")).collect();
+    let often: Vec<String> = timed.iter().filter(|(t, n)| **n > if **t == REPUBLISHER { REPUBLISHES_AN_HOUR as u64 } else { 1 }).map(|(t, n)| format!("{t} x{n}")).collect();
     assert_eq!(often, Vec::<String>::new(), "a row with no period ran more than once on its own timer");
 }
 
