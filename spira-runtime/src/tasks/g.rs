@@ -414,8 +414,7 @@ pub mod cockpit {
         let read_again_in_ms = if supervised { read_again_in_ms(&fragments, cockpit_collect::io::now(), cockpit_collect::probes::inputs::settle_until(), live_hold) } else { None };
         let mut snap = Snapshot { supervised, unpublished, fragments, read_again_in_ms };
         if supervised {
-            let due = every_pass(e, tier, &mut snap);
-            snap.read_again_in_ms = no_later_than(snap.read_again_in_ms, due, cockpit_collect::io::now());
+            every_pass(e, tier, &mut snap);
         }
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
@@ -427,18 +426,17 @@ pub mod cockpit {
     }
 
     /// What every pass does whether or not it publishes: the ops document, written only when it
-    /// shows something new, and the in-flight segment on the status line files. The answer is when
-    /// the document must be written again though nothing moves.
-    fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) -> Option<i64> {
-        let mut due = None;
+    /// shows something new, and the in-flight segment on the status line files. A document that
+    /// must be written again though nothing moves shortens the tier's wait to then.
+    fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
         if snap.fragments.contains_key(view::FAST_PROBE) && !e.world.cockpit_view_dir.as_os_str().is_empty() {
             match view::publish(&e.world.cockpit_view_dir) {
-                Ok(at) => due = at,
+                Ok(due) => snap.read_again_in_ms = no_later_than(snap.read_again_in_ms, due, cockpit_collect::io::now()),
                 Err(why) => eprintln!("cockpit: the ops document was not written: {why}"),
             }
         }
         if e.world.run_dir.as_os_str().is_empty() {
-            return due;
+            return;
         }
         if tier == Some(super::cockpit_tier_5s::NAME) {
             cockpit_collect::tiers::apply_inflight(&e.world.run_dir, &e.world.ctx_status_dir);
@@ -448,7 +446,6 @@ pub mod cockpit {
                 eprintln!("cockpit: the slots sample was not written: {why}");
             }
         }
-        due
     }
 
     /// The tier a `<tier>.publish` effect belongs to.
@@ -694,6 +691,46 @@ pub mod cockpit {
             let mut doc = Held::document(fast.as_ref()?, slow.as_ref()?)?;
             doc.now = now;
             Some(doc)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test_id(t8pp0x7)]
+            #[test]
+            fn a_pass_that_holds_a_heartbeat_back_is_run_again_before_the_written_lease_runs_out() {
+                let dir = testkit::TempDir::new("g-held-heartbeat");
+                let repos = spira_config::repos::Registry::new(None, &Default::default(), dir.path());
+                let gather = |beat: i64| {
+                    let lc = |args: &[&str]| -> Result<String, LcError> {
+                        Ok(match args {
+                            ["list", "--live"] => serde_json::json!([{"bead_id": "sp-w", "state": "WORKING", "holder": "dwarf-x@7.1", "repo": "spira", "updated_at": beat, "since": 1, "lease_until": beat + 600}]).to_string(),
+                            _ => "[]".into(),
+                        })
+                    };
+                    let env = lcgather::Env { run_dir: dir.path(), lc: &lc, units: None, vm_status: None, cfg: &|k| Err(k.into()), release: None, repos: &repos, config_digest: None, logs: &|| Err("no logs".into()) };
+                    let mut group = Held::default();
+                    lcgather::gather_fast(&env, beat, &mut group);
+                    lcgather::gather_slow(&env, beat, &mut group);
+                    *held(&FAST_HELD) = Some(group.clone());
+                    *held(&SLOW_HELD) = Some(group);
+                };
+                let mut effects = crate::Effects::default();
+                effects.world.cockpit_view_dir = dir.path().join("view");
+                let pass = || {
+                    let fragments = [(FAST_PROBE.to_string(), crate::tasks::g::cockpit::Fragment { status: crate::tasks::g::cockpit::FragmentState::Ok, at: 0, killed: false, kv: Default::default() })].into();
+                    let mut snap = crate::tasks::g::cockpit::Snapshot { supervised: true, unpublished: false, read_again_in_ms: Some(3_600_000), fragments };
+                    crate::tasks::g::cockpit::every_pass(&effects, None, &mut snap);
+                    snap.read_again_in_ms.unwrap()
+                };
+                let beat = now();
+                gather(beat);
+                assert_eq!(pass(), 3_600_000, "the first write holds nothing back");
+                gather(beat + 1);
+                let wait = pass();
+                assert!(wait <= 301_000, "run again with half the written lease left: {wait}");
+            }
         }
 
         /// The tiers' two groups, written by [`lcgather::write_document`].
