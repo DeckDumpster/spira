@@ -18,5 +18,5 @@ mod tests;
 
 pub use answer::{machinery, Answer, Entry, Kind, Running, KINDS};
 
-pub const BRIEF_PATH: &str = ".spira/product.md";
+pub use spira_config::BRIEF_PATH;
 pub const BRANCH_PREFIX: &str = "spira/steward-";
