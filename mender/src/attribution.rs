@@ -129,16 +129,6 @@ fn suite(out: &mut String, spec: &Spec, ds: &[MemberDiff]) {
     let naming: Vec<&MemberDiff> = ds.iter().filter(|m| !pathattr::named_among(&spec.suite, &m.paths).is_empty()).collect();
     let title = format!("Members whose diff touches the suite {}", spec.suite);
     paths_rule(out, &title, naming, |p| !pathattr::named_among(&spec.suite, std::slice::from_ref(&p.to_string())).is_empty());
-    let any: Vec<&MemberDiff> = ds.iter().filter(|m| batcher::attrib::touches(&m.paths)).collect();
-    out.push_str(&format!("members with any changed path, the batcher's own touch rule: {}\n", ids(&any)));
-}
-
-fn flip_proof(w: &dyn World, out: &mut String, spec: &Spec) {
-    let Some(dir) = &spec.probes else { return };
-    let path = format!("{dir}/{}", lifecycle::mending::proof_file(spec.pass, &spec.suite));
-    if let Ok(runs) = w.read(&path) {
-        out.push_str(&format!("\n## Flip proof runs of {}, on the round tree\n{runs}", spec.suite));
-    }
 }
 
 fn resolution(w: &dyn World, out: &mut String, spec: &Spec, members: &[Member]) {
@@ -173,7 +163,6 @@ pub fn attribution(w: &dyn World, spec_path: &str) -> Result<String, String> {
     lint(&mut out, &spec.output, &ds);
     suite(&mut out, &spec, &ds);
     resolution(w, &mut out, &spec, &members);
-    flip_proof(w, &mut out, &spec);
     let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
     out.push_str(&verbs::record(w, &spec, rec));
     Ok(out)
@@ -242,19 +231,6 @@ mod tests {
         let from = out.find(&format!("## {title}")).unwrap_or_else(|| panic!("no section {title}: {out}"));
         let rest = &out[from..];
         rest[3..].find("\n## ").map_or(rest, |n| &rest[..n + 3])
-    }
-
-    #[test_id(t29t062)]
-    #[test]
-    fn the_flip_proof_runs_the_round_left_for_the_failure_are_listed() {
-        let mut w = Fake::new("test-x.sh", "FAIL", &[("sp-1", &["spira/test-x.sh"], "")]);
-        w.spec = w.spec.replace("\"members\"", "\"probes\":\"/p\",\"members\"");
-        w.proof = Some("without []: green\nwithout [sp-1]: green\n".into());
-        let out = attribution(&w, "spec").unwrap();
-        let s = section(&out, "Flip proof runs of test-x.sh, on the round tree");
-        assert!(s.contains("without [sp-1]: green"), "{out}");
-        let w = Fake::new("test-x.sh", "FAIL", &[("sp-1", &["spira/test-x.sh"], "")]);
-        assert!(!attribution(&w, "spec").unwrap().contains("Flip proof runs"));
     }
 
     #[test_id(tieixvj)]

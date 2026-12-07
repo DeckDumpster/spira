@@ -4874,9 +4874,8 @@ pub mod edge {
             let argv = attribute_argv("batcher".into(), Path::new("rv"), Path::new("run"), &leg);
             let o = batcher_cut::opts::parse(&argv).unwrap();
             let given = batcher_cut::attribute::parse_members(o.members.as_deref().unwrap()).unwrap();
-            let mut edge = ReplayEdge::new(fx, o.confirmed);
-            let budget = batcher::attrib::Budget::with_default(2, None);
-            let line = batcher_cut::judge::attribute(&o, &mut edge, bare_members(&given), Ok(fx.round.tree_suites.clone()), budget).unwrap();
+            let mut edge = ReplayEdge::new(fx);
+            let line = batcher_cut::judge::attribute(&o, &mut edge, bare_members(&given), Ok(fx.round.tree_suites.clone())).unwrap();
             (leg, line, edge)
         }
 
@@ -4934,6 +4933,15 @@ pub mod edge {
             assert_eq!((ids(&asked.members), asked.head), (fx.expect.survivors.clone(), rebuilt));
         }
 
+        /// The saved round is held: only the returns its menders made have left it.
+        fn replay_held(id: &str) {
+            let scratch = testkit::TempDir::new("saved-round");
+            let fx = fixture(id, &scratch);
+            let (_, line, edge) = attribute(&fx);
+            assert!(matches!(Attribution::parse(&line), Some(Attribution::Faulted(_))), "{line}");
+            assert_eq!(edge.done.borrow().ejected, fx.expect.ejected, "{line}");
+        }
+
         #[test_id(teo297c)]
         #[test]
         fn a_leg_started_with_four_members_of_a_record_of_three_ejects_only_the_one_a_mender_returned() {
@@ -4946,14 +4954,10 @@ pub mod edge {
             assert_eq!(ids(&members), ["sp-8amflc", "sp-3t2mtn"], "{line}");
         }
 
-        #[test_id(tb9ljet)]
+        #[test_id(tutwb5v)]
         #[test]
-        fn the_same_round_with_no_mending_rows_probes_only_the_members_the_record_holds() {
-            let scratch = testkit::TempDir::new("saved-round");
-            let fx = fixture("spira-20261124T101422Z-no-mending", &scratch);
-            let (_, line, edge) = attribute(&fx);
-            assert_eq!(edge.done.borrow().ejected, fx.expect.ejected, "{line}");
-            assert!(!edge.done.borrow().ejected.contains(&"sp-k3il1u.1".to_string()), "the member the record no longer holds is not charged: {line}");
+        fn the_same_round_with_no_mending_rows_is_held_and_ejects_nobody() {
+            replay_held("spira-20261124T101422Z-no-mending");
         }
 
         #[test_id(tyalr6i)]
@@ -4962,10 +4966,10 @@ pub mod edge {
             replay("spira-20261121T062659Z");
         }
 
-        #[test_id(t0cdpux)]
+        #[test_id(tniuvvg)]
         #[test]
-        fn a_saved_round_whose_shell_reds_were_overwritten_still_ejects_the_one_member_and_certifies_the_rest() {
-            replay("spira-20261122T024932Z");
+        fn a_saved_round_with_one_red_returned_and_one_unsure_ejects_the_return_and_is_held() {
+            replay_held("spira-20261122T024932Z");
         }
 
         #[test_id(tghak6b)]
@@ -4987,10 +4991,10 @@ pub mod edge {
             assert!(why.starts_with("held behind sp-2yw3uq: error[E0063] at spira-lc/src/control/bridge.rs:419:"), "{why}");
         }
 
-        #[test_id(t2k6pms)]
+        #[test_id(t0ugoum)]
         #[test]
-        fn a_saved_build_red_whose_error_names_no_member_ejects_the_one_bisection_names() {
-            replay("spira-20261128T204827Z-unmapped");
+        fn a_saved_build_red_with_no_mender_answer_is_held_and_ejects_nobody() {
+            replay_held("spira-20261128T204827Z-unmapped");
         }
     }
 

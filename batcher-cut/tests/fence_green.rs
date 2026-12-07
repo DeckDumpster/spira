@@ -19,9 +19,9 @@ fn member(id: &str, tip: &str) -> Member {
     Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] }
 }
 
-#[test_id(trlrl8c)]
+#[test_id(tklfmx3)]
 #[test]
-fn a_red_fence_on_a_member_subset_leaves_its_own_output_and_a_green_one_leaves_none() {
+fn a_fence_rerun_is_red_exactly_on_the_subset_that_breaks_it() {
     let d = testkit::TempDir::new("fence-green");
     let mut env = lifecycle_tests_env(d.path());
     env.gate_bin = gate_bin();
@@ -51,10 +51,6 @@ fn a_red_fence_on_a_member_subset_leaves_its_own_output_and_a_green_one_leaves_n
     let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
     run.set_members(&[bad.clone(), good.clone()]);
 
-    assert_eq!(run.filter_green("fence-poisoned", std::slice::from_ref(&good)), Some(true));
-    assert_eq!(run.probe_output(), "", "a green fence leaves nothing to carry");
-    assert_eq!(run.filter_green("fence-poisoned", std::slice::from_ref(&bad)), Some(false));
-    let said = run.probe_output();
-    assert!(said.contains("poison present at callers.rs:726"), "{said}");
-    assert_eq!(run.probe_output(), "", "the output is handed over once");
+    assert_eq!(run.filter_green_in("fence-poisoned", &[], std::slice::from_ref(&good)), Some(true));
+    assert_eq!(run.filter_green_in("fence-poisoned", &[], std::slice::from_ref(&bad)), Some(false));
 }

@@ -15,12 +15,11 @@ The crate is used through its modules.
 | Module | What it decides |
 |---|---|
 | `core` | round membership: `select_round`, the base-fix lane, `refuse_blocked`, `cap_round`, `topo_order`, `combine`, `should_cut`, stacking |
-| `attrib` | which member owns a red suite, from reruns |
 | `buildattr` | which member owns a red workspace build, from the compiler's errors |
-| `pathattr` | which member owns a red, from the paths its output names |
-| `unitattr` | which packages a red unit phase names |
+| `pathattr` | which members' diffs hold the paths a red's output names, as evidence |
+| `unitattr` | which tests and packages a red test phase names |
 | `mender` | what the next pass does, given what the menders concluded |
-| `drive` | the attribution loop, `attribute_round`, over the traits `RoundRunner` and `RoundOps` |
+| `drive` | a round's reds, `attribute_round`, over the traits `RoundRunner` and `RoundOps` |
 
 `RoundRunner` is the machine that runs suites on a tree; `RoundOps` is everything else the loop needs done
 (eject a member, file a report, record an event). It reads no configuration and no environment.
@@ -45,42 +44,31 @@ of everything else. `refuse_blocked` drops a bead whose blocker is neither lande
 carried its commits stays in; one that is empty for another reason, or that conflicts, drops out.
 `should_cut` says whether a round is owed now; without a trigger the scheduler waits.
 
-### Attributing a red
+### A red
 
-A red round is narrowed to the member that owns each red, so only that member is sent back. The loop in
-`drive` tries the cheap answers first.
+Who caused a red is decided by its mender, never by this crate. Every red goes the same way, in a round
+of any size: `drive` asks the mender, serves the reruns the mender requests while it waits, does what the
+mender answers and records the answer. `pathattr`, `buildattr` and `unitattr` are tools whose output the
+mender reads; none of them ejects anyone.
 
-1. `pathattr` reads the paths the failing output names and intersects them with each member's diff. One
-   member touching them gives `auto-eject`; more than one gives `Ambiguous`.
-2. `buildattr` handles a red workspace build. The compiler error names a file; the member that changed it
-   owns the red. An error about something another member adds is a sequencing fact, and the caller is
-   ordered behind the definer rather than ejected.
-3. `unitattr` maps a red unit phase to packages and from there to members.
-4. `attrib` settles what remains by rerunning. The suite is run again on the whole round: green means the
-   test is flaky. Otherwise it is run on the base alone and once without each suspect. Green without member
-   X means X owns the red; red on the base means the base is red; no green run means unattributed.
-   Suspects whose diff changes something are tried first, then the rest, each group in
-   round order. Removing X also removes every member stacked on X. Once an owner is found, the runs still
-   queued for that suite are cancelled. A run already in flight that also comes back green names a second
-   owner, unless its removal set strictly contains an owner's: a prerequisite whose dependent is the owner
-   is not blamed. A flaky red and a base red are charged to nobody and do not block the landing.
+| Answer | What the round does |
+|---|---|
+| returned | the named members, and those stacked on them, leave with the diagnosis |
+| flaky | the failing tests are disabled; past the limit the round ends on the flips |
+| mended | the round is rebuilt on the mended tips |
+| environment, unsure, or none | the round is held and nobody is charged |
 
-A rerun that the harness failed to run is a `Fault`, which is never read as green or red. If the base moved
-since the cut, a red is unattributed and no owner was found, `RoundOps::base_moved` rebuilds the round on
-the new base once; an unmoved base changes no input, so there is no retry.
-
-The reruns are requested concurrently while the round's corpus is still running, so attribution adds little
-wall time. `attribute_round` ends with a `RoundEnd`:
+If the base moved under a pass, `RoundOps::base_moved` rebuilds the round on the new base once.
+`attribute_round` ends with a `RoundEnd`:
 
 | End | Meaning |
 |---|---|
-| `Land` | the survivors are green and may land |
-| `Emptied` | every member was ejected |
-| `BaseRed` | the landing ref itself is red |
-| `Blocked` | something is still red and unexplained |
-| `Faulted`, `Stalled` | the runner gave no verdict, or stopped making progress |
-| `RunnerDifference` | a suite is red on one runner and green on another |
-| `Unconverged` | the probes ran out without an owner |
+| `Land` | the survivors may land |
+| `Emptied` | every member left |
+| `Faulted` | the round is held: a red has no answer that can be executed |
+| `Stalled` | the pass stopped making progress |
+| `Blocked` | an eject was refused, or the round would not settle |
+| `FlipLimit` | the round kept flipping on new tests |
 | `Abandoned` | the round was ended from outside |
 
 ### Menders
@@ -91,9 +79,8 @@ eject the returned member and those stacked on it, or stop.
 
 ## How it fails
 
-The crate has no error path an operator meets directly. Every undecidable case is a value: `Ambiguous`,
-unattributed, `Unconverged`, `Blocked`. The caller turns these into a held round and a report. A `RoundOps`
-call that fails ends the loop with `Blocked`, naming the call.
+The crate has no error path an operator meets directly: a red it cannot act on holds the round
+(`Faulted`) and files a report.
 
 ## How it is tested
 

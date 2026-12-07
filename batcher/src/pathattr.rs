@@ -227,11 +227,6 @@ pub fn attribute(reds: &[Red], members: &[MemberPaths]) -> Verdict {
     verdict(reds.iter().map(|r| row(r, members, false)).collect())
 }
 
-/// Only members whose own changed paths the evidence names: a red naming none is left to rerun attribution.
-pub fn attribute_named(reds: &[Red], members: &[MemberPaths]) -> Verdict {
-    verdict(reds.iter().map(|r| row(r, members, true)).collect())
-}
-
 fn verdict(rows: Vec<Row>) -> Verdict {
     if rows.is_empty() || rows.iter().any(|r| r.candidates.len() != 1) {
         return Verdict::Ambiguous(rows);

@@ -2154,55 +2154,12 @@ pub fn deleted_suites(repo: &Repo, member_tip: &str, base_sha: &str) -> Vec<Stri
         .collect()
 }
 
-/// The config keys `tip` adds and retires since it forked from `base_sha`: the registry files
-/// it creates or deletes, and the keys its test fixture config gains or loses.
-pub fn config_key_changes(repo: &Repo, base_sha: &str, tip: &str) -> (Vec<String>, Vec<String>) {
-    let git = |args: &[&str]| run(Command::new("git").arg("-C").arg(&repo.path).args(args), "git config keys");
-    let (added, retired, problems) = round_reads::config_key_changes(&git, base_sha, tip);
-    for p in problems {
-        eprintln!("batcher: config key changes unreadable: {p}");
-    }
-    (added, retired)
-}
-
 pub const CONFIG_DELTA: &str = "spira/config-delta.toml";
 const CONFIG_DELTA_DIR: &str = "spira/config-delta.d";
 
 /// `path` at `rev`; `None` when `rev` has no such file.
 pub fn file_at(repo: &Repo, rev: &str, path: &str) -> Option<String> {
     run(Command::new("git").arg("-C").arg(&repo.path).args(["show", &format!("{rev}:{path}")]), "git show file").ok()
-}
-
-/// The config delta `rev` declares, base file and fragments merged as every other reader does;
-/// `None` when it has none, `Err` when the files conflict or do not parse.
-pub fn config_delta_at(repo: &Repo, rev: &str) -> Result<Option<String>, String> {
-    let mut parts: Vec<(String, String)> = file_at(repo, rev, CONFIG_DELTA).map(|t| (CONFIG_DELTA.to_string(), t)).into_iter().collect();
-    let listed = run(Command::new("git").arg("-C").arg(&repo.path).args(["ls-tree", "--name-only", rev, &format!("{CONFIG_DELTA_DIR}/")]), "git ls-tree config delta").unwrap_or_default();
-    let mut names: Vec<&str> = listed.lines().filter(|l| l.ends_with(".toml")).collect();
-    names.sort();
-    for n in names {
-        if let Some(t) = file_at(repo, rev, n) {
-            parts.push((n.to_string(), t));
-        }
-    }
-    spira_config::delta::merge_delta_texts(&parts)
-}
-
-/// The last commit reachable from `at` that touched any of `paths`, as `<sha> <subject>`.
-pub fn last_touching(repo: &Repo, at: &str, paths: &[String]) -> Option<String> {
-    if paths.is_empty() {
-        return None;
-    }
-    let out = run(
-        Command::new("git")
-            .arg("-C")
-            .arg(&repo.path)
-            .args(["log", "-1", "--format=%h %s", at, "--"])
-            .args(paths),
-        "git log last touching",
-    )
-    .ok()?;
-    Some(out.trim().to_string()).filter(|l| !l.is_empty())
 }
 
 fn diff_names(repo: &Repo, base_sha: &str, tip: &str, no_renames: bool) -> Result<Vec<String>, String> {
@@ -2537,8 +2494,7 @@ pub fn eject_member_noted(env: &Env, repo_name: &str, id: &str, suites: &[String
     }
 }
 
-/// The workspace packages and the workspace packages each depends on (any kind, as unit tests
-/// build dev-dependencies too), from `cargo metadata --no-deps` output.
+/// The workspace packages, their directories and their test targets, from `cargo metadata --no-deps` output.
 pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGraph> {
     let v: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
     let root = v["workspace_root"].as_str()?.trim_end_matches('/');
@@ -2549,8 +2505,6 @@ pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGr
         g.dirs.insert(p["name"].as_str()?.to_string(), dir.strip_prefix(root)?.trim_start_matches('/').to_string());
     }
     for p in packages {
-        let deps = p["dependencies"].as_array()?.iter().filter_map(|d| d["name"].as_str()).filter(|n| g.dirs.contains_key(*n)).map(str::to_string).collect();
-        g.deps.insert(p["name"].as_str()?.to_string(), deps);
         for t in p["targets"].as_array().into_iter().flatten() {
             let is_test = t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "test"));
             if let (true, Some(name)) = (is_test, t["name"].as_str()) {
@@ -3605,11 +3559,6 @@ pub fn round_eject(
     round_eject_with(env, repo, batch, id, &reason, &csv)
 }
 
-/// `round_eject` for a member whose red is in its resolution's lines: it leaves uncharged, `reason` the note.
-pub fn round_eject_sent_back(env: &Env, repo: &Repo, batch: &str, id: &str, reason: &str) -> Result<(), String> {
-    round_eject_with(env, repo, batch, id, reason, "")
-}
-
 /// `round_eject` for the member a mender's return named: `lead` opens the reason and the member owns the red.
 pub fn round_eject_returned(
     env: &Env,
@@ -3674,14 +3623,6 @@ fn resolution_clause(r: &ResolutionPaths, fault: Fault) -> String {
     )
 }
 
-/// The note of a member sent back because the red is in its resolution's own lines: an unresolved conflict, not its red.
-pub fn resolution_red_reason(id: &str, suites: &[String], first_fails: &[(String, String)], r: &ResolutionPaths, hunks: &str) -> String {
-    format!(
-        "{} Sent back as an unresolved conflict, uncharged: the red is in what the resolution wrote, not in spira/{id}'s own commits. Resolution hunks:\n{hunks}",
-        eject_reason(id, suites, first_fails, true, None, Some((r, Fault::Resolution)))
-    )
-}
-
 /// `queue round eject --suites` for the only member of a round the repository's own CI judged red:
 /// nothing else in the round can own the red, and `evidence` (the verdict and the output path)
 /// is the reason the rework is held to.
@@ -3695,41 +3636,6 @@ pub fn round_eject_sole_red(
 ) -> Result<(), String> {
     let reason = format!("Ejected by the merge queue's local round: spira/{id} is the only member of a round the repository's own CI judged red, so the red is its own. Evidence: {evidence}");
     round_eject_with(env, repo, batch, id, &reason, &suites.join(","))
-}
-
-/// `queue round eject` for a member whose code lacks what `behind` adds: it leaves the round
-/// holding the compiler error as its reason, and a blocks edge keeps the next cut from admitting
-/// it before they have landed.
-pub fn round_sequence(
-    env: &Env,
-    repo: &Repo,
-    batch: &str,
-    id: &str,
-    behind: &[String],
-    line: &str,
-) -> Result<(), String> {
-    let reason = format!(
-        "Held behind {} by the merge queue's local attribution (pre-PR): the round's workspace failed to build because spira/{id} uses what {} adds. It is admitted again once {} landed. Compiler: {line}",
-        behind.join(", "),
-        behind.join(", "),
-        if behind.len() == 1 { "it has" } else { "they have" }
-    );
-    round_eject_with(env, repo, batch, id, &reason, "workspace-build")?;
-    sequence_edges(env, id, behind)
-}
-
-/// The blocks edges that record a sequence: `id` depends on each of `behind`.
-pub fn sequence_edges(env: &Env, id: &str, behind: &[String]) -> Result<(), String> {
-    for dep in behind {
-        // batch-job: bead.sh dep add is a bead-store write that takes as long as the store does
-        // FORK-EDGE: bead.sh dep add refuses the edges that would deadlock (an epic, an incident); no library entry does
-        let mut cmd = Command::new("bash");
-        cmd.arg(env.home.join("bead.sh"))
-            .args(["dep", "add", id, dep])
-            .env("SPIRA_HOME", &env.home);
-        run(&mut cmd, "bead.sh dep add")?;
-    }
-    Ok(())
 }
 
 /// Whether `tip` adds `path`, which `base_sha` lacks.
@@ -4888,28 +4794,6 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
         "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\nDeliverable: find the nondeterminism, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}{failing}\n",
         red_output_line(red_output)
     )
-}
-
-/// File the fix bead for a test that is red on the merged tree and on the base after its owner lifted its row.
-pub fn file_kept_row_bead(
-    env: &Env,
-    repo: &Repo,
-    kept: &KeptRow,
-) -> Result<String, String> {
-    let title = format!("{} red on the merged tree and the base after {} lifted its row — fix it", kept.test, kept.owner);
-    let lines = |ls: &[String]| if ls.is_empty() { "(not captured)".to_string() } else { ls.join("\n") };
-    let body = format!(
-        "{test} was red on the round tree and on the base, so {owner}'s landing did not clear its registry row: the row stays, now pointed at this bead (it was {old}).\n\nRound branch: {branch}\nMerged head: {head}\nBase: {base}\n\nFailing on the merged tree:\n{merged}\n\nFailing on the base:\n{base_lines}\n\nDeliverable: make {test} green on the base; its row then expires or is cleared by this bead's landing.\n",
-        test = kept.test,
-        owner = kept.owner,
-        old = kept.old_bead,
-        branch = kept.round_branch,
-        head = kept.head,
-        base = kept.base,
-        merged = lines(&kept.merged_lines),
-        base_lines = lines(&kept.base_lines),
-    );
-    file_batcher_bead(env, repo, "kept", &title, &body)
 }
 
 /// What the bead filed for a kept row says.
@@ -7089,13 +6973,12 @@ mod abandon_hold_tests {
     }
     #[test_id(t5bmhli)]
     #[test]
-    fn the_package_graph_holds_each_dir_relative_to_the_root_and_only_workspace_dependencies() {
+    fn the_package_graph_holds_each_dir_relative_to_the_root() {
         let meta = r#"{"workspace_root":"/w","packages":[
             {"name":"loom","manifest_path":"/w/loom/Cargo.toml","dependencies":[{"name":"runtime"},{"name":"serde"}]},
             {"name":"runtime","manifest_path":"/w/spira-runtime/Cargo.toml","dependencies":[]}]}"#;
         let g = package_graph(meta).unwrap();
         assert_eq!(g.dirs["runtime"], "spira-runtime");
-        assert_eq!(g.deps["loom"], ["runtime"]);
         assert!(package_graph("not json").is_none());
     }
 
@@ -7203,45 +7086,6 @@ mod config_key_tests {
 
     fn repo() -> Repo {
         Repo { name: "alpha".into(), path: "fx/config-keys".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
-    }
-
-    /// Branches forked from `base`: each tip's registry `--name-status` and its fixture config.
-    fn tips(base_fixture: &'static str, tips: &'static [(&'static str, &'static str, &'static str)]) -> FakeGit {
-        FakeGit::install(move |c| {
-            let line = c.line();
-            for (tip, status, fixture) in tips {
-                if line == format!("diff --name-status --no-renames base...{tip} -- {}", round_reads::CONF_REGISTRY) {
-                    return Some(Ok(status.to_string()));
-                }
-                if line == format!("merge-base base {tip}") {
-                    return Some(Ok("fork\n".into()));
-                }
-                if line == format!("show {tip}:{}", round_reads::FIXTURE) {
-                    return Some(Ok(fixture.to_string()));
-                }
-            }
-            (line == format!("show fork:{}", round_reads::FIXTURE)).then(|| Ok(base_fixture.to_string()))
-        })
-    }
-
-    #[test_id(t8cwr6r)]
-    #[test]
-    fn a_tip_that_retires_a_fixture_key_and_adds_a_registry_key_reports_both_and_a_bystander_none() {
-        const BASE: &str = "[spira]\nkeep = 1\nretired_secs = 5\n";
-        let _git = tips(BASE, &[("tip", "A\tspira/conf.d/NEW_SECS\n", "[spira]\nkeep = 1\nnew_secs = 2\n"), ("by", "", BASE)]);
-        let (added, retired) = config_key_changes(&repo(), "base", "tip");
-        assert_eq!((added, retired), (vec!["NEW_SECS".to_string(), "new_secs".to_string()], vec!["retired_secs".to_string()]));
-        assert_eq!(config_key_changes(&repo(), "base", "by"), (vec![], vec![]));
-    }
-
-    #[test_id(tila3fx)]
-    #[test]
-    fn a_tip_that_adds_a_scheduler_task_to_the_fixture_reports_no_config_key() {
-        let _git = tips(
-            "[spira]\nkeep = 1\ntask_modes = \"\"\"\nalpha=act\n\"\"\"\n",
-            &[("tip", "", "[spira]\nkeep = 1\ntask_modes = \"\"\"\nalpha=act\nbeta=act\n\"\"\"\n")],
-        );
-        assert_eq!(config_key_changes(&repo(), "base", "tip"), (vec![], vec![]));
     }
 
     #[test_id(t3tb7o2)]
@@ -7361,15 +7205,6 @@ mod eject_args_tests {
         assert!(res.contains("at fault: the resolution."), "{res}");
     }
 
-    #[test_id(tlfrq2d)]
-    #[test]
-    fn a_member_sent_back_for_its_resolutions_red_quotes_the_first_fail_line_and_the_hunks() {
-        let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
-        let r = crate::io::resolution_red_reason("sp-a", &["test-x.sh".into()], &fails, &resolved(), "+merged line");
-        assert!(r.contains("abc123") && r.contains("First FAIL, test-x.sh: boom at x.rs:9"), "{r}");
-        assert!(r.contains("unresolved conflict, uncharged"), "{r}");
-        assert!(r.ends_with("Resolution hunks:\n+merged line"), "{r}");
-    }
 }
 
 #[cfg(test)]
