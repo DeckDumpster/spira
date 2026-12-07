@@ -76,8 +76,6 @@ impl From<&str> for CutError {
 pub enum Outcome {
     Quiet,
     Red,
-    /// The base alone reproduces the red: no member is at fault.
-    BaseRed { base: String },
     Infra,
     /// The round's attribution reruns faulted: the round stays open and a person is told.
     AttributionFaulted,
@@ -97,20 +95,7 @@ pub enum Hold {
 #[derive(Default, PartialEq, Debug)]
 pub struct Effects {
     pub pause: bool,
-    /// The sha a `base:` pause is set for, in place of a clock-stamped `red:` one.
-    pub base_pause: Option<String>,
     pub stop: bool,
-}
-
-pub const BASE_RED_WORD: &str = "base-red";
-
-/// The local verdict a base-red round writes: `base-red:<sha>:<why>`.
-pub fn base_red_verdict(base: &str, why: &str) -> String {
-    format!("{BASE_RED_WORD}:{base}:{}", one_line(why))
-}
-
-fn base_red_parts(word: &str) -> Option<(&str, &str)> {
-    word.strip_prefix(BASE_RED_WORD)?.strip_prefix(':')?.split_once(':')
 }
 
 /// The cut's result and the repo's local verdict (`verdict`, `at`) as written during the pass.
@@ -125,13 +110,7 @@ pub fn classify(
         Some(CutKind::Infra) => Outcome::Infra,
         Some(CutKind::Other) => Outcome::Quiet,
         None if matches!(verdict, Some(("red", at)) if at >= pass_start) => Outcome::Red,
-        None => match verdict {
-            Some((w, at)) if at >= pass_start => match base_red_parts(w) {
-                Some((base, _)) => Outcome::BaseRed { base: base.to_string() },
-                None => Outcome::Quiet,
-            },
-            _ => Outcome::Quiet,
-        },
+        None => Outcome::Quiet,
     }
 }
 
@@ -166,11 +145,6 @@ pub fn advance(st: &State, outcome: &Outcome) -> (State, Effects) {
             next.infra = 0;
             next.no_vm = 0;
             fx.pause = true;
-        }
-        Outcome::BaseRed { base } => {
-            next.infra = 0;
-            next.no_vm = 0;
-            fx.base_pause = Some(base.clone());
         }
         Outcome::AttributionFaulted | Outcome::LandRefused | Outcome::OpenFailed => {}
         Outcome::NoVm => {
@@ -308,8 +282,6 @@ impl Files {
             .map_err(|e| format!("{}: {e}", p.display()))?;
         let kind = if text.starts_with("hold:") {
             "hold"
-        } else if text.starts_with("base:") {
-            "base"
         } else {
             "red"
         };
@@ -498,8 +470,6 @@ pub struct Seams<'a> {
     pub now: u64,
     pub redrive_after: u64,
     pub pause_lift_after: u64,
-    /// The landing ref's sha now; a `base:` pause set at another sha is lifted.
-    pub landing_head: Option<String>,
 }
 
 /// A round refused the same way again is said once.
@@ -523,15 +493,7 @@ pub fn paced(
     cut: impl FnOnce() -> Result<(), CutError>,
 ) -> Result<(), CutError> {
     let mut st = files.load();
-    let pause_text = fs::read_to_string(files.pause_file()).unwrap_or_default();
-    let base_pause = pause_text.trim().strip_prefix("base:");
-    if let (Some(at), Some(head)) = (base_pause, sm.landing_head.as_deref()) {
-        if at != head {
-            files.lift_pause(PACE_OWNER, &format!("landing ref moved {at} → {head}"), sm.now)?;
-            println!("batcher rounds: {}: landing ref moved {at} → {head} — base-red pause lifted, cutting", sm.repo);
-        }
-    }
-    if let (Some(since), None) = (files.pause_since(), base_pause) {
+    if let Some(since) = files.pause_since() {
         if pause_expired(&st, sm.now.saturating_sub(since), sm.pause_lift_after) {
             files.lift_pause(
                 PACE_OWNER,
@@ -614,17 +576,11 @@ pub fn paced(
     let res = cut();
     let v = verdict();
     let outcome = classify(&res, v.as_ref().map(|(s, at)| (s.as_str(), *at)), sm.now);
-    let detail = match v.as_ref().and_then(|(w, _)| base_red_parts(w)) {
-        Some((_, why)) if matches!(outcome, Outcome::BaseRed { .. }) => why.to_string(),
-        _ => res.as_ref().err().map(|e| e.msg.clone()).unwrap_or_default(),
-    };
+    let detail = res.as_ref().err().map(|e| e.msg.clone()).unwrap_or_default();
     let (next, fx) = advance(&st, &outcome);
     st = next;
     if fx.pause {
         files.stamp_pause(sm.now)?;
-    }
-    if let Some(base) = &fx.base_pause {
-        files.set_pause(&format!("base:{base}\n"), PACE_OWNER, &format!("base red at {base}"), sm.now)?;
     }
     if fx.stop {
         files.stop_rounds(
@@ -655,23 +611,11 @@ mod tests {
         verdict: Option<(&str, u64)>,
         res: Result<(), CutError>,
     ) -> bool {
-        run_at(d, repo, now, open, verdict, res, None)
-    }
-    fn run_at(
-        d: &Path,
-        repo: &str,
-        now: u64,
-        open: Option<&str>,
-        verdict: Option<(&str, u64)>,
-        res: Result<(), CutError>,
-        landing_head: Option<&str>,
-    ) -> bool {
         let sm = Seams {
             repo,
             now,
             redrive_after: WAIT,
             pause_lift_after: LIFT,
-            landing_head: landing_head.map(String::from),
         };
         let cut_ran = Cell::new(false);
         let none = Orphans {
@@ -773,56 +717,6 @@ mod tests {
             "at the bound the owner lifts it and cuts"
         );
         assert!(!Files::new(d, "a").pause_file().exists());
-    }
-
-    fn base_red_cut(d: &Path, now: u64, head: Option<&str>) -> bool {
-        let word = base_red_verdict("abc", "unit-tests red; last change touching it: c0de fix");
-        run_at(d, "a", now, None, Some((&word, now)), Ok(()), head)
-    }
-
-    #[test_id(t3hvh16)]
-    #[test]
-    fn a_base_red_pauses_at_the_sha_and_leaves_the_lift_count() {
-        let st = State { pause_lifts: 1, ..State::default() };
-        let (next, fx) = advance(&st, &Outcome::BaseRed { base: "abc".into() });
-        assert_eq!(next.pause_lifts, 1);
-        assert_eq!(fx.base_pause.as_deref(), Some("abc"));
-        assert!(!fx.pause);
-    }
-
-    #[test_id(tw46pu4)]
-    #[test]
-    fn a_base_red_verdict_is_classified_by_its_word_with_the_sha() {
-        let w = base_red_verdict("abc", "x\ny");
-        assert_eq!(classify(&Ok(()), Some((&w, 5)), 5), Outcome::BaseRed { base: "abc".into() });
-        assert_eq!(classify(&Ok(()), Some((&w, 4)), 5), Outcome::Quiet);
-    }
-
-    #[test_id(t99653y)]
-    #[test]
-    fn a_base_pause_holds_while_the_landing_ref_stays_and_lifts_when_it_moves() {
-        let t = dir("base-pause");
-        let d = t.path();
-        assert!(base_red_cut(d, 1000, Some("abc")));
-        let f = Files::new(d, "a");
-        assert_eq!(fs::read_to_string(f.pause_file()).unwrap(), "base:abc\n");
-        assert!(landing_log(d).contains("by=batcher kind=base reason=base red at abc"));
-        assert!(!run_at(d, "a", 1100, None, None, Ok(()), Some("abc")), "same head: held");
-        assert!(run_at(d, "a", 1200, None, None, Ok(()), Some("def")), "moved head: lifts and cuts");
-        assert!(!f.pause_file().exists());
-        let log = landing_log(d);
-        assert!(log.contains("by=batcher") && log.contains("reason=landing ref moved abc → def"), "{log}");
-        assert_eq!(event(d, "kind").last(), Some(&Some("pause-lift".to_string())));
-    }
-
-    #[test_id(tiss80d)]
-    #[test]
-    fn a_base_pause_is_never_lifted_by_the_clock() {
-        let t = dir("base-pause-clock");
-        let d = t.path();
-        assert!(base_red_cut(d, 1000, Some("abc")));
-        assert!(!run_at(d, "a", 1000 + LIFT * 3, None, None, Ok(()), Some("abc")));
-        assert!(Files::new(d, "a").pause_file().exists());
     }
 
     fn event(d: &Path, key: &str) -> Vec<Option<String>> {
@@ -1093,7 +987,6 @@ mod tests {
             now,
             redrive_after: WAIT,
             pause_lift_after: LIFT,
-            landing_head: None,
         };
         let (fit_f, redrive_f, incident_f) = (
             |_: &str| fit.clone(),
@@ -1148,7 +1041,7 @@ mod tests {
                 true
             },
         };
-        let sm = Seams { repo: "a", now: 5, redrive_after: WAIT, pause_lift_after: LIFT, landing_head: None };
+        let sm = Seams { repo: "a", now: 5, redrive_after: WAIT, pause_lift_after: LIFT };
         let cut = Cell::new(false);
         paced(&Files::new(t.path(), "a"), &sm, || Ok(Some("b-1".into())), |_| true, || None, &o, || {
             cut.set(true);
@@ -1164,7 +1057,7 @@ mod tests {
     fn a_stalled_round_whose_abandon_is_refused_still_gets_the_orphan_handling() {
         let t = dir("stalled-refused");
         let calls = Calls::default();
-        let sm = Seams { repo: "a", now: 5000, redrive_after: 0, pause_lift_after: LIFT, landing_head: None };
+        let sm = Seams { repo: "a", now: 5000, redrive_after: 0, pause_lift_after: LIFT };
         let o = Orphans {
             fit: &|_| Ok(()),
             redrive: &|id| {

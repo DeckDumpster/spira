@@ -1271,20 +1271,6 @@ fn judgement_for_ci_wraps_the_suites_ci_reported_red() {
     assert_eq!(j.suites, vec!["test-x".to_string()]);
 }
 
-#[test_id(tif3067)]
-#[test]
-fn judgement_event_names_source_and_suites() {
-    let j = Judgement {
-        source: RedSource::Ci,
-        suites: vec!["test-x".into(), "test-y".into()],
-    };
-    let e = judgement_event(&j, "spira");
-    assert_eq!(e.kind, "judgement");
-    assert!(e.text.contains("spira"));
-    assert!(e.text.contains("CI"));
-    assert!(e.text.contains("test-x,test-y"));
-}
-
 #[test_id(tnb9m3c)]
 #[test]
 fn judgement_body_carries_repo_suites_members_and_evidence() {

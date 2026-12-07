@@ -81,6 +81,18 @@ fn certifying_two() -> Carry {
     carry
 }
 
+/// The attribution outcome that ends a round red.
+fn abandoning() -> String {
+    format!("{}\n", batcher_cut::attribute::Attribution::Blocked("the attribution did not finish".into()).line())
+}
+
+/// [`certifying_two`] with the lower round at its attribution.
+fn attributing_two() -> Carry {
+    let mut carry = certifying_two();
+    carry.repos.get_mut("spira").unwrap().state = State::Attributing;
+    carry
+}
+
 fn ran(carry: &Carry, leg: &str, code: i32, out: &str) -> (Carry, Vec<Act>) {
     let ran = UnitRan { handle: UnitHandle::of(NAME, leg).unwrap(), exit: Exit::Code(code), duration_ms: 1 };
     on_ran_with(carry, &ran, &RanOutput::captured(out.as_bytes(), b""), NOW + 120_000).expect("a carried leg's end moves the machine")
@@ -164,28 +176,6 @@ fn a_green_lower_with_the_upper_still_certifying_lands_at_once() {
     assert_eq!(names(&acts), [LC_CERTIFY, LAND], "{acts:?}");
 }
 
-#[test_id(tvx8w8u)]
-#[test]
-fn a_red_lower_round_leaves_the_upper_cut_again_on_the_new_base() {
-    let mut carry = certifying_two();
-    carry.repos.get_mut("spira").unwrap().attributed = true;
-    carry.repos.get_mut("spira").unwrap().confirmed = true;
-    let (carry, acts) = ran(&carry, "spira.lower.certify1", 1, "queue round certify: round r1 is RED at abc: test-a.sh\nred=test-a.sh\n");
-    assert!(names(&acts).contains(&ABANDON), "{acts:?}");
-    assert_eq!(leg_of(&acts, ABANDON).batch, "r1");
-    let rc = &carry.repos["spira"];
-    assert_eq!((rc.state, rc.batch.as_deref()), (State::Certifying, Some("r2")), "the upper stands alone until the queue's void is seen");
-
-    let mut gone = snap(vec![], NOW + 300_000);
-    gone.repos.get_mut("spira").unwrap().base_sha = "b2".into();
-    let (carry, acts) = decide_with(&small(2), &carry, &gone);
-    assert!(acts.iter().all(|a| a.effect != ABANDON), "a voided round is not abandoned again: {acts:?}");
-    let cut = leg_of(&acts, ASSEMBLE);
-    assert_eq!((cut.base.as_str(), cut.onto.as_str(), ids(&cut.members)), ("b2", "", ["sp-a", "sp-b"].to_vec()), "cut again from the pool on the landing ref");
-    assert_eq!(carry.repos["spira"].state, State::Assembling);
-    assert!(!carry.repos["spira"].stacked && carry.repos["spira"].above.is_empty());
-}
-
 #[test_id(trhm7h8)]
 #[test]
 fn a_stacked_round_just_opened_is_not_voided_by_a_snapshot_that_predates_it() {
@@ -228,22 +218,6 @@ fn a_promotion_moves_the_round_that_landed_not_the_one_above_it() {
     let rc = &carry.repos["spira"];
     assert_eq!((rc.state, rc.batch.as_deref()), (State::Certifying, Some("r1-staged")));
     assert_eq!((rc.above[0].state, rc.above[0].batch.as_deref()), (State::Certifying, Some("r2")), "the upper is as it was");
-}
-
-#[test_id(tiit3dw)]
-#[test]
-fn the_end_of_a_leg_of_a_round_the_queue_voided_moves_nothing() {
-    let mut carry = certifying_two();
-    carry.repos.get_mut("spira").unwrap().attributed = true;
-    carry.repos.get_mut("spira").unwrap().confirmed = true;
-    let (carry, _) = ran(&carry, "spira.lower.certify1", 1, "red=test-a.sh\n");
-    let mut gone = snap(vec![], NOW + 300_000);
-    gone.repos.get_mut("spira").unwrap().pool.clear();
-    let (carry, _) = decide_with(&small(2), &carry, &gone);
-    let rc = &carry.repos["spira"];
-    assert_eq!((rc.state, rc.batch.as_deref(), rc.leg.as_deref(), rc.above.len()), (State::Idle, None, None, 0), "the voided round is forgotten");
-    let late = UnitRan { handle: UnitHandle::of(NAME, "spira.upper.certify1").unwrap(), exit: Exit::Code(1), duration_ms: 1 };
-    assert!(on_ran_with(&carry, &late, &RanOutput::default(), NOW + 310_000).is_none());
 }
 
 #[test_id(twcevxi)]
@@ -510,4 +484,38 @@ fn no_round_is_adopted_while_the_landing_ref_is_unread() {
     assert!(!names(&acts).contains(&CERTIFY), "{acts:?}");
     assert!(carry.repos["spira"].above.is_empty());
     adopts_beside_ours(2);
+}
+
+#[test_id(tvx8w8u)]
+#[test]
+fn a_red_lower_round_leaves_the_upper_cut_again_on_the_new_base() {
+    let carry = attributing_two();
+    let (carry, acts) = ran(&carry, "spira.lower.certify1", 1, &abandoning());
+    assert!(names(&acts).contains(&ABANDON), "{acts:?}");
+    assert_eq!(leg_of(&acts, ABANDON).batch, "r1");
+    let rc = &carry.repos["spira"];
+    assert_eq!((rc.state, rc.batch.as_deref()), (State::Certifying, Some("r2")), "the upper stands alone until the queue's void is seen");
+
+    let mut gone = snap(vec![], NOW + 300_000);
+    gone.repos.get_mut("spira").unwrap().base_sha = "b2".into();
+    let (carry, acts) = decide_with(&small(2), &carry, &gone);
+    assert!(acts.iter().all(|a| a.effect != ABANDON), "a voided round is not abandoned again: {acts:?}");
+    let cut = leg_of(&acts, ASSEMBLE);
+    assert_eq!((cut.base.as_str(), cut.onto.as_str(), ids(&cut.members)), ("b2", "", ["sp-a", "sp-b"].to_vec()), "cut again from the pool on the landing ref");
+    assert_eq!(carry.repos["spira"].state, State::Assembling);
+    assert!(!carry.repos["spira"].stacked && carry.repos["spira"].above.is_empty());
+}
+
+#[test_id(tiit3dw)]
+#[test]
+fn the_end_of_a_leg_of_a_round_the_queue_voided_moves_nothing() {
+    let carry = attributing_two();
+    let (carry, _) = ran(&carry, "spira.lower.certify1", 1, &abandoning());
+    let mut gone = snap(vec![], NOW + 300_000);
+    gone.repos.get_mut("spira").unwrap().pool.clear();
+    let (carry, _) = decide_with(&small(2), &carry, &gone);
+    let rc = &carry.repos["spira"];
+    assert_eq!((rc.state, rc.batch.as_deref(), rc.leg.as_deref(), rc.above.len()), (State::Idle, None, None, 0), "the voided round is forgotten");
+    let late = UnitRan { handle: UnitHandle::of(NAME, "spira.upper.certify1").unwrap(), exit: Exit::Code(1), duration_ms: 1 };
+    assert!(on_ran_with(&carry, &late, &RanOutput::default(), NOW + 310_000).is_none());
 }

@@ -50,13 +50,8 @@
 //! | Corpus, Attributing, Certifying | observe: no leg, no recorded red, no verdict | Done (`abandon` as no-driver, pace Infra) |
 //! | Mending | `mending.settled` or timer 900 s (`main.rs:368`) | Certifying |
 //! | Certifying | `unit.ran` green | Landing (`lc_certify`, `land`) |
-//! | Certifying | `unit.ran` red with no `red-output=`, first time (VM lost, no output and refused eject excepted) | Attributing, `after_certify` (the certify pass's own results are the prior) |
-//! | Certifying | `unit.ran` red after the attribution, one member, no `red-output=`, reds named, first time | Attributing, `after_certify`, as the first (rerun, base, member alone); the second attribution is spent |
-//! | Certifying | `unit.ran` red after the attribution, two or more members, no `red-output=`, reds named, first time | Attributing, `after_certify` and `confirmed` (suspects named from the red suites' `# covers:` and the diffs) |
-//! | Certifying | `unit.ran` red after both attributions, any member count, no `red-output=`, a red suite no attribution of the round covered | Attributing, `after_certify` (its rerun reaches the flip handling; once per red suite) |
-//! | Certifying | `unit.ran` red past the rows above, one member, `red-output=` | the member is ejected on that output, and the emptied round is forgotten |
-//! | Certifying | `unit.ran` red / failed otherwise | Done (eject those `red-output=` implicates, `abandon`, verdict red, pace Red) |
-//! | Certifying | `unit.ran` failed naming no verdict, no suite and no `red-output=`, after the attribution, any member count | Done (output kept, round left open, pace Infra) |
+//! | Certifying | `unit.ran` red (VM lost, no output, slot held and busy excepted) | Attributing, `after_certify` (the certify pass's own results are the prior); the judge names the cause, this task none |
+//! | Certifying | `unit.ran` failed naming no verdict, no suite and no `red-output=`, after the attribution | Done (output kept, round left open, pace Infra) |
 //! | Corpus, Attributing, Certifying | observe: the round's open round is green on the carried head | Landing (`land`), or Certified when stacked; the carried leg is stopped in the same tick |
 //! | Attributing | observe: the round's record no longer holds a member the leg carries (ejected by another actor; the batcher's own eject is the leg's work: the leg stays carried and adopts the record's moved head) | Certifying for the record's survivors at its head, certify held until no pass runs; the attribution leg is stopped (a batcher eject: stays Attributing) |
 //! | Attributing | `unit.ran` land | Certifying, certify held until no pass of the round is running (a scope its pass has left is stopped, not waited on) |
@@ -64,7 +59,6 @@
 //! | Certifying | `unit.ran` exit 77, the VM produced no output | Certifying (`certify` again, a fresh VM), at most [`NO_OUTPUT_RECERTIFIES`] times; then Done (pace Infra, the round parked open, never abandoned) |
 //! | Certifying | `unit.ran` exit 78, the host round slot stayed taken past the run's wall | Certifying (`certify` again: same head), at most [`HOST_SLOT_HELD_RECERTIFIES`] times; then Done (pace Infra, the round left open, one operator note naming the round, its head and the holder) |
 //! | Certifying | `unit.ran` exit 80, another certify of the round is running | Certifying (`certify` held until no pass of the round runs, then again; nothing judged, no pause) |
-//! | Attributing | `unit.ran` runner-difference (the red tier is green on the host it last ran green on) | Certifying (`certify` again, its one next pass pinned to the host with `--place host`; no member charged, nothing ejected) |
 //! | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 //! | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 //! | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
@@ -153,7 +147,6 @@ pub const IMAGE_REWORK: &str = "batcher.local.image_rework";
 /// The `round open` refusal kind a built testenv image lifts.
 const IMAGE_ABSENT: &str = "image-absent";
 const IMAGE_KEY: &str = ".image-";
-const SOLE_KEY: &str = ":sole";
 const RELEASE_KEY: &str = ":release";
 const RELEASE_REFUSED_KEPT: usize = 32;
 /// Refusal kinds the observe's pool read (`batcher_cut::io::pool_rows`) already excludes while they hold; remembering them would only outlive the lifting.
@@ -521,15 +514,12 @@ pub enum Trigger {
     RerunCertifying,
     RerunBlocked,
     /// The attribution reached its probe ceiling: the round is abandoned whole, its red kept for the next round.
-    RerunUnconverged,
+    RerunFlipLimit,
     MendingSettled,
     MendTimeout,
     CertifyGreen,
-    CertifyRed,
     /// A red certify attributed from that pass's results, every member alike.
     CertifyRedFirst,
-    /// A red that survived its attribution is attributed once more, by suspect.
-    CertifyRedConfirmed,
     LandedStaged,
     Landed,
     LandRefused,
@@ -545,8 +535,6 @@ pub enum Trigger {
     /// The certify leg exited [`queue::ops::round::VM_LOST`]: the pass is incomplete, the round
     /// is not judged, and it is certified again on its head (sp-e30jhh; not in the contract's table).
     CertifyLost,
-    /// The attribution found the red tier green on the host: no member is charged and the round is certified again there.
-    RerunRunnerDifference,
     /// The VM was lost under more passes than [`LOST_VM_RECERTIFIES`] allows.
     CertifyLostSpent,
     /// A pass on the round's current head passed while the carried leg was started for an earlier
@@ -593,17 +581,14 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Corpus, Trigger::LegGreen, State::Certifying),
     (State::Attributing, Trigger::RerunMending, State::Mending),
     (State::Attributing, Trigger::RerunCertifying, State::Certifying),
-    (State::Attributing, Trigger::RerunRunnerDifference, State::Certifying),
     (State::Corpus, Trigger::RerunCertifying, State::Certifying),
     (State::Certifying, Trigger::RerunCertifying, State::Certifying),
     (State::Attributing, Trigger::RerunBlocked, State::Done),
-    (State::Attributing, Trigger::RerunUnconverged, State::Done),
+    (State::Attributing, Trigger::RerunFlipLimit, State::Done),
     (State::Mending, Trigger::MendingSettled, State::Certifying),
     (State::Mending, Trigger::MendTimeout, State::Certifying),
     (State::Certifying, Trigger::CertifyGreen, State::Landing),
-    (State::Certifying, Trigger::CertifyRed, State::Done),
     (State::Certifying, Trigger::CertifyRedFirst, State::Attributing),
-    (State::Certifying, Trigger::CertifyRedConfirmed, State::Attributing),
     // CertifyRedFirst again: a red naming a suite no attribution of the round covered.
     (State::Landing, Trigger::LandedStaged, State::Promoting),
     (State::Landing, Trigger::Landed, State::Done),
@@ -731,18 +716,9 @@ pub struct RepoCarry {
     /// Certify passes of this round whose VM was lost under them (sp-e30jhh).
     #[serde(default)]
     pub lost_vms: u32,
-    /// The round's next certify is pinned to the host: a runner difference was found, and that pass is the proof.
-    #[serde(default)]
-    pub host_pin: bool,
     /// This round's unnamed certify red has already been attributed.
     #[serde(default)]
     pub attributed: bool,
-    /// The second attribution is spent: by suspect when there are members to compare.
-    #[serde(default)]
-    pub confirmed: bool,
-    /// Red suites an attribution of this round already covered; a red naming one outside it is attributed afresh.
-    #[serde(default)]
-    pub attributed_reds: Vec<String>,
     /// The phase and first failing line of the certify pass whose red this round was attributed
     /// for; leads every later reason the round ends with.
     #[serde(default)]
@@ -827,6 +803,10 @@ pub struct RepoCarry {
     /// The open rounds of other actors this task has adopted: each is adopted once while it stays open.
     #[serde(default)]
     pub adopted: Vec<String>,
+    /// The open rounds left held, each with the head and members first seen held: nothing drives or
+    /// abandons one until they change.
+    #[serde(default)]
+    pub held_rounds: BTreeMap<String, Option<String>>,
     /// The rounds stacked above this one, oldest first: each carries only its own round's fields,
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
@@ -965,10 +945,7 @@ impl RepoCarry {
             own_testenv: self.own_testenv,
             lost_vms: self.lost_vms,
             host_slot_held: self.host_slot_held,
-            host_pin: self.host_pin,
             attributed: self.attributed,
-            confirmed: self.confirmed,
-            attributed_reds: self.attributed_reds.clone(),
             pass_red: self.pass_red.clone(),
             certify_held: self.certify_held,
             eject_held: self.eject_held.clone(),
@@ -1008,10 +985,7 @@ impl RepoCarry {
             own_testenv: round.own_testenv,
             lost_vms: round.lost_vms,
             host_slot_held: round.host_slot_held,
-            host_pin: round.host_pin,
             attributed: round.attributed,
-            confirmed: round.confirmed,
-            attributed_reds: round.attributed_reds.clone(),
             pass_red: round.pass_red.clone(),
             certify_held: round.certify_held,
             eject_held: round.eject_held.clone(),
@@ -1120,12 +1094,6 @@ pub struct Leg {
     /// The attribution follows a red certify: it reads the pass `queue round certify` kept for the batch.
     #[serde(default)]
     pub after_certify: bool,
-    /// The certify runs on the host only (`--place host`).
-    #[serde(default)]
-    pub place_host: bool,
-    /// The attribution names suspects from the red suites' `# covers:` instead of mending.
-    #[serde(default)]
-    pub confirmed: bool,
     /// Why an image build gave no image: `exit`, `wall` or `harness`.
     #[serde(default)]
     pub cause: String,
@@ -1279,8 +1247,6 @@ pub const LEG_START_GRACE_MS: u64 = 30_000;
 pub const LEG_MISSING_OBSERVES: u32 = 2;
 /// Cause word on the `.result` line of a round abandoned for want of a driver.
 pub const NO_DRIVER: &str = "no-driver";
-/// Cause word on the `.result` line of a round whose attribution reached its probe ceiling without naming a member.
-pub const ATTRIBUTION_NOT_CONVERGING: &str = queue::ops::round::ATTRIBUTION_NOT_CONVERGING;
 pub const ROUND_FLIP_LIMIT: &str = queue::ops::round::ROUND_FLIP_LIMIT;
 /// How many times a round whose VM was lost under its certify is certified again before the
 /// loss is the host's to look at (pace Infra): a lost VM says nothing about the members.
@@ -1324,9 +1290,6 @@ pub fn certify_argv(queue_bin: &str, leg: &Leg) -> Vec<String> {
     ];
     if !leg.head.is_empty() {
         argv.extend(["--rehead".to_string(), leg.head.clone()]);
-    }
-    if leg.place_host {
-        argv.extend(["--place".to_string(), "host".to_string()]);
     }
     argv
 }
@@ -1575,8 +1538,7 @@ impl Machine<'_> {
         }
         let head = if self.rc.certify_head.is_empty() { self.rc.head.clone() } else { self.rc.certify_head.clone() };
         self.rc.leg_head = head.clone();
-        let place_host = effect == CERTIFY && std::mem::take(&mut self.rc.host_pin);
-        let leg = Leg { key: unit.clone(), unit, place_host, head: if effect == CERTIFY { self.rc.certify_head.clone() } else { String::new() }, ..self.leg() };
+        let leg = Leg { key: unit.clone(), unit, head: if effect == CERTIFY { self.rc.certify_head.clone() } else { String::new() }, ..self.leg() };
         self.acts.push(leg.act(effect));
     }
 
@@ -1609,28 +1571,6 @@ impl Machine<'_> {
         if let Some(a) = self.acts.last_mut() {
             let mut leg: Leg = serde_json::from_str(&a.input).unwrap_or_default();
             leg.after_certify = true;
-            a.input = serde_json::to_string(&leg).unwrap_or_default();
-        }
-    }
-
-    fn record_attributed_reds(&mut self, out: &str) {
-        for red in certify_red_evidence(out).1 {
-            if !self.rc.attributed_reds.contains(&red) {
-                self.rc.attributed_reds.push(red);
-            }
-        }
-    }
-
-    /// A red names a suite no attribution of this round covered. A row with no record (written before it was kept) has none.
-    fn unattributed_reds(&self, out: &str) -> bool {
-        !self.rc.attributed_reds.is_empty() && certify_red_evidence(out).1.iter().any(|r| !self.rc.attributed_reds.contains(r))
-    }
-
-    fn attribute_confirmed(&mut self) {
-        self.attribute_after_certify();
-        if let Some(a) = self.acts.last_mut() {
-            let mut leg: Leg = serde_json::from_str(&a.input).unwrap_or_default();
-            leg.confirmed = true;
             a.input = serde_json::to_string(&leg).unwrap_or_default();
         }
     }
@@ -1780,6 +1720,7 @@ impl Machine<'_> {
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
+            held_rounds: rc.held_rounds,
             ..RepoCarry::default()
         };
     }
@@ -2250,6 +2191,7 @@ impl Machine<'_> {
     /// one was adopted.
     fn adopt_undriven(&mut self, repo: &Repo, live: &[RepoCarry]) -> bool {
         self.rc.adopted.retain(|id| repo.open_rounds().any(|r| &r.id == id));
+        self.rc.held_rounds.retain(|id, _| repo.open_rounds().any(|r| &r.id == id));
         // An unnamed or just-promoted open round may be this task's own, and one being abandoned is over.
         let unsettled = live.iter().any(|r| matches!(r.state, State::Assembling | State::Opened | State::Promoting)) || repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == ABANDON));
         if repo.stopped || repo.cut_hold.is_some() || repo.base_sha.is_empty() || unsettled {
@@ -2258,7 +2200,7 @@ impl Machine<'_> {
         // Only the first round not ours: this task can order a landing only behind rounds it carries.
         let Some(open) = repo.open_rounds().find(|r| !live.iter().any(|l| l.batch.as_ref() == Some(&r.id))) else { return false };
         let ready = !open.driven && open.phase == "opened" && open.age_secs >= UNDRIVEN_GRACE_S && unfit_of(open, repo).is_none() && tips_known(open) && !open.base.is_empty();
-        if !ready || self.rc.adopted.contains(&open.id) {
+        if !ready || self.rc.adopted.contains(&open.id) || self.still_held(open) {
             return false;
         }
         eprintln!("{NAME} {}: adopting open round {}, which has no pass and no driver, and certifying it", self.repo, open.id);
@@ -2288,6 +2230,10 @@ impl Machine<'_> {
             if self.adoptable(open, repo) {
                 self.adopt_green(open, st, repo);
             }
+            return;
+        }
+        if self.still_held(open) {
+            self.rc.skip_why = Some(format!("round {} is held with no judge's answer to execute", open.id));
             return;
         }
         if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
@@ -2328,6 +2274,16 @@ impl Machine<'_> {
     /// are known: an unread landing ref would leave a pause keyed to the round's base.
     fn adoptable(&self, open: &Round, repo: &Repo) -> bool {
         tips_known(open) && !open.base.is_empty() && !repo.base_sha.is_empty() && is_first(open, repo)
+    }
+
+    fn still_held(&mut self, open: &Round) -> bool {
+        let Some(seen) = self.rc.held_rounds.get_mut(&open.id) else { return false };
+        let now = format!("{}:{}", open.head, open.members.join(","));
+        if *seen.get_or_insert_with(|| now.clone()) == now {
+            return true;
+        }
+        self.rc.held_rounds.remove(&open.id);
+        false
     }
 
     /// A round no pass drives whose last pass ended red is attributed from that pass's kept results.
@@ -2614,16 +2570,8 @@ impl Machine<'_> {
                     self.abandon_naming(&why, Vec::new());
                     self.finish(pace::Outcome::NoVm, &why);
                 }
-                Some(Attribution::Unconverged(why)) => {
-                    self.go(Trigger::RerunUnconverged);
-                    if self.rc.batch.is_some() {
-                        let leg = Leg { why: why.clone(), bead: ATTRIBUTION_NOT_CONVERGING.into(), key: format!("{}:{}", self.repo, self.rc.batch.clone().unwrap_or_default()), ..self.leg() };
-                        self.acts.push(leg.act(ABANDON));
-                    }
-                    self.finish(pace::Outcome::Quiet, "");
-                }
                 Some(Attribution::FlipLimit(tests)) => {
-                    self.go(Trigger::RerunUnconverged);
+                    self.go(Trigger::RerunFlipLimit);
                     if self.rc.batch.is_some() {
                         let why = format!("the round flipped {} tests in successive passes and a third pass was red again: {}; no member is charged", tests.len(), tests.join(","));
                         let leg = Leg { why, bead: ROUND_FLIP_LIMIT.into(), key: format!("{}:{}", self.repo, self.rc.batch.clone().unwrap_or_default()), ..self.leg() };
@@ -2631,15 +2579,11 @@ impl Machine<'_> {
                     }
                     self.finish(pace::Outcome::Quiet, "");
                 }
-                Some(Attribution::RunnerDifference { red_on, green_on, .. }) => {
-                    eprintln!("{NAME} {}: batch {:?}: the red ran on {red_on} and is green on {green_on} — certifying again on the host, no member charged", self.repo, self.rc.batch);
-                    self.go(Trigger::RerunRunnerDifference);
-                    self.rc.host_pin = true;
-                    self.rc.run += 1;
-                    self.certify();
-                }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
+                    if let Some(batch) = self.rc.batch.clone() {
+                        self.rc.held_rounds.insert(batch, None);
+                    }
                     self.finish(pace::Outcome::AttributionFaulted, &why);
                 }
                 Some(Attribution::Blocked(why)) if batcher_cut::io::HeldEject::parse(&why).is_some() => {
@@ -2672,62 +2616,14 @@ impl Machine<'_> {
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::VM_NO_OUTPUT) => self.vm_no_output(),
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::CERTIFY_BUSY) => self.hold_certify(),
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::HOST_SLOT_HELD) => self.host_slot_held(out),
-            (State::Certifying, false) if out.lines().any(|l| l.starts_with(queue::ops::round::EJECT_REFUSED)) => {
-                let said = out.lines().rev().find_map(|l| l.strip_prefix(queue::ops::round::EJECT_REFUSED)).unwrap_or_default().trim().to_string();
-                self.go(Trigger::LegLost);
-                self.red_naming(&format!("eject {said}"), Vec::new());
-            }
-            (State::Certifying, false) if !self.rc.attributed && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => {
+            (State::Certifying, false) if self.rc.attributed && certify_red_evidence(out) == (None, Vec::new()) && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => self.certify_faulted(exit, out),
+            (State::Certifying, false) => {
                 self.rc.attributed = true;
-                self.record_attributed_reds(out);
                 if self.rc.pass_red.is_empty() {
                     self.rc.pass_red = pass_red_of(out);
                 }
                 self.go(Trigger::CertifyRedFirst);
                 self.attribute_after_certify();
-            }
-            (State::Certifying, false) if self.rc.attributed && !self.rc.confirmed && self.rc.members.len() == 1 && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && !certify_red_evidence(out).1.is_empty() => {
-                self.rc.confirmed = true;
-                self.record_attributed_reds(out);
-                self.go(Trigger::CertifyRedFirst);
-                self.attribute_after_certify();
-            }
-            (State::Certifying, false) if self.rc.attributed && !self.rc.confirmed && self.rc.members.len() >= 2 && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && !certify_red_evidence(out).1.is_empty() => {
-                self.rc.confirmed = true;
-                self.record_attributed_reds(out);
-                self.go(Trigger::CertifyRedConfirmed);
-                self.attribute_confirmed();
-            }
-            (State::Certifying, false) if self.rc.attributed && self.rc.confirmed && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && self.unattributed_reds(out) => {
-                self.record_attributed_reds(out);
-                self.go(Trigger::CertifyRedFirst);
-                self.attribute_after_certify();
-            }
-            (State::Certifying, false) if certify_red_evidence(out).0.is_none() && certify_red_evidence(out).1.is_empty() && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => self.certify_faulted(exit, out),
-            (State::Certifying, false) => {
-                let (verdict, reds) = certify_red_evidence(out);
-                let why = match (&verdict, reds.is_empty()) {
-                    (Some(v), _) => format!("queue round certify judged the round red: {v}"),
-                    (None, false) => format!("queue round certify judged the round red: {}", reds.join(",")),
-                    (None, true) => "queue round certify judged the round red (its output named no verdict and no suite)".into(),
-                };
-                let output = out.lines().rev().find_map(|l| l.strip_prefix(RED_OUTPUT)).map(str::trim);
-                if let ([(id, tip)], Some(o)) = (self.rc.members.clone().as_slice(), output) {
-                    let evidence = format!("{why}; output kept at {o}");
-                    let key = format!("{}:{}{SOLE_KEY}", self.repo, self.rc.batch.clone().unwrap_or_default());
-                    self.acts.push(Leg { bead: id.clone(), head: tip.clone(), why: evidence, reds, key, ..self.leg() }.act(EJECT));
-                    self.rc.leg = None;
-                    self.rc.leg_at_ms = self.now_ms;
-                    return;
-                }
-                self.go(Trigger::CertifyRed);
-                // The guilty leave the round charged: the members whose files the repository's
-                // red output names (`io::implicated`, as `finish_local_round` ejects them).
-                if let Some(output) = output {
-                    let leg = Leg { why: output.to_string(), key: format!("{}:{}:guilty", self.repo, self.rc.batch.clone().unwrap_or_default()), ..self.leg() };
-                    self.acts.push(leg.act(EJECT));
-                }
-                self.red_naming(&why, reds);
             }
             _ => {}
         }
@@ -2836,18 +2732,13 @@ impl Machine<'_> {
             }
             (State::Corpus | State::Attributing, CORPUS) | (State::Certifying, CERTIFY) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_unstarted(&format!("it could not be started ({})", body.trim())),
             (State::Corpus | State::Attributing | State::Certifying, EJECT) if ok && self.rc.eject_held.as_ref().is_some_and(|h| h.issued) => self.eject_released(),
-            (State::Certifying, EJECT) if ok && leg.key.ends_with(SOLE_KEY) => {
-                self.rc.members.retain(|(id, _)| *id != leg.bead);
-                self.end_emptied_round("the red round's only member was ejected");
-            }
             (State::Corpus | State::Attributing | State::Certifying, EJECT) if !ok && self.rc.eject_held.as_ref().is_none_or(|h| !h.issued) && batcher_cut::io::HeldEject::parse(body).is_some() => {
                 self.hold_eject(batcher_cut::io::HeldEject::parse(body).unwrap_or_default());
             }
             (State::Corpus | State::Attributing | State::Certifying, EJECT) if !ok => {
                 self.rc.eject_held = None;
                 self.go(Trigger::LegLost);
-                let evidence = if leg.key.ends_with(SOLE_KEY) { format!("; {}", leg.why) } else { String::new() };
-                self.red_naming(&format!("eject of {} refused: {}{evidence}", leg.bead, body.trim()), leg.reds.clone());
+                self.red_naming(&format!("eject of {} refused: {}", leg.bead, body.trim()), leg.reds.clone());
             }
             (State::Corpus | State::Attributing | State::Certifying, EJECT_GATE_RED) if ok => {
                 self.rc.eject_gate_red = None;
@@ -3760,9 +3651,6 @@ pub mod edge {
         if !leg.reds.is_empty() {
             argv.extend(["--suites".into(), leg.reds.join(",")]);
         }
-        if leg.confirmed {
-            argv.push("--confirmed".into());
-        }
         if leg.after_certify && !leg.batch.is_empty() {
             argv.extend(["--after-pass".into(), batcher_cut::io::round_results_dir(run, &leg.batch).display().to_string()]);
         } else if !leg.after_pass.is_empty() {
@@ -4241,21 +4129,7 @@ pub mod edge {
             io::round_eject_held(&env, &repo_of(&env, &leg)?, &leg.batch, held)?;
             return Ok("{}".into());
         }
-        if leg.bead.is_empty() {
-            // The guilty of a red certify: the members whose files its output names.
-            let repo = repo_of(&env, &leg)?;
-            let text = std::fs::read_to_string(&leg.why).map_err(|e| format!("{}: {e}", leg.why))?;
-            let changed: Vec<(String, Vec<String>)> = leg.members.iter().map(|(id, tip)| (id.clone(), io::changed_paths(&repo, &leg.base, tip))).collect();
-            let guilty = io::implicated(&text, &changed);
-            for id in &guilty {
-                let tip = leg.members.iter().find(|(m, _)| m == id).map_or("", |(_, t)| t.as_str());
-                record_then_eject(&env.run, &leg.repo, id, tip, || io::round_eject(&env, &repo, &leg.batch, id, &io::ci_red_suites(std::path::Path::new(&leg.wt)), &[], true, None))?;
-            }
-            return Ok(serde_json::json!({ "ejected": guilty }).to_string());
-        }
-        let suites = if leg.reds.is_empty() { io::ci_red_suites(std::path::Path::new(&leg.wt)) } else { leg.reds.clone() };
-        record_then_eject(&env.run, &leg.repo, &leg.bead, &leg.head, || io::round_eject_sole_red(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.bead, &suites, &leg.why))?;
-        Ok("{}".into())
+        Err(format!("eject {}: it is neither a refused release nor a held eject", leg.key))
     }
 
     pub fn eject_gate_red(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
@@ -4341,11 +4215,6 @@ pub mod edge {
         if leg.bead == super::NO_DRIVER {
             eprintln!("batcher.local {}: abandoning round {}: {}", leg.repo, leg.batch, leg.why);
             io::round_abandon(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why, super::NO_DRIVER);
-            return Ok("{}".into());
-        }
-        if leg.bead == super::ATTRIBUTION_NOT_CONVERGING {
-            eprintln!("batcher.local {}: abandoning round {}: attribution did not converge: {}", leg.repo, leg.batch, leg.why);
-            io::round_abandon_considered(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why, super::ATTRIBUTION_NOT_CONVERGING, &leg.why);
             return Ok("{}".into());
         }
         if leg.bead == super::ROUND_FLIP_LIMIT {
@@ -4822,14 +4691,6 @@ pub mod edge {
             assert_eq!(after_pass(&leg).as_deref(), Some("var/run/rounds/r9.results"));
         }
 
-        #[test_id(tt82x57)]
-        #[test]
-        fn a_confirmed_attribution_passes_confirmed_and_an_ordinary_one_does_not() {
-            let argv = |confirmed| attribute_argv("batcher".into(), Path::new("rv"), Path::new("r"), &Leg { confirmed, ..Leg::on("spira") });
-            assert!(argv(true).contains(&"--confirmed".to_string()));
-            assert!(!argv(false).contains(&"--confirmed".to_string()));
-        }
-
         #[test_id(t8dc3e4)]
         #[test]
         fn an_attribution_after_a_certify_with_no_batch_names_no_prior() {
@@ -4879,9 +4740,8 @@ pub mod edge {
             let argv = attribute_argv("batcher".into(), Path::new("rv"), Path::new("run"), &leg);
             let o = batcher_cut::opts::parse(&argv).unwrap();
             let given = batcher_cut::attribute::parse_members(o.members.as_deref().unwrap()).unwrap();
-            let mut edge = ReplayEdge::new(fx, o.confirmed);
-            let budget = batcher::attrib::Budget::with_default(2, None);
-            let line = batcher_cut::judge::attribute(&o, &mut edge, bare_members(&given), Ok(fx.round.tree_suites.clone()), budget).unwrap();
+            let mut edge = ReplayEdge::new(fx);
+            let line = batcher_cut::judge::attribute(&o, &mut edge, bare_members(&given), Ok(fx.round.tree_suites.clone())).unwrap();
             (leg, line, edge)
         }
 
@@ -4939,6 +4799,15 @@ pub mod edge {
             assert_eq!((ids(&asked.members), asked.head), (fx.expect.survivors.clone(), rebuilt));
         }
 
+        /// The saved round is held: only the returns its menders made have left it.
+        fn replay_held(id: &str) {
+            let scratch = testkit::TempDir::new("saved-round");
+            let fx = fixture(id, &scratch);
+            let (_, line, edge) = attribute(&fx);
+            assert!(matches!(Attribution::parse(&line), Some(Attribution::Faulted(_))), "{line}");
+            assert_eq!(edge.done.borrow().ejected, fx.expect.ejected, "{line}");
+        }
+
         #[test_id(teo297c)]
         #[test]
         fn a_leg_started_with_four_members_of_a_record_of_three_ejects_only_the_one_a_mender_returned() {
@@ -4951,14 +4820,10 @@ pub mod edge {
             assert_eq!(ids(&members), ["sp-8amflc", "sp-3t2mtn"], "{line}");
         }
 
-        #[test_id(tb9ljet)]
+        #[test_id(tutwb5v)]
         #[test]
-        fn the_same_round_with_no_mending_rows_probes_only_the_members_the_record_holds() {
-            let scratch = testkit::TempDir::new("saved-round");
-            let fx = fixture("spira-20261124T101422Z-no-mending", &scratch);
-            let (_, line, edge) = attribute(&fx);
-            assert_eq!(edge.done.borrow().ejected, fx.expect.ejected, "{line}");
-            assert!(!edge.done.borrow().ejected.contains(&"sp-k3il1u.1".to_string()), "the member the record no longer holds is not charged: {line}");
+        fn the_same_round_with_no_mending_rows_is_held_and_ejects_nobody() {
+            replay_held("spira-20261124T101422Z-no-mending");
         }
 
         #[test_id(tyalr6i)]
@@ -4967,10 +4832,10 @@ pub mod edge {
             replay("spira-20261121T062659Z");
         }
 
-        #[test_id(t0cdpux)]
+        #[test_id(tniuvvg)]
         #[test]
-        fn a_saved_round_whose_shell_reds_were_overwritten_still_ejects_the_one_member_and_certifies_the_rest() {
-            replay("spira-20261122T024932Z");
+        fn a_saved_round_with_one_red_returned_and_one_unsure_ejects_the_return_and_is_held() {
+            replay_held("spira-20261122T024932Z");
         }
 
         #[test_id(tghak6b)]
@@ -4992,10 +4857,10 @@ pub mod edge {
             assert!(why.starts_with("held behind sp-2yw3uq: error[E0063] at spira-lc/src/control/bridge.rs:419:"), "{why}");
         }
 
-        #[test_id(t2k6pms)]
+        #[test_id(t0ugoum)]
         #[test]
-        fn a_saved_build_red_whose_error_names_no_member_ejects_the_one_bisection_names() {
-            replay("spira-20261128T204827Z-unmapped");
+        fn a_saved_build_red_with_no_mender_answer_is_held_and_ejects_nobody() {
+            replay_held("spira-20261128T204827Z-unmapped");
         }
     }
 

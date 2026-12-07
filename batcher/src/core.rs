@@ -973,21 +973,6 @@ pub fn integration_fix_message(fixes: &[&str], members: &[Id]) -> String {
     )
 }
 
-pub fn judgement_event(j: &Judgement, repo: &str) -> Event {
-    let where_ = match j.source {
-        RedSource::Local => "local corpus",
-        RedSource::Ci => "CI",
-    };
-    ev(
-        "judgement",
-        vec![],
-        format!(
-            "{repo}: {where_} double-red ({}) — called batcher for judgement",
-            j.suites.join(",")
-        ),
-    )
-}
-
 /// The body of the bead filed for the called dwarf: everything a person doing this by hand
 /// on 2026-09-24 had in front of them — repo, where the red was seen, which suites, which
 /// members were in the round (a double-red's culprit is one of these), and where the

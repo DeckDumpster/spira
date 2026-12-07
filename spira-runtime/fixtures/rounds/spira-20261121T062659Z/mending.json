@@ -1,7 +1,7 @@
 [
  {
   "pass": 1,
-  "suite": "integration-tests",
+  "suite": "unit-tests",
   "state": "RETURNED",
   "deadline": 1795316829,
   "returned": [
