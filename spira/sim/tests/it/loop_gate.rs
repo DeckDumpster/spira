@@ -340,8 +340,8 @@ fn a_submitted_item_rides_the_next_cut_and_its_gate_runs_no_test() {
 #[test]
 fn a_bad_member_is_ejected_on_the_rounds_attribution_and_returns_to_rework() {
     let script = Script { beads: vec![Bead { submits: vec![MIN], ..Bead::new("sp-gh03", 30_000) }, Bead { submits: vec![MIN], ..Bead::new("sp-gh04", 30_000) }], max_concurrent: 2, until: 40 * MIN, ..Script::default() };
-    let ejects: Arc<Mutex<Vec<bl::Leg>>> = Arc::default();
-    let seen = ejects.clone();
+    let asked: Arc<Mutex<Vec<bl::Leg>>> = Arc::default();
+    let seen = asked.clone();
     let reds = Arc::new(Mutex::new(1));
     let (r, s) = run_with_doubles(44, script, &[("sp-gh03", &[PASS]), ("sp-gh04", &[PASS])], move |d, w| {
         let (wc, we) = (w.clone(), w.clone());
@@ -354,8 +354,8 @@ fn a_bad_member_is_ejected_on_the_rounds_attribution_and_returns_to_rework() {
             wc.units.script_output(bl::NAME, said, b"");
             units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
-        .double(bl::EJECT, move |input| {
-            let l: bl::Leg = parse(bl::EJECT, input)?;
+        .double(bl::CORPUS, move |input| {
+            let l: bl::Leg = parse(bl::CORPUS, input)?;
             seen.lock().unwrap_or_else(|e| e.into_inner()).push(l.clone());
             let now = we.now();
             let mut lc = we.lc();
@@ -364,13 +364,18 @@ fn a_bad_member_is_ejected_on_the_rounds_attribution_and_returns_to_rework() {
             }
             lc.apply(now, "sp-gh04", bl::NAME, BeadEventKind::Deliver)?;
             lc.apply(now, "sp-gh04", bl::NAME, BeadEventKind::Returned { reason: lifecycle::reason::ReturnedReason::BatchEjectedRed })?;
-            Ok("{}".into())
+            drop(lc);
+            let left: Vec<_> = l.members.iter().filter(|(id, _)| id != "sp-gh04").cloned().collect();
+            let said = format!("attribution\t{}\n", serde_json::json!({ "end": "land", "members": left, "mended": false }));
+            let spec = UnitSpec { task: bl::NAME.into(), key: l.unit.clone(), argv: vec!["batcher".into(), "attribute".into()], env: vec![], cwd: None };
+            we.units.script(bl::NAME, MIN, Exit::Code(0));
+            we.units.script_output(bl::NAME, said.as_bytes(), b"");
+            units::effect(&*we.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
     });
     let g = gate(&s);
-    let ejects = ejects.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(ejects.len(), 1, "{}", dump(&r, &g));
-    assert!(ejects[0].why.contains("test-bad.sh"), "the eject carries the round's red suite: {:?}", ejects[0].why);
+    let asked = asked.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(asked.iter().map(|l| (l.why.as_str(), l.after_certify)).collect::<Vec<_>>(), [(bl::ATTRIBUTE, true)], "{}", dump(&r, &g));
     assert!(g.judged.is_empty(), "no gate verdict was ever applied: {}", dump(&r, &g));
     assert!(g.filed.iter().all(|(_, v, why)| v == "NO_VERDICT" && why.as_deref() == Some("cancelled")), "{}", dump(&r, &g));
     assert!(r.lifecycle_of("sp-gh04").contains(&"REWORK".to_string()), "{}", dump(&r, &g));
