@@ -151,34 +151,36 @@ fn a_backtrace_is_printed_line_by_line_and_capped() {
 #[test]
 fn a_sigterm_kill_takes_the_tests_descendants_with_it() {
     let empty = testkit::TempDir::new("stall-capture-descendants");
+    // The descendant blocks on the pipe this test holds open. It closes stdout and stderr, so a
+    // survivor cannot hold `rest` open, and only the shell can write the pid.
     let mut child = wrapper(empty.path().as_os_str())
         .args([
             system_paths::BIN_SH,
             "-c",
-            "sleep 600 & echo gc $! >&2; read line",
+            "exec 3<&0; (exec >&- 2>&-; read line <&3) & echo $!; read line",
         ])
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut err = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    err.read_line(&mut line).unwrap();
-    let grandchild: u32 = line
-        .trim()
-        .strip_prefix("gc ")
-        .and_then(|p| p.parse().ok())
-        .expect(&line);
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let grandchild: u32 = line.trim().parse().expect(&line);
+    let err = BufReader::new(child.stderr.take().unwrap());
     let _stdin = child.stdin.take().unwrap();
-    term(&child);
-    child.wait().unwrap();
-    let text = rest(err);
     let stat = format!("{}/{grandchild}/stat", system_paths::PROC);
     let gone = || {
         std::fs::read_to_string(&stat)
             .map(|s| s.contains(") Z "))
             .unwrap_or(true)
     };
+    assert!(!gone(), "the descendant is not alive before the SIGTERM");
+    term(&child);
+    child.wait().unwrap();
+    let text = rest(err);
     let mut spins = 0u32;
     while !gone() && spins < 5_000_000 {
         std::thread::yield_now();
