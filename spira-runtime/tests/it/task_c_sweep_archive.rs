@@ -599,7 +599,7 @@ mod incremental {
             let one = rel(n / 2);
             append(&w.source(&one), "{\"type\":\"assistant\"}\n");
             let (stored, ops) = w.counted(&mut s);
-            assert_eq!(stored, [one.clone()]);
+            assert_eq!(stored, std::slice::from_ref(&one));
             assert_eq!(w.archived_bytes(&one), w.len(&one));
             let others = (0..n).map(rel).filter(|r| *r != one).collect::<Vec<_>>();
             assert!(ops.iter().all(|(_, path)| !others.iter().any(|r| path.to_string_lossy().contains(r.as_str()))), "{ops:?}");
