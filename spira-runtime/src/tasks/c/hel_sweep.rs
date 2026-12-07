@@ -71,8 +71,8 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `hel.sweep.send` | git | 120 s | `repo:br:tip` | **re-checks the witness mid-send** (`real.rs:230-246`); a path outside `run/worktree` (`reap.rs:342-346`); a failed salvage (`reap.rs:362-364`); CERTIFIED/IN_DELIVERY → `Queued` (`reap.rs:404-406`, another `spira-lc state`); the content fence (`reap.rs:397`). Removes the worktree, the branch, the remote branch (`git.rs:231`) and the `branch:` label (`real.rs:122`, today `bdq` through the seam `seam.rs:84`) |
-//! | `hel.sweep.content_on_base` | store | 5 s | `id:merge-tree:<landsha>` | a terminal row (`sweep.rs:344-347`); today `spira-lc content-on-base` (`real.rs:280-287`) |
-//! | `hel.sweep.close_on_land` | store | 5 s | `id:sha` | nothing: a row not SUBMITTED, CERTIFIED or IN_DELIVERY is answered ok with no write (`lifecycle_row::landed_record_on`) |
+//! | `hel.sweep.content_on_base` | store | 5 s | `id:merge-tree:<landsha>` | a terminal row or one holding an ask (`sweep.rs:344-347`); today `spira-lc content-on-base` (`real.rs:280-287`) |
+//! | `hel.sweep.close_on_land` | store | 5 s | `id:sha` | nothing: a row holding an ask, or not SUBMITTED, CERTIFIED or IN_DELIVERY, is answered ok with no write (`lifecycle_row::landed_record_on`) |
 //! | `hel.sweep.archive` | git | 30 s | `repo:refs/archive/<br>:tip` | a read-back that differs from the tip (`sweep.rs:407-428`); on success it chains `hel.sweep.send` with caller `archived` |
 //! | `hel.sweep.free_worktree` | git | 120 s | `id:path` | the same witness, fence and salvage rules as `send` (`sweep.rs:313-319`, `reap.rs:331`) |
 //! | `hel.sweep.orphan_worktree` | git | 120 s | `id:path` | a branch that still exists, or a held bead (`sweep.rs:256-292`) |
@@ -211,6 +211,8 @@ pub struct Snapshot {
     pub branches: Vec<Branch>,
     pub orphans: Vec<Orphan>,
     pub rows: BTreeMap<String, String>,
+    /// Live beads holding an ask: their landing cannot be recorded yet.
+    pub asking: std::collections::BTreeSet<String>,
     pub beads: BTreeMap<String, Bead>,
     /// A bead whose store did not answer is held (the positive control).
     pub holders: BTreeMap<String, String>,
@@ -230,10 +232,12 @@ pub struct Snapshot {
 impl Snapshot {
     /// The facts a refusal is later judged against: the base and its commit, the row states,
     /// and what a scan resumed after `cursor`, and cut after its `last` branch or not, listed.
-    pub fn read_inputs(&mut self, root: &std::path::Path, base: hel::ports::Base, cursor: Option<&str>, cut: bool, last: Option<&str>, rows: Result<BTreeMap<String, String>, String>) {
+    pub fn read_inputs(&mut self, root: &std::path::Path, base: hel::ports::Base, cursor: Option<&str>, cut: bool, last: Option<&str>, rows: Result<Vec<spira_store::lc_state::Row>, String>) {
         let sha = spira_config::git_refs::sha_of(root, &base.landref).or_else(|| hel::git::Git(root).rev_parse(&base.landref)).unwrap_or_default();
         self.inputs_unread = rows.is_err() || sha.is_empty();
-        self.rows = rows.unwrap_or_default();
+        let rows = rows.unwrap_or_default();
+        self.asking = rows.iter().filter(|r| !r.terminal() && r.held("ask")).map(|r| r.bead_id.clone()).collect();
+        self.rows = rows.into_iter().map(|r| (r.bead_id, r.state)).collect();
         self.base = Base { landref: base.landref, landrefs: base.landrefs, remote: base.remote.unwrap_or_default(), sha };
         self.resumed_after = cursor.unwrap_or_default().to_string();
         self.cut_at = last.filter(|_| cut).unwrap_or_default().to_string();
@@ -502,6 +506,8 @@ fn plan_labelled(label: &str, s: &Snapshot, refused: &BTreeMap<String, String>, 
         let landed = s.rows.get(&b.id).is_some_and(|r| r == "LANDED");
         match hel::sweep::judge(&Snap { s, b, submitted_label: label }) {
             Disp::KeepUnlanded => {}
+            // Kept, not attempted and refused: lifting the hold moves nothing a refusal is judged from.
+            Disp::SendContentLanded | Disp::SendOtherPr | Disp::ReapSquashMerged if s.asking.contains(&b.id) => {}
             Disp::KeepSupersededUnsafe => {
                 if b.worktree.is_some() {
                     acts.push(job(jobs, FREE_WORKTREE, &target, inputs)?);
@@ -866,7 +872,7 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
     let mut snap = Snapshot { repo: r.name.clone(), ..Snapshot::default() };
     park_cursor(real, &r.name, cut, branches.last().map(|b| b.br.as_str()));
     let ids: Vec<String> = branches.iter().map(|b| b.id.clone()).chain(orphans.iter().map(|o| o.id.clone())).collect();
-    let rows = spira_store::lc_state::list_ids_on(lc, &ids).map(|rs| rs.into_iter().map(|r| (r.bead_id, r.state)).collect()).map_err(|e| e.to_string());
+    let rows = spira_store::lc_state::list_ids_on(lc, &ids).map_err(|e| e.to_string());
     snap.read_inputs(root, base, cursor.as_deref(), cut, branches.last().map(|b| b.br.as_str()), rows);
     for b in branches {
         if let Some(why) = &b.held {
