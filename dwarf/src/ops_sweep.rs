@@ -305,7 +305,7 @@ mod tests {
         assert!(b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", b.display())), "{:?}", b_out.argv);
         assert!(!b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", a.display())));
         let line = b_out.pick.unwrap();
-        assert!(line.contains("90%") && line.contains("20%") && line.contains(&format!("signing in on {}", b.display())), "{line}");
+        assert!(line.contains("10.00%/h") && line.contains("80.00%/h") && line.contains(&format!("signing in on {}", b.display())), "{line}");
     }
 
     #[test_id(t9ht0lc)]
