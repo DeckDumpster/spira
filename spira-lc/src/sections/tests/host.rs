@@ -61,7 +61,7 @@ fn day_1031() -> Sample {
             "/" => (4_000, 10_000),
             _ => return None,
         };
-        Some(Usage { avail_mib, size_mib, used_pct: 100 - avail_mib * 100 / size_mib })
+        Some(Usage { avail_mib, size_mib, used_pct: 100 - avail_mib * 100 / size_mib, tmpfs: false })
     };
     let read = |p: &str| (p == "psi/io").then(|| "some avg10=60.00 avg60=70.00 avg300=55.00 total=1\nfull avg10=70.00 avg60=77.00 avg300=52.00 total=2\n".to_string());
     hs::sample(&cfg(), &usage, &read)
