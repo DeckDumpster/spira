@@ -664,17 +664,6 @@ fn spira_runtime_links_one_integration_binary_beside_only_its_named_standalone_t
     assert_eq!(files, allowed, "every tests/*.rs file is a declared standalone target");
 }
 
-fn git_in(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .expect("git spawns");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 const LENT_FILE: &str = "lent.txt";
 
 /// A home holding a repository at `round-work` and, at `attr/b1`, a clone that borrowed its
@@ -692,12 +681,12 @@ fn borrowed_objects_fixture(name: &str) -> (testkit::TempDir, PathBuf, PathBuf) 
         fs::copy(ws.join(rel), lent.join(rel)).unwrap();
     }
     fs::write(lent.join(LENT_FILE), "borrowed content\n").unwrap();
-    git_in(&lent, &["init", "-q", "-b", "main"]);
-    git_in(&lent, &["add", "-A"]);
-    git_in(&lent, &["commit", "-qm", "first"]);
+    testkit::git(&lent, &["init", "-q", "-b", "main"]);
+    testkit::git(&lent, &["add", "-A"]);
+    testkit::git(&lent, &["-c", "commit.gpgsign=false", "commit", "-qm", "first"]);
     let clone = home.join("attr/b1");
     let from = format!("file://{}", lent.display());
-    git_in(&home, &["clone", "--quiet", "--reference", lent.to_str().unwrap(), "--branch", "main", &from, clone.to_str().unwrap()]);
+    testkit::git(&home, &["clone", "--quiet", "--reference", lent.to_str().unwrap(), "--branch", "main", &from, clone.to_str().unwrap()]);
     assert_eq!(
         fs::read_to_string(clone.join(".git/objects/info/alternates")).unwrap().trim(),
         lent.join(".git/objects").display().to_string(),
@@ -771,12 +760,29 @@ fn both_sandboxes_resolve_a_relative_alternate_against_objects_and_skip_blank_an
     assert!(bound_after_shadow(&profile.bwrap_args(), &home, &odb), "{:?}", profile.bwrap_args());
 }
 
+#[test_id(tw7ly38)]
+#[test]
+fn the_unit_sandbox_hands_a_plain_checkout_absolute_alternates_where_it_remounts_the_tree() {
+    let (_tmp, home, clone) = borrowed_objects_fixture("remounted-relative-odb");
+    let file = clone.join(".git/objects/info/alternates");
+    fs::write(&file, "../../../../round-work/.git/objects\n").unwrap();
+    let profile = unit_profile(&clone, &home);
+    let args = profile.bwrap_args();
+    let inside = format!("{}/.git/objects/info/alternates", testenv::sandbox::TREE_MOUNT);
+    let tree = args.iter().position(|a| a == testenv::sandbox::TREE_MOUNT).expect("the tree is mounted");
+    let at = args.windows(3).position(|w| w[0] == "--ro-bind" && w[2] == inside).unwrap_or_else(|| panic!("a relative entry names nothing under the remounted tree: {args:?}"));
+    assert!(at > tree, "{args:?}");
+    profile.write_alternates().unwrap();
+    assert_eq!(fs::read_to_string(&args[at + 1]).unwrap(), format!("{}\n", home.join("round-work/.git/objects").display()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "../../../../round-work/.git/objects\n", "the host's own file is untouched");
+}
+
 #[test_id(tnqmcnk)]
 #[test]
 fn both_sandboxes_read_a_worktrees_alternates_from_its_common_git_dir() {
     let (_tmp, home, clone) = borrowed_objects_fixture("worktree-borrowed-odb");
     let tree = home.join("attr/wt");
-    git_in(&clone, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    testkit::git(&clone, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
     let odb = home.join("round-work/.git/objects");
     let args = runner_args(&tree, &home);
     assert!(bound_after_shadow(&args, &home.join("round-work"), &odb), "{args:?}");

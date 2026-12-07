@@ -57,6 +57,9 @@ pub struct Profile {
     pub gitdir: Option<PathBuf>,
     /// Object stores the repository borrows ([`odb_alternates`]), read-only inside.
     pub odb_alternates: Vec<PathBuf>,
+    /// A plain checkout's tree is remounted, so a relative alternate would name nothing inside:
+    /// this absolute rewrite is bound over the tree's alternates file.
+    pub alternates_overlay: Option<String>,
     /// Read-only paths under `home` the build needs back: the rustup toolchains, cargo's
     /// proxies, the pinned tool env.
     pub ro_under_home: Vec<PathBuf>,
@@ -109,13 +112,17 @@ impl Profile {
             .chain([system_paths::USR_LOCAL_BIN.into(), system_paths::USR_BIN.into(), system_paths::BIN.into()])
             .collect::<Vec<_>>()
             .join(":");
+        let odb_alternates = odb_alternates(tree);
+        let relative = alternate_entries(tree).iter().any(|l| Path::new(l).is_relative());
+        let alternates_overlay = (worktree_gitdir(tree).is_none() && relative).then(|| odb_alternates.iter().map(|p| format!("{}\n", p.display())).collect());
         Profile {
             tree: tree.to_path_buf(),
             caller_uid: spira_config::resolve::current_uid(),
             target: target.to_path_buf(),
             home: home.to_path_buf(),
             gitdir: worktree_gitdir(tree),
-            odb_alternates: odb_alternates(tree),
+            odb_alternates,
+            alternates_overlay,
             ro_under_home: ro.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             rw_under_home: rw.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             path,
@@ -207,6 +214,9 @@ impl Profile {
         a.extend(["--bind".into(), s(&self.tree), TREE_MOUNT.into()]);
         a.extend(["--bind".into(), s(&self.target), TARGET_MOUNT.into()]);
         a.extend(["--ro-bind-try".into(), s(&self.tree.join(CARGO_CONFIG_INSIDE)), format!("{TREE_MOUNT}/.cargo/config.toml")]);
+        if self.alternates_overlay.is_some() {
+            a.extend(["--ro-bind".into(), s(&self.alternates()), format!("{TREE_MOUNT}/.git/objects/info/alternates")]);
+        }
         if let Some(c) = &self.cache {
             a.extend(["--bind".into(), s(&c.dir), s(&c.dir)]);
         }
@@ -247,6 +257,18 @@ impl Profile {
         PathBuf::from(p)
     }
 
+    fn alternates(&self) -> PathBuf {
+        let mut p = self.target.clone().into_os_string();
+        p.push(".alternates");
+        PathBuf::from(p)
+    }
+
+    /// Writes [`Self::alternates_overlay`], when there is one, where [`Self::bwrap_args`] binds it from.
+    pub fn write_alternates(&self) -> Result<(), String> {
+        let Some(text) = &self.alternates_overlay else { return Ok(()) };
+        fs::write(self.alternates(), text).map_err(|e| format!("cannot write {}: {e}", self.alternates().display()))
+    }
+
     /// Writes [`GIT_IDENTITY`] where [`Self::gitconfig`] names it.
     pub fn write_gitconfig(&self) -> Result<(), String> {
         fs::write(self.gitconfig(), GIT_IDENTITY).map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
@@ -273,12 +295,13 @@ fn alternates_file(tree: &Path) -> PathBuf {
 /// missing one is returned as written, for [`run`] to refuse.
 pub fn odb_alternates(tree: &Path) -> Vec<PathBuf> {
     let file = alternates_file(tree);
-    let (Some(objects), Ok(text)) = (file.parent().and_then(Path::parent), fs::read_to_string(&file)) else { return Vec::new() };
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| objects.join(l))
-        .map(|p| fs::canonicalize(&p).unwrap_or(p))
-        .collect()
+    let Some(objects) = file.parent().and_then(Path::parent) else { return Vec::new() };
+    alternate_entries(tree).iter().map(|l| objects.join(l)).map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+}
+
+fn alternate_entries(tree: &Path) -> Vec<String> {
+    let text = fs::read_to_string(alternates_file(tree)).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
 }
 
 /// This branch's target under `root`, keyed as the container's volume is.
@@ -535,6 +558,7 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
         fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
     }
     profile.write_gitconfig()?;
+    profile.write_alternates()?;
     let log = fs::File::create(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -639,6 +663,7 @@ mod tests {
             home: "h/u".into(),
             gitdir: Some("h/u/repo/.git".into()),
             odb_alternates: Vec::new(),
+            alternates_overlay: None,
             ro_under_home: vec!["h/u/.rustup".into()],
             rw_under_home: vec!["h/u/.cargo/registry".into()],
             path: "h/u/.cargo/bin:/usr/bin".into(),
