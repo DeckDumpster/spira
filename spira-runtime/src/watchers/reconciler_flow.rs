@@ -23,13 +23,13 @@ use sentinel::plan::TaskLimit;
 
 use super::answers_observe;
 
-pub const STREAM: &str = "watch.reconciler-flow";
-pub const TICK: EventKindTag = "reconciler-flow.tick";
-pub const STATE: EventKindTag = "reconciler-flow.state";
-pub const OBSERVE: &str = "reconciler-flow.observe";
-pub const MAIL: &str = "reconciler-flow.mail";
-pub const STATUS: &str = "reconciler-flow.status";
-pub const NAME: &str = "reconciler-flow";
+pub const STREAM: &str = "watch.flow.watch";
+pub const TICK: EventKindTag = "flow.watch.tick";
+pub const STATE: EventKindTag = "flow.watch.state";
+pub const OBSERVE: &str = "flow.watch.observe";
+pub const MAIL: &str = "flow.watch.mail";
+pub const STATUS: &str = "flow.watch.status";
+pub const NAME: &str = "flow.watch";
 
 const ROW_PARTS: &[Part] = &[Part::Map { name: "state", drop: &[] }, Part::Map { name: "alerted", drop: &[] }];
 
@@ -217,7 +217,7 @@ impl Judging<'_> {
         }
         if fire {
             let evidence = compose_alert(key, self.now, verdict, None);
-            let mail = Mail { subject: format!("RECONCILER: flow gap — {key}"), body: format!("{evidence}\nThis has no deterministic remedy — it needs judgement, not a retry.\n") };
+            let mail = Mail { subject: format!("FLOW: gap — {key}"), body: format!("{evidence}\nThis has no deterministic remedy — it needs judgement, not a retry.\n") };
             if shadowed {
                 self.pass.held.push(mail);
             } else {
@@ -335,7 +335,7 @@ impl ReconcilerFlow {
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("reconciler-flow/boot", STREAM, EventKind::new(TICK, ""))
+        ("flow.watch/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn params(&self, now: u64) -> Params {
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_shadowed_velocity_or_round_health_gap_is_held_not_mailed_and_an_unshadowed_one_is_mailed() {
         let subjects = |m: &[Mail]| m.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
-        let both = vec!["RECONCILER: flow gap — flow:velocity:queue".to_string(), "RECONCILER: flow gap — flow:round-health".to_string()];
+        let both = vec!["FLOW: gap — flow:velocity:queue".to_string(), "FLOW: gap — flow:round-health".to_string()];
         let live = ReconcilerFlow { grace_secs: 0, ..cfg() };
         let sent = judge(&live, 1_000, &Carry::default(), &stalled(), None);
         assert_eq!(subjects(&sent.mails), both);
@@ -464,7 +464,7 @@ mod tests {
         assert!(seen.mails.is_empty(), "inside grace");
         let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(6)));
         assert_eq!(confirmed.mails.len(), 1);
-        assert_eq!(confirmed.mails[0].subject, "RECONCILER: flow gap — flow:backlog");
+        assert_eq!(confirmed.mails[0].subject, "FLOW: gap — flow:backlog");
         let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(6)));
         assert!(after.mails.is_empty(), "one alert per gap streak");
     }
@@ -513,7 +513,7 @@ mod tests {
     fn a_failed_export_mails_once_under_its_cause_not_once_per_invariant() {
         let snap = FlowSnapshot { export: Err("x".into()), ..quiet() };
         let p = judge(&no_unobservable_grace(), 1_000, &Carry::default(), &snap, Some(&pool(3)));
-        assert_eq!(subjects(&p.mails), ["RECONCILER: flow gap — flow:bead-stage"]);
+        assert_eq!(subjects(&p.mails), ["FLOW: gap — flow:bead-stage"]);
         assert!(p.mails[0].body.contains("bead-stage export failed: x"), "{}", p.mails[0].body);
         for key in STAGE_DERIVED {
             assert_eq!(p.carry.words[key], "unobservable", "{key}");
@@ -525,7 +525,7 @@ mod tests {
     fn unreadable_stage_rows_mail_once_under_their_cause() {
         let snap = FlowSnapshot { stage: Err("metrics-store-unreachable".into()), ..quiet() };
         let p = judge(&no_unobservable_grace(), 1_000, &Carry::default(), &snap, Some(&pool(3)));
-        assert_eq!(subjects(&p.mails), ["RECONCILER: flow gap — flow:bead-stage"]);
+        assert_eq!(subjects(&p.mails), ["FLOW: gap — flow:bead-stage"]);
         assert!(p.mails[0].body.contains("metrics-store-unreachable"), "{}", p.mails[0].body);
     }
 
@@ -536,8 +536,8 @@ mod tests {
         let blind = FlowSnapshot { export: Err("x".into()), ..stalled() };
         let first = judge(&cfg, 1_000, &Carry::default(), &blind, Some(&pool(3)));
         let second = judge(&cfg, 2_000, &first.carry, &stalled(), Some(&pool(3)));
-        assert_eq!(subjects(&first.mails), ["RECONCILER: flow gap — flow:bead-stage", "RECONCILER: flow gap — flow:velocity:queue"]);
-        assert_eq!(subjects(&second.mails), ["RECONCILER: flow gap — flow:round-health"]);
+        assert_eq!(subjects(&first.mails), ["FLOW: gap — flow:bead-stage", "FLOW: gap — flow:velocity:queue"]);
+        assert_eq!(subjects(&second.mails), ["FLOW: gap — flow:round-health"]);
         assert_eq!(second.carry.words["flow:bead-stage"], "satisfied");
     }
 
@@ -587,7 +587,7 @@ mod tests {
         let seen = judge(&cfg(), 1_000, &Carry::default(), &snap, Some(&pool(3)));
         assert!(seen.mails.is_empty(), "inside grace");
         let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(3)));
-        assert_eq!(subjects(&confirmed.mails), ["RECONCILER: flow gap — flow:dwell:bead:submitted"]);
+        assert_eq!(subjects(&confirmed.mails), ["FLOW: gap — flow:dwell:bead:submitted"]);
         assert!(confirmed.mails[0].body.contains("2x the trailing baseline p95 980s") && confirmed.mails[0].body.contains("slowest: sp-slow 2592s"), "{}", confirmed.mails[0].body);
         let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(3)));
         assert!(after.mails.is_empty(), "one alert per gap streak");
@@ -612,7 +612,7 @@ mod tests {
         snap.dwell_limit = Some(500);
         snap.stage = Ok(Stage { dwell: vec![over_the_limit("SUBMITTED"), over_the_limit("WORKING")], ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
         let p = judge(&ReconcilerFlow { grace_secs: 0, ..cfg() }, 1_000, &Carry::default(), &snap, Some(&pool(3)));
-        assert_eq!(subjects(&p.mails), ["RECONCILER: flow gap — flow:dwell:bead:submitted"]);
+        assert_eq!(subjects(&p.mails), ["FLOW: gap — flow:dwell:bead:submitted"]);
         assert!(p.mails[0].body.contains("p95 <= 500s (the configured limit)"), "{}", p.mails[0].body);
     }
 

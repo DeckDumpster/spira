@@ -300,7 +300,7 @@ impl Effects {
         let note: watchers::reconciler_flow::Mail = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let args = mail::cmds::SendArgs { mailbox: "concierge", from: Some(reconciler_engine::mail::FROM), subject: &note.subject, kind: "note", default: "", class: "", bead: "", urgent: false, digest: false, dry_run: false, requested_by: "" };
         let bd = mail::bead::BdCli { conn_retries: 1 };
-        mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("reconciler-flow: concierge alert failed for: {}", note.subject))
+        mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("flow.watch: concierge alert failed for: {}", note.subject))
     }
 
     fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
@@ -402,14 +402,9 @@ impl Effects {
         serde_json::to_string(&host.pass(&input)?).map_err(|e| e.to_string())
     }
 
-    /// One structural pass: the reads, in this process, as a serialised `Observation`.
-    fn reconcile_observe(&self, input: &str) -> Result<String, String> {
+    /// The reconciler configuration a standing duty reads under, over the host this process is.
+    fn standing_config(&self, input: &watchers::standing::LookIn) -> Result<reconciler::Config, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let input: watchers::reconciler::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        if self.reconciling.swap(true, Ordering::SeqCst) {
-            return Err("a reconciler pass is still running".into());
-        }
-        let _passing = Passing(&self.reconciling);
         let at = input.at / 1000;
         let run = self.world.run_dir.clone();
         let pinned = |k: &str| input.values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
@@ -418,15 +413,33 @@ impl Effects {
         let min_age = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?.trim().parse().unwrap_or(0);
         let mut host = reconcile_host::RuntimeHost::new(self.world.clone(), self.forge.clone(), self.mail.clone(), r.home.clone().into(), pinned("SPIRA_RUNES")?, min_age, at, enabled, self.landrefs.clone());
         host.bus = self.bus.clone();
-        let mut cfg = reconciler::Config::from_lookup(&pinned, match self.seams.clone() {
+        let cfg = reconciler::Config::from_lookup(&pinned, match self.seams.clone() {
             Some(s) => s,
             None => reconciler::Seams::production()?,
         }, run, r.home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host));
-        cfg = cfg.with_memo(self.memo.clone());
+        let mut cfg = cfg.with_memo(self.memo.clone());
         cfg.skip_units = own_skip_units(&instance);
-        cfg.stranded_due = input.stranded;
-        let observation = reconciler::observe(&cfg, &input.reminded);
-        serde_json::to_string(&observation).map_err(|e| e.to_string())
+        Ok(cfg)
+    }
+
+    /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
+    fn standing_observe(&self, input: &str, read: impl FnOnce(&reconciler::Config, &watchers::standing::LookIn) -> reconciler::Observation) -> Result<String, String> {
+        let input: watchers::standing::LookIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let cfg = self.standing_config(&input)?;
+        serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
+    }
+
+    fn hold_sweep_observe(&self, input: &str) -> Result<String, String> {
+        // The sweep acts as it reads, so two never run at once.
+        if self.reconciling.swap(true, Ordering::SeqCst) {
+            return Err("a hold sweep is still running".into());
+        }
+        let _passing = Passing(&self.reconciling);
+        self.standing_observe(input, |cfg, _| reconciler::observe_holds(cfg))
+    }
+
+    fn suspension_reminders_observe(&self, input: &str) -> Result<String, String> {
+        self.standing_observe(input, |cfg, input| reconciler::observe_reminders(cfg, &input.reminded))
     }
 
     /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
@@ -453,50 +466,25 @@ impl Effects {
         }
     }
 
-    fn reconcile_record(&self, input: &str) -> Result<String, String> {
+    fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let rec: watchers::reconciler::Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let rec: watchers::standing::hold_sweep::Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let endpoint = r.values.get("SPIRA_METRICS_ENDPOINT").cloned().filter(|e| !e.trim().is_empty());
         let store = tsd::store::Pusher::new(endpoint);
         let now_iso = reconciler_engine::clock::iso_of(rec.at / 1000);
         let release = reconciler::release_of(&r.home);
-        for row in &rec.status {
-            reconciler_engine::io::push_status(&store, &now_iso, row);
-        }
         for e in &rec.events {
-            reconciler_engine::effect::append_event(&store, &reconciler_engine::effect::RemedyEvent { ts: &now_iso, event: &e.event, kind: reconciler_engine::effect::kind_of(&e.key), key: &e.key, action: &e.action, metric: "gap", before: e.before, after: e.after, release: &release });
+            reconciler_engine::effect::append_event(&store, &reconciler_engine::effect::RemedyEvent { ts: &now_iso, event: &e.event, kind: reconciler_engine::effect::kind_of(&e.key), key: &e.key, action: &e.action, metric: "gap", before: 1.0, after: None, release: &release });
         }
         rec.log.iter().for_each(|l| self.log_line(l));
-        Ok(format!("{} status, {} events", rec.status.len(), rec.events.len()))
+        Ok(format!("{} events", rec.events.len()))
     }
 
-    fn reconcile_remedy(&self, key: &str, input: &str) -> Result<String, String> {
-        let job: watchers::reconciler::RemedyJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.once(key, || Ok(self.remedy_steps(&job, reconciler::run_remedy_step)))
-    }
-
-    fn remedy_steps(&self, job: &watchers::reconciler::RemedyJob, step: impl Fn(&str, &[&str]) -> Result<(), String>) -> String {
-        let mut all_ok = true;
-        for (program, args) in &job.steps {
-            if let Err(e) = step(program, &args.iter().map(String::as_str).collect::<Vec<_>>()) {
-                self.log_line(&e);
-                all_ok = false;
-            }
-        }
-        if let Some(note) = &job.note {
-            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            queue::ops::landing_log(&self.world.run_dir, &format!("QUEUE STRANDED_RERUN {at} {note} ok={all_ok}"));
-        }
-        format!("{}: {} step(s)", job.key, job.steps.len())
-    }
-
-    fn reconcile_mail(&self, key: &str, input: &str) -> Result<String, String> {
-        let job: watchers::reconciler::MailJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    fn suspension_reminder_mail(&self, key: &str, input: &str) -> Result<String, String> {
+        let job: watchers::standing::suspension_reminders::MailJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
         self.once(key, || {
             reconcile_host::send_mail(self.mail.as_deref(), &job.mail).inspect_err(|e| self.log_line(&format!("reconciler: {} failed: {e}", job.what)))?;
-            if job.remind.is_some() {
-                self.log_line(&format!("reconciler: {}", job.what));
-            }
+            self.log_line(&format!("suspension-reminders: {}", job.what));
             Ok(job.what.clone())
         })
     }
@@ -518,48 +506,6 @@ impl Effects {
         }
         let r = ureq::AgentBuilder::new().timeout(Duration::from_millis(spec.deadline_ms)).build().get(&self.heartbeat_url).call().map_err(|e| e.to_string())?;
         Ok(format!("status {}", r.status()))
-    }
-}
-
-#[cfg(test)]
-mod remedy_note_tests {
-    use super::*;
-
-    fn effects_in(dir: &testkit::TempDir) -> Effects {
-        Effects { world: world::World { run_dir: dir.path().to_path_buf(), ..Default::default() }, ..Default::default() }
-    }
-
-    fn landing_log_after(step: impl Fn(&str, &[&str]) -> Result<(), String>) -> String {
-        let dir = testkit::TempDir::new("remedy-note");
-        let job = watchers::reconciler::RemedyJob { key: "k".into(), steps: vec![("remedy".into(), vec![])], note: Some(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none"#.into()) };
-        effects_in(&dir).remedy_steps(&job, step);
-        std::fs::read_to_string(dir.path().join("landing.log")).unwrap()
-    }
-
-    #[test_id(tnr0c01)]
-    #[test]
-    fn a_noted_remedy_leaves_its_landing_log_line_with_the_outcome_of_its_step() {
-        let ((), started) = spira_config::bounded::counting(|| {
-            for ok in [true, false] {
-                let log = landing_log_after(|p, a| if ok { Ok(()) } else { Err(reconciler::remedy_step_failed(p, a, "exit 1")) });
-                let line = log.trim_end();
-                assert!(line.starts_with("QUEUE STRANDED_RERUN "), "{line}");
-                assert!(line.ends_with(&format!(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none ok={ok}"#)), "{line}");
-            }
-        });
-        assert!(started.is_empty(), "programs started: {started:?}");
-    }
-
-    #[test_id(tqx3gs8)]
-    #[test]
-    fn a_failing_remedy_step_is_logged_with_its_program_and_args() {
-        let dir = testkit::TempDir::new("remedy-step-log");
-        let job = watchers::reconciler::RemedyJob { key: "k".into(), steps: vec![("false".into(), vec!["a".into(), "--wait-cancel".into(), "1".into()])], note: Some("repo=r run=7".into()) };
-        effects_in(&dir).remedy_steps(&job, |p, a| Err(reconciler::remedy_step_failed(p, a, "exit 1")));
-        let log = std::fs::read_to_string(dir.path().join("reconciler.log")).unwrap();
-        assert!(log.contains("remedy step false a --wait-cancel 1 failed: exit 1"), "{log}");
-        let landing = std::fs::read_to_string(dir.path().join("landing.log")).unwrap();
-        assert!(landing.trim_end().ends_with("repo=r run=7 ok=false"), "{landing}");
     }
 }
 

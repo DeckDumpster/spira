@@ -33,6 +33,14 @@ pub fn title(row: &str, declares_step: bool) -> String {
     }
 }
 
+pub fn unreadable_title(row: &str) -> String {
+    format!("reconciler row {row}: its reading has gone unanswered past grace")
+}
+
+pub fn unreadable_body(row: &str, resource: &str, since_ms: u64, now_ms: u64, why: &str) -> String {
+    format!("row: {row}\nunit: {resource}\nunreadable since: {since_ms}ms\nraised: {now_ms}ms\nlast answer: {why}\n")
+}
+
 pub fn body(h: &Handoff, record: &Record) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "row: {}\nunit: {}\nfirst seen: {}ms\nraised: {}ms\ngap now: {}", h.row, h.resource, record.first_seen_ms, h.now_ms, h.gap_now);

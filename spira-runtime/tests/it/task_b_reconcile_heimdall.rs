@@ -1,4 +1,4 @@
-//! T1–T6 for `reconcile.heimdall`, from the Acceptance section of
+//! T1–T6 for `heimdall.watch`, from the Acceptance section of
 //! `wiki/projects/spira/designs/tasks/reconcile-heimdall.md`, scoped to the in-scheduler checks
 //! (the outside watch is the watchdog, S15). Red until the task is ported.
 

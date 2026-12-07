@@ -71,8 +71,6 @@ pub struct Config {
     pub units_install: String,
     /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
     pub transitions: Result<spira_runtime::tasks::e::watch_transitions::Config, String>,
-    /// The age past which the reconciler's pass is shown stale.
-    pub deadman_secs: i64,
 }
 
 pub mod confwatch;
@@ -108,7 +106,6 @@ impl Config {
                 None => spira_config::release_env::tool("units-install")?,
             },
             transitions: spira_runtime::tasks::e::watch_transitions::Config::pinned(),
-            deadman_secs: cockpit_ops::health::goodput::deadman_secs(),
         })
     }
 }
@@ -135,7 +132,6 @@ impl Config {
             format!("SPIRA_BROKER={}\n", self.broker),
             format!("SPIRA_UNITS_INSTALL={}\n", self.units_install),
             format!("WATCH_TRANSITIONS={:?}\n", self.transitions),
-            format!("DEADMAN_SECS={}\n", self.deadman_secs),
         ];
         lines.concat()
     }
@@ -721,20 +717,17 @@ async fn dwarves_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapsh
     Ok((cockpit_ops::health::model::Snapshot::parse_at(&text, now_s()), working, note))
 }
 
-async fn goodput_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapshot, i64, i64), String> {
+async fn goodput_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapshot, i64), String> {
     let path = std::path::Path::new(&loom.config().run).join("cockpit.env");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let reply = scheduler_reply(loom.config()).await;
-    let now = now_s();
-    let text = cockpit_ops::health::ages::with_goodput_wake(&text, reply.as_deref(), now);
-    Ok((cockpit_ops::health::model::Snapshot::parse(&text), loom.config().deadman_secs, now))
+    Ok((cockpit_ops::health::model::Snapshot::parse(&text), now_s()))
 }
 
 async fn goodput_page_route(State(loom): State<Arc<Loom>>) -> Response {
     match goodput_data(&loom).await {
-        Ok((snap, deadman, now)) => {
+        Ok((snap, now)) => {
             let bar = lifecycle_snapshot(&loom).map_or_else(|_| shell::Bar::default(), |(s, _)| now::bar(Some(&s), now));
-            html_response(StatusCode::OK, shell::with_bar(&goodput::render_page(&snap, deadman, now), &bar))
+            html_response(StatusCode::OK, shell::with_bar(&goodput::render_page(&snap, now), &bar))
         }
         Err(e) => unavailable("goodput view", &e),
     }
@@ -742,7 +735,7 @@ async fn goodput_page_route(State(loom): State<Arc<Loom>>) -> Response {
 
 async fn goodput_api_route(State(loom): State<Arc<Loom>>) -> Response {
     let (status, body) = match goodput_data(&loom).await {
-        Ok((snap, deadman, now)) => (StatusCode::OK, goodput::render_json(&snap, deadman, now).to_string()),
+        Ok((snap, now)) => (StatusCode::OK, goodput::render_json(&snap, now).to_string()),
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({ "error": e }).to_string()),
     };
     Response::builder()
@@ -1182,7 +1175,6 @@ pub(crate) mod in_process_tests {
             broker: String::new(),
             units_install: String::new(),
             transitions: Err("not pinned in this test".into()),
-            deadman_secs: 300,
         }
     }
 
@@ -1811,54 +1803,19 @@ pub(crate) mod in_process_tests {
         assert!(html.contains("fetch(\"/api/factory\""), "the page reads the factory JSON itself");
     }
 
-    async fn goodput_routes(snapshot: Option<&str>, deadman_secs: i64, overdue: Option<i64>) -> ((StatusCode, String), (StatusCode, String)) {
+    async fn goodput_routes(snapshot: Option<&str>) -> ((StatusCode, String), (StatusCode, String)) {
         let run = testkit::TempDir::new("loom-goodput");
         if let Some(text) = snapshot {
             std::fs::write(run.join("cockpit.env"), text).unwrap();
         }
         let mut cfg = test_config();
         cfg.run = run.path().to_string_lossy().into_owned();
-        cfg.deadman_secs = deadman_secs;
-        if let Some(late) = overdue {
-            let socket = run.join("g.sock");
-            scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"reconcile.goodput","observed_at":{},"next_due_at":{}}}]}}"#, (now_s() - 40) * 1000, if late < 0 { "null".to_string() } else { ((now_s() - late) * 1000).to_string() }));
-            cfg.scheduler_socket = socket.display().to_string();
-        }
         let loom = Arc::new(Loom::new(cfg));
         let read = |res: Response| async move {
             let status = res.status();
             (status, String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap())
         };
         (read(goodput_api_route(State(loom.clone())).await).await, read(goodput_page_route(State(loom)).await).await)
-    }
-
-    #[test_id(txclxee)]
-    #[tokio::test]
-    async fn the_goodput_routes_serve_the_snapshot_and_judge_staleness_by_the_configured_deadman() {
-        let at = now_s() - 500;
-        let snap = format!("SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_PASS_AT='{at}'\nSP_GP_BINDING='-'\nSP_GP_SEC_N='0'\n");
-        let ((status, api), (_, page)) = goodput_routes(Some(&snap), 300, Some(500)).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert_eq!((status, v["stale"].clone()), (StatusCode::OK, json!(true)), "a wake 500s overdue against a 300s deadman: {api}");
-        assert!(v["top"][0].as_str().unwrap().starts_with("stale pass, 5") && v["top"][0].as_str().unwrap().contains("overdue"), "{api}");
-        assert!(page.contains("<pre class=\"dim\">") && page.contains("Goodput"), "{page}");
-        let ((_, api), (_, page)) = goodput_routes(Some(&snap), 900, Some(500)).await;
-        assert_eq!(serde_json::from_str::<Value>(&api).unwrap()["stale"], json!(false), "the same wake is current against a 900s deadman");
-        assert!(page.contains("GOODPUT 3.2/day of 5"), "{page}");
-    }
-
-    #[test_id(trfvqxb)]
-    #[tokio::test]
-    async fn the_pass_age_is_the_tasks_last_observe_and_the_head_is_current_when_it_is_owed_no_wake_and_unjudged_when_the_scheduler_is_silent() {
-        let at = now_s() - 500;
-        let snap = format!("SP_GP_RATE='3.2'\nSP_GP_PASS_AT='{at}'\nSP_GP_BINDING='-'\nSP_GP_SEC_N='0'\n");
-        let ((_, api), _) = goodput_routes(Some(&snap), 300, Some(-1)).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert_eq!(v["stale"], json!(false), "{api}");
-        assert!(v["top"].to_string().contains("pass 40s") || v["top"].to_string().contains("pass 41s"), "the task's last observe, not the record's 500s: {api}");
-        let ((_, api), _) = goodput_routes(Some(&snap), 300, None).await;
-        let v: Value = serde_json::from_str(&api).unwrap();
-        assert!(v["stale"] == json!(false) && v["top"].to_string().contains("wake ?"), "{api}");
     }
 
     /// A control socket answering every request with `reply`, as the scheduler frames it.
@@ -1907,10 +1864,19 @@ pub(crate) mod in_process_tests {
         assert!(age(runtime.join("absent.sock").display().to_string()) > LIFECYCLE_STALE_S);
     }
 
+    #[test_id(tf1l86l)]
+    #[tokio::test]
+    async fn the_goodput_routes_serve_the_snapshot_the_collector_wrote() {
+        let snap = "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_SEC_N='0'\n";
+        let ((status, api), (_, page)) = goodput_routes(Some(snap)).await;
+        assert_eq!(status, StatusCode::OK, "{api}");
+        assert!(api.contains("GOODPUT 3.2/day of 5") && page.contains("GOODPUT 3.2/day of 5"), "{api} {page}");
+    }
+
     #[test_id(t1z734n)]
     #[tokio::test]
     async fn the_goodput_routes_say_so_when_the_snapshot_cannot_be_read() {
-        let ((status, api), (page_status, _)) = goodput_routes(None, 300, None).await;
+        let ((status, api), (page_status, _)) = goodput_routes(None).await;
         assert_eq!((status, page_status), (StatusCode::SERVICE_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE));
         assert!(api.contains("cannot read"), "{api}");
     }

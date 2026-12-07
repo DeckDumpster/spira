@@ -1,4 +1,4 @@
-//! T1–T6 for `mail.reconcile`, from the Acceptance section of
+//! T1–T6 for `mail.answers`, from the Acceptance section of
 //! `wiki/projects/spira/designs/tasks/mail-reconcile.md`. Red until the task is ported.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +233,7 @@ fn a_step_lost_at_a_restart_is_not_marked_failed_and_the_next_observe_asks_it_ag
     assert!(!rig.requested().iter().any(|q| q.name == task::MARK), "{:?}", rig.requested());
     rig.tick(task::STREAM, runtime::event::EventKind::new(task::TICK, "")).unwrap();
     assert_eq!(rig.requested().iter().filter(|q| q.name == task::NOTE).count(), 2, "{:?}", rig.requested());
-    assert!(!rig.wide_set("mail.reconcile.refused"));
+    assert!(!rig.wide_set("mail.answers.refused"));
 }
 
 #[test_id(t7u586q)]

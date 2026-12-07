@@ -1,4 +1,4 @@
-//! # reconcile.section — contract
+//! # lifecycle.section — contract
 //!
 //! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/reconcile-section.md`;
 //! its Acceptance section is the test file `tests/it/task_b_reconcile_section.rs`.
@@ -36,7 +36,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `reconcile.section.publish` → store verb `publish-section lifecycle` | store | 5 s (the socket client's `TIMEOUT`, `spira-lc/src/client.rs:18`) | `section/lifecycle@<tick-minute>`. The store makes the call idempotent by itself: `--expect-rev` on the current revision (`lifecycle.rs:308-310`), the 50 s gap, and the unchanged-within-5 m skip (`lifecycle.rs:304-307`) | a name other than `lifecycle` (`lifecycle.rs:47`); a store path that is unset or unreadable (`served.rs:268-279`); `cannot tell` on an unreadable run dir. An expect-rev conflict is a refusal, and the next tick retries it |
+//! | `lifecycle.section.publish` → store verb `publish-section lifecycle` | store | 5 s (the socket client's `TIMEOUT`, `spira-lc/src/client.rs:18`) | `section/lifecycle@<tick-minute>`. The store makes the call idempotent by itself: `--expect-rev` on the current revision (`lifecycle.rs:308-310`), the 50 s gap, and the unchanged-within-5 m skip (`lifecycle.rs:304-307`) | a name other than `lifecycle` (`lifecycle.rs:47`); a store path that is unset or unreadable (`served.rs:268-279`); `cannot tell` on an unreadable run dir. An expect-rev conflict is a refusal, and the next tick retries it |
 //!
 //! Metrics (`spira_goodput_*`, `lifecycle.rs:181-193`) are pushed by lc-serve, not by the task.
 //!
@@ -45,7 +45,7 @@
 //! events an hour on this task alone. The two options:
 //!
 //! - **(a, default)** Run it as a `Probe` whose answer is discarded unless it reads
-//!   `published:true`, in which case one `reconcile.section.published` Emit is journaled. Under
+//!   `published:true`, in which case one `lifecycle.section.published` Emit is journaled. Under
 //!   S4 Observe mode the probe must then be suppressed too: it is a write, so "Probes run" does
 //!   not hold for it.
 //! - **(b)** Add a read-only `publish-section lifecycle --dry-run` to the store so the task can
@@ -78,15 +78,15 @@ use serde::{Deserialize, Serialize};
 
 use super::kit::{Cadence, Cfg, Decision, Input, Spec};
 
-pub const NAME: &str = "reconcile.section";
-pub const STREAM: &str = "task.reconcile.section";
-pub const TICK: EventKindTag = "reconcile.section.tick";
-pub const STATE: EventKindTag = "reconcile.section.state";
+pub const NAME: &str = "lifecycle.section";
+pub const STREAM: &str = "task.lifecycle.section";
+pub const TICK: EventKindTag = "lifecycle.section.tick";
+pub const STATE: EventKindTag = "lifecycle.section.state";
 /// The one journaled fact, on a `published:true` answer (option (a)).
-pub const PUBLISHED: EventKindTag = "reconcile.section.published";
+pub const PUBLISHED: EventKindTag = "lifecycle.section.published";
 
 /// The store verb `publish-section lifecycle`, run as the tick's probe (option (a)).
-pub const PUBLISH: &str = "reconcile.section.publish";
+pub const PUBLISH: &str = "lifecycle.section.publish";
 pub const EFFECTS: &[&str] = &[PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_SECTION_SECS";

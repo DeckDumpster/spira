@@ -7,11 +7,14 @@ use serde_json::Value;
 
 use super::record::Awaiting;
 
-/// What a row sees of its resource. An unreadable actual value is `Unknown`, never a zero gap.
+/// What a row sees of its resource. An unreadable actual value is never a zero gap.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Observation {
     Known(Value),
+    /// Not looked at: the pass may not act, or has nothing to read under.
     Unknown(String),
+    /// Looked at and not answered; one that stands past grace is handed on.
+    Unreadable(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

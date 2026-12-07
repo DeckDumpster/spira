@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use reconciler_engine::goodput_pass::Lc;
+use reconciler_engine::lc::Lc;
 use serde_json::{json, Value};
 use spira_desired_state::section::{parse_section, Section};
 use spira_desired_state::sections::supply as kind;

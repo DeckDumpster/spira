@@ -1,4 +1,4 @@
-//! Heimdall's in-scheduler checks, for the `reconcile.heimdall` task: each cause is read from
+//! Heimdall's in-scheduler checks, for the `heimdall.watch` task: each cause is read from
 //! what owns the fact — a sibling task's `scheduler status`.
 //! The scheduler itself is watched from outside by the watchdog, not here. Pure: `now` and the
 //! readings in, the firing set out; no clock read, no child, no file.

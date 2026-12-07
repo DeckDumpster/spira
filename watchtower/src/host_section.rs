@@ -3,8 +3,8 @@
 //! reconciler's intents. The status core is pure; the store, the config, the reaps and the
 //! step log are ports.
 
-use reconciler_engine::goodput_pass::Lc;
-use reconciler_engine::select::knob_key;
+use reconciler_engine::lc::Lc;
+use reconciler_engine::lc::knob_key;
 use serde_json::{json, Value};
 use spira_desired_state::intent::{parse_intent, parse_key, Intent};
 use spira_desired_state::section::{parse_rfc3339, parse_section, ConditionStatus, Section};

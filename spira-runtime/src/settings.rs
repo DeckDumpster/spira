@@ -242,8 +242,8 @@ impl Settings {
         }
         let view = View { interval_ms: secs("SPIRA_RUNTIME_VIEW_SECS")? * 1000, forget_secs: DEFAULT_FORGET_SECS, enabled: !view_program.trim().is_empty() };
         let values: std::collections::BTreeMap<String, String> = reconciler::Config::KEYS.iter().chain(&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"]).map(|k| Ok((k.to_string(), get(k)?))).collect::<Result<_, String>>()?;
-        let reads = reconciler::Config::from_lookup(&|k| values.get(k).cloned().ok_or_else(|| format!("{k} unknown")), reconciler::Seams::bare(), run_dir.clone(), String::new(), 0, String::new())?;
-        let reconciler = Reconciler { interval_ms: secs("SPIRA_RUNTIME_RECONCILER_SECS")? * 1000, rules: reads.rules(), values, home: String::new(), stranded_min_age_ms: secs("SPIRA_STRANDED_RUNNER_MIN_AGE")? * 1000 };
+        reconciler::Config::from_lookup(&|k| values.get(k).cloned().ok_or_else(|| format!("{k} unknown")), reconciler::Seams::bare(), run_dir.clone(), String::new(), 0, String::new())?;
+        let reconciler = Reconciler { values, home: String::new(), stranded_min_age_ms: secs("SPIRA_STRANDED_RUNNER_MIN_AGE")? * 1000 };
         let overrides = Overrides { interval_ms: secs("SPIRA_RUNTIME_OVERRIDES_SECS")? * 1000 };
         let readiness_dependents = ReadinessDependents { interval_ms: secs("SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS")? * 1000 };
         let control_socket = get("SPIRA_RUNTIME_SOCKET")?;
@@ -336,11 +336,6 @@ impl Settings {
         Ok(runtime::marker::path_in(&self.runtime_dir))
     }
 
-    /// Where the `unit.ran` source keeps what it last delivered, so the next start compares against it.
-    pub fn unit_marks_path(&self) -> PathBuf {
-        self.run_dir.join("unit-ran-marks.json")
-    }
-
     pub fn otel_dir(&self) -> PathBuf {
         spira_otel::dir_of(&self.run_dir)
     }
@@ -375,10 +370,9 @@ mod tests {
 
     #[test_id(trefqx3)]
     #[test]
-    fn the_reconciler_pins_the_keys_its_observers_read_and_its_own_cadence() {
+    fn the_reconciler_pins_the_keys_its_observers_read() {
         let s = Settings::from_lookup(&lookup("7")).unwrap().reconciler;
-        assert_eq!((s.interval_ms, s.rules.grace_secs, s.rules.effect_passes), (7000, 13, 3));
-        assert_eq!(s.values.get("SPIRA_DISK_FLOOR_PCT").map(String::as_str), Some("11"));
+                assert_eq!(s.values.get("SPIRA_DISK_FLOOR_PCT").map(String::as_str), Some("11"));
         for k in reconciler::Config::KEYS {
             assert!(Settings::keys().contains(k), "{k} is read by the reconciler but not checked at start");
         }
