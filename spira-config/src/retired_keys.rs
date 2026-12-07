@@ -279,4 +279,9 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "reconciler_heartbeat_url", bead: "sp-n8cvdq" },
     RetiredKey { key: "reconciler_pass_timeout_secs", bead: "sp-n8cvdq" },
     RetiredKey { key: "runtime_reconcile_goodput_secs", bead: "sp-n8cvdq" },
+    RetiredKey { key: "runtime_reconcile_section_secs", bead: "sp-n8cvdq.2" },
+    RetiredKey { key: "runtime_reconcile_content_secs", bead: "sp-n8cvdq.2" },
+    RetiredKey { key: "runtime_reconcile_content_full_secs", bead: "sp-n8cvdq.2" },
+    RetiredKey { key: "runtime_reconcile_heimdall_secs", bead: "sp-n8cvdq.2" },
+    RetiredKey { key: "runtime_mail_reconcile_secs", bead: "sp-n8cvdq.2" },
 ];

@@ -142,7 +142,7 @@ pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, 
 /// `MAX_ATTEMPTS`: a step failing this often is abandoned.
 pub const MAX_ATTEMPTS: u32 = 30;
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_MAIL_RECONCILE_SECS";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_MAIL_ANSWERS_SECS";
 pub const READERS_KEY: &str = "SPIRA_MAIL_READERS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_MAIL", "SPIRA_DB", "SPIRA_RUN", "SPIRA_BDQ_CONN_RETRIES", READERS_KEY];
 

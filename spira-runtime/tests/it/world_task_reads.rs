@@ -123,7 +123,7 @@ fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_decla
     let (_dir, world, _) = world_told("{}");
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let read = [
-        ("cockpit-tier-60s".to_string(), strs(&["deliveries/", "lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "locks/lifecycle/"])),
+        ("cockpit-tier-60s".to_string(), strs(&["deliveries/", "lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "locks/lifecycle/"])),
         ("intake.gh_closeout".to_string(), strs(&["deliveries/", "gh-closeout/", "lifecycle/", "locks/lifecycle/", "readiness/"])),
         ("skuld-drafts".to_string(), strs(&["lifecycle/", "locks/lifecycle/", "planning/"])),
     ]

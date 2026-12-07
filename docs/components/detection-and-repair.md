@@ -59,7 +59,7 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler-engine` | The row engine, hysteresis, alert rules and the hold sweep, as a library | [README](../../reconciler-engine/README.md) |
 | `reconciler` | One row per host duty, each taking one step or handing its gap to Ops; the hold sweep and reminders | [README](../../reconciler/README.md) |
 | `reconciler-flow` | Flow invariants: backlog, velocity, dwell, rework, round health | [README](../../reconciler-flow/README.md) |
-| `desired-state` | The desired-state composite and the section and intent schemas | [README](../../desired-state/README.md) |
+| `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
@@ -120,7 +120,7 @@ from the libraries.
   [runtime](runtime.md) and [runtime tasks](runtime-tasks.md). The halt and drain stamps in the run
   directory stop remedies group-wide: the reconciler skips, the sentinel runs only
   `watchtower`'s load fence, and `heimdall` stops judging the sentinel.
-- **Stores.** Conditions, sections, intents, the reconciler lock, pass records and incident intake rows all
+- **Stores.** Conditions, sections, the reconciler lock and incident intake rows all
   live in the control store, whose server `spira-lc` enforces the schemas `desired-state` defines and refuses writes whose
   lock token has expired. See [stores](stores.md). Time-series rows (`reconciler-status`,
   `reconciler-remedy`, `bead-stage`, `backlog`) are read and written through the telemetry layer in

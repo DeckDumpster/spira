@@ -55,7 +55,7 @@
 //!
 //! - **Scope.** A tick whose event head equals the carried `through_seq` stops after the head
 //!   read. Otherwise it runs `--dry-run --since-seq <carried>`. A full pass runs when no seq is
-//!   carried and every `SPIRA_RUNTIME_RECONCILE_CONTENT_FULL_SECS` (6 h), so the ask and epic
+//!   carried and every `SPIRA_RUNTIME_CONTENT_CLOSE_FULL_SECS` (6 h), so the ask and epic
 //!   sweeps still happen; it sets `full_at`.
 //! - **Fixtures.** The existing `callers/tests.rs:962,992,1032,1054` cases: an epic closes only
 //!   when every child is terminal; every terminal state closes; `--since-seq` reads only the
@@ -131,9 +131,9 @@ pub const SKEW_CHECK: &str = "content.close.skew_check";
 pub const CLOSE: &str = "content.close.close";
 pub const EFFECTS: &[&str] = &[OBSERVE, SKEW_CHECK, CLOSE];
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_CONTENT_SECS";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_CONTENT_CLOSE_SECS";
 /// The full pass that keeps the ask and epic sweeps (a new choice: 6 h).
-pub const FULL_PASS_KEY: &str = "SPIRA_RUNTIME_RECONCILE_CONTENT_FULL_SECS";
+pub const FULL_PASS_KEY: &str = "SPIRA_RUNTIME_CONTENT_CLOSE_FULL_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, FULL_PASS_KEY, "SPIRA_DB", "SPIRA_RUN"];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 30_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };

@@ -160,8 +160,7 @@ the wait for units to stop and `--round-drain-timeout <seconds>` the wait for a 
 `world drain --deadline <seconds>` slays the dwarves still live at the end, where `--timeout` leaves them
 and reports. `world status` lists the units a stop never stops. Every stop, drain, start, resume and
 pause is recorded as a typed row with a cause from a closed set (`operator`, `incident`, `deploy`,
-`reboot`, `drain`, `landing`); `--cause <word>` on `world stop` and `world pause` chooses it, and the
-goodput loop charges halted time from those rows.
+`reboot`, `drain`, `landing`); `--cause <word>` on `world stop` and `world pause` chooses it.
 
 **To stop a landing pass that is running:** `landing-pass halt [--reason <text> | --reason-file <file>]
 [--dry-run]`.

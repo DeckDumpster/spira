@@ -67,7 +67,6 @@ pub(crate) fn inline_payload_from(mut args: Vec<String>, input: &mut dyn std::io
         verb,
         (Some("batch-progress" | "publish-readiness"), _)
             | (Some("section"), Some("apply-spec" | "publish-status"))
-            | (Some("intent"), Some("put"))
             | (Some("git-fact"), Some("put"))
     );
     if reads_stdin && !args.iter().any(|a| a == "--json") {

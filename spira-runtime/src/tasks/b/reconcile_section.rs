@@ -89,7 +89,7 @@ pub const PUBLISHED: EventKindTag = "lifecycle.section.published";
 pub const PUBLISH: &str = "lifecycle.section.publish";
 pub const EFFECTS: &[&str] = &[PUBLISH];
 
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_SECTION_SECS";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: PUBLISH, probe_deadline_ms: 5_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };

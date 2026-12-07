@@ -1,6 +1,5 @@
 //! `DwarfFleet`: how busy the dwarves are while work waits, written by the sentinel's call
-//! pass. Its two levers step the live-dwarf ceiling by one; the applier compares the ceiling
-//! against the intent's `from` before it sets it.
+//! pass. Its two levers step the live-dwarf ceiling by one.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -28,7 +27,6 @@ pub const DISTANCE: &str = "max(0, utilisation_1h - 0.85)";
 
 /// The config key the actions step, as `spira-config` names it.
 pub const CEILING_KEY: &str = "spira.max_live_dwarves";
-pub const CEILING_MAX_KEY: &str = "spira.max_dwarves";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

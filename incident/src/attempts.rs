@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use tsd::alarm::{Attempt, Outcome};
 
-/// How far back an undelivered alarm is still owed: past the intents' TTL nothing retries it.
+/// How far back an undelivered alarm is still counted.
 pub const LOOKBACK_S: u64 = 48 * 3600;
 pub const DAY_S: u64 = 86_400;
 

@@ -10,7 +10,6 @@
 extern crate spira_test_id;
 pub mod compose;
 pub mod distance;
-pub mod intent;
 pub mod producer;
 pub mod resource;
 pub mod section;

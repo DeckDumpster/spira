@@ -40,8 +40,7 @@ pub type SchemaError = (String, String);
 #[derive(Debug)]
 pub struct SectionKind {
     pub name: &'static str,
-    /// The one actor that writes this kind's status, flow, distance and actions, and acks its
-    /// intents.
+    /// The one actor that writes this kind's status, flow, distance and actions.
     pub owner: &'static str,
     /// The escalation class its pages ask under; `None` sends them to the Concierge.
     pub escalation: Option<&'static str>,

@@ -1,5 +1,5 @@
 //! T1–T6 for `incident.alarms`: the fixtures carry the store's real `section snapshot`
-//! (parsed sections and intents), which is what the crate's alarms pass reads.
+//! (parsed sections), which is what the crate's alarms pass reads.
 
 use std::collections::BTreeMap;
 
@@ -40,17 +40,17 @@ fn lifecycle_below_floor(now_ms: u64) -> serde_json::Value {
     }, "freshness": { "state": "Fresh" } })
 }
 
-/// Nothing to page, no intents, the Alarms section
+/// Nothing to page, the Alarms section
 /// published as this pass would publish it.
 fn idle(now: u64) -> Snapshot {
     Snapshot {
-        section_snapshot: serde_json::json!({ "sections": [alarms_section(now)], "intents": [] }),
+        section_snapshot: serde_json::json!({ "sections": [alarms_section(now)] }),
         ..Snapshot::default()
     }
 }
 
 fn idle_carry() -> Carry {
-    Carry { knob_inited: true, ..Carry::default() }
+    Carry::default()
 }
 
 fn json(s: &Snapshot) -> String {
@@ -99,9 +99,9 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_nothing() {
 
 #[test_id(tqyh2q5)]
 #[test]
-fn t5_a_raised_page_on_raise_condition_pages_once_inside_the_window() {
+fn t5_a_raised_page_on_raise_condition_pages_once_per_raise() {
     let h = t::handler::<H>(SET);
-    let raised = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), wedged(NOW)], "intents": [] }), ..idle(NOW) };
+    let raised = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), wedged(NOW)] }), ..idle(NOW) };
     let (c, acts) = task::decide(&h.cfg, &idle_carry(), &Input::Observed(raised.clone()), NOW).unwrap();
     assert_eq!(names(&acts), [task::PAGE]);
     assert!(c.pages.iter().any(|p| p.section.contains("Probe")), "{:?}", c.pages);
@@ -112,26 +112,20 @@ fn t5_a_raised_page_on_raise_condition_pages_once_inside_the_window() {
 #[test_id(tb7l4b2)]
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
-    let rig = t::rig::<H>(1, SET, &json(&idle(0)));
+    let rig = t::rig::<H>(1, SET, &json(&below_floor(0)));
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&rig, task::NAME);
-    assert!(rows.iter().any(|k| k == "knob_inited"), "{rows:?}");
-}
-
-#[test_id(txal9op)]
-#[test]
-fn a_boot_repeats_no_knob_init_and_misses_none() {
-    t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![json(&idle(0))], |_| {});
+    assert!(rows.iter().any(|k| k == "pages"), "{rows:?}");
 }
 
 #[test_id(t4160o1)]
 #[test]
-fn a_boot_does_not_page_again_inside_the_page_window() {
-    let paged = json(&Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(0), wedged(0)], "intents": [] }), ..idle(0) });
+fn a_boot_does_not_page_a_raise_again() {
+    let paged = json(&Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(0), wedged(0)] }), ..idle(0) });
     t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![paged.clone(), paged], |_| {});
 }
 
 fn below_floor(now: u64) -> Snapshot {
-    Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(now), lifecycle_below_floor(now)], "intents": [] }), ..idle(now) }
+    Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(now), lifecycle_below_floor(now)] }), ..idle(now) }
 }
 
 #[test_id(tuqufw0)]
@@ -173,7 +167,7 @@ fn decide_asks_a_lost_floor_ask_again_and_still_reads_a_failed_one_as_asked() {
     let floor = |f| Carry { floors: BTreeMap::from([(FLOOR_BINDING.to_string(), f)]), ..idle_carry() };
     let asking = floor(Floor::Asking);
     assert_eq!(task::decide(&h.cfg, &asking, &lost(task::FLOOR_ASK, "in"), NOW).unwrap(), (asking.clone(), asked_again(task::FLOOR_ASK, "in")));
-    for effect in [task::PAGE, task::NOTE, task::RETRY, task::KNOB_INIT, task::PUBLISH, task::ATTEMPT] {
+    for effect in [task::PAGE, task::PUBLISH, task::ATTEMPT] {
         assert_eq!(task::decide(&h.cfg, &asking, &lost(effect, "in"), NOW).unwrap(), (asking.clone(), vec![]), "{effect}");
     }
     let (next, acts) = task::decide(&h.cfg, &asking, &failed(task::FLOOR_ASK, "Lifecycle/all: why"), NOW).unwrap();
@@ -202,10 +196,10 @@ fn an_unchanged_alarms_reading_over_an_hour_commits_nothing() {
     let held = published.clone();
     let observe = move |_: &str| {
         let sections: Vec<serde_json::Value> = held.lock().unwrap().0.iter().map(|s| serde_json::json!({ "section": s, "freshness": { "state": "Fresh" } })).collect();
-        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections, "intents": [] }), ..Snapshot::default() };
+        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections }), ..Snapshot::default() };
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     };
-    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone())).double(task::KNOB_INIT, |_| Ok(String::new()));
+    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone()));
     let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
     rig.tick(stream, kind).unwrap();
     for minute in 1..=75u64 {
