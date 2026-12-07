@@ -137,7 +137,6 @@ impl Handler for TopicFeedWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::event::Wake;
 
     fn says(rig: &mut runtime::taskrig::TaskRig, up: bool) {
         let why = if up { "" } else { "connection refused" };
@@ -159,25 +158,33 @@ mod tests {
         assert!(cleared.set.is_empty() && cleared.clear.iter().any(|s| s == SUBJECT), "{cleared:?}");
     }
 
+    /// The service's own row, booted over a run directory where an activation is under way.
+    fn activating_rig(tag: &str) -> (runtime::taskrig::TaskRig, release::waiting::Held, String, testkit::TempDir) {
+        let t = testkit::TempDir::new(tag);
+        let state = t.path().join("release");
+        std::fs::create_dir_all(&state).unwrap();
+        let held = release::waiting::begin(&state, &"a".repeat(40), &["spira-broker.service".into()]).unwrap();
+        let record = release::waiting::record_path(&state).display().to_string();
+        let mut s = crate::settings::fixture();
+        s.world.run_dir = t.path().to_path_buf();
+        let row = crate::tasks::all().find(|r| r.name == NAME).unwrap();
+        let run = t.path().to_path_buf();
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::registration(row, &s)).unwrap().double(ACTIVATING, move |_| activating(&run)).with_sweep();
+        let (_, stream, boot) = TopicFeedWatch::boot();
+        rig.tick(stream, boot).unwrap();
+        (rig, held, record, t)
+    }
+
     #[test_id(tcuw8yy)]
     #[test]
     fn a_feed_lost_to_an_activation_is_raised_only_if_still_lost_when_the_activation_ends() {
-        let t = testkit::TempDir::new("topic-feed-activation");
-        let run = t.path().to_path_buf();
-        std::fs::create_dir_all(run.join("release")).unwrap();
-        let held = release::waiting::begin(&run.join("release"), &"a".repeat(40), &["spira-broker.service".into()]).unwrap();
-        let record = watched(&run);
-        let wake = Wake { files: record.clone(), ..Default::default() };
-        let read = run.clone();
-        let mut rig = runtime::taskrig::TaskRig::new(1, TopicFeedWatch.registration().with_wake(wake)).unwrap().double(ACTIVATING, move |_| activating(&read)).with_sweep();
-        let (_, stream, boot) = TopicFeedWatch::boot();
-        rig.tick(stream, boot).unwrap();
+        let (mut rig, held, record, _t) = activating_rig("topic-feed-activation");
 
         says(&mut rig, false);
         assert!(watch_topics::asked(&rig).is_empty(), "an activation's own restart is not a condition");
 
         drop(held);
-        rig.deliver_files(&[record[0].to_str().unwrap()]).unwrap();
+        rig.deliver_files(&[&record]).unwrap();
         rig.advance(1).unwrap();
         let [raised] = &watch_topics::asked(&rig)[..] else { panic!("raised once: {:?}", watch_topics::asked(&rig)) };
         assert!(raised.set[SUBJECT].text.ends_with("connection refused"), "{raised:?}");
@@ -186,21 +193,12 @@ mod tests {
     #[test_id(tglm3dk)]
     #[test]
     fn a_feed_that_returns_during_the_activation_says_nothing_when_it_ends() {
-        let t = testkit::TempDir::new("topic-feed-returned");
-        let run = t.path().to_path_buf();
-        std::fs::create_dir_all(run.join("release")).unwrap();
-        let held = release::waiting::begin(&run.join("release"), &"a".repeat(40), &["spira-broker.service".into()]).unwrap();
-        let record = watched(&run);
-        let wake = Wake { files: record.clone(), ..Default::default() };
-        let read = run.clone();
-        let mut rig = runtime::taskrig::TaskRig::new(1, TopicFeedWatch.registration().with_wake(wake)).unwrap().double(ACTIVATING, move |_| activating(&read)).with_sweep();
-        let (_, stream, boot) = TopicFeedWatch::boot();
-        rig.tick(stream, boot).unwrap();
+        let (mut rig, held, record, _t) = activating_rig("topic-feed-returned");
 
         says(&mut rig, false);
         says(&mut rig, true);
         drop(held);
-        rig.deliver_files(&[record[0].to_str().unwrap()]).unwrap();
+        rig.deliver_files(&[&record]).unwrap();
         rig.advance(1).unwrap();
         assert!(watch_topics::asked(&rig).is_empty(), "{:?}", watch_topics::asked(&rig));
     }
