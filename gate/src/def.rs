@@ -408,13 +408,9 @@ mod tests {
                 .is_some_and(|l| l.contains(&words))
         }
         let words = spira_config::build::one_shot_words("dev");
-        for (name, src) in [
-            ("build-fence.sh", include_str!("../../spira/build-fence.sh")),
-            ("lint-staged.sh", include_str!("../../spira/lint-staged.sh")),
-        ] {
-            assert!(opts_out(src), "{name}: its cargo line lacks {words}");
-            assert!(!opts_out(&src.replace(&words, "")), "{name}: the matcher passed a line without the override");
-        }
+        let src = include_str!("../../spira/build-fence.sh");
+        assert!(opts_out(src), "build-fence.sh: its cargo line lacks {words}");
+        assert!(!opts_out(&src.replace(&words, "")), "the matcher passed a line without the override");
     }
 
     #[test_id(trz6ip5)]

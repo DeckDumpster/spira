@@ -257,6 +257,10 @@ fn real_main() -> ExitCode {
         if let Some(line) = spira_lint::red_summary_of(&results, scope.as_ref()) {
             eprintln!("{line}");
         }
+        // A reader that passes an inherited red still needs to see a rule that checked nothing.
+        for c in &controls {
+            eprintln!("{c}");
+        }
     }
     if refused {
         return ExitCode::from(3);

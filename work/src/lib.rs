@@ -1182,7 +1182,7 @@ mod tests {
             row.write("c/src/lib.rs", "fn the_test_is_gone() {}\n");
             git(&["commit", "-q", "-a", "-m", "tip"]);
             testkit::write_exe(row.bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
-            testkit::write_exe(row.bin.join("cargo"), "#!/bin/bash\nexit 0\n");
+            row.cargo("");
             std::fs::create_dir_all(row.t.path().join("release/bin")).unwrap();
             row.registry("printf 'disabled\\ttest:t0cdpux\\tsp-j3y84g\\t-\\n'\n");
             row.linter(concat!(
@@ -1207,6 +1207,15 @@ mod tests {
 
         fn registry(&self, body: &str) {
             testkit::write_exe(self.t.path().join("release/bin/test-registry"), &format!("#!/bin/bash\n{body}"));
+        }
+
+        /// A build leaves the fake linter in whichever target directory it is asked for.
+        fn cargo(&self, also: &str) {
+            let built = self.t.path().join("target/debug/spira-lint").display().to_string();
+            testkit::write_exe(
+                self.bin.join("cargo"),
+                &format!("#!/bin/bash\n{also}\nmkdir -p \"$CARGO_TARGET_DIR/debug\"\ncp {built} \"$CARGO_TARGET_DIR/debug/spira-lint\" 2>/dev/null\nexit 0\n"),
+            );
         }
 
         fn linter(&self, body: &str) {
@@ -1261,12 +1270,12 @@ mod tests {
             "while [ $# -gt 0 ]; do [ \"$1\" != --findings ] || out=$2; shift; done\n",
             "say() { echo \"r: $1: bad\"; printf '{\"rule\":\"r\",\"path\":\"%s\",\"message\":\"bad\"}\\n' \"$1\" >> \"$out\"; }\n",
             "say kept\n",
-            "grep -q test_id c/src/lib.rs || say untouched\n",
+            "grep -q test_id c/src/lib.rs || { say untouched; say kept; }\n",
             "exit 1\n",
         ));
         let (code, out) = row.run("sp-a");
         assert_eq!(code, 1, "{out}");
-        assert!(out.contains("1 finding(s) are on the base too, so inherited; 1 are this branch's\nr: untouched: bad\n"), "{out}");
+        assert!(out.contains("1 finding(s) are on the base too, so inherited; 2 are this branch's\nr: untouched: bad\nr: kept: bad\n"), "{out}");
         row.write("c/src/lib.rs", "#[test_id(t0cdpux)]\nfn a() {}\n");
         let (code, out) = row.run("sp-a");
         assert_eq!(code, 0, "{out}");
@@ -1291,6 +1300,28 @@ mod tests {
         let (code, out) = row.run("sp-a");
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("fence-silent") && out.contains("test-id-row-orphan"), "{out}");
+        row.linter(concat!(
+            "while [ $# -gt 0 ]; do [ \"$1\" != --findings ] || out=$2; shift; done\n",
+            "printf '{\"rule\":\"r\",\"path\":\"p\",\"message\":\"bad\"}\\n' > \"$out\"\n",
+            "echo 'fence: test-id-row-orphan checked 0 registry (none read)'; exit 1\n",
+        ));
+        let (code, out) = row.run("sp-a");
+        assert_eq!(code, 1, "an all-inherited red hides no silent fence: {out}");
+        assert!(out.contains("fence-silent") && out.contains("test-id-row-orphan"), "{out}");
+    }
+
+    #[test_id(ttpewo6)]
+    #[test]
+    fn the_spira_lint_row_builds_the_base_linter_apart_from_the_tips() {
+        let row = LintRow::new("work-lint-targets");
+        let builds = row.t.path().join("builds");
+        row.cargo(&format!("echo \"$CARGO_TARGET_DIR\" >> {}", builds.display()));
+        assert_eq!(row.run("sp-other").0, 1);
+        let seen = std::fs::read_to_string(builds).unwrap();
+        let tip = row.t.path().join("target").display().to_string();
+        assert_eq!(seen.lines().count(), 2, "{seen}");
+        assert_eq!(seen.lines().next(), Some(tip.as_str()));
+        assert_ne!(seen.lines().nth(1), Some(tip.as_str()), "a shared dir hands the next run the base's rules");
     }
 
     #[test_id(twdljev)]

@@ -98,3 +98,29 @@ fn a_run_handed_no_deny_list_exits_3_naming_the_missing_input() {
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("--deny-list"), "{err}");
 }
+
+#[test_id(tvvfzwp)]
+#[test]
+fn a_run_with_findings_still_says_what_each_rule_checked() {
+    let tmp = testkit::TempDir::new("lint-red-controls");
+    let root = tmp.path().join("tree");
+    std::fs::create_dir_all(root.join("c/src")).unwrap();
+    std::fs::write(root.join("c/src/lib.rs"), "fn a() {}\n").unwrap();
+    testkit::git(&root, &["init", "-q"]);
+    testkit::git(&root, &["add", "-A"]);
+    testkit::git(&root, &["commit", "-q", "-m", "base"]);
+    let deny = tmp.path().join("deny");
+    std::fs::write(&deny, "disabled\ttest:t0aaaaa\tsp-x\t-\n").unwrap();
+    let out = Command::new(testkit::bin_exe("spira-lint"))
+        .args(["--only", "test-id-row-orphan", "--root"])
+        .arg(&root)
+        .args(["--base", "HEAD", "--deny-list"])
+        .arg(&deny)
+        .env_clear()
+        .env("PATH", system_paths::SYSTEM_PATH)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("fence: test-id-row-orphan checked 1 "), "{err}");
+}

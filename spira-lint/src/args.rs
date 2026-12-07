@@ -30,7 +30,9 @@ pub fn parse_args(
         base: default_base.clone(),
         ..Args::default()
     };
-    let mut args = argv;
+    let argv: Vec<String> = argv.collect();
+    let old_fast_tier = matches!(argv.as_slice(), [flag, base] if flag == "--diff" && default_base.as_ref() == Some(base));
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--root" => out.root = args.next().map(PathBuf::from),
@@ -58,9 +60,8 @@ pub fn parse_args(
         }
     }
     // Two callers in a release older than this refusal name no deny list, and refusing them reds
-    // every branch they judge: a round (--findings) and the fast tier (--diff on the base it also
-    // exports). The orphan rule then reports `checked 0`, which the gate reads as a failure.
-    let old_fast_tier = out.diff && default_base.is_some() && out.base == default_base;
+    // every branch they judge: a round (--findings) and the fast tier (`--diff <base>` alone, on
+    // the base it also exports). The orphan rule then reports `checked 0`, which the gate reads as a failure.
     out.registry_waived = out.deny_list.is_none() && (out.findings_file.is_some() || old_fast_tier);
     Ok(Parsed::Run(out))
 }
@@ -121,6 +122,7 @@ mod tests {
         assert!(!waived(&["--diff", "b"], None), "a builder's reproduce line is refused");
         assert!(!waived(&["--base", "b"], Some("b")));
         assert!(!waived(&["--diff", "b", "--deny-list", "d"], Some("b")));
+        assert!(!waived(&["--diff", "b", "--only", "r"], Some("b")), "the old call has no other argument");
     }
 
     #[test_id(tsd5s6w)]

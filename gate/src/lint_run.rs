@@ -234,11 +234,7 @@ fn judge(
         if silent.is_empty() {
             return (0, text);
         }
-        text.push_str(&format!(
-            "gate lint-run: fence-silent — these printed no `fence: <name> checked <n> <unit>` line, or checked 0: {}\n",
-            silent.join(" ")
-        ));
-        return (1, text);
+        return fence_silent(text, &silent);
     }
     let found = findings(&tip_findings);
     if code != 1 || found.is_empty() {
@@ -253,7 +249,19 @@ fn judge(
             return (1, text);
         }
     };
-    let own: Vec<&Finding> = found.iter().filter(|f| !inherited.contains(f)).collect();
+    // Each finding of the base excuses one of the tip's, so a second copy of an offence is charged.
+    let mut spare = inherited;
+    let own: Vec<&Finding> = found
+        .iter()
+        .filter(|f| match spare.iter().position(|b| b == *f) {
+            Some(i) => {
+                spare.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .collect();
+    let zero = crate::fence::zeroed(&crate::fence::expected(step.command), &text);
     text.push_str(&format!(
         "gate lint-run: {} finding(s) are on the base too, so inherited; {} are this branch's\n",
         found.len() - own.len(),
@@ -262,7 +270,18 @@ fn judge(
     for (rule, path, message) in &own {
         text.push_str(&format!("{rule}: {path}: {message}\n"));
     }
+    if !zero.is_empty() {
+        return fence_silent(text, &zero);
+    }
     (i32::from(!own.is_empty()), text)
+}
+
+fn fence_silent(mut text: String, fences: &[String]) -> (i32, String) {
+    text.push_str(&format!(
+        "gate lint-run: fence-silent — these printed no `fence: <name> checked <n> <unit>` line, or checked 0: {}\n",
+        fences.join(" ")
+    ));
+    (1, text)
 }
 
 /// A finding without its line, which an unrelated edit above it moves.
@@ -313,10 +332,15 @@ fn on_base(
     git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
     let ran = (|| {
         let lint = if built {
+            // Its own directory: in the tip's, cargo would take the base's newer artefacts for the
+            // tip's on the next run and lint the branch with the base's rules.
             let mut env = step.env.clone();
             env.push((
                 "CARGO_TARGET_DIR".to_string(),
-                target(tree, step.env).display().to_string(),
+                target(tree, step.env)
+                    .join("lint-run-base")
+                    .display()
+                    .to_string(),
             ));
             build(&dir, &env)?
         } else {
