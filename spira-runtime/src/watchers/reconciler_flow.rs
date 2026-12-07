@@ -3,6 +3,9 @@
 //! same hysteresis as the structural invariants. Each look asks the world what the series read as;
 //! `judge` does no IO. A confirmed gap leaves as one mail to the Concierge, and every verdict is
 //! recorded as a `reconciler-status` row.
+//!
+//! It keeps no period. It looks when what it reads is written, when a grace ends, and when a reading
+//! is next due to change by time alone.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +41,8 @@ const ACT_DEADLINE_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReconcilerFlow {
-    pub interval_ms: u64,
+    /// The shortest time between two looks, but for a grace ending.
+    pub look_gap_ms: u64,
     pub window_hours: f64,
     pub baseline_hours: f64,
     pub grace_secs: u64,
@@ -112,12 +116,14 @@ pub struct FlowSnapshot {
     pub stage: Result<Stage, String>,
     pub slots: Result<(Slots, Slots), String>,
     pub sentinel: Result<u64, String>,
+    /// The first instant a reading above can differ with nothing new written.
+    pub next_change: Option<u64>,
 }
 
 impl FlowSnapshot {
     pub fn halted(now: u64) -> FlowSnapshot {
         let halted = || "world is halted".to_string();
-        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), velocity: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()) }
+        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), velocity: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()), next_change: None }
     }
 }
 
@@ -345,7 +351,7 @@ impl ReconcilerFlow {
 
 impl Handler for ReconcilerFlow {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -358,6 +364,10 @@ impl Handler for ReconcilerFlow {
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
+        }
+        if ev.kind.tag != EFFECT_SUCCEEDED {
+            // The lost look spent whatever deadline asked for it, and a quiet system gives no other cause.
+            return vec![Command::Due { at: ev.at.saturating_add(self.look_gap_ms) }];
         }
         let Ok(snap) = serde_json::from_str::<FlowSnapshot>(&ev.kind.body) else {
             return vec![];
@@ -381,7 +391,9 @@ impl Handler for ReconcilerFlow {
         }
         let statuses = Statuses { ts: super::iso8601(now), rows: pass.statuses };
         cmds.push(Command::Probe(EffectSpec::probe(STATUS, serde_json::to_string(&statuses).unwrap_or_default(), ACT_DEADLINE_MS)));
-        cmds.extend(pass.grace_ends.map(|secs| Command::Due { at: secs.saturating_mul(1000) }));
+        let grace_ends = pass.grace_ends.map(|secs| secs.saturating_mul(1000));
+        let ages = snap.next_change.map(|secs| secs.saturating_mul(1000).max(ev.at.saturating_add(self.look_gap_ms)));
+        cmds.extend(grace_ends.into_iter().chain(ages).min().map(|at| Command::Due { at }));
         cmds
     }
 }
@@ -410,7 +422,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> ReconcilerFlow {
-        ReconcilerFlow { interval_ms: 1_800_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] }
+        ReconcilerFlow { look_gap_ms: 300_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] }
     }
 
     fn quiet() -> FlowSnapshot {
@@ -426,6 +438,7 @@ mod tests {
             stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false }, Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false })),
             sentinel: Ok(10),
+            next_change: None,
         }
     }
 

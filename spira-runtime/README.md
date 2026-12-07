@@ -249,7 +249,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
 | `suspension-reminders` | `lifecycle/`, the control file | one reminder per due suspension | none; mail |
-| `flow.watch` | `lifecycle/`, `planning/`, cadence | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
+| `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions
 are bounded to 16 KiB; lines are cut at 1 KiB and those past the bound are counted as "and N more". A

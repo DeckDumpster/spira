@@ -4,7 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "reconciler-flow — flow invariants (backlog trend, stage velocities vs a trailing baseline, stage dwell, round health) over the run/tsd/ time series, on a 30-minute pass."
+description = "reconciler-flow — flow invariants (backlog trend, stage velocities vs a trailing baseline, stage dwell, round health) over the run/tsd/ time series."
 
 [[test]]
 name = "no_fork_edges"
