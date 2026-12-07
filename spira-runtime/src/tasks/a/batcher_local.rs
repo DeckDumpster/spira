@@ -4068,8 +4068,12 @@ pub mod edge {
         }
         let wt = PathBuf::from(&leg.wt);
         let results = super::round_results(&leg.wt, &leg.unit);
-        let argv = ["timeout", "-k", "10", &env.wall_secs.to_string()].iter().map(|s| s.to_string()).chain([env.round_vm.display().to_string(), "run".into(), wt.display().to_string(), "--maxpar".into(), env.maxpar.to_string(), "--results-dir".into(), results.display().to_string(), "--base".into(), repo.base.clone()]).collect();
+        let argv = corpus_argv(&env.round_vm, [env.wall_secs.to_string(), env.maxpar.to_string()], &wt, &results, &repo.base, &leg.batch);
         start_unit(e, task, &leg.unit, argv, home_vars(&env), None)
+    }
+
+    fn corpus_argv(round_vm: &Path, [wall_secs, maxpar]: [String; 2], wt: &Path, results: &Path, base: &str, batch: &str) -> Vec<String> {
+        ["timeout", "-k", "10", &wall_secs].iter().map(|s| s.to_string()).chain([round_vm.display().to_string(), "run".into(), wt.display().to_string(), "--maxpar".into(), maxpar, "--results-dir".into(), results.display().to_string(), "--base".into(), base.to_string()]).chain((!batch.is_empty()).then(|| ["--lint-batch".to_string(), batch.to_string()]).into_iter().flatten()).collect()
     }
 
     /// A round staged behind the open one: `queue round stage`, as a unit.
@@ -4675,6 +4679,13 @@ pub mod edge {
         fn after_pass(leg: &Leg) -> Option<String> {
             let argv = attribute_argv("batcher".into(), Path::new("rv"), Path::new("var/spira-run"), leg);
             argv.iter().position(|a| a == "--after-pass").map(|i| argv[i + 1].clone())
+        }
+
+        #[test_id(tx7vbs1)]
+        #[test]
+        fn the_corpus_leg_names_its_batch_for_the_rounds_lint() {
+            let argv = corpus_argv(Path::new("rv"), ["60".into(), "4".into()], Path::new("w"), Path::new("res"), "main", "r9");
+            assert!(argv.windows(2).any(|w| w[0] == "--lint-batch" && w[1] == "r9"), "{argv:?}");
         }
 
         #[test_id(t6tjdz8)]

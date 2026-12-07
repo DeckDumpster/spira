@@ -1084,6 +1084,8 @@ impl VmRunner<'_> {
         a.extend(["--attr-spool".into(), self.spool.clone().into()]);
         a.extend(["--base".into(), self.repo.base.clone().into()]);
         a.extend(self.deny_args());
+        // The lint's members only: this runner records the pass on the batch itself.
+        a.extend(self.batch.iter().flat_map(|b| ["--lint-batch".into(), b.into()]));
         a
     }
 
@@ -1813,6 +1815,18 @@ mod abandon_tests {
         assert!(none.windows(2).any(|w| w[0] == "--attr-spool" && w[1] == spool), "{none:?}");
         let some = words(r.round_vm_run_args(Some(&["a.sh".to_string()])));
         assert!(some.windows(2).any(|w| w[0] == "--suites" && w[1] == "a.sh") && !some.contains(&"--no-corpus".to_string()), "{some:?}");
+    }
+
+    #[test_id(tiwdsps)]
+    #[test]
+    fn a_batchs_round_vm_run_names_it_for_the_lint_without_recording_on_it() {
+        let d = testkit::TempDir::new("vm-lint-batch");
+        let env = lifecycle_tests_env(d.path());
+        let repo = repo(d.path());
+        let r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap().in_batch(Some("b-1"));
+        let words: Vec<String> = r.round_vm_run_args(Some(&["a.sh".to_string()])).iter().map(|w| w.to_string_lossy().into_owned()).collect();
+        assert!(words.windows(2).any(|w| w[0] == "--lint-batch" && w[1] == "b-1"), "{words:?}");
+        assert!(!words.contains(&"--round-batch".to_string()), "{words:?}");
     }
 
     #[test_id(tprwbga)]
