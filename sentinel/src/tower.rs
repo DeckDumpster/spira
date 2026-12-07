@@ -280,7 +280,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
         }
         "dolt-drop-check" => {
             let log = getenv("SPIRA_DOLT_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("dolt-beads.log"));
-            dolt_drop::run(&log, &run, &getenv("SPIRA_DB").unwrap_or_default(), &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".into()), getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize, getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize);
+            dolt_drop::run(n, &log, &run, &getenv("SPIRA_DB").unwrap_or_default(), &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".into()), getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize, getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize);
         }
         "drift-check" => {
             let bdi = drift::BdiCfg::read(reg)?;

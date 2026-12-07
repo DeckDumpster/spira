@@ -1842,6 +1842,45 @@ fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is
     assert_eq!(crate::waiting::query(d.path()), Ok(None));
 }
 
+#[test_id(ti2l7el)]
+#[test]
+fn a_rollback_records_the_span_of_its_restarts() {
+    let w = world_rolling_back_to_a();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    rollback_with(&w, &sc).unwrap();
+    let spans = crate::waiting::spans(&w.cfg.state_dir().unwrap()).unwrap();
+    assert!(matches!(spans[..], [(from, Some(to))] if from <= to), "{spans:?}");
+}
+
+#[test_id(tx6y1dy)]
+#[test]
+fn a_dead_wait_gives_no_span_and_does_not_stretch_the_next_one() {
+    let d = TempDir::new("waiting-spans");
+    fs::write(d.path().join("activation-spans"), "start 100\n").unwrap();
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![]), "nobody holds it");
+    let at = std::rc::Rc::new(std::cell::Cell::new(500));
+    let clock = at.clone();
+    let held = crate::waiting::begin_with(d.path(), A, &["u.service".into()], Box::new(move || clock.get())).unwrap();
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, None)]));
+    at.set(600);
+    drop(held);
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, Some(600))]));
+}
+
+#[test_id(toxbaix)]
+#[test]
+fn a_damaged_span_line_hides_no_later_span_and_the_log_stays_bounded() {
+    let d = TempDir::new("waiting-damaged");
+    let path = d.path().join("activation-spans");
+    fs::write(&path, "star\nstart 1\n").unwrap();
+    let wait = |at: u64| drop(crate::waiting::begin_with(d.path(), A, &[], Box::new(move || at)).unwrap());
+    wait(7);
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(7, Some(7))]));
+    (0..60).for_each(wait);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 100);
+    assert_eq!(crate::waiting::spans(d.path()).unwrap().last(), Some(&(59, Some(59))));
+}
+
 #[test_id(t6t2071)]
 #[test]
 fn an_activation_that_cannot_record_its_wait_restarts_nothing_and_is_rolled_back() {
