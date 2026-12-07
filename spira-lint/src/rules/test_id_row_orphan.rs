@@ -4,7 +4,7 @@
 //! The gated item, which may delete its own disabled test, comes the same way from `--gate-bead`.
 //!
 //! The checked count is registries read, not rows: a registry with no `test:` row is a check
-//! that ran. No configured path reads nothing and counts 0, which the gate treats as silent.
+//! that ran. A tree handed no deny list is refused.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -30,7 +30,9 @@ struct Read {
 impl TestIdRowOrphan {
     fn deny_list(tree: &Tree) -> Result<(String, DenyList), LintError> {
         let Some(path) = tree.deny_list().map(str::to_string) else {
-            return Ok((String::new(), DenyList::default()));
+            return Err(LintError::Refused(format!(
+                "no deny list to check against — pass --deny-list <file> ({DENY_LIST_ENV}, from `test-registry deny-list`)"
+            )));
         };
         let text = std::fs::read_to_string(&path).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
         let list = DenyList::parse(&text).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
@@ -50,8 +52,7 @@ impl Rule for TestIdRowOrphan {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let (deny_path, list) = Self::deny_list(tree)?;
         let rows = list.test_rows();
-        let read = (!deny_path.is_empty()).then(|| Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
-        *self.read.lock().unwrap() = read;
+        *self.read.lock().unwrap() = Some(Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -90,7 +91,7 @@ test: its landing clears the row."
     fn checked(&self) -> Option<(usize, String)> {
         Some(match &*self.read.lock().unwrap() {
             Some(r) => (1, format!("registry ({}: {} rows, {} test rows)", r.path, r.rows, r.test_rows)),
-            None => (0, "registry (none configured)".into()),
+            None => (0, "registry (none read)".into()),
         })
     }
 }
@@ -209,10 +210,13 @@ mod tests {
 
     #[test_id(t2lo8we)]
     #[test]
-    fn no_configured_path_reads_no_registry_and_checks_zero() {
+    fn no_configured_path_is_refused_naming_the_missing_input_and_reads_no_registry() {
         let t = TempDir::new("tidorphan-none");
         let r = TestIdRowOrphan::default();
-        assert!(r.check(&tree(&t, "fn a() {}\n", None)).unwrap().is_empty());
+        match r.check(&tree(&t, WITH_ID, Some(WITH_ID))) {
+            Err(LintError::Refused(m)) => assert!(m.contains("--deny-list"), "{m}"),
+            other => panic!("{:?}", other.map(|v| v.len())),
+        }
         assert_eq!(r.checked().unwrap().0, 0);
     }
 
@@ -240,11 +244,11 @@ mod tests {
 
     #[test_id(t3cbq2a)]
     #[test]
-    fn a_tree_handed_no_deny_file_reports_none_configured() {
+    fn a_tree_handed_no_deny_file_is_refused_and_reports_none_read() {
         let t = TempDir::new("tidorphan-unhanded");
         let r = TestIdRowOrphan::default();
-        r.check(&tree(&t, "fn a() {}\n", None)).unwrap();
-        assert_eq!(r.checked().unwrap(), (0, "registry (none configured)".to_string()));
+        assert!(matches!(r.check(&tree(&t, "fn a() {}\n", None)), Err(LintError::Refused(_))));
+        assert_eq!(r.checked().unwrap(), (0, "registry (none read)".to_string()));
     }
 
     #[test_id(tbdv8ky)]

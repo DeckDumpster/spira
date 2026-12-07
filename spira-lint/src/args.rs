@@ -56,6 +56,11 @@ pub fn parse_args(
             _ => return Err(format!("spira-lint: unknown argument {a}\n{USAGE}")),
         }
     }
+    // A round of a release older than its --deny-list names none, and only a round passes
+    // --findings: refusing it would turn every round red. It gets the empty registry.
+    if out.deny_list.is_none() && out.findings_file.is_some() {
+        out.deny_list = Some(system_paths::DEV_NULL.to_string());
+    }
     Ok(Parsed::Run(out))
 }
 
@@ -89,6 +94,18 @@ mod tests {
             panic!()
         };
         assert_eq!(a.deny_list.as_deref(), Some("x/deny"));
+    }
+
+    #[test_id(tkkonvj)]
+    #[test]
+    fn a_findings_run_that_names_no_deny_list_gets_the_empty_registry_and_no_other_run_does() {
+        let deny = |a: &[&str]| match parse_args(argv(a), None) {
+            Ok(Parsed::Run(a)) => a.deny_list,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(deny(&["--findings", "f"]).as_deref(), Some(system_paths::DEV_NULL));
+        assert_eq!(deny(&["--findings", "f", "--deny-list", "d"]).as_deref(), Some("d"));
+        assert_eq!(deny(&["--diff", "b"]), None);
     }
 
     #[test_id(tsd5s6w)]

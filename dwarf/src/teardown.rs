@@ -272,7 +272,7 @@ impl Run<'_> {
     fn fast_tier_red(&self) -> Option<crate::fast_tier::Red> {
         let work = self.s.work.as_deref()?;
         let base_fq = self.base_fq_for(&self.current_stack());
-        crate::fast_tier::red(self.d.git, self.d.exec, &self.s.repo, work, &self.s.branch, &base_fq, false)
+        crate::fast_tier::red(self.d.git, self.d.exec, &self.s.repo, work, &self.s.branch, &base_fq, &self.s.bead, false)
     }
 
     fn head_tip(&self) -> String {

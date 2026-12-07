@@ -1145,39 +1145,105 @@ mod tests {
         assert_eq!(test_building_rows(&root), Vec::<String>::new());
     }
 
+    /// A tree the declared `spira-lint` row runs in, with fakes for every program it starts. The
+    /// fake linter reports the orphan rule as spira-lint does, from the deny list and item it is given.
+    struct LintRow {
+        t: testkit::TempDir,
+        bin: std::path::PathBuf,
+    }
+
+    impl LintRow {
+        fn new(tag: &str) -> LintRow {
+            let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+            let t = testkit::TempDir::new(tag);
+            let bin = t.path().join("fakebin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(t.path().join("target/debug")).unwrap();
+            let row = LintRow { t, bin };
+            for rel in ["gate.steps", "spira/lint-staged.sh"] {
+                row.write(rel, &std::fs::read_to_string(root.join(rel)).unwrap());
+            }
+            row.write("spira/testlib/complete.toml", "[spira]\nffx_vocabulary_mode = \"enforce\"\n");
+            row.write("caller.toml", "[spira]\nffx_vocabulary_mode = \"report\"\n");
+            row.write("c/src/lib.rs", "fn the_test_is_gone() {}\n");
+            testkit::write_exe(row.bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
+            testkit::write_exe(row.bin.join("cargo"), "#!/bin/bash\nexit 0\n");
+            testkit::write_exe(row.bin.join("test-registry"), "#!/bin/bash\nprintf 'disabled\\ttest:t0cdpux\\tsp-j3y84g\\t-\\n'\n");
+            row.linter(concat!(
+                "while [ $# -gt 0 ]; do case $1 in --deny-list) deny=$2;; --gate-bead) bead=$2;; esac; shift; done\n",
+                "if [ -n \"${deny:-}\" ]; then read -r state id owner _ < \"$deny\"\n",
+                "  [ \"$owner\" = \"${bead:-}\" ] || { echo \"test-id-row-orphan: c/src/lib.rs: $id is $state on $owner and no test carries it any more\"; exit 1; }\n",
+                "  n=1; else n=0; fi\n",
+                "for f in plan-matrix lockfile-lint spira-lint; do echo \"fence: $f checked 1 x\" >&2; done\n",
+                "echo \"fence: test-id-row-orphan checked $n registry\" >&2\n",
+            ));
+            row
+        }
+
+        fn write(&self, rel: &str, body: &str) {
+            let p = self.t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+
+        fn linter(&self, body: &str) {
+            testkit::write_exe(self.t.path().join("target/debug/spira-lint"), &format!("#!/bin/bash\n{body}"));
+        }
+
+        fn run(&self, item: &str) -> (i32, String) {
+            let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+            let row = declared_rows(&root).unwrap().into_iter().find(|r| r.name == "spira-lint").expect("a spira-lint row");
+            assert_eq!(row.build.as_deref(), Some("gate"), "the row's gate is this tree's, never an older release's");
+            let argv = check_argv(&row.run, &Affected::Crates(vec![]), "b", rec_path()).unwrap();
+            assert_eq!(argv[..2], v(&["gate", "lint-run"]));
+            let env = [
+                ("PATH", format!("{}:{}", self.bin.display(), system_paths::SYSTEM_PATH_MIN)),
+                ("SPIRA_TOML", self.t.path().join("caller.toml").display().to_string()),
+                ("CARGO_TARGET_DIR", self.t.path().join("target").display().to_string()),
+                ("SPIRA_WORK_BEAD_ID", item.to_string()),
+            ];
+            gate::lint_run::run(&argv[2..], self.t.path(), &env.map(|(k, v)| (k.to_string(), v)).to_vec())
+        }
+    }
+
     #[test_id(tqob5q8)]
     #[test]
     fn the_spira_lint_row_runs_under_the_trees_fixture_config_not_the_callers() {
-        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
-        let row = declared_rows(&root).unwrap().into_iter().find(|r| r.name == "spira-lint").expect("a spira-lint row");
-        let t = testkit::TempDir::new("work-lint-row");
-        let w = |rel: &str, body: &str| {
-            let p = t.path().join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, body).unwrap();
-        };
-        w("spira/testlib/complete.toml", "[spira]\nffx_vocabulary_mode = \"enforce\"\n");
-        w("spira/lint-staged.sh", &std::fs::read_to_string(root.join("spira/lint-staged.sh")).unwrap());
-        let caller = t.path().join("caller.toml");
-        std::fs::write(&caller, "[spira]\nffx_vocabulary_mode = \"report\"\n").unwrap();
-        let bin = t.path().join("fakebin");
-        std::fs::create_dir_all(&bin).unwrap();
-        testkit::write_exe(bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
-        let target = t.path().join("target");
-        std::fs::create_dir_all(target.join("debug")).unwrap();
-        testkit::write_exe(target.join("debug/spira-lint"), "#!/bin/bash\ngrep -q 'ffx_vocabulary_mode = \"enforce\"' \"$SPIRA_TOML\" || exit 0\necho 'ffx-vocabulary: enforced'; exit 1\n");
-        testkit::write_exe(bin.join("cargo"), "#!/bin/bash\nexit 0\n");
-        let argv = check_argv(&row.run, &Affected::Crates(vec![]), "b", rec_path()).unwrap();
-        let out = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .current_dir(t.path())
-            .env_clear()
-            .env("PATH", format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN))
-            .env("SPIRA_TOML", &caller)
-            .env("CARGO_TARGET_DIR", &target)
-            .output()
-            .unwrap();
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ffx-vocabulary"), "{out:?}");
+        let row = LintRow::new("work-lint-row");
+        row.linter("grep -q 'ffx_vocabulary_mode = \"enforce\"' \"$SPIRA_TOML\" || exit 0\necho 'ffx-vocabulary: enforced'; exit 1\n");
+        let (code, out) = row.run("sp-a");
+        assert!(code != 0 && out.contains("ffx-vocabulary"), "{code}: {out}");
+    }
+
+    #[test_id(tt9m5us)]
+    #[test]
+    fn the_spira_lint_row_fails_a_tip_that_orphans_another_beads_registry_row_and_passes_that_beads() {
+        let row = LintRow::new("work-lint-orphan");
+        let (code, out) = row.run("sp-other");
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("test-id-row-orphan: c/src/lib.rs: test:t0cdpux is disabled on sp-j3y84g"), "{out}");
+        let (code, out) = row.run("sp-j3y84g");
+        assert_eq!(code, 0, "{out}");
+    }
+
+    #[test_id(ts40yl7)]
+    #[test]
+    fn the_spira_lint_row_refuses_naming_the_deny_list_when_the_registry_cannot_be_read() {
+        let row = LintRow::new("work-lint-noreg");
+        testkit::write_exe(row.bin.join("test-registry"), "#!/bin/bash\necho 'registry cannot be opened' >&2; exit 3\n");
+        let (code, out) = row.run("sp-j3y84g");
+        assert_eq!(code, gate::lint_run::NOT_LINTED, "{out}");
+        assert!(out.contains("deny list") && out.contains("registry cannot be opened"), "{out}");
+    }
+
+    #[test_id(toc5gif)]
+    #[test]
+    fn the_spira_lint_row_fails_a_run_in_which_a_rule_checked_nothing() {
+        let row = LintRow::new("work-lint-silent");
+        row.linter("for f in plan-matrix lockfile-lint spira-lint; do echo \"fence: $f checked 1 x\"; done\necho 'fence: test-id-row-orphan checked 0 registry (none configured)'\n");
+        let (code, out) = row.run("sp-a");
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("fence-silent") && out.contains("test-id-row-orphan"), "{out}");
     }
 
     #[test_id(twdljev)]

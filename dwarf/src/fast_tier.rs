@@ -13,16 +13,18 @@ fn run_git(git: &dyn Git, repo: &Path, args: &[&str]) -> (i32, String) {
     (o.code, o.text())
 }
 
-/// The fast tier's commands, in order. spira-lint judges only the branch's own diff, so a
-/// finding already on the base never reds a bead; the round lints the whole tree. The build
-/// fence gets the base through SPIRA_GATE_BASE.
-pub fn steps(base_fq: &str, lint_from_tree: bool) -> Vec<(&'static str, Vec<String>)> {
+/// The fast tier's commands, in order. The lint is the gate's own step with the gate's inputs
+/// (`gate lint-run`), judging only the branch's own diff, so a finding already on the base never
+/// reds a bead; the round lints the whole tree. The build fence gets the base through
+/// SPIRA_GATE_BASE.
+pub fn steps(base_fq: &str, bead: &str, lint_from_tree: bool) -> Vec<(&'static str, Vec<String>)> {
     let base = format!("SPIRA_GATE_BASE={base_fq}");
-    let lint: Vec<&str> = if lint_from_tree { vec!["cargo", "run", "--quiet", "-p", "spira-lint", "--"] } else { vec!["spira-lint"] };
     let mut lint_args = git_env_unset();
     lint_args.push(base.clone());
-    lint_args.extend(lint.into_iter().map(String::from));
-    lint_args.extend(["--diff".to_string(), base_fq.to_string()]);
+    lint_args.extend(["gate", "lint-run", "--tree", ".", "--base", base_fq, "--bead", bead].map(String::from));
+    if !lint_from_tree {
+        lint_args.extend(["--lint", "spira-lint"].map(String::from));
+    }
     vec![
         ("env", lint_args),
         ("env", git_env_unset().into_iter().chain([base, "bash".to_string(), "spira/build-fence.sh".to_string()]).collect()),
@@ -85,7 +87,8 @@ fn changes_compiled_registry(git: &dyn Git, work: &Path, base_fq: &str) -> bool 
 /// The first red, with its text: a rebase conflict of `branch` against `base_fq`, then (where
 /// the tree carries the build fence) spira-lint and the fence. `strict` makes an absent tool
 /// (127) red; otherwise it is skipped.
-pub fn red(git: &dyn Git, exec: &dyn Exec, repo: &Path, work: &Path, branch: &str, base_fq: &str, strict: bool) -> Option<Red> {
+#[allow(clippy::too_many_arguments)]
+pub fn red(git: &dyn Git, exec: &dyn Exec, repo: &Path, work: &Path, branch: &str, base_fq: &str, bead: &str, strict: bool) -> Option<Red> {
     let head = git.git(work, &["rev-parse", "HEAD"]);
     let tip = if head.success() && !head.stdout.trim().is_empty() { head.stdout.trim().to_string() } else { branch.to_string() };
     if let Merge::Conflict { text, .. } = merge_onto(&|a| run_git(git, repo, a), base_fq, &tip) {
@@ -94,7 +97,7 @@ pub fn red(git: &dyn Git, exec: &dyn Exec, repo: &Path, work: &Path, branch: &st
     if !work.join("spira/build-fence.sh").is_file() {
         return strict.then(|| Red { harness: false, killed_by: None, could_not_run: false, text: format!("{} carries no spira/build-fence.sh — there is no fast tier to run", work.display()) });
     }
-    for (prog, args) in steps(base_fq, changes_compiled_registry(git, work, base_fq)) {
+    for (prog, args) in steps(base_fq, bead, changes_compiled_registry(git, work, base_fq)) {
         let o = exec.exec(prog, &args, None, Some(work));
         if o.code != 0 && (o.code != 127 || strict) {
             let name = if args.iter().any(|a| a == "spira/build-fence.sh") { "spira/build-fence.sh" } else { "spira-lint" };
@@ -252,7 +255,7 @@ mod tests {
 
     fn fence_red(lint: i32, fence: i32, stderr: &'static str) -> Red {
         let w = tree("steps", true);
-        red(&G(0), &Steps(lint, fence, stderr), &w.join("."), &w.join("."), "b", "base", false).unwrap()
+        red(&G(0), &Steps(lint, fence, stderr), &w.join("."), &w.join("."), "b", "base", "sp-a", false).unwrap()
     }
 
     #[test_id(twxisdv)]
@@ -301,22 +304,22 @@ mod tests {
     #[test_id(t955k19)]
     #[test]
     fn spira_lint_and_the_build_fence_both_run_against_the_branch_base() {
-        let steps = steps("refs/heads/local/main", false);
+        let steps = steps("refs/heads/local/main", "sp-a", false);
         assert_eq!(steps.len(), 2);
         for (prog, args) in &steps {
             assert_eq!(*prog, "env");
             assert!(args.contains(&"SPIRA_GATE_BASE=refs/heads/local/main".to_string()), "{args:?}");
             assert!(args.windows(2).any(|w| w == ["-u", "GIT_DIR"]), "{args:?}");
         }
-        assert_eq!(steps[0].1[steps[0].1.len() - 3..], ["spira-lint".to_string(), "--diff".to_string(), "refs/heads/local/main".to_string()]);
+        assert_eq!(steps[0].1[steps[0].1.len() - 10..], ["gate", "lint-run", "--tree", ".", "--base", "refs/heads/local/main", "--bead", "sp-a", "--lint", "spira-lint"].map(String::from));
         assert_eq!(steps[1].1[steps[1].1.len() - 2..], ["bash".to_string(), "spira/build-fence.sh".to_string()]);
     }
 
     #[test_id(t4e7myg)]
     #[test]
     fn a_registry_changing_branch_lints_with_a_binary_built_from_its_tree() {
-        let steps = steps("base", true);
-        assert_eq!(steps[0].1[steps[0].1.len() - 8..], ["cargo", "run", "--quiet", "-p", "spira-lint", "--", "--diff", "base"].map(String::from));
+        let steps = steps("base", "sp-a", true);
+        assert_eq!(steps[0].1[steps[0].1.len() - 2..], ["--bead", "sp-a"].map(String::from), "no --lint: the tree's linter is built");
         let w = tree("registry", true);
         struct D;
         impl Git for D {
@@ -325,8 +328,8 @@ mod tests {
             }
         }
         let e = E(0, Mutex::new(vec![]));
-        assert_eq!(red(&D, &e, &w.join("."), &w.join("."), "b", "base", true), None);
-        assert!(e.1.lock().unwrap()[0].contains(&"cargo".to_string()));
+        assert_eq!(red(&D, &e, &w.join("."), &w.join("."), "b", "base", "sp-a", true), None);
+        assert!(!e.1.lock().unwrap()[0].contains(&"--lint".to_string()));
     }
 
     #[test_id(t73oa5l)]
@@ -334,7 +337,7 @@ mod tests {
     fn a_green_tier_runs_both_steps_and_is_not_red() {
         let w = tree("green", true);
         let e = E(0, Mutex::new(vec![]));
-        assert_eq!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", true), None);
+        assert_eq!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", "sp-a", true), None);
         assert_eq!(e.1.lock().unwrap().len(), 2);
     }
 
@@ -342,7 +345,7 @@ mod tests {
     #[test]
     fn a_failing_step_is_red_and_names_itself() {
         let w = tree("failing", true);
-        let r = red(&G(0), &E(3, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", false).unwrap();
+        let r = red(&G(0), &E(3, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", false).unwrap();
         assert!(r.text.starts_with("spira-lint failed (rc=3)"), "{r:?}");
         assert!(!r.harness);
     }
@@ -351,10 +354,10 @@ mod tests {
     #[test]
     fn a_lint_probe_failure_is_harness_and_a_finding_is_not() {
         let w = tree("probe", true);
-        let r = red(&G(0), &E(LINT_PROBE_FAILED, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", false).unwrap();
+        let r = red(&G(0), &E(LINT_PROBE_FAILED, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", false).unwrap();
         assert!(r.harness, "{r:?}");
         assert!(r.text.contains("boom"), "stderr is recorded verbatim: {r:?}");
-        let r = red(&G(0), &E(1, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", false).unwrap();
+        let r = red(&G(0), &E(1, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", false).unwrap();
         assert!(!r.harness, "{r:?}");
     }
 
@@ -362,7 +365,7 @@ mod tests {
     #[test]
     fn a_rebase_conflict_is_red() {
         let w = tree("rebase", true);
-        let r = red(&G(1), &E(0, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", false).unwrap();
+        let r = red(&G(1), &E(0, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", false).unwrap();
         assert!(r.text.contains("does not rebase onto base cleanly"), "{r:?}");
     }
 
@@ -378,8 +381,8 @@ mod tests {
     #[test]
     fn an_absent_tool_is_skipped_unless_strict() {
         let w = tree("absent", true);
-        assert_eq!(red(&G(0), &E(127, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", false), None);
-        assert!(red(&G(0), &E(127, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", true).is_some());
+        assert_eq!(red(&G(0), &E(127, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", false), None);
+        assert!(red(&G(0), &E(127, Mutex::new(vec![])), &w.join("."), &w.join("."), "b", "base", "sp-a", true).is_some());
     }
 
     #[test_id(tl5ep0a)]
@@ -387,8 +390,8 @@ mod tests {
     fn a_tree_without_the_fence_is_skipped_unless_strict() {
         let w = tree("nofence", false);
         let e = E(0, Mutex::new(vec![]));
-        assert_eq!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", false), None);
-        assert!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", true).unwrap().text.contains("no fast tier"));
+        assert_eq!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", "sp-a", false), None);
+        assert!(red(&G(0), &e, &w.join("."), &w.join("."), "b", "base", "sp-a", true).unwrap().text.contains("no fast tier"));
         assert!(e.1.lock().unwrap().is_empty());
     }
 
@@ -476,7 +479,7 @@ mod tests {
         }
         let w = tree("sha", false);
         let g = S(Mutex::new(vec![]));
-        red(&g, &E(0, Mutex::new(vec![])), &w.join("."), &w.join("."), "spira/b", "base", false);
+        red(&g, &E(0, Mutex::new(vec![])), &w.join("."), &w.join("."), "spira/b", "base", "sp-a", false);
         assert!(g.0.lock().unwrap().iter().any(|c| c.contains(&"merge-tree".to_string()) && c.last().unwrap() == "abc123"));
     }
 }

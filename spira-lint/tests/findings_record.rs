@@ -77,3 +77,24 @@ fn a_record_of_another_schema_is_refused() {
     let line = r#"{"schema":2,"rule":"r","path":"p","line":null,"message":"m","rule_source":"s","allow_file":null}"#;
     assert!(FindingRecord::parse(line).unwrap_err().contains("schema"));
 }
+
+#[test_id(tca2c8b)]
+#[test]
+fn a_run_handed_no_deny_list_exits_3_naming_the_missing_input() {
+    let tmp = testkit::TempDir::new("lint-no-deny-list");
+    let root = tmp.path().join("tree");
+    std::fs::create_dir_all(root.join("c/src")).unwrap();
+    std::fs::write(root.join("c/src/lib.rs"), "#[test_id(t0aaaaa)]\n#[test]\nfn a() {}\n").unwrap();
+    testkit::git(&root, &["init", "-q"]);
+    testkit::git(&root, &["add", "-A"]);
+    let out = Command::new(testkit::bin_exe("spira-lint"))
+        .args(["--only", "test-id-row-orphan", "--root"])
+        .arg(&root)
+        .env_clear()
+        .env("PATH", system_paths::SYSTEM_PATH)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("--deny-list"), "{err}");
+}

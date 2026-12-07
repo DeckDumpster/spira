@@ -19,7 +19,7 @@ pub struct Fence {
     pub command: String,
 }
 
-fn reads(step: &str, b: &Bin) -> bool {
+pub(crate) fn reads(step: &str, b: &Bin) -> bool {
     let plain = format!("${}", b.var);
     let braced = format!("${{{}}}", b.var);
     step.contains(&braced)

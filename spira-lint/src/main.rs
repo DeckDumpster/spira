@@ -14,7 +14,8 @@
 //! line, for a reader that attributes a red without parsing the text on stdout.
 //!
 //! `--deny-list <file>` is the registry `test-id-row-orphan` reads (the gate passes its `SPIRA_TEST_DENY_LIST`); an empty
-//! or missing value exits 2. Without the flag the rule reads nothing and reports `none configured`.
+//! or missing value exits 2. Without the flag the rule refuses (exit 3). The one exception is a `--findings` run, an older
+//! round's call, which is given an empty registry.
 //!
 //! `--gate-bead <id>` is the item the gate is judging (it passes its `SPIRA_GATE_BEAD`); `test-id-row-orphan` lets that
 //! item delete its own disabled test. An empty value names no item (a gate run by hand); a missing value exits 2.

@@ -1628,6 +1628,81 @@ pub(crate) mod verdict_run {
         }
     }
 
+    /// Runs the fast tier's `gate lint-run` step in process on `work`, with fakes for the programs
+    /// it starts; every other step passes.
+    struct LintStep {
+        work: PathBuf,
+        env: Vec<(String, String)>,
+    }
+    impl Exec for LintStep {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog == "spira-lc" && args[0] == "show" {
+                return Out::ok(format!(r#"{{"bead":{{"bead_id":"{}","state":"SUBMITTED"}}}}"#, args[1]));
+            }
+            match args.windows(2).position(|w| w == ["gate", "lint-run"]) {
+                Some(at) => {
+                    let (code, stdout) = gate::lint_run::run(&args[at + 2..], &self.work, &self.env);
+                    Out { code, stdout, stderr: String::new() }
+                }
+                None => Out::ok(""),
+            }
+        }
+    }
+
+    #[test_id(tokidmb)]
+    #[test]
+    fn the_teardown_reds_a_tip_that_orphans_another_beads_registry_row_as_the_gate_would() {
+        let dir = testkit::TempDir::new("dwarf-fast-tier-orphan");
+        let work = dir.path().join("work");
+        let w = |rel: &str, body: &str| {
+            let p = work.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        let root = spira_config::resolve::checkout_root_for_process().unwrap();
+        for rel in ["gate.steps", "spira/lint-staged.sh"] {
+            w(rel, &std::fs::read_to_string(root.join(rel)).unwrap());
+        }
+        w("spira/build-fence.sh", "");
+        w("spira/testlib/complete.toml", "");
+        w("c/src/lib.rs", "fn the_test_is_gone() {}\n");
+        let bin = dir.path().join("fakebin");
+        std::fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(bin.join("release"), "#!/bin/bash\n[ \"$1\" = config-stage ] && echo \"$SPIRA_TOML\"\n");
+        testkit::write_exe(bin.join("test-registry"), "#!/bin/bash\nprintf 'disabled\\ttest:t0cdpux\\tsp-other\\t-\\n'\n");
+        testkit::write_exe(
+            bin.join("spira-lint"),
+            concat!(
+                "#!/bin/bash\necho \"$*\" > argv\n",
+                "while [ $# -gt 0 ]; do case $1 in --deny-list) deny=$2;; --gate-bead) bead=$2;; esac; shift; done\n",
+                "read -r state id owner _ < \"$deny\"\n",
+                "[ \"$owner\" = \"$bead\" ] && exit 0\n",
+                "echo \"test-id-row-orphan: c/src/lib.rs: $id is $state on $owner and no test carries it any more\"; exit 1\n",
+            ),
+        );
+        let env = vec![("PATH".to_string(), format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN))];
+        let exec = LintStep { work: work.clone(), env };
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().join("run").display().to_string());
+        let (seam, notes) = (Seams(Default::default()), Notes(Default::default()));
+        {
+            let _cwd_owner = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+            let cwd = std::env::current_dir().unwrap();
+            with_run_launching(vars, &notes, CleanGit, &exec, &|| 0, &seam, &Mute::default(), &NoLaunch, "", |r| {
+                r.s.bead = "sp-a".into();
+                r.s.work = Some(work.clone());
+                r.s.repo = work.clone();
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+            });
+            std::env::set_current_dir(cwd).unwrap();
+        }
+        let argv = std::fs::read_to_string(work.join("argv")).unwrap();
+        assert!(argv.starts_with("--deny-list ") && argv.contains(" --gate-bead sp-a "), "{argv}");
+        let reopen = seam.0.lock().unwrap().iter().find(|(f, _)| f == "bead_reopen").map(|(_, a)| a.join("\n")).unwrap_or_default();
+        assert!(reopen.contains("fast-tier-red") && reopen.contains("test:t0cdpux is disabled on sp-other"), "{reopen}");
+    }
+
     /// The reopen the teardown of a submitted session makes when its fast tier fails with a long output.
     fn fast_tier_red_reopen(fact_fails: bool, fence_rc: i32) -> (String, Vec<Vec<String>>, std::path::PathBuf, String, testkit::TempDir) {
         let dir = testkit::TempDir::new("dwarf-fast-tier-keep");
