@@ -6,6 +6,8 @@ use std::path::Path;
 use rusqlite::Connection;
 use runtime::ports::{Rng, SeededRng};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use spira_pub::report::{Bus, Reporter};
 use spira_lint::rules::test_id_unstamped::in_scope;
 use spira_lint::rust_test::literal_test_ids;
 use spira_lint::Tree;
@@ -240,12 +242,36 @@ pub fn git_walk(first: &Path) -> Result<Tree, String> {
     Tree::from_git(Path::new(top.trim_end_matches('\n'))).map_err(|e| e.to_string())
 }
 
-/// [`run`] on the stream `SPIRA_SEED` declares; a seed that cannot be had runs no verb.
-pub fn run_seeded(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, os: &dyn Fn() -> Result<u64, String>) -> Outcome {
-    match seed(cfg, os) {
-        Ok(seed) => run(args, now, cfg, open, walk, &mut SeededRng::new(seed)),
-        Err(why) => Outcome { code: 1, stdout: String::new(), stderr: why },
+/// [`run`] on the stream `SPIRA_SEED` declares; a seed that cannot be had runs no verb. A verb that
+/// changes the deny list in force says so on `bus`; a broker that does not take it fails nothing.
+pub fn run_seeded(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, os: &dyn Fn() -> Result<u64, String>, bus: &Bus) -> Outcome {
+    let seed = match seed(cfg, os) {
+        Ok(seed) => seed,
+        Err(why) => return Outcome { code: 1, stdout: String::new(), stderr: why },
+    };
+    let writes = args.first().is_some_and(|v| WRITES.contains(&v.as_str()));
+    let denied = || writes.then(|| denied_at(now, cfg, open)).flatten();
+    let before = denied();
+    let mut outcome = run(args, now, cfg, open, walk, &mut SeededRng::new(seed));
+    if let Some(after) = denied().filter(|after| before.as_ref() != Some(after)) {
+        let digest: String = Sha256::digest(after.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let reporter = Reporter { bus: bus.clone(), name: "test-registry".into() };
+        if !matches!(bus, Bus::Off) {
+            if let Err(e) = reporter.retain(spira_pub::topics::DENY_LIST, Some(&json!({"digest": digest, "at": now}))) {
+                outcome.stderr = format!("{}\nthe deny list changed and {} was not published: {e}", outcome.stderr, spira_pub::topics::DENY_LIST).trim().to_string();
+            }
+        }
     }
+    outcome
+}
+
+const WRITES: &[&str] = &["disable", "quarantine", "activate", "clear-landed", "repoint"];
+
+/// The deny list's rows at `now`, without the header that names the instant. `None` when it cannot be read.
+fn denied_at(now: i64, cfg: Cfg, open: Opener) -> Option<String> {
+    let path = cfg(PATH_KEY).ok().filter(|p| !p.trim().is_empty())?;
+    let list = store::try_deny_list(&open(&path).ok()?, now).ok()?;
+    Some(list.lines().filter(|l| !l.starts_with('#')).map(|l| format!("{l}\n")).collect())
 }
 
 fn mint_id(rng: &mut dyn Rng) -> String {
@@ -1148,7 +1174,7 @@ mod tests {
     #[test_id(tdqx7y6)]
     #[test]
     fn a_refused_seed_exits_1_before_any_verb_runs() {
-        let o = super::run_seeded(&argv("list"), 1, &seed_cfg("seven"), &no_registry, &no_walk, &|| Ok(1));
+        let o = super::run_seeded(&argv("list"), 1, &seed_cfg("seven"), &no_registry, &no_walk, &|| Ok(1), &spira_pub::report::Bus::Off);
         assert_eq!((o.code, o.stdout.as_str()), (1, ""));
         assert!(o.stderr.contains("SPIRA_SEED"), "{}", o.stderr);
     }

@@ -2806,6 +2806,7 @@ dependencies = [
  "spira-config",
  "spira-lint",
  "spira-otel",
+ "spira-pub",
  "spira-test-id",
  "testkit",
 ]
