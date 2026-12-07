@@ -35,6 +35,7 @@ const DISTANCE_OPEN: f64 = 0.05;
 const DISTANCE_CLOSE: f64 = 0.02;
 const ALL: &str = "all";
 const SHORT_INDEX: &str = "audit index short of the window";
+const ROUND_ATTRIBUTION: &str = "round-attribution";
 
 /// The loop events spira-lc does not hold itself.
 pub trait Outside {
@@ -403,6 +404,7 @@ impl RunDir {
     /// Shared, not copied: a publish reads every row of four families under its deadline.
     fn rows(&self, family: &str) -> Result<Arc<Vec<Value>>, String> {
         let _timed = phases::begin(Phase::RunRows);
+        let _family = family_phase(family).map(phases::begin);
         if tsd::store::moved(family) {
             let src = tsd::query::Source { reader: None, root: &self.root };
             return match src.rows(family, 0) {
@@ -412,21 +414,22 @@ impl RunDir {
             };
         }
         let path = tsd::family_path(&self.root, family);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
+        let opened = phases::time(Phase::RunRowsOpen, || std::fs::File::open(&path).and_then(|f| f.metadata().map(|m| (f, m))));
+        let (mut file, meta) = match opened {
+            Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let meta = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = phases::time(Phase::RunRowsLockWait, || self.cache.lock().unwrap_or_else(|e| e.into_inner()));
         let hit = cache.get(family).is_some_and(|c| (c.dev, c.ino) == (meta.dev(), meta.ino()) && c.len <= meta.len());
         if !hit {
             cache.insert(family.to_string(), Cached { dev: meta.dev(), ino: meta.ino(), len: 0, rows: Arc::default() });
         }
         let cached = cache.get_mut(family).expect("inserted above");
-        file.seek(SeekFrom::Start(cached.len)).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut appended = Vec::new();
-        file.read_to_end(&mut appended).map_err(|e| format!("{}: {e}", path.display()))?;
+        phases::time(Phase::RunRowsRead, || file.seek(SeekFrom::Start(cached.len)).and_then(|_| file.read_to_end(&mut appended)))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let _parse = phases::begin(Phase::RunRowsParse);
         let mut consumed = 0;
         for line in appended.split_inclusive(|b| *b == b'\n') {
             let row = serde_json::from_slice::<Value>(line.strip_suffix(b"\n").unwrap_or(line));
@@ -441,6 +444,16 @@ impl RunDir {
         }
         cached.len += consumed as u64;
         Ok(Arc::clone(&cached.rows))
+    }
+}
+
+fn family_phase(family: &str) -> Option<Phase> {
+    match family {
+        tsd::land::FAMILY => Some(Phase::RunRowsLand),
+        tsd::stop::FAMILY => Some(Phase::RunRowsLoopStop),
+        tsd::pass::FAMILY => Some(Phase::RunRowsCertPass),
+        ROUND_ATTRIBUTION => Some(Phase::RunRowsRoundAttribution),
+        _ => None,
     }
 }
 
@@ -507,7 +520,7 @@ impl Outside for RunDir {
 
     fn rounds(&self, since: u64) -> Result<Vec<LoopEvent>, String> {
         let passes = self.rows(tsd::pass::FAMILY)?;
-        let attributions = self.rows("round-attribution")?;
+        let attributions = self.rows(ROUND_ATTRIBUTION)?;
         Ok(round_events(&passes, &attributions, since))
     }
 }
