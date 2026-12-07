@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn the_lower_of_the_two_window_rates_binds() {
         let a = reading(ending(0.6, 4), ending(0.2, 4));
-        let b = reading(ending(0.7, 1), ending(0.75, 2));
+        let b = reading(ending(0.85, 1), ending(0.75, 2));
         let p = pick_over(2, &[("acc/a", a), ("acc/b", b)], &ALL);
         assert_eq!(p.index, 1);
         assert_scores(&p, &[10.0, 12.5]);
