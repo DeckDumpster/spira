@@ -65,10 +65,11 @@ mod tests {
     #[test_id(thv5c59)]
     #[test]
     fn a_tmpfs_mount_reads_as_tmpfs_and_proc_does_not() {
-        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
-        let shm = mounts.lines().any(|l| l.split(' ').skip(1).take(2).eq(["/dev/shm", "tmpfs"]));
-        assert!(shm, "this check needs the tmpfs at /dev/shm");
-        assert!(usage("/dev/shm").unwrap().tmpfs);
-        assert!(!usage("/proc").unwrap().tmpfs);
+        let shm = format!("{}/shm", system_paths::DEV);
+        let mounts = std::fs::read_to_string(format!("{}/mounts", system_paths::PROC_SELF)).unwrap();
+        let mounted = mounts.lines().any(|l| l.split(' ').skip(1).take(2).eq([shm.as_str(), "tmpfs"]));
+        assert!(mounted, "this check needs a tmpfs at {shm}");
+        assert!(usage(&shm).unwrap().tmpfs);
+        assert!(!usage(system_paths::PROC).unwrap().tmpfs);
     }
 }
