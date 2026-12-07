@@ -81,13 +81,12 @@ pub const KEYS: &[&str] = &[
 /// were installed at boot, the watch that keeps them current (`store.changed`), and the status line's
 /// status files (`ctx.status`, in `ctx_status_dir`), and the watch over the `declared` files (`file.changed`) and the subscription to
 /// the `declared` topics (`topic.changed`).
-pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, units: (Arc<dyn UnitCompletions>, runtime::unit_catch_up::CatchUp), clock: Arc<dyn Clock>, store: Option<crate::StoreViews>, ctx_status_dir: PathBuf, declared: (Vec<PathBuf>, Vec<String>), forge: forge_hook::Admit) -> Result<Sources, String> {
+pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, store: Option<crate::StoreViews>, ctx_status_dir: PathBuf, declared: (Vec<PathBuf>, Vec<String>), forge: forge_hook::Admit) -> Result<Sources, String> {
     let mut s = Sources::default();
-    let (completions, catch_up) = units;
     let (declared_files, declared_topics) = declared;
     let mailboxes = mail::mailboxes(&cfg("SPIRA_MAIL_READERS")?, &PathBuf::from(cfg("SPIRA_MAIL")?));
     s.register(Box::new(MailArrived { mailboxes })).map_err(|e| e.to_string())?;
-    s.register(Box::new(units::over_catching_up(completions, clock.clone(), catch_up))).map_err(|e| e.to_string())?;
+    s.register(Box::new(units::over(completions, clock.clone()))).map_err(|e| e.to_string())?;
     let (addr, port) = match spira_submission::Config::from_values(cfg)? {
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
@@ -125,11 +124,10 @@ mod tests {
             })
         };
         let units = || Arc::new(ScriptedUnits::new(clock.clone()));
-        let nothing = || runtime::unit_catch_up::CatchUp::new(units(), vec![], Arc::new(runtime::unit_catch_up::MemMemory::default()));
-        let s = real(&cfg, (units(), nothing()), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
+        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
         assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"]);
         let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), std::time::Duration::from_secs(1), Arc::new(std::time::Instant::now)));
-        let s = real(&cfg, (units(), nothing()), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
+        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
         assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"]);
         let err = s.into_scripted().err().expect("real sources are refused under virtual time");
         assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"].iter().all(|n| err.0.contains(n)), "{err}");
@@ -140,8 +138,7 @@ mod tests {
     fn an_unresolvable_key_refuses_the_set_naming_it() {
         let cfg = |k: &str| -> Result<String, String> { Err(format!("{k} is not set")) };
         let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
-        let nothing = runtime::unit_catch_up::CatchUp::new(units.clone(), vec![], Arc::new(runtime::unit_catch_up::MemMemory::default()));
-        let err = real(&cfg, (units, nothing), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).err().unwrap();
+        let err = real(&cfg, units, Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).err().unwrap();
         assert!(err.contains("SPIRA_MAIL_READERS"), "{err}");
     }
 }

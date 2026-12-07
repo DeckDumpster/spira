@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use reconciler_engine::goodput_pass::Lc;
-use reconciler_engine::select::knob_key;
+use reconciler_engine::lc::Lc;
+use reconciler_engine::lc::knob_key;
 use serde_json::{json, Value};
 use spira_store::lc_state::past_builder;
 use spira_desired_state::intent::{parse_intent, parse_key, Intent};

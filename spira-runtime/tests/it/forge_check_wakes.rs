@@ -15,8 +15,11 @@ use spira_runtime::{open_engine, start_tasks};
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
 const DAY_MS: u64 = 86_400_000;
-/// The end of the gap after queue.step's boot run, which the engine begins 6 250 ms in.
-const FIRST_RUN: u64 = NOW + 6_250 + queue_step::CADENCE_MS;
+/// The end of the gap after queue.step's boot run, which the engine begins one boot stagger per earlier task in.
+fn first_run() -> u64 {
+    let at = spira_runtime::tasks::all().position(|t| t.name == queue_step::NAME).expect("queue.step is registered") as u64;
+    NOW + at * spira_runtime::BOOT_STAGGER_MS + queue_step::CADENCE_MS
+}
 const CONCLUDES_AT: u64 = NOW + 45_000;
 
 struct Forge {
@@ -151,7 +154,7 @@ fn queue_step_causes(sink: &MemSink) -> Vec<String> {
 fn delivery_during_a_file_armed_gap(kind: ForgeKind) -> (Vec<u64>, Vec<String>) {
     let file = fixture().world.run_dir.join("queue-step-input");
     let gap = queue_step::CADENCE_MS;
-    let first = FIRST_RUN;
+    let first = first_run();
     let files = vec![(NOW + 10_000, file.clone()), (first + 1_000, file)];
     let (forge, _, sink) = drive_with_files(queue_step::Check::Pending, vec![(first + 5_000, delivery("d", kind))], files, first + 2 * gap);
     (forge.times(queue_step::OBSERVE), queue_step_causes(&sink))
@@ -161,7 +164,7 @@ fn delivery_during_a_file_armed_gap(kind: ForgeKind) -> (Vec<u64>, Vec<String>) 
 #[test]
 fn a_check_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_the_gap() {
     let (looks, causes) = delivery_during_a_file_armed_gap(ForgeKind::Check);
-    let first = FIRST_RUN;
+    let first = first_run();
     assert_eq!(looks[1], first, "the file change ran it at the end of the gap: {looks:?}");
     assert!(looks[2] < first + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
     assert_eq!(causes[2], "forge", "{causes:?}");
@@ -171,8 +174,8 @@ fn a_check_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_th
 #[test]
 fn a_pull_request_delivery_runs_queue_step_before_the_file_wake_armed_for_the_end_of_the_gap() {
     let (looks, causes) = delivery_during_a_file_armed_gap(ForgeKind::PullRequest);
-    assert_eq!(looks[1], FIRST_RUN, "the file change ran it at the end of the gap: {looks:?}");
-    assert!(looks[2] < FIRST_RUN + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
+    assert_eq!(looks[1], first_run(), "the file change ran it at the end of the gap: {looks:?}");
+    assert!(looks[2] < first_run() + queue_step::CADENCE_MS, "the delivery waited out the gap: {looks:?}");
     assert_eq!(causes[2], "forge", "{causes:?}");
 }
 
@@ -180,7 +183,7 @@ fn a_pull_request_delivery_runs_queue_step_before_the_file_wake_armed_for_the_en
 #[test]
 fn a_file_change_five_seconds_after_a_run_still_waits_out_the_gap() {
     let file = fixture().world.run_dir.join("queue-step-input");
-    let first = FIRST_RUN;
+    let first = first_run();
     let files = vec![(NOW + 10_000, file.clone()), (first + 5_000, file)];
     let (forge, _, sink) = drive_with_files(queue_step::Check::Pending, vec![], files, first + 2 * queue_step::CADENCE_MS);
     let looks = forge.times(queue_step::OBSERVE);
@@ -192,11 +195,12 @@ fn a_file_change_five_seconds_after_a_run_still_waits_out_the_gap() {
 /// instants a day may visit are at most one per period of each, plus the hourly sweeps.
 const PERIODS_MS: &[(&str, u64)] = &[
     ("reconciler", 600_000),
-    ("reconciler-flow", 600_000),
+    ("flow.watch", 600_000),
     ("heartbeat", 7_000),
     ("watch.unit_usage", 60_000),
     ("watch.dwarf_usage", 60_000),
     ("incident.alarms", 60_000),
+    ("incident.alarms republish", 300_000),
     ("watch.perf", 300_000),
     ("intake.kit_bump", 600_000),
     ("intake.filings", 600_000),

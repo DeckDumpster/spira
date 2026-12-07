@@ -1,4 +1,4 @@
-//! # reconcile.content — contract
+//! # content.close — contract
 //!
 //! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/reconcile-content.md`;
 //! its Acceptance section is the test file `tests/it/task_b_reconcile_content.rs`.
@@ -12,7 +12,7 @@
 //!
 //! ## Observe
 //!
-//! `reconcile.content.observe` is a Probe, asked in two phases. The tick asks with no input and
+//! `content.close.observe` is a Probe, asked in two phases. The tick asks with no input and
 //! reads only the halt stamp and the event head (`pass: Head`). `decide` then asks again, as a
 //! probe act, for `since:<carried seq>` when the head moved, or `full` when no seq is carried or
 //! the full pass is due. Its snapshot:
@@ -65,8 +65,8 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `reconcile.content.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is dropped and the next tick retries (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
-//! | `reconcile.content.close` → `bd close <id> --force --reason R` (`bd.rs:154-159`) | store (content) | 60 s, `WRITE_SECS` (`bd.rs:62`) | `content-close/<id>`. Idempotent: a failed close that `bd_facts::open_among` (`bd.rs:99-107`) shows already closed counts as success | an id the probe did not list; any close while the skew check is red |
+//! | `content.close.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is dropped and the next tick retries (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
+//! | `content.close.close` → `bd close <id> --force --reason R` (`bd.rs:154-159`) | store (content) | 60 s, `WRITE_SECS` (`bd.rs:62`) | `content-close/<id>`. Idempotent: a failed close that `bd_facts::open_among` (`bd.rs:99-107`) shows already closed counts as success | an id the probe did not list; any close while the skew check is red |
 //!
 //! Notes on the act:
 //!
@@ -94,7 +94,7 @@
 //!
 //! A tick that finds the head unchanged emits nothing, and neither does a full pass that moves
 //! only `full_at`, which is memory-only. The carry moves when the cursor moves: one
-//! `reconcile.content.state` Emit per changed tick, whether or not anything closes.
+//! `content.close.state` Emit per changed tick, whether or not anything closes.
 //!
 //! ## Replaces
 //!
@@ -121,14 +121,14 @@ use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 
-pub const NAME: &str = "reconcile.content";
-pub const STREAM: &str = "task.reconcile.content";
-pub const TICK: EventKindTag = "reconcile.content.tick";
-pub const STATE: EventKindTag = "reconcile.content.state";
+pub const NAME: &str = "content.close";
+pub const STREAM: &str = "task.content.close";
+pub const TICK: EventKindTag = "content.close.tick";
+pub const STATE: EventKindTag = "content.close.state";
 
-pub const OBSERVE: &str = "reconcile.content.observe";
-pub const SKEW_CHECK: &str = "reconcile.content.skew_check";
-pub const CLOSE: &str = "reconcile.content.close";
+pub const OBSERVE: &str = "content.close.observe";
+pub const SKEW_CHECK: &str = "content.close.skew_check";
+pub const CLOSE: &str = "content.close.close";
 pub const EFFECTS: &[&str] = &[OBSERVE, SKEW_CHECK, CLOSE];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_CONTENT_SECS";

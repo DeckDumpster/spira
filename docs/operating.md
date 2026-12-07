@@ -358,33 +358,20 @@ What the common findings mean:
 | `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
 | `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `<run>/ops-sweep-prompt.txt` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
-| A reconciler mail to the Concierge | reconciler | A structural invariant stayed broken after its one remedy. | `<run>/reconciler.log` |
+| An incident filed by a reconciler row | reconciler | A row's step did not close its gap, or it declares none and the gap stood past grace. | `<run>/reconciler.log` |
 | Refused-event incident | refusal-watch | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |
 
 Some detectors only observe as shipped: kinds listed in `spira.reconciler_shadow_kinds` are logged and not
 acted on. A task set to `observe` in `spira.task_modes` records what it would have done. The owner of each
 condition is tabulated in [detection and repair](components/detection-and-repair.md).
 
-### The goodput loop's sections
+### The lifecycle sections
 
-The reconciler's goodput pass and its lifecycle sections are scheduler tasks (`reconcile.goodput`,
-`reconcile.section`). A halt holds their effects while they keep observing.
+The lifecycle section is published by a scheduler task (`lifecycle.section`). A halt holds its effects while it keeps observing.
 
 | To | Command |
 |---|---|
 | Read one section, or all with their ages | `spira-lc section get <Kind>/<name>`, `spira-lc section list [--kind K]` |
-| Read the latest pass record, or a day of them | `spira-lc section snapshot`, `spira-lc pass history` |
-| See who holds the reconciler's lock | `spira-lc lock show reconciler` |
-| Check whether a shadowed kind can be armed | `reconciler arm-check <Kind>` |
-| Get the reverse change | `reconciler arm-check <Kind> --disarm` |
-
-`arm-check` writes nothing. It prints each precondition's verdict, the steps the kind would have taken in
-the recorded shadow passes, and the one `spira-config set spira.reconciler_shadow_kinds ...` that arms it;
-it exits non-zero naming each precondition that is not met. To arm with no moment at which the old remedy
-and the new kind both act, set `reconcile.goodput` to `observe` first (see pausing one task), run the
-printed command, then set the task back to `act`. When the reconciler's dead-man fires, read the
-`reconcile.goodput` row of
-`world scheduler-status` (last firing, lag, last outcome) and the tail of `<run>/spira-runtime.log`.
 
 ## Subscriptions
 

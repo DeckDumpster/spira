@@ -126,7 +126,7 @@ lands its own code. Scheduler tasks are named as in [runtime tasks](components/r
 | 14 | Land | `queue round land` requires the certificate for the head's tree, fast-forwards the local landing ref and calls `spira-lc land` | `batcher.local` | `LANDED` |
 | 15 | Activate | for the harness's own repository, `release build` from the round's binaries, then `verify` and `activate` | `batcher.local` (part of the landing) | `LANDED` |
 | 16 | Publish | `queue publish` opens the publish pull request; `queue publish-settle` follows it to merged | `publish`, which publishes the pull request's `pr/<repo>/<n>` topic after each read | `LANDED` |
-| 17 | Close out | `spira-lc reconcile-content` sets the content status; `rebase-stale` rebases certified beads left behind; `hel` removes the branch and worktree; `gh-intake` comments on and closes an originating issue | `reconcile.content`, `hel.sweep`, `hel.reap_terminal`, `intake.gh_closeout` | `LANDED` |
+| 17 | Close out | `spira-lc reconcile-content` sets the content status; `rebase-stale` rebases certified beads left behind; `hel` removes the branch and worktree; `gh-intake` comments on and closes an originating issue | `content.close`, `hel.sweep`, `hel.reap_terminal`, `intake.gh_closeout` | `LANDED` |
 
 Notes on the path:
 
@@ -202,7 +202,7 @@ reach its store returns a named error, never an empty answer.
 
 `mail send` checks a message, files an ask when it is a question, and writes it into a maildir under
 `<mail>`. The scheduler's `mail.arrived` source watches the mailboxes; `mail.wake` wakes a mailbox's
-reader, and `mail.reconcile` applies each reply to its beads (note the answer, close the ask, lift the
+reader, and `mail.answers` applies each reply to its beads (note the answer, close the ask, lift the
 hold). The operator replies from a mail client that submits over SMTP to a listener inside the scheduler.
 A dwarf receives its mail through a hook that adds new messages to its session after each tool call.
 

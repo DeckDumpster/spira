@@ -16,8 +16,8 @@ use crate::settings::Settings;
 
 pub const PASS: &str = "reconciler.pass";
 
-/// A pass starts programs through its rows' steps; it is given as long as the structural pass's own effects.
-const PASS_DEADLINE_MS: u64 = 120_000;
+/// A pass runs the main-health fences, two of which and a worktree add must fit.
+const PASS_DEADLINE_MS: u64 = 280_000;
 
 /// The `reconciler` registration with the rows of `s` hosted.
 pub fn hosting(s: &Settings) -> Registration {
@@ -88,7 +88,8 @@ impl Rows {
                     stream: StreamKey(sentinel_call::STREAM.into()),
                     kind: EventKind::new(sentinel_call::CALL_WANTED, r#"{"rune":"reconciler"}"#),
                 });
-                call.into_iter().chain(out.due.map(|at| Command::Due { at })).collect()
+                let forgotten = out.stranded_settled.then(|| Reconciler::forget_read(view, ev)).flatten();
+                call.into_iter().chain(forgotten).chain(out.due.map(|at| Command::Due { at })).collect()
             }
             _ => vec![],
         }

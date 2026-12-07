@@ -19,7 +19,6 @@ use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
 use crate::ports::Clock;
-use crate::unit_catch_up::{CatchUp, Found};
 use crate::units::{RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
 use crate::{Result, RuntimeError};
 
@@ -186,19 +185,17 @@ pub struct UnitRanSource {
     clock: Arc<dyn Clock>,
     face: Face,
     stream_of: Option<StreamOf>,
-    catch_up: Option<CatchUp>,
-    caught_up: bool,
 }
 
 impl UnitRanSource {
     /// A real backend (systemd, child processes), drained every `every`.
     pub fn polled(name: &str, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, every: Duration) -> Self {
-        UnitRanSource { name: name.into(), completions, clock, face: Face::Polled { every }, stream_of: None, catch_up: None, caught_up: false }
+        UnitRanSource { name: name.into(), completions, clock, face: Face::Polled { every }, stream_of: None }
     }
 
     /// The simulator's backend: runs under a virtual-time driver, delivering each end when due.
     pub fn scripted(name: &str, units: Arc<ScriptedUnits>, clock: Arc<dyn Clock>) -> Self {
-        UnitRanSource { name: name.into(), completions: units.clone(), clock, face: Face::Scripted(units), stream_of: None, catch_up: None, caught_up: false }
+        UnitRanSource { name: name.into(), completions: units.clone(), clock, face: Face::Scripted(units), stream_of: None }
     }
 
     /// Submit each run on the stream `stream_of` gives the task its unit name parses to
@@ -206,13 +203,6 @@ impl UnitRanSource {
     /// does not know, stays on [`UNITS_STREAM`]. Either face.
     pub fn routed(mut self, stream_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
         self.stream_of = Some(Arc::new(stream_of));
-        self
-    }
-
-    /// At start, once, deliver what changed while no source ran ([`CatchUp::at_start`]), and
-    /// keep the marks the next start compares against current.
-    pub fn catching_up(mut self, catch_up: CatchUp) -> Self {
-        self.catch_up = Some(catch_up);
         self
     }
 
@@ -245,38 +235,15 @@ impl UnitRanSource {
             },
             None => (None, None),
         };
-        if let Some(c) = self.catch_up.clone() {
-            let done = self.completions.clone();
-            let found = match on_pool("unit.ran", Arc::new(move || c.at_start(&*done))).await {
-                Ok(found) => found,
-                Err(e) => Found { ran: Vec::new(), notes: vec![format!("catch-up did not run, units changed while stopped are not delivered: {e}")] },
-            };
-            let (subs, notes) = self.caught_up_of(found, self.clock.now_ms());
-            for line in notes {
-                let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
-            }
-            for s in subs {
-                if tx.send(s).await.is_err() {
-                    return;
-                }
-            }
-        }
         loop {
             let done = self.completions.clone();
             let drained = on_pool("unit.ran", Arc::new(move || done.ended())).await;
             let now = self.clock.now_ms();
             let healthy = matches!(drained, Ok(Ok(_)));
             let ends = drained.ok().and_then(|d| d.ok()).unwrap_or_default();
-            let refresh = !ends.is_empty() || afd.is_some();
             for (r, out) in ends {
                 if tx.send(self.submit_of(&r, &out, now)).await.is_err() {
                     return;
-                }
-            }
-            if let Some(c) = self.catch_up.clone().filter(|_| refresh) {
-                let done = self.completions.clone();
-                for line in on_pool("unit.ran", Arc::new(move || c.refresh(&*done))).await.unwrap_or_default() {
-                    let _ = on_pool("source", Arc::new(move || eprintln!("runtime: source unit.ran: {line}"))).await;
                 }
             }
             let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no wake on the source's own task
@@ -298,21 +265,6 @@ impl UnitRanSource {
         }
     }
 
-    fn caught_up_of(&self, found: Found, now_ms: u64) -> (Vec<Submit>, Vec<String>) {
-        let name = &self.name;
-        let notes = found.notes.iter().map(|n| format!("runtime: source {name}: {n}")).collect();
-        let subs = found.ran.iter().map(|r| Submit::new(&format!("{UNIT_RAN}/{}/{now_ms}/start", r.handle.name), &self.stream_for(r), r.event_kind())).collect();
-        (subs, notes)
-    }
-
-    /// The catch-up, run by the blocking caller: its submissions and the lines to stamp.
-    fn catch_up_now(&mut self) -> (Vec<Submit>, Vec<String>) {
-        let Some(c) = self.catch_up.as_ref().filter(|_| !self.caught_up) else { return (Vec::new(), Vec::new()) };
-        self.caught_up = true;
-        let found = c.at_start(&*self.completions);
-        self.caught_up_of(found, self.clock.now_ms())
-    }
-
     fn submit_of(&self, r: &UnitRan, out: &RanOutput, now_ms: u64) -> Submit {
         Submit::new(&format!("{UNIT_RAN}/{}/{now_ms}", r.handle.name), &self.stream_for(r), r.event_kind_with(out))
     }
@@ -322,11 +274,6 @@ impl UnitRanSource {
     fn drain(&self) -> Vec<Submit> {
         let now = self.clock.now_ms();
         let ends = self.completions.ended().unwrap_or_default();
-        if let Some(c) = self.catch_up.as_ref().filter(|_| matches!(self.face, Face::Scripted(_)) || !ends.is_empty()) {
-            for line in c.refresh(&*self.completions) {
-                eprintln!("runtime: source {}: {line}", self.name); // loop-safe: the simulator face runs on no event loop
-            }
-        }
         ends.iter().map(|(r, out)| self.submit_of(r, out, now)).collect()
     }
 }
@@ -336,19 +283,10 @@ impl Source for UnitRanSource {
         &self.name
     }
 
-    fn run(mut self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
+    fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
         match self.face {
             Face::Polled { every } => Box::pin(self.run_polled(every, tx)),
             Face::Scripted(_) => Box::pin(async move {
-                let (subs, notes) = self.catch_up_now();
-                for line in notes {
-                    eprintln!("{line}"); // loop-safe: the simulator face runs on no event loop
-                }
-                for s in subs {
-                    if tx.send(s).await.is_err() {
-                        return;
-                    }
-                }
                 while !tx.is_closed() {
                     for s in self.drain() {
                         if tx.send(s).await.is_err() {
@@ -371,9 +309,6 @@ impl Source for UnitRanSource {
 
 impl Scripted for UnitRanSource {
     fn next_at(&self) -> Option<u64> {
-        if self.catch_up.is_some() && !self.caught_up {
-            return Some(0);
-        }
         match &self.face {
             Face::Scripted(u) => u.next_end_at(),
             Face::Polled { .. } => None,
@@ -382,12 +317,7 @@ impl Scripted for UnitRanSource {
 
     /// Drained every turn the driver takes: whatever ended by now, each once.
     fn take_due(&mut self, _now_ms: u64) -> Vec<Submit> {
-        let (mut subs, notes) = self.catch_up_now();
-        for line in notes {
-            eprintln!("{line}"); // loop-safe: the simulator face runs on no event loop
-        }
-        subs.extend(self.drain());
-        subs
+        self.drain()
     }
 }
 

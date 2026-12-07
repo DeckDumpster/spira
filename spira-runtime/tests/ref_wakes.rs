@@ -155,7 +155,7 @@ fn queue_step_runs_once_for_its_land_refs_topic_and_a_branch_write_wakes_no_row(
 fn each_ref_topic_wakes_exactly_the_rows_that_decide_from_that_ref() {
     const EVERY_REF: [&str; 9] = ["batcher.forge", "cockpit-tier-5s", "cockpit-tier-600s", "gate.worker", "landing", "sentinel-pass", "watch.runtime", "watch.skew", "watch.tower"];
     const LAND: [&str; 14] = ["batcher.local", "hel.reap_stale", "hel.sweep", "intake.kit_bump", "publish", "publish-backlog", "queue.step", "reconciler", "sift", "trigger.groom", "trigger.mimir", "watch.ci_spill", "watch.throughput", "watch.transitions"];
-    const SPIRA_BRANCH: [&str; 4] = ["batcher.local", "hel.sweep", "reconciler", "sift"];
+    const SPIRA_BRANCH: [&str; 5] = ["batcher.local", "hel.sweep", "hold-sweep", "reconciler", "sift"];
     const PUBLISHED: [&str; 1] = ["publish-backlog"];
     let (_tree, _repo, _env, s) = planted();
     let (mut engine, clock, runs) = booted(rows(), &s);

@@ -2,8 +2,4 @@
 
 [[scope]]
 path = "reconciler/src/lib.rs"
-functions = ["held", "observe", "run_pass"]
-
-[[scope]]
-path = "reconciler/src/goodput_pass.rs"
-functions = ["config"]
+functions = ["held", "observe_reminders", "observe_holds"]

@@ -1,5 +1,5 @@
 // covers: spira-runtime/src/tasks/b/mail_reconcile.rs spira-runtime/src/watch_topics.rs
-//! Unread reader mail on `mail/<mailbox>/<id>` on a real broker: `mail.reconcile` on the task
+//! Unread reader mail on `mail/<mailbox>/<id>` on a real broker: `mail.answers` on the task
 //! rig over a real maildir, its observe and publish run by the service's own effect runner.
 
 use std::collections::BTreeMap;

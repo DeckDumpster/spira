@@ -18,7 +18,6 @@ const OWN_SOURCE: &str = "spira-lint/src/rules/config_door.rs";
 /// Files whose `toml::from_str` parses a document that is not the config.
 const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "desired-state/src/store.rs",
-    "reconciler-engine/src/causal_map.rs",
     "spira-lint/src/rules/lockfile_lint.rs",
     "spira-lint/src/rules/integration_opt_in.rs",
     "spira-lint/src/rules/dep_features_aligned.rs",
@@ -171,17 +170,16 @@ mod tests {
     #[test]
     fn their_own_document_parse_is_clean_only_by_its_exemption() {
         let ws = workspace();
-        for exempt in ["desired-state/src/store.rs", "reconciler-engine/src/causal_map.rs"] {
-            let real = std::fs::read_to_string(ws.join(exempt)).unwrap();
-            let moved = exempt.replace("/src/", &["/", "src/moved_"].concat());
-            let t = TempDir::new("cdoor-moved");
-            t.write(&moved, &real);
-            let moved_tree = Tree::from_paths(t.path(), [moved.as_str()], std::iter::empty::<&str>());
-            let flagged: Vec<String> = ConfigDoor.check(&moved_tree).unwrap().iter().map(|f| f.to_string()).collect();
-            assert!(
-                flagged.iter().any(|f| f.starts_with(&format!("config-door: {moved}:")) && f.contains("calls toml::from_str")),
-                "{exempt}'s own parse, outside its exemption, is a finding: {flagged:?}"
-            );
-        }
+        let exempt = "desired-state/src/store.rs";
+        let real = std::fs::read_to_string(ws.join(exempt)).unwrap();
+        let moved = exempt.replace("/src/", &["/", "src/moved_"].concat());
+        let t = TempDir::new("cdoor-moved");
+        t.write(&moved, &real);
+        let moved_tree = Tree::from_paths(t.path(), [moved.as_str()], std::iter::empty::<&str>());
+        let flagged: Vec<String> = ConfigDoor.check(&moved_tree).unwrap().iter().map(|f| f.to_string()).collect();
+        assert!(
+            flagged.iter().any(|f| f.starts_with(&format!("config-door: {moved}:")) && f.contains("calls toml::from_str")),
+            "{exempt}'s own parse, outside its exemption, is a finding: {flagged:?}"
+        );
     }
 }

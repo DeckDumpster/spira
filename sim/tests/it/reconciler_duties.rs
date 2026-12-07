@@ -247,9 +247,6 @@ fn a_gap_a_reader_cannot_see_reads_unknown_and_takes_no_step() {
 #[test_id(tj6n9gt)]
 #[test]
 fn a_unit_that_went_down_while_the_runtime_was_stopped_is_started_by_the_first_backstop_pass_with_no_marks_file() {
-    let run_dir = testkit::TempDir::new("units-restart");
-    let marks = run_dir.path().join("unit-ran-marks.json");
-    assert!(!marks.exists());
     let world = World::seeded(&["spira-sentinel.service"]);
     let clock = VirtualClock::new(3_600 * SECOND);
     let mut engine = engine(&clock);
@@ -261,7 +258,6 @@ fn a_unit_that_went_down_while_the_runtime_was_stopped_is_started_by_the_first_b
     let first = engine.tick().expect("one backstop period after the start");
     assert_eq!(first.stepped, ["units"]);
     assert_eq!(world.acted(), ["spira-sentinel.service"]);
-    assert!(!marks.exists(), "the row persisted nothing of its own");
 }
 
 #[test_id(tdsxmxz)]
@@ -299,19 +295,4 @@ fn no_two_rows_act_on_one_resource_so_the_fleet_and_the_disk_each_have_one_actua
     };
     let refused = engine.register_parts(second("host-goodput", Duty::Disk.resource())).unwrap_err();
     assert_eq!(refused, RegisterError::SameResource { resource: "disk".into(), rows: ["disk".into(), "host-goodput".into()] });
-}
-
-#[test_id(tl5nekn)]
-#[test]
-fn the_structural_pass_and_the_goodput_loop_act_on_neither_the_fleet_nor_the_disk() {
-    for retired in ["units", "fleet", "disk", "queue-mergeable", "queue-stranded-runs", "lc-orphans", "batch-landed", "junk-row"] {
-        assert!(!reconciler::INVARIANTS.contains(&retired), "{retired} is a row, not a structural check");
-        assert!(reconciler::rows::DUTY_ROWS.contains(&retired));
-    }
-    let shadow = reconciler_engine::effect::shadowing_rows(vec!["Lifecycle".into()]);
-    for kind in ["DwarfFleet", "Host"] {
-        assert!(reconciler_engine::effect::is_shadowed(&shadow, kind), "{kind} is planned and recorded, never written");
-    }
-    assert!(!reconciler_engine::effect::is_shadowed(&shadow, "Gate"), "only the kinds a row owns are added");
-    assert_eq!(shadow.iter().filter(|k| *k == "Lifecycle").count(), 1);
 }

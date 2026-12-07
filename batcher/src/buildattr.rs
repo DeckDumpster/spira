@@ -155,9 +155,7 @@ fn provides(m: &MemberDiff, item: &str) -> bool {
 }
 
 fn touches(m: &MemberDiff, file: &str) -> bool {
-    m.paths
-        .iter()
-        .any(|p| p == file || p.ends_with(&format!("/{file}")) || file.ends_with(&format!("/{p}")))
+    m.paths.iter().any(|p| crate::pathattr::names(file, p))
 }
 
 /// Every member whose diff touches the file the error is at, in round order.

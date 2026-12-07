@@ -108,7 +108,7 @@ first line starting with the header's name, case-sensitively. `sendmail` reads o
 to the first empty line, and ignores case, so a body line that happens to start with `Subject:` or
 `In-Reply-To:` is never taken for a header of the reply.
 
-**Reconciling.** The runtime's `mail.reconcile` task connects replies to beads. `reconcile::pending` lists
+**Reconciling.** The runtime's `mail.answers` task connects replies to beads. `reconcile::pending` lists
 every reply younger than three days whose ledger is not complete, with what its ledger already records, and
 `reconcile::mark` appends to that ledger, so a rerun resumes rather than repeats. The task decides and runs
 the steps (see [Runtime tasks](../docs/components/runtime-tasks.md)):

@@ -3,7 +3,7 @@
 //! declares no action.
 
 use crate::config::Config;
-use reconciler_engine::goodput_pass::Lc;
+use reconciler_engine::lc::Lc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spira_desired_state::section::{parse_section, Section};

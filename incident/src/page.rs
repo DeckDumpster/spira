@@ -13,14 +13,10 @@ pub const KEEP_S: i64 = 7 * 86_400;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// An open condition no declared action addresses, from the pass record.
-    NoLever,
-    /// Every candidate failed inside its back-off, from the pass record.
-    Exhausted,
+    /// A gap that stands: paged at most once per window, and noted when its evidence changes.
+    Standing,
     /// A condition the kind declares page-on-raise, raised at `since`.
     Raised { since: String },
-    /// The goodput pass's record is older than the dead-man allows.
-    DeadMan,
 }
 
 /// One decision a page asks, with the default taken if nobody answers.
@@ -69,14 +65,12 @@ impl Candidate {
         hash(&[&self.steps.join("\n")])
     }
 
-    /// The row key for one of its conditions: the source keeps a raise's rows and each pass-record
-    /// source's window apart, so one never resets or notes over another.
+    /// The row key for one of its conditions: the source keeps a raise's rows and a standing gap's
+    /// window apart, so one never resets or notes over another.
     fn key(&self, condition: &str) -> String {
         let source = match self.source {
-            Source::NoLever => "nolever",
-            Source::Exhausted => "exhausted",
+            Source::Standing => "standing",
             Source::Raised { .. } => "raised",
-            Source::DeadMan => "deadman",
         };
         format!("{source}:{condition}")
     }
@@ -226,10 +220,10 @@ pub fn noted(rows: &[Row], c: &Candidate, now: i64) -> Vec<Row> {
 mod tests {
     use super::*;
 
-    fn nolever(conds: &[&str], steps: &[&str]) -> Candidate {
+    fn standing(conds: &[&str], steps: &[&str]) -> Candidate {
         let mut c = Candidate::new(
             "DwarfFleet/repo-b",
-            Source::NoLever,
+            Source::Standing,
             conds.iter().map(|s| s.to_string()).collect(),
             Decision { question: "q".into(), default: "d".into() },
         );
@@ -240,8 +234,8 @@ mod tests {
     #[test_id(tk2lxoa)]
     #[test]
     fn identity_is_section_conditions_and_decision_never_the_steps() {
-        let a = nolever(&["B", "A"], &["hold-member: refused"]);
-        let b = nolever(&["A", "B", "A"], &["concurrency: failed"]);
+        let a = standing(&["B", "A"], &["hold-member: refused"]);
+        let b = standing(&["A", "B", "A"], &["concurrency: failed"]);
         assert_eq!(a.conditions, ["A", "B"]);
         assert_eq!(a.identity(), b.identity());
         assert_ne!(a.evidence(), b.evidence());
@@ -253,7 +247,7 @@ mod tests {
     #[test_id(tk1ug0x)]
     #[test]
     fn rows_round_trip_and_a_malformed_row_is_dropped() {
-        let c = nolever(&["A"], &[]);
+        let c = standing(&["A"], &[]);
         let rows = sent(&[], &c, "sp-ask", 1000);
         assert_eq!(parse(&render(&rows)), rows);
         assert!(parse("junk\nx|y\t5\na|b|c|d|e\tnot-a-number\n").is_empty());
@@ -262,16 +256,16 @@ mod tests {
     #[test_id(t2n425d)]
     #[test]
     fn a_page_is_capped_per_condition_type_and_a_changed_one_is_a_note() {
-        let c = nolever(&["A"], &["s1"]);
+        let c = standing(&["A"], &["s1"]);
         assert_eq!(decide(&[], &c, 1000), Verdict::Send);
         let rows = sent(&[], &c, "sp-ask", 1000);
         assert_eq!(decide(&rows, &c, 1060), Verdict::Quiet);
-        let changed = nolever(&["A"], &["s2"]);
+        let changed = standing(&["A"], &["s2"]);
         assert_eq!(decide(&rows, &changed, 1120), Verdict::Note { ask: "sp-ask".into() });
         let rows = noted(&rows, &changed, 1120);
         assert_eq!(decide(&rows, &changed, 1180), Verdict::Quiet, "a note is added once");
         assert_eq!(rows[0].sent, 1000, "a note keeps the window's start");
-        assert_eq!(decide(&rows, &nolever(&["A", "B"], &["s2"]), 1200), Verdict::Send, "a second condition type pages");
+        assert_eq!(decide(&rows, &standing(&["A", "B"], &["s2"]), 1200), Verdict::Send, "a second condition type pages");
         assert_eq!(decide(&rows, &c, 1000 + REMINDER_S), Verdict::Send, "the window ends");
     }
 
@@ -289,19 +283,16 @@ mod tests {
 
     #[test_id(t1cwwhp)]
     #[test]
-    fn a_raise_and_a_pass_record_entry_on_one_section_keep_their_own_rows() {
+    fn a_raise_and_a_standing_gap_on_one_section_keep_their_own_rows() {
         let raise = Candidate::new("DwarfFleet/repo-b", Source::Raised { since: "t1".into() }, vec!["A".into()], Decision { question: "r".into(), default: "d".into() });
-        let lever = nolever(&["A"], &["s1"]);
-        let mut exhausted = nolever(&["A"], &["s1"]);
-        exhausted.source = Source::Exhausted;
-        exhausted.decision.question = "e".into();
+        let lever = standing(&["A"], &["s1"]);
         let mut rows = Vec::new();
-        for c in [&lever, &raise, &exhausted] {
+        for c in [&lever, &raise] {
             assert_eq!(decide(&rows, c, 1000), Verdict::Send);
             rows = sent(&rows, c, "sp-ask", 1000);
         }
         for t in [1060, 1120, 1180] {
-            for c in [&lever, &raise, &exhausted] {
+            for c in [&lever, &raise] {
                 assert_eq!(decide(&rows, c, t), Verdict::Quiet, "{:?} at {t}", c.source);
             }
         }
@@ -310,7 +301,7 @@ mod tests {
     #[test_id(tr9l08g)]
     #[test]
     fn the_body_carries_the_evidence_one_decision_and_the_runbook() {
-        let mut c = nolever(&["StackedOnUndrivenParent"], &["hold-member: refused (no-hold-target)"]);
+        let mut c = standing(&["StackedOnUndrivenParent"], &["hold-member: refused (no-hold-target)"]);
         c.facts.push("distance: 3.0".into());
         let b = c.body();
         for want in ["## Question\nq", "## Default\nd", "distance: 3.0", "- hold-member: refused", "docs/runbooks/reconciler.md#stackedonundrivenparent"] {

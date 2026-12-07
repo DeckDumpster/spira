@@ -9,6 +9,7 @@ mod fixture_schema;
 mod profile_tasks;
 mod reconciler_backstop;
 mod reconciler_duties;
+mod reconciler_moved;
 mod reconciler_rows;
 mod reconciler_table;
 mod reconciler_transitions;

@@ -9,7 +9,7 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
-pub const LOOP_PULSE: [(&str, &str); 3] = [("SP_SENTINEL_AGE", "sentinel-pass"), ("SP_OPS_AGE", "persona.ops"), ("SP_HEIMDALL_AGE", "reconcile.heimdall")];
+pub const LOOP_PULSE: [(&str, &str); 3] = [("SP_SENTINEL_AGE", "sentinel-pass"), ("SP_OPS_AGE", "persona.ops"), ("SP_HEIMDALL_AGE", "heimdall.watch")];
 
 /// `content` (a `cockpit.env` body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
 /// reply; a task the reply does not time, or no reply, is `?`.
@@ -23,32 +23,16 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
     out
 }
 
-pub const GOODPUT_TASK: &str = "reconcile.goodput";
-
 /// The tasks [`with_scheduler`] reads, for a `scheduler tasks` request.
 pub fn reply_tasks() -> Vec<&'static str> {
-    LOOP_PULSE.iter().map(|(_, task)| *task).chain([GOODPUT_TASK, spira_config::scheduler_link::COCKPIT_WRITER_TASK]).collect()
-}
-
-/// `content` with `SP_GP_OVERDUE` set to how many seconds the goodput task's earliest owed wake is
-/// overdue at `now` (0 when it is owed none), and `SP_GP_PASS_AT` to when the task last observed;
-/// each is `?` with no reply, no such task, or no such time.
-pub fn with_goodput_wake(content: &str, reply: Option<&str>, now: i64) -> String {
-    let mut out: String = content.lines().filter(|l| !l.starts_with("SP_GP_OVERDUE=") && !l.starts_with("SP_GP_PASS_AT=")).map(|l| format!("{l}\n")).collect();
-    let observed = reply.and_then(|r| spira_config::ticked::observed_at_secs(r, GOODPUT_TASK)).map_or("?".to_string(), |s| s.to_string());
-    out.push_str(&format!("SP_GP_PASS_AT='{observed}'\n"));
-    let overdue = reply
-        .and_then(|r| spira_config::ticked::overdue_secs(r, GOODPUT_TASK, now.max(0) as u64 * 1000))
-        .map_or("?".to_string(), |s| s.to_string());
-    out.push_str(&format!("SP_GP_OVERDUE='{overdue}'\n"));
-    out
+    LOOP_PULSE.iter().map(|(_, task)| *task).chain([spira_config::scheduler_link::COCKPIT_WRITER_TASK]).collect()
 }
 
 /// What a live view takes from one `scheduler tasks` reply of [`reply_tasks`] (`None`: no answer) over a
 /// `cockpit.env` body: the body with the loop times, and how far the cockpit writer's owed wake
 /// is overdue at `now`.
 pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, Option<i64>) {
-    (with_goodput_wake(&with_loop_pulse(content, reply), reply, now), spira_config::scheduler_link::cockpit_writer_overdue(reply, now))
+    (with_loop_pulse(content, reply), spira_config::scheduler_link::cockpit_writer_overdue(reply, now))
 }
 
 #[derive(Clone, Copy)]
@@ -152,7 +136,7 @@ mod tests {
     #[test_id(t0y1tol)]
     #[test]
     fn a_value_that_is_not_a_time_and_a_key_that_holds_no_age_pass_through() {
-        for (key, value) in [("SP_RATELIM_AGE", "?"), ("SP_AWAITING_AGE", "-"), ("SP_GP_PASS_AT", "1800000000"), ("SP_AWAITING_N", "1"), ("SP_DWARF0_BEAD", "sp-a")] {
+        for (key, value) in [("SP_RATELIM_AGE", "?"), ("SP_AWAITING_AGE", "-"), ("SP_AWAITING_N", "1"), ("SP_DWARF0_BEAD", "sp-a")] {
             assert_eq!(age_form(key, value, NOW), value, "{key}");
         }
     }
@@ -164,27 +148,6 @@ mod tests {
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
         assert_eq!(out, "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\nSP_HEIMDALL_AGE='?'\n");
         assert!(with_loop_pulse("", None).contains("SP_SENTINEL_AGE='?'"));
-    }
-
-    #[test_id(t3m9wp4)]
-    #[test]
-    fn the_goodput_wake_is_the_overdue_seconds_of_the_tasks_earliest_owed_wake() {
-        let at = |row: &str| with_goodput_wake("SP_GP_OVERDUE='9'\nSP_X='1'\n", Some(&format!(r#"{{"tasks":[{row}]}}"#)), NOW);
-        assert_eq!(at(r#"{"name":"reconcile.goodput","next_due_at":null}"#), "SP_X='1'\nSP_GP_PASS_AT='?'\nSP_GP_OVERDUE='0'\n");
-        assert!(at(&format!(r#"{{"name":"reconcile.goodput","next_due_at":{}}}"#, (NOW - 200) * 1000)).contains("SP_GP_OVERDUE='200'"));
-        assert!(at(r#"{"name":"other"}"#).contains("SP_GP_OVERDUE='?'"));
-        assert!(with_goodput_wake("", None, NOW).contains("SP_GP_OVERDUE='?'"));
-    }
-
-    #[test_id(tw3p8ka)]
-    #[test]
-    fn the_pass_age_counts_from_the_tasks_last_observe_whatever_the_content_holds() {
-        let at = |row: &str| with_goodput_wake("SP_GP_PASS_AT='1000000000'\nSP_X='1'\n", Some(&format!(r#"{{"tasks":[{row}]}}"#)), NOW);
-        let seen = at(&format!(r#"{{"name":"reconcile.goodput","observed_at":{}}}"#, (NOW - 30) * 1000));
-        assert_eq!(seen.matches("SP_GP_PASS_AT=").count(), 1, "{seen}");
-        assert!(seen.contains(&format!("SP_GP_PASS_AT='{}'", NOW - 30)), "{seen}");
-        assert!(at(r#"{"name":"reconcile.goodput"}"#).contains("SP_GP_PASS_AT='?'"));
-        assert!(with_goodput_wake("SP_GP_PASS_AT='1000000000'\n", None, NOW).contains("SP_GP_PASS_AT='?'"));
     }
 
     #[test_id(tsa8nyj)]
@@ -207,7 +170,6 @@ mod tests {
         let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (NOW - 3) * 1000, (NOW - 40) * 1000);
         let (content, age) = with_scheduler("SP_AT='1000000000'\n", Some(&reply), NOW);
         assert_eq!(age, Some(3));
-        assert!(content.contains("SP_GP_OVERDUE='?'"), "no goodput row in the reply: {content}");
         let idle = r#"{"tasks":[{"name":"cockpit-tier-5s","next_due_at":null,"last_fired_at":1}]}"#;
         assert_eq!(with_scheduler("", Some(idle), NOW).1, Some(0), "a writer owed no wake is idle, not late");
         assert_eq!(crate::health::model::Snapshot::parse_at(&content, NOW).get("SP_SENTINEL_AGE"), Some("40"));
