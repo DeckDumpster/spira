@@ -118,7 +118,7 @@ fn perf_world(lc_list_ms: u64) -> String {
 }
 
 fn perf_task() -> perf::WatchPerf {
-    perf::WatchPerf::new(perf::Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() })
+    perf::WatchPerf::new(perf::Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, run: "r".into() })
 }
 
 fn perf_row(fx: Arc<Effects>) -> Row {
