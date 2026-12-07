@@ -34,7 +34,7 @@ fn create<B: state_store::Backend>(s: &Store<B>, id: &str, repo: &str, at: i64) 
 }
 
 /// `id` claimed at `at`, and submitted at `submit` when given; WORKING otherwise.
-fn work(s: &Store<MemBackend>, id: &str, repo: &str, at: i64, submit: Option<i64>) {
+fn work<B: state_store::Backend>(s: &Store<B>, id: &str, repo: &str, at: i64, submit: Option<i64>) {
     create(s, id, repo, at - 10);
     let claim = BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: at + 1_000_000, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None };
     let (out, fence) = s.claim(id, &ev(BeadState::Ready, version(s, id), claim, at), &req(&format!("claim-{id}"))).unwrap();
@@ -684,7 +684,7 @@ fn a_stay_ending_in_the_window_is_reported_and_one_with_no_entry_in_the_index_is
     assert!(s.loop_transitions(3_000, 600).unwrap().stays.is_empty(), "left before the window");
 }
 
-fn landed_at(s: &Store<MemBackend>, id: &str, from: BeadState, kind: BeadEventKind, at: i64) {
+fn landed_at<B: state_store::Backend>(s: &Store<B>, id: &str, from: BeadState, kind: BeadEventKind, at: i64) {
     let out = s.apply(id, &ev(from, version(s, id), kind, at), &req(&format!("land-{id}"))).unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
 }
@@ -834,60 +834,111 @@ fn prime_dwell_covers_the_window_in_bounded_calls_and_returns() {
 
 /// Caps a wait that only a call stuck behind the held read can reach.
 const STUCK: std::time::Duration = std::time::Duration::from_secs(5);
+const WINDOW: u64 = 100_000;
 
-/// Runs `call` while the start-up read of a day on `z` is held after some of its window, then
-/// lets the read finish. The call's answer, and the lowest `events/` key the call itself read.
-fn while_the_start_up_read_is_held<T: Send>(z: &Sized, call: impl FnOnce(&Store<Counting<state_store_sqlite::SqliteBackend>>) -> T + Send) -> (T, Option<String>) {
-    let (s, now) = (&z.store, z.now);
+/// `sp-r` certified at 2000, cut at 2300 and landed at 2800, the entry and exit far enough apart
+/// in the log that two-revision chunks read them in different calls; `sp-a` claimed at 3000.
+fn chunked_log() -> Store<Counting<MemBackend>> {
+    let clock = VirtualClock::new(0);
+    let c = Contract::open(Counting::new(MemBackend::new()), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
+    let mut s = Store::new(c, FLOOR_MS);
+    s.dwell_chunk_revs = 2;
+    s.create("sp-r", Some("harness"), Some(TIP), 1_000, &req("cr")).unwrap();
+    landed_at(&s, "sp-r", BeadState::Submitted, BeadEventKind::GatePass { tip: TIP.into(), gate_key: "k".into() }, 2_000);
+    for i in 0..4 {
+        create(&s, &format!("sp-f{i}"), "harness", 2_100 + i);
+    }
+    s.apply("sp-r", &ev(BeadState::Certified, version(&s, "sp-r"), BeadEventKind::Deliver, 2_300), &req("dr")).unwrap();
+    s.apply("sp-r", &ev(BeadState::InDelivery, version(&s, "sp-r"), BeadEventKind::Delivered { merge_sha: TIP.into(), proof: "p".into() }, 2_800), &req("lr")).unwrap();
+    work(&s, "sp-a", "harness", 3_000, None);
+    s
+}
+
+/// Runs `read` on its own thread, holds it after `skip` of its audit range reads, runs `call`
+/// while it is held, then lets it finish. The call's answer, and the `events/` keys it read.
+fn while_held<T: Send>(
+    s: &Store<Counting<MemBackend>>,
+    skip: usize,
+    read: impl FnOnce() + Send,
+    call: impl FnOnce() -> T + Send,
+) -> (T, Vec<String>) {
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let (start, started) = std::sync::mpsc::channel::<()>();
-        let prime = scope.spawn(move || {
+        let reader = scope.spawn(move || {
             started.recv().unwrap();
-            s.prime_dwell(|| now, 86_400, s.dwell_chunk_revs as usize * 10).unwrap()
+            read()
         });
-        *s.contract().backend().held.lock().unwrap() = Some(Held { holder: prime.thread().id(), skip: 30, entered: entered_tx, release: released });
+        let backend = s.contract().backend();
+        *backend.held.lock().unwrap() = Some(Held { holder: reader.thread().id(), skip, entered: entered_tx, release: released });
+        backend.seen.lock().unwrap().clear();
         start.send(()).unwrap();
-        entered.recv_timeout(STUCK).expect("the start-up read reached the hold");
-        s.contract().backend().seen.lock().unwrap().clear();
+        entered.recv_timeout(STUCK).expect("the read reached the hold");
+        let before = std::mem::take(&mut *backend.seen.lock().unwrap());
+        assert!(skip == 0 || !before.is_empty(), "the recorder sees what the held read read");
         let (answered_tx, answered) = std::sync::mpsc::channel();
-        scope.spawn(move || answered_tx.send(call(s)));
+        scope.spawn(move || answered_tx.send(call()));
         let answer = answered.recv_timeout(STUCK);
-        let lowest = s.contract().backend().seen.lock().unwrap().iter().min().cloned();
+        let by_call = std::mem::take(&mut *backend.seen.lock().unwrap());
         release.send(()).unwrap();
-        prime.join().unwrap();
-        (answer.expect("the call did not return while the start-up read was held"), lowest)
+        reader.join().unwrap();
+        (answer.expect("the call did not return while the start-up read was held"), by_call)
     })
+}
+
+fn start_up_read(s: &Store<Counting<MemBackend>>) {
+    s.prime_dwell(|| 4_000, WINDOW, 2).unwrap();
 }
 
 #[test_id(t0mn0fz)]
 #[test]
 fn dwell_answers_short_without_waiting_while_the_start_up_read_is_held() {
-    let z = sized(CHUNKED);
-    let now = z.now;
-    let head = z.store.contract().head().unwrap();
-    let ((code, out), lowest) = while_the_start_up_read_is_held(&z, |s| verbs::run(s, &["dwell".into(), "--window".into(), "86400".into(), "--now".into(), now.to_string()]));
+    let s = chunked_log();
+    let argv = ["dwell", "--window", "100000", "--now", "4000"].map(String::from);
+    let ((code, out), by_call) = while_held(&s, 4, || start_up_read(&s), || verbs::run(&s, &argv));
     assert_eq!(code, 0, "{out}");
     let d: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(d["complete"], false, "{d}");
     let horizon = d["horizon"].as_i64().unwrap();
-    assert!(horizon < now && horizon > now - 86_400, "the horizon it holds, part-way: {d}");
-    assert!(!d["last"].as_object().unwrap().is_empty(), "what the index already holds: {d}");
-    assert!(lowest.is_none_or(|k| k > state_store::events_key(head)), "the call read behind the index's low revision");
-    let after = z.store.dwell(now, 86_400, None).unwrap();
+    assert!(horizon > 2_000 && horizon < 4_000, "the horizon it holds, part-way: {d}");
+    assert_eq!(d["last"]["harness"]["Claim"], 3_000, "what the index already holds: {d}");
+    assert_eq!(by_call, Vec::<String>::new(), "the call read behind the index's low revision");
+    let after = s.dwell(4_000, WINDOW, None).unwrap();
     assert!(after.complete, "the released read finishes the window: {after:?}");
-    assert_eq!(after.last, z.last);
+    assert_eq!((after.last["harness"]["Delivered"], after.last["harness"]["Claim"]), (2_800, 3_000), "{after:?}");
 }
 
 #[test_id(tfak3d2)]
 #[test]
 fn loop_transitions_answers_short_without_waiting_while_the_start_up_read_is_held() {
-    let z = sized(CHUNKED);
-    let now = z.now;
-    let head = z.store.contract().head().unwrap();
-    let (t, lowest) = while_the_start_up_read_is_held(&z, |s| s.loop_transitions(now, 86_400).unwrap());
-    assert!(!t.complete && t.horizon < now && t.horizon > now - 86_400, "{t:?}");
-    assert!(lowest.is_none_or(|k| k > state_store::events_key(head)), "the call read behind the index's low revision");
-    assert!(z.store.loop_transitions(now, 86_400).unwrap().complete);
+    let s = chunked_log();
+    let (t, by_call) = while_held(&s, 4, || start_up_read(&s), || s.loop_transitions(4_000, WINDOW).unwrap());
+    assert!(!t.complete && t.horizon > 2_000 && t.horizon < 4_000, "{t:?}");
+    assert_eq!(by_call, Vec::<String>::new(), "the call read behind the index's low revision");
+    let after = s.loop_transitions(4_000, WINDOW).unwrap();
+    assert!(after.complete, "{after:?}");
+    assert_eq!(after.stays, [(2_300, 300)], "a stay whose ends were read by different calls");
+    assert_eq!(after.arrivals, [super::super::Arrival { bead: "sp-r".into(), repo: "harness".into(), at: 2_800 }]);
+}
+
+#[test_id(ttv057u)]
+#[test]
+fn what_a_request_folds_while_a_read_is_held_is_kept_when_the_read_ends() {
+    let s = chunked_log();
+    s.warm_dwell(4_000, WINDOW, 0).unwrap();
+    let read = || {
+        s.warm_dwell(4_000, WINDOW, 1_000).unwrap();
+    };
+    let call = || {
+        landed_at(&s, "sp-a", BeadState::Working, BeadEventKind::ContentOnBase { proof: "ungated:x".into() }, 3_500);
+        s.dwell(4_000, WINDOW, Some(0)).unwrap()
+    };
+    let (during, _) = while_held(&s, 0, read, call);
+    assert_eq!(during.last["harness"]["Delivered"], 3_500, "{during:?}");
+    let after = s.dwell(4_000, WINDOW, Some(0)).unwrap();
+    assert_eq!((after.complete, after.scanned), (true, 0), "the held read did not move the index back: {after:?}");
+    assert_eq!(after.last["harness"]["Delivered"], 3_500, "{after:?}");
+    assert_eq!(after.last["harness"]["Claim"], 3_000, "{after:?}");
+    assert_eq!(after.landed_after["harness"].iter().map(|l| l.at).collect::<Vec<_>>(), [2_800]);
 }
