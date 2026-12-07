@@ -20,7 +20,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | A held landing, gate or queue lock whose recorded holder is dead or missing | Raises it, naming the lock and its record. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
-| `deploy-fault` | A recorded activation fault | Retries the activation at most once per interval; raises it. |
+| `deploy-fault` | A recorded activation fault | Clears a fault the release in force already contains. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `dolt-drop` | A burst of dropped store client connections | Raises it. |
