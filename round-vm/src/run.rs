@@ -1025,7 +1025,7 @@ SPIRA_TOML="$frozen_spec"
 export SPIRA_TOML
 release_red() {
     echo "round-vm: RELEASE-VERIFY: RED at $1 — the head's release cannot be built and verified, so it could not land:" >&2
-    grep -v '^ *$' ~/round-release.err | head -20 >&2
+    awk 'NF && (/is not declared/ || n++ < 20)' ~/round-release.err >&2
     exit 4
 }
 SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" target/release/spira-config validate > /dev/null 2> ~/round-release.err || release_red "config"
@@ -5024,7 +5024,21 @@ mod tests {
             assert!(REMOTE_SCRIPT.contains(&format!("release_red \"{step}\"")), "{step} failure is a named red");
         }
         assert!(REMOTE_SCRIPT.contains("RELEASE-VERIFY: RED at $1"));
-        assert!(REMOTE_SCRIPT.contains("grep -v '^ *$' ~/round-release.err | head -20 >&2\n    exit 4"));
+        assert!(REMOTE_SCRIPT.contains("~/round-release.err >&2\n    exit 4"));
+    }
+
+    #[test_id(tfhywcs)]
+    #[test]
+    fn a_release_red_names_every_undeclared_key_past_its_line_cap() {
+        let d = TempDir::new();
+        let lines: String = (1..=30).map(|i| format!("warning: w{i}\n")).chain((1..=30).map(|i| format!("K{i} is not declared\n"))).collect();
+        std::fs::write(d.path().join("round-release.err"), lines).unwrap();
+        let script = format!("{}\nrelease_red config", script_fn("release_red"));
+        let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{err}");
+        assert!((1..=30).all(|i| err.contains(&format!("K{i} is not declared"))), "{err}");
+        assert!(err.contains("w20\n") && !err.contains("w21\n"), "other lines stay capped: {err}");
     }
 
     #[test_id(t4544na)]
