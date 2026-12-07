@@ -41,7 +41,7 @@ fn setting(text: &str, key: &str) -> Option<String> {
     text.lines()
         .map(str::trim)
         .filter_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-        .last()
+        .next_back()
         .map(str::to_string)
 }
 
