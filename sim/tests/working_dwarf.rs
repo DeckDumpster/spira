@@ -25,8 +25,11 @@ const BEAD: &str = "sp-dwarf";
 /// The hourly proof of the alarms' delivery path: its act's outcome is a turn of its own.
 const REAL_AT_IDLE: &str = "incident.probe";
 
+/// What a source submits, and when.
+type Script<T> = Vec<(u64, T)>;
+
 /// A minute of a working dwarf: its renewal and a fact reach the store, and its log and leases are written.
-fn activity(run: &std::path::Path, from: u64, until: u64) -> (Vec<(u64, StoreChanged)>, Vec<(u64, FileChanged)>) {
+fn activity(run: &std::path::Path, from: u64, until: u64) -> (Script<StoreChanged>, Script<FileChanged>) {
     let (mut store, mut files) = (vec![], vec![]);
     let mut rev = 1;
     for (n, at) in (from..until).step_by(MIN as usize).enumerate() {
