@@ -94,3 +94,15 @@ fn held_record(file: &File, path: &Path) -> Result<Option<Waiting>, String> {
     }
     serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
 }
+
+#[cfg(test)]
+mod writer_closing_tests {
+    #[test_id(tlrqsfy)]
+    #[test]
+    fn an_empty_record_whose_holder_has_gone_is_none() {
+        let state = testkit::TempDir::new("waiting-closing");
+        let path = crate::waiting::record_path(state.path());
+        let file = std::fs::File::create(&path).unwrap();
+        assert_eq!(crate::waiting::held_record(&file, &path), Ok(None));
+    }
+}

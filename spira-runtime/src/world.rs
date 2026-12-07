@@ -2160,8 +2160,11 @@ mod writer_grants_tests {
         let run = testkit::TempDir::new("grants-activating");
         let state = run.path().join("release");
         std::fs::create_dir_all(&state).unwrap();
-        let error = r#"{"checked_at":1,"writer":true,"missing":[],"error":"refused"}"#;
-        let activating = || serde_json::from_str::<serde_json::Value>(&crate::world::beside_activation(error.into(), run.path()).unwrap()).unwrap()["activating"].clone();
+        let sock = run.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(r#"{"checked_at":1,"writer":true,"missing":[],"error":"refused"}"#.into())));
+        let world = crate::world::World { run_dir: run.path().into(), lc_socket: sock, ..Default::default() };
+        let activating = || serde_json::from_str::<serde_json::Value>(&world.writer_grants_snapshot().unwrap()).unwrap()["activating"].clone();
         let held = release::waiting::begin(&state, "abc", &["lc-serve.service".into()]).unwrap();
         assert_eq!(activating(), serde_json::json!(true));
         drop(held);

@@ -1454,7 +1454,9 @@ fn a_verdict_taken_while_the_content_store_refused_is_taken_again_once_it_answer
     let Some(store) = Store::up() else { return };
     let id = store.create_bead();
     let mut gate = Gate::shut(&store);
-    let mut lc = Lc::with_keys(&store, "rg", &store.dir.join("rg.writer").display().to_string(), &[("SPIRA_BEADS_SQL_PORT", &gate.port.to_string())]);
+    let broker = testkit::broker::Broker::up();
+    let keys = [("SPIRA_BEADS_SQL_PORT", gate.port.to_string()), ("SPIRA_BROKER_SOCKET", broker.socket().display().to_string())];
+    let mut lc = Lc::with_keys(&store, "rg", &store.dir.join("rg.writer").display().to_string(), &keys.each_ref().map(|(k, v)| (*k, v.as_str())));
     gate.open();
     provision(&lc);
     lc.admin("admin-provision-writer");
@@ -1472,9 +1474,26 @@ fn a_verdict_taken_while_the_content_store_refused_is_taken_again_once_it_answer
         after.push_str(&line);
     }
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    let told = testkit::broker::Subscriber::to(broker.socket(), &["serve/writer-grants"]).recv();
+    assert_eq!(told.topic, "serve/writer-grants");
+    assert!(serde_json::from_slice::<serde_json::Value>(&told.payload).unwrap()["at"].as_u64().is_some());
     let verdict: serde_json::Value = serde_json::from_str(&lc.settled(&["writer-grants"], None).1).unwrap();
     assert!(verdict["error"].is_null(), "{verdict}");
     assert_eq!((&verdict["writer"], &verdict["missing"]), (&serde_json::json!(true), &serde_json::json!([])), "{verdict}");
+}
+
+#[test_id(txyxnuc)]
+#[test]
+fn a_served_verdict_that_names_a_missing_grant_stands_after_the_store_answers_again() {
+    let Some(store) = Store::up() else { return };
+    let id = store.create_bead();
+    let (mut lc, _) = provisioned_lc_with_watchd(&store, "kept");
+    store.sql("REVOKE INSERT, UPDATE, DELETE ON sptest.dependencies FROM 'spira_lc'@'%'");
+    lc.serve();
+    lc.admin("admin-provision-writer");
+    lc.shows(&id);
+    let verdict: serde_json::Value = serde_json::from_str(&lc.settled(&["writer-grants"], None).1).unwrap();
+    assert_eq!(verdict["missing"], serde_json::json!(["dependencies"]), "{verdict}");
 }
 
 #[test_id(tp7wq2k)]
