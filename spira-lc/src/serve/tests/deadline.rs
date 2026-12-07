@@ -126,6 +126,8 @@ fn a_write_the_server_cut_at_its_deadline_is_resent_under_its_id_and_applied_onc
     use std::io::{BufRead, Read, Write};
     let dir = testkit::TempDir::new("lc-serve-resend");
     let path = dir.join("sock");
+    let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+    let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     let r = rig(true, fifty_ms());
     let (door, notes) = (Arc::clone(&r.door), Arc::clone(&r.notes));
@@ -158,7 +160,7 @@ fn a_write_the_server_cut_at_its_deadline_is_resent_under_its_id_and_applied_onc
             notes.release();
         }
     });
-    let (code, out, err) = crate::client::configured(&[], || crate::client::forward_with(path.to_str().unwrap(), &["content", "note", "sp-a", "x"].map(String::from), None));
+    let (code, out, err) = spira_config::process::with_fresh(|| crate::client::forward_with(path.to_str().unwrap(), &["content", "note", "sp-a", "x"].map(String::from), None)).expect("the fixture resolves");
     assert_eq!(code, 0, "{out}{err}");
     let ids = ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 2, "cut once, then re-sent: {ids:?}");
