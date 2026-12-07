@@ -55,7 +55,6 @@ fn a_second_sweep_observe_with_nothing_moved_opens_no_ref_and_no_registration() 
         let control = testkit::opens_under(&roots, || drop(std::fs::read(&registration).unwrap()));
         assert_eq!(control.get(&registration), Some(&1), "positive control: {control:?}");
         walk(&f);
-        walk(&f);
         let opened = testkit::opens_under(&roots, || walk(&f));
         assert!(opened.is_empty(), "{opened:#?}");
     })
@@ -80,7 +79,6 @@ fn a_reaper_observe_reads_each_registration_at_most_once() {
         let mut rows: Vec<(String, String)> = TREES.iter().map(|n| (n.to_string(), "LANDED".to_string())).collect();
         rows.push(("sp-live01".into(), "WORKING".into()));
         *f.checkout_rows.lock().unwrap() = rows;
-        // Registrations as new as the test are read by content each time their key is asked.
         for name in [terminal::OBSERVE, stale::OBSERVE] {
             if name == stale::OBSERVE {
                 // Idle long enough that the merged questions are asked.
@@ -94,6 +92,15 @@ fn a_reaper_observe_reads_each_registration_at_most_once() {
                 }
             }
             observe(&f, name, "");
+            // A registration dated ahead is never settled, so each key asked for reads it again,
+            // however fast the test runs. HEAD's age is what the stale reaper calls idle.
+            let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+            let dated: &[&str] = if name == stale::OBSERVE { &["gitdir"] } else { &["gitdir", "HEAD"] };
+            for n in TREES {
+                for file in dated {
+                    std::fs::File::open(f.local.join(".git/worktrees").join(n).join(file)).unwrap().set_modified(ahead).unwrap();
+                }
+            }
             let (twice, read) = reread(&f, || drop(observe(&f, name, "")));
             assert!(read > 0, "positive control: {name} read a registration");
             assert!(twice.is_empty(), "{name}: {twice:#?}");

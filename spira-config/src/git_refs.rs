@@ -37,13 +37,9 @@ pub fn git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((gitdir, common))
 }
 
-/// The directories whose entries are renamed over when `refname` moves: the loose ref's parent
-/// under the common dir, and the common dir itself for `packed-refs`. A name outside `refs/` is
-/// read as a branch or a remote-tracking ref, as [`read_ref`] spells it. The parent may not exist yet,
-/// and a linked worktree's `commondir` is resolved lexically so every spelling of one directory is one path.
-pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
-    let Some((_, common)) = git_dirs(root) else { return vec![] };
-    let common = common.components().fold(PathBuf::new(), |mut p, c| {
+/// `path` with each `..` taken against the component before it, so one directory has one spelling.
+fn lexical(path: &Path) -> PathBuf {
+    path.components().fold(PathBuf::new(), |mut p, c| {
         match c {
             std::path::Component::ParentDir if p.file_name().is_some() => {
                 p.pop();
@@ -51,7 +47,16 @@ pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
             c => p.push(c),
         }
         p
-    });
+    })
+}
+
+/// The directories whose entries are renamed over when `refname` moves: the loose ref's parent
+/// under the common dir, and the common dir itself for `packed-refs`. A name outside `refs/` is
+/// read as a branch or a remote-tracking ref, as [`read_ref`] spells it. The parent may not exist yet,
+/// and a linked worktree's `commondir` is resolved lexically so every spelling of one directory is one path.
+pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
+    let Some((_, common)) = git_dirs(root) else { return vec![] };
+    let common = lexical(&common);
     let spellings = if refname.starts_with("refs/") { vec![refname.to_string()] } else { vec![format!("refs/heads/{refname}"), format!("refs/remotes/{refname}")] };
     let mut paths: Vec<PathBuf> = spellings.iter().filter_map(|r| common.join(r).parent().map(Path::to_path_buf)).collect();
     paths.push(common);
@@ -467,16 +472,11 @@ pub fn registrations_digest(repo: &Path) -> Option<u64> {
     Some(h.finish())
 }
 
-/// The checkout whose refs and registrations a linked worktree at `path` shares, told from its
-/// `.git` file alone; `path` itself when it is no linked worktree of a `.git` directory.
+/// The checkout whose refs and registrations a linked worktree at `path` shares; `path` itself
+/// when its common dir is not a `.git` directory.
 pub fn owning_checkout(path: &Path) -> PathBuf {
-    let owner = || {
-        let text = fs::read_to_string(path.join(".git")).ok()?;
-        let gitdir = path.join(text.strip_prefix("gitdir:")?.trim());
-        let worktrees = gitdir.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
-        worktrees.parent().filter(|c| c.file_name().is_some_and(|n| n == ".git"))?.parent().map(Path::to_path_buf)
-    };
-    owner().unwrap_or_else(|| path.to_path_buf())
+    let owner = git_dirs(path).map(|(_, common)| lexical(&common)).filter(|c| c.file_name().is_some_and(|n| n == ".git"));
+    owner.and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A digest of what every ref says: `packed-refs`, `HEAD` and each ref file under `refs/`, by name
@@ -646,6 +646,44 @@ mod tests {
 
     fn sha(c: char) -> String {
         c.to_string().repeat(40)
+    }
+
+    #[test_id(takk0tz)]
+    #[test]
+    fn a_registration_changed_after_it_settled_moves_the_repository_key() {
+        let d = testkit::TempDir::new("registrations-settled");
+        let common = d.path().join(".git");
+        let a = common.join("worktrees/a");
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(a.join("gitdir"), "/x/a/.git\n").unwrap();
+        fs::write(a.join("HEAD"), sha('a')).unwrap();
+        // Read twice once settled, so the second answer comes from what was cached.
+        let settled = || {
+            testkit::settle_git_refs(d.path());
+            let key = repository_key(d.path()).unwrap();
+            assert_eq!(repository_key(d.path()).unwrap(), key);
+            key
+        };
+        let mut before = settled();
+        let mut moves = |what: &str, change: &dyn Fn()| {
+            change();
+            assert_ne!(repository_key(d.path()).unwrap(), before, "{what}");
+            before = settled();
+        };
+        moves("HEAD renamed over", &|| {
+            fs::write(a.join("HEAD.lock"), sha('b')).unwrap();
+            fs::rename(a.join("HEAD.lock"), a.join("HEAD")).unwrap();
+        });
+        moves("gitdir rewritten in place", &|| fs::write(a.join("gitdir"), "/y/a/.git\n").unwrap());
+        moves("locked made", &|| fs::write(a.join("locked"), "").unwrap());
+        moves("locked removed", &|| fs::remove_file(a.join("locked")).unwrap());
+        moves("a registration added", &|| {
+            fs::create_dir(common.join("worktrees/b")).unwrap();
+            fs::write(common.join("worktrees/b/HEAD"), sha('c')).unwrap();
+        });
+        moves("a registration removed", &|| fs::remove_dir_all(common.join("worktrees/b")).unwrap());
     }
 
     #[test_id(tdi8uq7)]
