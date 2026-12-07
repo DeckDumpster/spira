@@ -478,6 +478,7 @@ name = "dwarf"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "gate",
  "libc",
  "lifecycle",
  "ports",

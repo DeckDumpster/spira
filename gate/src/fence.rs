@@ -168,6 +168,16 @@ pub fn silent(expected: &[String], out: &str) -> Vec<String> {
         .collect()
 }
 
+/// The fences of `expected` that `out` says checked 0, for a run too red to print them all.
+pub fn zeroed(expected: &[String], out: &str) -> Vec<String> {
+    let seen = lines(out);
+    expected
+        .iter()
+        .filter(|f| seen.get(f.as_str()).is_some_and(|(n, _)| *n == 0))
+        .cloned()
+        .collect()
+}
+
 /// `name=n unit, …` over `expected`, for the PASS message.
 pub fn summary(expected: &[String], out: &str) -> String {
     let seen = lines(out);

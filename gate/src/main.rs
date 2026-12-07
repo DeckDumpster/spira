@@ -54,6 +54,9 @@ fn main() {
     if argv.first().map(String::as_str) == Some("grafana-log") {
         std::process::exit(gate::grafana_log::main());
     }
+    if argv.first().map(String::as_str) == Some("lint-run") {
+        std::process::exit(gate::lint_run::main(&argv[1..]));
+    }
     if argv.first().map(String::as_str) == Some("fence-run") {
         std::process::exit(gate::fences::run_main(&argv[1..]));
     }

@@ -883,7 +883,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         }
         let ran_from = std::time::Instant::now();
         let path_env = work::trusted::join_path(&dirs);
-        let shell_vars: Vec<(String, String)> = shell.map(|s| s.row_vars().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        let shell_vars = work::row_vars(shell, &log.bead);
         let out = if prog == "cargo" {
             let timeout = work::trusted::resolve("timeout", &work::trusted::process_dirs(false)).unwrap_or_else(|| std::path::PathBuf::from("timeout"));
             let mut bounded = vec![timeout.to_string_lossy().into_owned(), secs, exe.to_string_lossy().into_owned()];

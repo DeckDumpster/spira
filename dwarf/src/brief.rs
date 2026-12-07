@@ -394,7 +394,7 @@ pub fn fast_tier_red_brief(digest: &str) -> String {
         return String::new();
     }
     let repro = if crate::fast_tier::names_lint(d) {
-        "Reproduce with the INSTALLED linter, the one that judged you (not `cargo run -p spira-lint`): `spira-lint --diff <base>` from your worktree, before you submit. Resubmitting an unchanged tip is refused."
+        "Reproduce with `work checks` before you submit: its spira-lint row runs the gate's own lint step, with the gate's deny list and your item. Resubmitting an unchanged tip is refused."
     } else {
         "Reproduce with `cargo check` before you submit."
     };

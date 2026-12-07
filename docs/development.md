@@ -218,7 +218,7 @@ examined nothing fails instead of passing.
 
 | Fence | What it refuses | Run it with |
 |---|---|---|
-| `spira-lint` | 76 rules over one walk of the tree; the conventions section below lists the important ones. | `bash spira/lint-staged.sh --tree` builds this tree's `spira-lint` and runs it under the fixture config. Add `--only <rule>` for one rule, `--diff <rev>` for findings on changed lines only. |
+| `spira-lint` | 76 rules over one walk of the tree; the conventions section below lists the important ones. | `gate lint-run --tree . --base <rev>` runs the `gate.steps` lint step as the gate does, or `work checks`. For one rule, `spira-lint --only <rule>`. |
 | `lifecycle-guard` | Code that reads or writes lifecycle state by any path other than `spira-lc`. | `lifecycle-guard --gate .` |
 | `spira/build-fence.sh` | A change to a manifest or crate source that does not compile. | Run by the gate; `make build` is the same compile. |
 | `gate fixture-config` | A fixture config that does not resolve against the tree's registry. | `gate fixture-config --tree . --base <rev>` |

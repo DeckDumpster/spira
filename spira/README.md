@@ -73,7 +73,7 @@ are rules of `spira-lint`.
 
 | File | What it does | What calls it |
 |---|---|---|
-| `lint-staged.sh` | Runs `spira-lint` under the tree's fixture config and staged config delta. With `--tree` it builds the tree's own `spira-lint` first. | `gate.steps`, `.spira/checks.toml` |
+| `lint-staged.sh` | Runs `spira-lint` under the tree's fixture config and staged config delta. | `gate.steps` |
 | `build-fence.sh` | Compiles the workspace (`make build`) when the diff touches a manifest, a crate source, the toolchain pin or the `Makefile`; skips otherwise. Exits 2 when it is given no diff to read. | `gate.steps`, the dwarf fast tier |
 | `boundary.sh` | Renders the `boundary` ownership table into the documents that publish it (`render`, `write`, `check`, `sync`). `check` exits 1 when the repository README's region is stale. | `gate.steps` (`check`), `queue` at a local landing (`sync`) |
 | `round-image-preflight.sh` | When a diff touches a round VM image recipe input, runs the image setup inside a throwaway base-OS container. `round-vm preflight-plan` decides whether it runs. | `gate.steps` |

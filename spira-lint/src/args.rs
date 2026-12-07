@@ -12,6 +12,7 @@ pub struct Args {
     pub emit_allow: bool,
     pub findings_file: Option<PathBuf>,
     pub deny_list: Option<String>,
+    pub registry_waived: bool,
     pub gate_bead: Option<String>,
 }
 
@@ -26,10 +27,12 @@ pub fn parse_args(
     default_base: Option<String>,
 ) -> Result<Parsed, String> {
     let mut out = Args {
-        base: default_base,
+        base: default_base.clone(),
         ..Args::default()
     };
-    let mut args = argv;
+    let argv: Vec<String> = argv.collect();
+    let old_fast_tier = matches!(argv.as_slice(), [flag, base] if flag == "--diff" && default_base.as_ref() == Some(base));
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--root" => out.root = args.next().map(PathBuf::from),
@@ -56,6 +59,10 @@ pub fn parse_args(
             _ => return Err(format!("spira-lint: unknown argument {a}\n{USAGE}")),
         }
     }
+    // Two callers in a release older than this refusal name no deny list, and refusing them reds
+    // every branch they judge: a round (--findings) and the fast tier (`--diff <base>` alone, on
+    // the base it also exports). The orphan rule then reports `checked 0`, which the gate reads as a failure.
+    out.registry_waived = out.deny_list.is_none() && (out.findings_file.is_some() || old_fast_tier);
     Ok(Parsed::Run(out))
 }
 
@@ -89,6 +96,33 @@ mod tests {
             panic!()
         };
         assert_eq!(a.deny_list.as_deref(), Some("x/deny"));
+    }
+
+    #[test_id(tkkonvj)]
+    #[test]
+    fn a_findings_run_waives_the_registry_only_when_it_names_no_deny_list() {
+        let waived = |a: &[&str]| match parse_args(argv(a), None) {
+            Ok(Parsed::Run(a)) => a.registry_waived,
+            other => panic!("{other:?}"),
+        };
+        assert!(waived(&["--findings", "f"]));
+        assert!(!waived(&["--findings", "f", "--deny-list", "d"]));
+        assert!(!waived(&["--diff", "b"]));
+    }
+
+    #[test_id(tgkqx8l)]
+    #[test]
+    fn the_fast_tier_of_a_release_older_than_the_refusal_waives_the_registry() {
+        let waived = |a: &[&str], env: Option<&str>| match parse_args(argv(a), env.map(String::from)) {
+            Ok(Parsed::Run(a)) => a.registry_waived,
+            other => panic!("{other:?}"),
+        };
+        assert!(waived(&["--diff", "b"], Some("b")));
+        assert!(!waived(&["--diff", "b"], Some("other")));
+        assert!(!waived(&["--diff", "b"], None), "a builder's reproduce line is refused");
+        assert!(!waived(&["--base", "b"], Some("b")));
+        assert!(!waived(&["--diff", "b", "--deny-list", "d"], Some("b")));
+        assert!(!waived(&["--diff", "b", "--only", "r"], Some("b")), "the old call has no other argument");
     }
 
     #[test_id(tsd5s6w)]
