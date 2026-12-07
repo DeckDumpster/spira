@@ -549,14 +549,18 @@ fn landing_checkout(repo: &str) -> Option<(String, String)> {
     Some((root, landref))
 }
 
+/// Git in one checkout: arguments in, exit code and stdout out.
+type Git = dyn Fn(&[&str]) -> (i32, String);
+type Fetch = dyn Fn(&str, &str) -> (i32, String);
+
 /// The repository a submit's branch rules read: its landing ref and its git.
 struct SubmitCheckout {
     landref: String,
     base_fq: String,
     remote: Option<String>,
     prefix: Result<String, String>,
-    git: Box<dyn Fn(&[&str]) -> (i32, String)>,
-    fetch: Box<dyn Fn(&str, &str) -> (i32, String)>,
+    git: Box<Git>,
+    fetch: Box<Fetch>,
 }
 
 fn live_checkout(repo: &str) -> Option<SubmitCheckout> {
@@ -615,7 +619,7 @@ fn submit_tip(ports: SubmitPorts<'_>, row: &bead::LifecycleRow, tip: &str, gates
 fn held_stack(
     row: &bead::LifecycleRow,
     tip: &str,
-    git: Option<&dyn Fn(&[&str]) -> (i32, String)>,
+    git: Option<&Git>,
     read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
 ) -> Result<bead::LifecycleRow, (i32, String)> {
     let mut held = row.clone();
