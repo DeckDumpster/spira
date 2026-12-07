@@ -4,7 +4,7 @@
 extern crate spira_test_id;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use testkit::{git, ChildGuard, TempDir};
 
 struct Fixture {
@@ -53,12 +53,17 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect()
 }
 
-/// Runs fence-run and SIGKILLs it, and the git it started, while that git is writing the tree.
-fn kill_mid_checkout(f: &Fixture) {
-    let fifo = f.dir.join("checking-out");
+fn mkfifo(dir: &Path, name: &str) -> PathBuf {
+    let fifo = dir.join(name);
     let c_fifo = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    fifo
+}
+
+/// Runs fence-run and SIGKILLs it, and the git it started, while that git is writing the tree.
+fn kill_mid_checkout(f: &Fixture) {
+    let fifo = mkfifo(&f.dir, "checking-out");
     let hold = f.dir.join("hold.sh");
     testkit::write_exe(&hold, &format!("#!{}\ncut -d' ' -f5 /proc/$$/stat > '{}'\nexec sleep 600\n", system_paths::BIN_SH, fifo.display()));
     std::fs::write(f.dir.join(".gitconfig"), format!("[filter \"hold\"]\n\tsmudge = {}\n", hold.display())).unwrap();
@@ -104,4 +109,21 @@ fn a_fence_sees_the_callers_head_and_every_ref_of_the_repository() {
     git(&linked, &["commit", "-q", "-m", "topic"]);
     let out = fence_run(&f, &linked, "HEAD", "local/main").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test_id(t9zaat5)]
+#[test]
+fn a_run_leaves_the_tree_of_a_run_still_inside_its_fence() {
+    let f = fixture(
+        "fence-concurrent",
+        "step true && if test -n \"$HELD\"; then echo > \"$HOME/started\"; read -r _ < \"$HOME/release\"; test -f gate.steps && echo intact; fi\n",
+    );
+    let (started, release) = (mkfifo(&f.dir, "started"), mkfifo(&f.dir, "release"));
+    let mut first = ChildGuard::spawn(fence_run(&f, &f.repo, &f.tip, "main").env("HELD", "1").stdout(Stdio::piped()));
+    std::fs::read(started).unwrap();
+    assert!(fence_run(&f, &f.repo, &f.tip, "main").status().unwrap().success());
+    std::fs::write(release, "go\n").unwrap();
+    let mut said = String::new();
+    first.pipes().0.unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!(said, "intact\n");
 }
