@@ -129,7 +129,6 @@ fn value_of(doc: &toml::Table, key: &str) -> Option<String> {
 /// Values for the keys the reconciler reads; none is the shipped default.
 pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
     Some(match k {
-        "SPIRA_RUNTIME_RECONCILER_SECS" => "7",
         "COCKPIT_SESSIONS" => "one two",
         "SPIRA_RECONCILER_SHADOW_KINDS" | "SPIRA_DOLT_DATA" | "SPIRA_MAX_LIVE_DWARVES" | "SPIRA_MAX_DWARVES" | "SPIRA_LIMIT_CPU" | "SPIRA_LIMIT_MEMORY" | "SPIRA_LIMIT_NETWORK" => "",
         "SPIRA_RELEASES" | "SPIRA_CTRL" | "SPIRA_ROUND_VM_STATE_DIR" | "SPIRA_RUNES" | "SPIRA_LC_PASSWORD_FILE" => "q",
@@ -139,7 +138,7 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS" => "125",
         "SPIRA_RECONCILER_HOLD_SWEEP_SECS" => "610",
         "SPIRA_FLOW_VELOCITY_FLOOR" | "SPIRA_FLOW_DWELL_LIMIT_SECS" => "",
-        "SPIRA_RECONCILER_EFFECT_PASSES" | "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",
+        "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS" => "77",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK" => "0",
         "SPIRA_WARDEN_LABEL" => "warden-q",

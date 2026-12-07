@@ -74,8 +74,8 @@ fn idle_world(journal: Arc<Counting>, clock: VirtualClock) -> Doubles {
         })
         .double("roundvm.section.observe", move |_| Ok(reading.into()))
         .double("roundvm.section.publish", move |_| Ok(reading.into()))
-        .double("reconcile.section.publish", |_| Ok(r#"{"published":true,"reason":""}"#.into()))
-        .double("reconcile.content.observe", |input| Ok(format!(r#"{{"pass":"{}","through_seq":40}}"#, match input { "" => "head", "full" => "full", _ => "since" })))
+        .double("lifecycle.section.publish", |_| Ok(r#"{"published":true,"reason":""}"#.into()))
+        .double("content.close.observe", |input| Ok(format!(r#"{{"pass":"{}","through_seq":40}}"#, match input { "" => "head", "full" => "full", _ => "since" })))
         .double("sweep.archive.observe", |_| Ok(r#"{"sources":[],"index":{},"projects_dir_exists":true}"#.into()))
         .double("watch.tower.observe", move |_| Ok(format!(r#"{{"halted":false,"draining":false,"failed_units":[],"cpu_throttle":{{}},"counters":{{}},"working":[],"submitted":[],"gate_slow":false,"noverdict":{{}},"runes":{{}},"throttled":false,"lapsed":[],"snap_age_s":{},"filed_incidents":{{}}}}"#, 10 + sweeps.fetch_add(1, Ordering::SeqCst) % 7)))
         .double("concierge.ensure.observe", move |_| Ok(format!(r#"{{"obs":{{"record":null,"holder":{{"invocation":"aaa"}},"settings_mtime_ms":null,"release_target":null}},"unit_result":null,"reading":{{"state":"reading","since_ms":0,"last_ack_ms":{},"unacked":0}},"run_down":false}}"#, 100 + acks.fetch_add(1, Ordering::SeqCst))))
@@ -84,7 +84,7 @@ fn idle_world(journal: Arc<Counting>, clock: VirtualClock) -> Doubles {
 
 /// Rows of the table whose quiet answer above must reach their `decide`, which a config that
 /// did not resolve or an answer that did not parse would stop: each must commit in the warm hour.
-const MUST_SPEAK: &[&str] = &["roundvm.section", "reconcile.content", "reconcile.section", "watch.tower", "concierge.ensure", "incident.alarms", "incident.probe"];
+const MUST_SPEAK: &[&str] = &["roundvm.section", "content.close", "lifecycle.section", "watch.tower", "concierge.ensure", "incident.alarms", "incident.probe"];
 
 /// Panics unless the quiet world's answer to `effect` is a snapshot `S` decodes, which an
 /// idle task whose quiet proves nothing would not need.

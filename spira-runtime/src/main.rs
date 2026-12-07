@@ -93,7 +93,7 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let logs = spira_otel::logs::LogSink::new(settings.otel_dir(), "spira-runtime").capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
     let clock = Arc::new(WallClock);
     let units = runtime::units::from_value(clock.clone(), Some(&settings.units)).map_err(|e| format!("unit manager: {e}"))?;
-    let edges = Edges { dial: Dial::configured(), bus: Default::default(), mail: base_mail, units, logs, log_queue: LOG_QUEUE, debug, incidents: Box::new(incident::intake::ReconcilerIntake), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), clock: clock.clone() };
+    let edges = Edges { dial: Dial::configured(), bus: Default::default(), mail: base_mail, units, logs, log_queue: LOG_QUEUE, debug, incidents: Box::new(incident::intake::ReconcilerIntake), vm_pool: round_vm::config::Config::load().ok().map(|c| Arc::new(round_vm::cli::pool_for(&c))), marker, clock: clock.clone() };
     let hosted = compose(&settings, edges);
     let journal = Arc::new(SocketJournal::new(settings.lc_socket.clone(), spira_otel::vlogs::Shipper::start(&settings.victorialogs_url)));
     let deadline = max_sleep.map_or(NO_WATCHDOG_BOOT, |m| m * 2);
@@ -101,7 +101,7 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let hosted = Arc::new(hosted);
     let boot = {
         let (settings, hosted, startup) = (settings.clone(), hosted.clone(), startup.clone());
-        move || hosted.boot(&settings, journal, marker, &startup)
+        move || hosted.boot(&settings, journal, &startup)
     };
     let mut starting = runtime::offload::offload("startup", None, boot).map_err(|e| e.to_string())?;
     let started = tokio::time::timeout(deadline, &mut starting).await.map_err(|_| Stamped(startup.unfinished()))?.map_err(|e| e.to_string())?;

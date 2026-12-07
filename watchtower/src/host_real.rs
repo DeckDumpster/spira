@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use reconciler_engine::goodput_pass::Socket;
+use reconciler_engine::lc::Socket;
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
 

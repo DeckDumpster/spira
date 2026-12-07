@@ -80,7 +80,6 @@ impl EffectRunner for Runner {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         match spec.name.as_str() {
             PASS => self.effects.run(key, spec),
-            n if n == spira_runtime::watchers::reconciler::OBSERVE => Ok(serde_json::to_string(&::reconciler::Observation::default()).unwrap()),
             _ => Ok(String::new()),
         }
     }

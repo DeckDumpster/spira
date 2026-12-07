@@ -577,10 +577,10 @@ impl World {
     }
 
     /// Mails one comment of the operator's in the reader to the Concierge, read through the configured reader.
-    pub fn margin_deliver(&self, input: &str) -> Result<String, String> {
+    pub fn margin_deliver(&self, mail: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
         let cfg = &|k: &str| spira_config::process::cfg(k);
         let margin = margin_client::HttpMargin::configured(cfg)?;
-        let delivery = crate::sources::smtp::Delivery::of(&mail::env::Env::load()?);
+        let delivery = crate::sources::smtp::Delivery::of(mail.ok_or("no mail environment configured")?);
         self.margin_deliver_with(&margin, &margin.base, &delivery, input)
     }
 
@@ -595,10 +595,10 @@ impl World {
     }
 
     /// Runs `cr unseal` for the open review holding the published collection; `cr` refuses any other state, so a replay skips it.
-    pub fn margin_publish(&self, input: &str) -> Result<String, String> {
+    pub fn margin_publish(&self, mail: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
         self.margin_publish_with(&|| {
             let margin = margin_client::HttpMargin::configured(|k: &str| spira_config::process::cfg(k))?;
-            Ok((Box::new(margin), crate::sources::smtp::Delivery::of(&mail::env::Env::load()?)))
+            Ok((Box::new(margin), crate::sources::smtp::Delivery::of(mail.ok_or("no mail environment configured")?)))
         }, input)
     }
 
@@ -1179,7 +1179,7 @@ impl World {
 
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
         use ::reconciler_flow::io as flow;
-        let p: Params = serde_json::from_str(input).map_err(|e| format!("reconciler-flow params unparsed: {e}"))?;
+        let p: Params = serde_json::from_str(input).map_err(|e| format!("flow.watch params unparsed: {e}"))?;
         if self.run_dir.join("world.halted").exists() {
             return serde_json::to_string(&FlowSnapshot::halted(p.now)).map_err(|e| e.to_string());
         }
@@ -1209,7 +1209,7 @@ impl World {
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.
     pub fn flow_status(&self, input: &str) -> Result<String, String> {
-        let s: Statuses = serde_json::from_str(input).map_err(|e| format!("reconciler-flow statuses unparsed: {e}"))?;
+        let s: Statuses = serde_json::from_str(input).map_err(|e| format!("flow.watch statuses unparsed: {e}"))?;
         let store = tsd::store::Pusher::new(self.metrics_endpoint.clone());
         for row in &s.rows {
             reconciler_engine::io::push(&store, reconciler_engine::io::STATUS_FAMILY, &s.ts, row);
@@ -3499,7 +3499,7 @@ mod margin_deliver_tests {
         record::set_state(f.dir.path(), 1, State::Closed, 5).unwrap();
         let input = serde_json::to_string(&crate::watchers::margin_comments::Publish { collection: "col1".into(), seq: 2, batch: vec![2], through: 2 }).unwrap();
         let w = World { run_dir: f.dir.path().into(), ..World::default() };
-        assert_eq!(w.margin_publish(&input).unwrap(), "review 001 is closed; nothing to unseal");
+        assert_eq!(w.margin_publish(None, &input).unwrap(), "review 001 is closed; nothing to unseal");
     }
 
     #[test_id(t9q2xyo)]
@@ -3508,7 +3508,7 @@ mod margin_deliver_tests {
         let t = testkit::TempDir::new("margin-publish");
         let input = serde_json::to_string(&crate::watchers::margin_comments::Publish { collection: "other".into(), seq: 2, batch: vec![2], through: 2 }).unwrap();
         let w = World { run_dir: t.path().into(), ..World::default() };
-        assert_eq!(w.margin_publish(&input).unwrap(), "not a code review");
+        assert_eq!(w.margin_publish(None, &input).unwrap(), "not a code review");
         assert_eq!(crate::sources::margin_changed::resume_point(t.path()), 2);
     }
 

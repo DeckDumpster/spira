@@ -1182,7 +1182,7 @@ pub(crate) mod verdict_run {
         let lines = sink.0.lock().unwrap().join("\n");
         let picks: Vec<&str> = lines.lines().filter(|l| l.contains("ACCOUNT:")).collect();
         assert_eq!(picks.len(), 1, "{lines}");
-        assert!(picks[0].contains(&format!("signing in on {}", b.display())) && picks[0].contains("97%") && picks[0].contains("40%"), "{}", picks[0]);
+        assert!(picks[0].contains(&format!("signing in on {}", b.display())) && picks[0].contains("3.00%/h") && picks[0].contains("60.00%/h"), "{}", picks[0]);
     }
 
     #[test_id(tn4us7p)]

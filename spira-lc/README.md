@@ -303,7 +303,9 @@ interpreters. Counters are pushed as metrics each minute and returned as JSON by
 Anything at or over `SPIRA_SLOW_QUERY_MS` is appended to the slow-query log as
 `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`. For a query the shape is the SQL with literals replaced by `?`;
 for other events it is a marker: `REQUEST`, `REQUEST-CUT` (the deadline cut it), `WRITER-HOLD` (the store's
-writer was held that long), `WAL-RESET-ENDED` and `WAL-OVER-LINE`. A `work` request's lines carry its lane
+writer was held that long), `WAL-RESET-ENDED` and `WAL-OVER-LINE`. A `REQUEST` or `REQUEST-CUT` line goes on
+with `waited_ms=`, how much of its time passed before its work began; a re-send answered by an earlier send's
+work carries none. A `work` request's lines carry its lane
 verb (`work:done`) while it stays counted under `work`; its span names the lane in `spira.subverb`, leaving
 `rpc.method` as `work`. A verb whose calls go over
 `SPIRA_LC_ANSWER_MS` within a five-minute window logs one line when it goes over and one when it comes back.

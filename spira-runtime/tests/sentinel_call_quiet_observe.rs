@@ -195,11 +195,10 @@ fn a_run_directory_file_the_gather_does_not_read_leaves_the_held_answer_standing
     let first = rig.after_a_first_observe();
     let pinned = Default::default();
     let held = local_key(&rig.e, &pinned).unwrap();
-    for name in ["watchdog-restarts.json", "reconciler-pass.stamp"] {
-        let (tmp, dest) = (rig.run.path().join(format!("{name}.tmp")), rig.run.path().join(name));
-        std::fs::write(&tmp, "{}\n").unwrap();
-        std::fs::rename(&tmp, &dest).unwrap();
-    }
+    let name = "watchdog-restarts.json";
+    let (tmp, dest) = (rig.run.path().join(format!("{name}.tmp")), rig.run.path().join(name));
+    std::fs::write(&tmp, "{}\n").unwrap();
+    std::fs::rename(&tmp, &dest).unwrap();
     let (gathers, listed, second) = rig.reads(|| rig.observe());
     assert_eq!((gathers, listed), (0, 0), "an unread run-directory file moves no key");
     assert_eq!((&second.runes, &second.roster, &second.world, second.capacity, &second.live_by_rune), (&first.runes, &first.roster, &first.world, first.capacity, &first.live_by_rune));

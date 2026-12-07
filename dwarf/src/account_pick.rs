@@ -1,16 +1,17 @@
-//! Which of a rune's Claude config directories a session signs in on: the open one whose last
-//! usage reading is lowest (`headroom`).
+//! Which of a rune's Claude config directories a session signs in on: the open one with the most
+//! capacity left per hour until its reset.
 
 use spira_config::claude_usage::{Held, Reading};
 use std::path::{Path, PathBuf};
 
 /// A reading older than this says nothing about the account now (account-scheduling-2026-09-09 §2:
-/// 15 minutes, per the Concierge's rule 3 for the headroom strategy).
+/// 15 minutes, per the Concierge's rule 3).
 pub const READING_MAX_AGE_SECS: i64 = 900;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirScore {
-    /// Percent used: the higher of the two windows.
+    /// Percent remaining per hour until reset: the lower of the two windows. A window with no
+    /// current reading puts no limit, so with neither current this is infinite.
     Score(f64),
     Skipped(&'static str),
     /// The only directory listed; nothing was read.
@@ -30,7 +31,8 @@ impl Pick {
             .iter()
             .zip(&self.scores)
             .map(|(d, s)| match s {
-                DirScore::Score(p) => format!("{} {p:.0}%", d.display()),
+                DirScore::Score(r) if r.is_infinite() => format!("{} no current window", d.display()),
+                DirScore::Score(r) => format!("{} {r:.2}%/h", d.display()),
                 DirScore::Skipped(why) => format!("{} skipped ({why})", d.display()),
                 DirScore::Sole => format!("{} only", d.display()),
             })
@@ -39,11 +41,12 @@ impl Pick {
     }
 }
 
-fn window(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
-    w.filter(|h| now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS && now < h.reset).map_or(0.0, |h| h.util * 100.0)
+fn rate(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
+    w.filter(|h| now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS && now < h.reset)
+        .map_or(f64::INFINITY, |h| (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0))
 }
 
-/// The lowest-scoring open directory; the first listed wins a tie. With none open, the first
+/// The highest-scoring open directory; the first listed wins a tie. With none open, the first
 /// listed, so the rune's own capacity check declines as it would for one directory.
 pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: &dyn Fn(&Path) -> bool, now: i64) -> Pick {
     if dirs.len() == 1 {
@@ -56,13 +59,13 @@ pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: 
                 return DirScore::Skipped("capacity paused or unreadable");
             }
             let r = reading(d).unwrap_or_default();
-            DirScore::Score(window(r.five_hour, r.held_at, now).max(window(r.seven_day, r.held_at, now)))
+            DirScore::Score(rate(r.five_hour, r.held_at, now).min(rate(r.seven_day, r.held_at, now)))
         })
         .collect();
     let mut best: Option<(usize, f64)> = None;
     for (i, s) in scores.iter().enumerate() {
         if let DirScore::Score(p) = s {
-            if best.is_none_or(|(_, b)| *p < b) {
+            if best.is_none_or(|(_, b)| *p > b) {
                 best = Some((i, *p));
             }
         }
@@ -97,38 +100,75 @@ mod tests {
 
     const ALL: [&str; 3] = ["acc/a", "acc/b", "acc/c"];
 
+    fn ending(util: f64, hours: i64) -> Option<Held> {
+        held(util, 0, NOW + hours * 3600)
+    }
+
+    fn assert_scores(p: &Pick, want: &[f64]) {
+        let near = |(s, w): (&DirScore, &f64)| matches!(s, DirScore::Score(got) if got == w || (got - w).abs() < 0.01);
+        assert!(p.scores.len() == want.len() && p.scores.iter().zip(want).all(near), "{:?} != {want:?}", p.scores);
+    }
+
+    #[test_id(ttvr6s9)]
+    #[test]
+    fn the_time_to_reset_decides_over_the_percent_used() {
+        let a = reading(ending(0.40, 1), ending(0.05, 168));
+        let b = reading(ending(0.20, 4), ending(0.70, 12));
+        let p = pick_over(2, &[("acc/a", a), ("acc/b", b)], &ALL);
+        assert_eq!(p.index, 1);
+        assert_scores(&p, &[95.0 / 168.0, 2.5]);
+    }
+
     #[test_id(tj8snjm)]
     #[test]
-    fn the_lowest_max_of_the_two_windows_wins() {
-        let p = pick_over(2, &[("acc/a", reading(held(0.2, 0, FAR), held(0.95, 0, FAR))), ("acc/b", reading(held(0.6, 0, FAR), held(0.4, 0, FAR)))], &ALL);
+    fn the_lower_of_the_two_window_rates_binds() {
+        let a = reading(ending(0.6, 4), ending(0.2, 4));
+        let b = reading(ending(0.85, 1), ending(0.75, 2));
+        let p = pick_over(2, &[("acc/a", a), ("acc/b", b)], &ALL);
         assert_eq!(p.index, 1);
-        assert_eq!(p.scores, [DirScore::Score(95.0), DirScore::Score(60.0)]);
+        assert_scores(&p, &[10.0, 12.5]);
     }
 
     #[test_id(txvhsog)]
     #[test]
-    fn a_stale_missing_or_reset_reading_scores_zero_and_beats_ten_percent() {
-        let ten = ("acc/a", reading(held(0.1, 0, FAR), None));
+    fn a_stale_missing_or_reset_window_puts_no_limit_on_the_account() {
+        let fresh = ("acc/a", reading(ending(0.1, 1), ending(0.1, 1)));
         for (what, other) in [
             ("stale", reading(held(0.9, 16 * 60, FAR), None)),
             ("reset", reading(held(0.9, 0, NOW - 1), None)),
+            ("resetting now", reading(held(0.9, 0, NOW), None)),
             ("missing", Reading::default()),
         ] {
-            let p = pick_over(2, &[ten, ("acc/b", other)], &ALL);
-            assert_eq!((p.index, &p.scores[1]), (1, &DirScore::Score(0.0)), "{what}");
+            let p = pick_over(2, &[fresh, ("acc/b", other)], &ALL);
+            assert_eq!((p.index, &p.scores[1]), (1, &DirScore::Score(f64::INFINITY)), "{what}");
         }
-        let p = pick_over(2, &[ten], &ALL);
+        let p = pick_over(2, &[fresh], &ALL);
         assert_eq!(p.index, 1, "no reading at all");
-        let edge = pick_over(2, &[ten, ("acc/b", reading(held(0.9, 900, FAR), None))], &ALL);
+        let p = pick_over(3, &[fresh], &ALL);
+        assert_eq!(p.index, 1, "list order among accounts with no current window");
+        let one = pick_over(2, &[fresh, ("acc/b", reading(held(0.9, 16 * 60, FAR), ending(0.5, 10)))], &ALL);
+        assert_scores(&one, &[90.0, 5.0]);
+        let edge = pick_over(2, &[fresh, ("acc/b", reading(held(0.9, 900, NOW + 3600), None))], &ALL);
         assert_eq!(edge.index, 0, "a reading exactly 15 minutes old still counts");
+        assert_scores(&edge, &[90.0, 10.0]);
     }
 
     #[test_id(tsk4m2d)]
     #[test]
     fn a_reading_held_by_a_live_session_counts_though_its_event_is_old() {
-        let r = Reading { held_at: Some(NOW - 30), ..reading(held(0.4, 20 * 60, FAR), None) };
+        let r = Reading { held_at: Some(NOW - 30), ..reading(held(0.4, 20 * 60, NOW + 2 * 3600), None) };
         let p = pick_over(2, &[("acc/a", r)], &ALL);
-        assert_eq!(p.scores[0], DirScore::Score(40.0));
+        assert_eq!(p.scores[0], DirScore::Score(30.0));
+    }
+
+    #[test_id(ttkzph3)]
+    #[test]
+    fn a_fully_used_window_scores_zero_and_loses_to_any_capacity_left() {
+        for used in [1.0, 1.2] {
+            let full = reading(ending(used, 1), ending(0.0, 1));
+            let p = pick_over(2, &[("acc/a", full), ("acc/b", reading(None, ending(0.99, 168)))], &ALL);
+            assert_eq!((p.index, &p.scores[0]), (1, &DirScore::Score(0.0)), "{used}");
+        }
     }
 
     #[test_id(t06pzi5)]
@@ -167,8 +207,9 @@ mod tests {
     #[test_id(twt3fb6)]
     #[test]
     fn the_log_line_names_the_choice_and_every_score() {
-        let p = pick_over(2, &[("acc/a", reading(None, held(0.97, 0, FAR))), ("acc/b", reading(held(0.4, 0, FAR), None))], &ALL);
-        let line = p.describe(&dirs()[..2]);
-        assert!(line.contains("signing in on acc/b") && line.contains("acc/a 97%") && line.contains("acc/b 40%"), "{line}");
+        let p = pick_over(3, &[("acc/a", reading(None, ending(0.05, 168))), ("acc/b", reading(ending(0.7, 12), None))], &["acc/a", "acc/b"]);
+        assert_eq!(p.describe(&dirs()), "ACCOUNT: signing in on acc/b — acc/a 0.57%/h; acc/b 2.50%/h; acc/c skipped (capacity paused or unreadable)");
+        let p = pick_over(2, &[("acc/a", reading(ending(0.5, 1), None))], &ALL);
+        assert_eq!(p.describe(&dirs()[..2]), "ACCOUNT: signing in on acc/b — acc/a 50.00%/h; acc/b no current window");
     }
 }

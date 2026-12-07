@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use reconciler_engine::goodput_pass::Lc;
+use reconciler_engine::lc::Lc;
 use spira_desired_state::sections::host;
 use spira_desired_state::store::format_rfc3339;
 use watchtower::fsstat::Usage;
@@ -333,31 +333,10 @@ fn a_config_that_cannot_state_certify_par_stops_the_pass_before_it_acks_anything
     assert!(e.contains("unreadable"), "{e}");
 }
 
-#[test_id(tqql15y)]
-#[test]
-fn a_shed_the_host_has_recovered_from_is_planned_back_by_the_selector() {
-    use reconciler_engine::goodput_pass::{run as pass, Outcome, PassConfig};
-    let w = world(2, 0, 0);
-    w.run(&calm()).unwrap();
-    let key = w.put("1", host::SHED_SLOT, 2, 1);
-    w.run(&calm()).unwrap();
-    assert_eq!(w.ack(&key)["result"], "applied");
-    let s = w.section();
-    assert_eq!((condition(&s, host::SHED), w.par.par.get()), ("True".to_string(), 1), "recovered: Shed is raised");
-    let token = w.token.borrow().clone().unwrap();
-    w.r.ok(&["lock", "release", "reconciler", "--token", &token, "--holder", "goodput-pass"], None);
-    let cfg = PassConfig { holder: "inv-1".into(), timeout_secs: 50, shadow: vec![], halted: false };
-    let Outcome::Passed(p) = pass(&Dispatch(&w.r), &w.r.clock, &cfg).unwrap() else { panic!("the pass stood by") };
-    let rec: reconciler_engine::pass_record::PassRecord = serde_json::from_value(w.r.store.get(reconciler_engine::pass_record::PASS_KEY).unwrap().unwrap().value.data).unwrap();
-    let restores: Vec<_> = rec.steps.iter().filter(|s| s.section == "Host/host").map(|s| s.action.as_str()).collect();
-    assert_eq!(restores, ["restore-gate-slot"], "{:?}", rec.steps);
-    drop(p);
-}
-
 /// The knobs a first pass would initialise, so the head moves only for what a pass publishes.
 fn seed_knobs(w: &World) {
     for (action, v) in [(host::SHED_SLOT, 2), (host::RESTORE_SLOT, 2), (host::REAP_SCRATCH, 0), (host::REAP_TARGETS, 0)] {
-        let knob = reconciler_engine::select::knob_key("Host/host", action);
+        let knob = reconciler_engine::lc::knob_key("Host/host", action);
         w.r.ok(&["intent", "knob-init", &knob, "--actor", host::OWNER, "--json", &v.to_string()], None);
     }
 }

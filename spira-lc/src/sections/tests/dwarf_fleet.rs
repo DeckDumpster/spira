@@ -27,7 +27,7 @@ impl<B: Backend> Lc for Dispatch<'_, B> {
     }
 }
 
-use reconciler_engine::goodput_pass::Lc;
+use reconciler_engine::lc::Lc;
 
 struct Ceiling {
     live: Cell<u64>,
@@ -353,70 +353,4 @@ fn a_section_no_pass_republishes_reads_stale() {
     assert_eq!(freshness(&r), json!("Fresh"));
     r.clock.advance(16 * MIN);
     assert_eq!(freshness(&r), json!("Stale"));
-}
-
-fn probe_source(r: &Rig<MemBackend>, name: &str, produces: &str, depth: f64) {
-    let body = json!({
-        "apiVersion": "spira/v1", "kind": "Probe",
-        "metadata": { "name": name, "owner": "probe", "observedAt": stamp(secs(r)), "target_latency": "5m", "max_age": "15m" },
-        "status": { "observedGeneration": 0, "depth": { "value": depth, "window": "level" }, "wedged": { "value": 0.0, "window": "1h" }, "conditions": [] },
-        "flow": { "consumes": [], "produces": [produces] },
-        "distance": { "fn": "max(0, depth) / 5 + wedged", "open": 1.0, "close": 0.5 },
-    });
-    r.publish(&body);
-}
-
-#[test_id(t9np8k1)]
-#[test]
-fn the_selector_refuses_the_raise_while_host_is_absent_or_gapped_and_takes_it_once_host_is_whole() {
-    use reconciler_engine::goodput_pass::{run as pass, Outcome, PassConfig};
-    let (r, c) = world(config(4, 6));
-    let now = secs(&r);
-    let (shape, rows) = day();
-    let mut runs = runs_of(now, &shape);
-    let saturated: String = (101..=104).map(|pid| format!("{} born builder {pid}\n", stamp(now - 2 * 3600))).collect();
-    runs.extend(fs::runs(&saturated, now, &|pid| (101..=104).contains(&pid)));
-    let rows: Vec<LcRow> = rows.iter().map(|(b, s, ago)| row(b, s, now, *ago)).collect();
-    struct Through<'a>(&'a Rig<MemBackend>);
-    impl Lc for Through<'_> {
-        fn call(&self, args: &[String]) -> (i32, Value) {
-            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-            self.0.call(&argv, None)
-        }
-    }
-    let pass_once = || {
-        let cfg = PassConfig { holder: "inv-1".into(), timeout_secs: 50, shadow: vec![], halted: false };
-        match pass(&Through(&r), &r.clock, &cfg).unwrap() {
-            Outcome::Passed(p) => *p,
-            other => panic!("the pass stood by: {other:?}"),
-        }
-    };
-    let record = |r: &Rig<MemBackend>| -> reconciler_engine::pass_record::PassRecord {
-        serde_json::from_value(r.store.get(reconciler_engine::pass_record::PASS_KEY).unwrap().unwrap().value.data).unwrap()
-    };
-    let code_for = |rec: &reconciler_engine::pass_record::PassRecord| rec.refused.iter().find(|x| x.section == "DwarfFleet/fleet").map(|x| x.code.clone());
-
-    let publish = |r: &Rig<MemBackend>| {
-        Pass::new(r, &c).run(&runs, &rows, 4, 7).unwrap();
-    };
-    publish(&r);
-    probe_source(&r, "supply", "supply/landable", 0.0);
-    pass_once();
-    assert_eq!(code_for(&record(&r)).as_deref(), Some("upstream-absent"), "host absent");
-
-    r.clock.advance(MIN);
-    publish(&r);
-    probe_source(&r, "supply", "supply/landable", 0.0);
-    probe_source(&r, "host", "host/scratch", 9.0);
-    pass_once();
-    assert_eq!(code_for(&record(&r)).as_deref(), Some("upstream-gapped"), "host gapped");
-
-    r.clock.advance(MIN);
-    publish(&r);
-    probe_source(&r, "supply", "supply/landable", 0.0);
-    probe_source(&r, "host", "host/scratch", 0.0);
-    pass_once();
-    let rec = record(&r);
-    assert_eq!(code_for(&rec), None, "host whole: {:?}", rec.refused);
-    assert!(rec.steps.iter().any(|s| s.section == "DwarfFleet/fleet"), "{:?}", rec.steps);
 }

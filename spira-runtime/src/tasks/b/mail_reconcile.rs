@@ -1,4 +1,4 @@
-//! # mail.reconcile — contract
+//! # mail.answers — contract
 //!
 //! Family B of the scheduler consolidation, ported. The sections below are the contract page `wiki/projects/spira/designs/tasks/mail-reconcile.md`;
 //! its Acceptance section is the test file `tests/it/task_b_mail_reconcile.rs`.
@@ -16,7 +16,7 @@
 //!
 //! ## Observe
 //!
-//! `mail.reconcile.observe` returns:
+//! `mail.answers.observe` returns:
 //!
 //! ```text
 //! Snapshot { replies: Vec<Reply>, unread: BTreeMap<mailbox, BTreeMap<id, {from,subject,kind,at}>> }
@@ -67,13 +67,13 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `mail.reconcile.note` | store | 15 s | `<msgid>/note-orig\|note-work\|refused-note` | empty bead id; writes through `bdq note` today (`bead.rs:339`) |
-//! | `mail.reconcile.close` | store | 15 s | `<msgid>/close` | a typed `LcError::Refused` answers `<msgid>/close:refused` and is reported, not retried; notes every upstream dep of a question/decision (`bead.rs:352-366`) |
-//! | `mail.reconcile.lift` | store | 15 s | `<msgid>/lift` | terminal work bead (no-op, `lc.rs:46-49`); exit 1/3 quiet (`lc.rs:56`) |
-//! | `mail.reconcile.answer` | store | 15 s | `<msgid>/answer` | exit 1 (legacy ask, no row) and 3 (closed) quiet (`lc.rs:65-73`) |
-//! | `mail.reconcile.inbox` | host | 10 s | `<msgid>/refused-inbox\|abandoned-inbox` | writes the concierge maildir (`reconcile.rs:108-116`) |
+//! | `mail.answers.note` | store | 15 s | `<msgid>/note-orig\|note-work\|refused-note` | empty bead id; writes through `bdq note` today (`bead.rs:339`) |
+//! | `mail.answers.close` | store | 15 s | `<msgid>/close` | a typed `LcError::Refused` answers `<msgid>/close:refused` and is reported, not retried; notes every upstream dep of a question/decision (`bead.rs:352-366`) |
+//! | `mail.answers.lift` | store | 15 s | `<msgid>/lift` | terminal work bead (no-op, `lc.rs:46-49`); exit 1/3 quiet (`lc.rs:56`) |
+//! | `mail.answers.answer` | store | 15 s | `<msgid>/answer` | exit 1 (legacy ask, no row) and 3 (closed) quiet (`lc.rs:65-73`) |
+//! | `mail.answers.inbox` | host | 10 s | `<msgid>/refused-inbox\|abandoned-inbox` | writes the concierge maildir (`reconcile.rs:108-116`) |
 //! | `mail.publish` | host | 10 s | `mail/<mailbox>/<ms>/<hash>` | nothing; a broker out of reach is logged, and the values go out on reconnect |
-//! | `mail.reconcile.mark` | host | 5 s | `<msgid>/<step>` (append-only line) | nothing; appends the ledger (`reconcile.rs:50-61`) |
+//! | `mail.answers.mark` | host | 5 s | `<msgid>/<step>` (append-only line) | nothing; appends the ledger (`reconcile.rs:50-61`) |
 //!
 //! Deadline 15 s = `LC_TIMEOUT` (`spira-store/src/lc_call.rs:7`); bdq calls run under
 //! `timeout 5` (`spira-config/src/bounded.rs:7`, `mail/src/bead.rs:77`). Every store act
@@ -81,7 +81,7 @@
 //!
 //! ## Topics
 //!
-//! An inbox row reports one refused or abandoned step: an event on `watch/mail.reconcile/event`,
+//! An inbox row reports one refused or abandoned step: an event on `watch/mail.answers/event`,
 //! published on the row's first try.
 //!
 //! ## Silence
@@ -122,20 +122,20 @@ use crate::tasks::g::mail_arrived::ARRIVED;
 use crate::watch_topics::{self, Change};
 use crate::watchers::WATCH_PUBLISH;
 
-pub const NAME: &str = "mail.reconcile";
-pub const STREAM: &str = "task.mail.reconcile";
-pub const TICK: EventKindTag = "mail.reconcile.tick";
-pub const STATE: EventKindTag = "mail.reconcile.state";
+pub const NAME: &str = "mail.answers";
+pub const STREAM: &str = "task.mail.answers";
+pub const TICK: EventKindTag = "mail.answers.tick";
+pub const STATE: EventKindTag = "mail.answers.state";
 /// A delivery, handed to this task's own stream.
-pub const WOKE: EventKindTag = "mail.reconcile.woke";
+pub const WOKE: EventKindTag = "mail.answers.woke";
 
-pub const OBSERVE: &str = "mail.reconcile.observe";
-pub const NOTE: &str = "mail.reconcile.note";
-pub const CLOSE: &str = "mail.reconcile.close";
-pub const LIFT: &str = "mail.reconcile.lift";
-pub const ANSWER: &str = "mail.reconcile.answer";
-pub const INBOX: &str = "mail.reconcile.inbox";
-pub const MARK: &str = "mail.reconcile.mark";
+pub const OBSERVE: &str = "mail.answers.observe";
+pub const NOTE: &str = "mail.answers.note";
+pub const CLOSE: &str = "mail.answers.close";
+pub const LIFT: &str = "mail.answers.lift";
+pub const ANSWER: &str = "mail.answers.answer";
+pub const INBOX: &str = "mail.answers.inbox";
+pub const MARK: &str = "mail.answers.mark";
 pub const PUBLISH: &str = "mail.publish";
 pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, PUBLISH, WATCH_PUBLISH];
 
@@ -604,7 +604,7 @@ mod tests {
         let mut reply = Reply { key: "m1".into(), orig: Some(orig), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
         let [change] = &reports_of(&reply)[..] else { panic!("one publish: {:?}", reports_of(&reply)) };
         let event = change.event.as_ref().expect("an event");
-        assert_eq!((change.prefix.as_str(), change.set.len()), ("watch/mail.reconcile", 0));
+        assert_eq!((change.prefix.as_str(), change.set.len()), ("watch/mail.answers", 0));
         assert!(event.text.starts_with("Mail reply to sp-q refused as a close: "), "{event:?}");
         reply.fails.insert("refused-inbox".into(), 1);
         assert_eq!(reports_of(&reply), vec![]);

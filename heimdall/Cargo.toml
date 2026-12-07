@@ -4,7 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "heimdall — what the reconcile.heimdall task judges and says: it classifies readings of the loop, debounces them, writes alert conditions and publishes alarm topics."
+description = "heimdall — what the heimdall.watch task judges and says: it classifies readings of the loop, debounces them, writes alert conditions and publishes alarm topics."
 
 [lib]
 path = "src/lib.rs"

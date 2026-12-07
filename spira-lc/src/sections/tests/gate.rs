@@ -4,11 +4,6 @@
 
 use ::gate::section::{self, Lc};
 use spira_desired_state::store::format_rfc3339;
-use reconciler_engine::assemble::{assemble, Snapshot};
-use reconciler_engine::causal_map::CausalMap;
-use reconciler_engine::flow::Flow;
-use reconciler_engine::rank::rank;
-use reconciler_engine::select::{select, Inputs};
 use spira_desired_state::sections::gate as kind;
 
 use runtime::ports::VirtualClock;
@@ -46,11 +41,6 @@ fn publish(r: &Rig<MemBackend>, rows: &[Value]) -> Result<section::Reading, Stri
 
 fn published(r: &Rig<MemBackend>) -> Value {
     r.ok(&["section", "get", "Gate/gate"], None)["section"].clone()
-}
-
-fn snapshot(r: &Rig<MemBackend>) -> reconciler_engine::assemble::Assembled {
-    let (_, snap) = r.call(&["section", "snapshot"], None);
-    assemble(&Snapshot::parse(&snap).unwrap(), r.clock.now_ms())
 }
 
 #[test_id(t2cxhls)]
@@ -107,7 +97,7 @@ fn the_newest_rows_of_each_repo_are_published_with_their_red_unit_and_line() {
 
 #[test_id(t2xqfgy)]
 #[test]
-fn an_hour_with_no_gate_or_no_run_time_publishes_zero_so_its_distance_is_defined() {
+fn an_hour_with_no_gate_or_no_run_time_publishes_zero() {
     let r = at_five();
     let reading = publish(&r, &[]).unwrap();
     assert_eq!((reading.gates, reading.no_verdict_share, reading.no_verdict_hours_share, reading.by_cause.len()), (0, 0.0, 0.0, 0));
@@ -116,27 +106,9 @@ fn an_hour_with_no_gate_or_no_run_time_publishes_zero_so_its_distance_is_defined
     assert_eq!((reading.no_verdict_share, reading.no_verdict_hours_share), (1.0, 0.0));
 }
 
-#[test_id(tjx7j60)]
-#[test]
-fn a_scratch_short_no_verdict_traces_to_the_host_section_over_its_spec() {
-    let r = at_five();
-    let mut host = status("host", 0, &format_rfc3339(FIVE));
-    host["flow"] = json!({ "consumes": [], "produces": ["host/scratch", "host/io"] });
-    r.publish(&host);
-    publish(&r, &fixture_rows()).unwrap();
-
-    let a = snapshot(&r);
-    let gaps = rank(&a, &CausalMap::seed().unwrap()).gaps;
-    assert!(gaps.iter().find(|g| g.section == "Probe/host").is_some_and(|g| g.open), "host is over its spec");
-    let flow = Flow::of(&a);
-    let fed_by: Vec<&str> = flow.consumes("Gate/gate").iter().flat_map(|res| flow.upstream(res)).collect();
-    assert_eq!(fed_by, ["Probe/host", "Probe/host"]);
-    assert_eq!(flow.upstream("gate/verdicts"), ["Gate/gate"]);
-}
-
 #[test_id(tc3gqwj)]
 #[test]
-fn the_publisher_declares_no_action_and_the_selector_records_the_section_as_a_term() {
+fn the_publisher_declares_no_action() {
     let r = at_five();
     let fragment = parse_fragment(include_str!("../../../../desired-state/examples/gate.toml")).unwrap();
     for s in spira_desired_state::compose::section_specs(&compose(&[fragment]).unwrap()) {
@@ -145,14 +117,6 @@ fn the_publisher_declares_no_action_and_the_selector_records_the_section_as_a_te
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(published(&r)["actions"].as_array().map_or(0, Vec::len), 0);
 
-    let a = snapshot(&r);
-    let gaps = rank(&a, &CausalMap::seed().unwrap()).gaps;
-    let gap = gaps.iter().find(|g| g.section == "Gate/gate").expect("the section ranks");
-    assert!(gap.open && gap.weight > 0.0, "{gap:?}");
-    assert!((gap.distance - 0.25).abs() < 1e-9, "{gap:?}");
-    let plan = select(&Inputs { assembled: &a, gaps: &gaps, shadow: &[], halted: false, now_ms: r.clock.now_ms(), token: "" });
-    assert_eq!(plan.terms, ["Gate/gate"]);
-    assert!(plan.steps.is_empty() && plan.would_step.is_empty() && plan.exhausted.is_empty() && plan.no_lever.is_empty(), "{plan:?}");
 }
 
 #[test_id(tw8bom5)]
@@ -161,13 +125,14 @@ fn the_section_turns_stale_when_the_publisher_stops_for_longer_than_its_max_age(
     let r = at_five();
     publish(&r, &fixture_rows()).unwrap();
     let cannot_see = |r: &Rig<MemBackend>| {
-        let a = snapshot(r);
-        rank(&a, &CausalMap::seed().unwrap()).gaps.iter().find(|g| g.section == "Gate/gate").and_then(|g| g.cannot_see())
+        let (_, snap) = r.call(&["section", "snapshot"], None);
+        let entry = snap["sections"].as_array().unwrap().iter().find(|e| e["section"]["kind"] == "Gate" && e["section"]["metadata"]["name"] == "gate").unwrap().clone();
+        entry["freshness"].to_string().contains("Stale").then(|| entry["freshness"].to_string())
     };
     r.clock.advance(59 * MIN);
     assert_eq!(cannot_see(&r), None, "inside its 1h max_age");
     r.clock.advance(2 * MIN);
-    assert!(cannot_see(&r).is_some_and(|m| m.starts_with("cannot see Gate/gate")));
+    assert!(cannot_see(&r).is_some(), "past its max_age the section reads stale");
     publish(&r, &fixture_rows()).unwrap();
     assert_eq!(cannot_see(&r), None, "the next publish makes it fresh");
 }

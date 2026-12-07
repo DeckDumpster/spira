@@ -23,6 +23,15 @@ pub enum Phase {
     Child,
     SectionRead,
     RunRows,
+    /// Inside `RunRows`, which family is being read, and inside that, which step.
+    RunRowsLand,
+    RunRowsLoopStop,
+    RunRowsCertPass,
+    RunRowsRoundAttribution,
+    RunRowsOpen,
+    RunRowsLockWait,
+    RunRowsRead,
+    RunRowsParse,
     LoopTransitions,
     RecordsPage,
     SectionPublish,
@@ -34,7 +43,7 @@ pub enum Phase {
     ContentAfter,
 }
 
-const PHASES: usize = 21;
+const PHASES: usize = 29;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -51,6 +60,14 @@ impl Phase {
             Phase::Child => "child",
             Phase::SectionRead => "section_read",
             Phase::RunRows => "run_rows",
+            Phase::RunRowsLand => "run_rows_land",
+            Phase::RunRowsLoopStop => "run_rows_loop_stop",
+            Phase::RunRowsCertPass => "run_rows_cert_pass",
+            Phase::RunRowsRoundAttribution => "run_rows_round_attribution",
+            Phase::RunRowsOpen => "run_rows_open",
+            Phase::RunRowsLockWait => "run_rows_lock_wait",
+            Phase::RunRowsRead => "run_rows_read",
+            Phase::RunRowsParse => "run_rows_parse",
             Phase::LoopTransitions => "loop_transitions",
             Phase::RecordsPage => "records_page",
             Phase::SectionPublish => "section_publish",
@@ -76,6 +93,14 @@ impl Phase {
         Phase::Child,
         Phase::SectionRead,
         Phase::RunRows,
+        Phase::RunRowsLand,
+        Phase::RunRowsLoopStop,
+        Phase::RunRowsCertPass,
+        Phase::RunRowsRoundAttribution,
+        Phase::RunRowsOpen,
+        Phase::RunRowsLockWait,
+        Phase::RunRowsRead,
+        Phase::RunRowsParse,
         Phase::LoopTransitions,
         Phase::RecordsPage,
         Phase::SectionPublish,
