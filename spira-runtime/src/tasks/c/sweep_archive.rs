@@ -2000,6 +2000,13 @@ mod tests {
         assert!(reclaim(&p, "claude-config/builder/x/y").starts_with("kept"), "not a top-level directory");
     }
 
+    #[test_id(tiivuim)]
+    #[test]
+    fn the_task_declares_the_log_its_own_watch_writes() {
+        let (_d, p) = world();
+        assert!(sa::files_of(&p).contains(&sa::live::heard_log(&p)));
+    }
+
     const SHARED: &str = "-w-x/11111111-2222-3333-4444-555555555555.jsonl";
 
     /// Three personas listing one config directory (one of them also a second): `(spec paths, shared dir)`.
