@@ -48,8 +48,8 @@ pub const KINDS: [&str; 4] = ["Claim", "Submit", "Deliver", "Delivered"];
 pub(super) const CHUNK_REVS: u64 = 500;
 /// Items per range read inside a chunk.
 const PAGE: usize = 1_000;
-/// The most audit keys one sweep's [`Store::warm_dwell`] reads: a few chunks, so the index
-/// lock is held briefly and a request waits behind at most that.
+/// The most audit keys one [`Store::warm_dwell`] call reads before the index gains them: a few
+/// chunks, so the horizon a request sees keeps moving while a long read goes on.
 pub const WARM_SCANNED: usize = 5 * CHUNK_REVS as usize;
 /// The most revisions a request folds forward; past it the answer is incomplete and the rest
 /// is left to [`Store::warm_dwell`], so a long-idle index cannot rebuild the cut.
@@ -175,6 +175,37 @@ impl Default for LastIndex {
 }
 
 impl LastIndex {
+    /// The first reader of the index puts both ends at its head.
+    fn start(&mut self, head: u64) {
+        if !self.started {
+            (self.low_rev, self.high_rev, self.started) = (head, head, true);
+        }
+    }
+
+    /// An empty index at this one's place in the log, to read onward from without holding it.
+    fn cursor(&self) -> LastIndex {
+        LastIndex { low_rev: self.low_rev, high_rev: self.high_rev, started: self.started, horizon: self.horizon, ..Default::default() }
+    }
+
+    /// Takes in what was read from a [`LastIndex::cursor`] of this index. Both ends only move
+    /// outward and folding is idempotent, so what others folded meanwhile stays.
+    fn absorb(&mut self, read: LastIndex) {
+        self.low_rev = self.low_rev.min(read.low_rev);
+        self.high_rev = self.high_rev.max(read.high_rev);
+        self.horizon = self.horizon.min(read.horizon);
+        for (repo, kinds) in read.last {
+            for (kind, at) in kinds {
+                self.note_last(&repo, &kind, at);
+            }
+        }
+        for (repo, ats) in read.delivered {
+            self.delivered.entry(repo).or_default().extend(ats);
+        }
+        for (bead, (repo, moves)) in read.transitions {
+            self.transitions.entry(bead).or_insert_with(|| (repo, BTreeSet::new())).1.extend(moves);
+        }
+    }
+
     /// Folds one applied bead `event` on bead `id` at `at`, its repo found through `repo`; `commit`
     /// is what a Delivered audit recorded.
     pub(super) fn fold(
@@ -318,9 +349,7 @@ impl<B: Backend> Store<B> {
     /// them, and reports whether the index now covers `window_s` back from `now` up to `head`.
     /// It never reads backward: that is [`Store::warm_dwell`]'s, off the request path.
     fn advance(&self, idx: &mut LastIndex, head: u64, now: i64, window_s: u64, known: &mut BTreeMap<String, Option<String>>, scanned: &mut usize) -> Result<(bool, i64)> {
-        if !idx.started {
-            (idx.low_rev, idx.high_rev, idx.started) = (head, head, true);
-        }
+        idx.start(head);
         if idx.high_rev < head {
             self.fold_forward(idx, head, self.dwell_forward_revs, known, scanned)?;
         }
@@ -368,42 +397,51 @@ impl<B: Backend> Store<B> {
     /// Advances the index off the request path: forward to the head, then back in
     /// `dwell_chunk_revs` chunks until it reaches `now - window_s`, the start of the log, or
     /// `max_scanned` audit keys are read in this call. Whether the index now covers the window,
-    /// and the keys read.
+    /// and the keys read. The index is not held while the log is read, so no request waits on it;
+    /// what a call read shows once it returns.
     pub fn warm_dwell(&self, now: i64, window_s: u64, max_scanned: usize) -> Result<(bool, usize)> {
         let head = self.contract().head()?;
         let floor = now.saturating_sub(window_s as i64);
         let mut scanned = 0;
-        let mut known = BTreeMap::new();
+        let mut read = {
+            let mut idx = self.dwell_index.lock().unwrap_or_else(|e| e.into_inner());
+            idx.start(head);
+            if self.idle.nothing_new(idx.high_rev, head) {
+                idx.high_rev = idx.high_rev.max(head);
+            }
+            idx.cursor()
+        };
+        let outcome = self.read_on(&mut read, head, floor, max_scanned, &mut scanned);
         let mut idx = self.dwell_index.lock().unwrap_or_else(|e| e.into_inner());
-        if !idx.started {
-            (idx.low_rev, idx.high_rev, idx.started) = (head, head, true);
-        }
-        if self.idle.nothing_new(idx.high_rev, head) {
-            idx.high_rev = idx.high_rev.max(head);
-        }
-        while idx.high_rev < head && scanned < max_scanned {
-            self.fold_forward(&mut idx, head, FORWARD_REVS, &mut known, &mut scanned)?;
-        }
-        let mut repo = |id: &str| self.repo_at(&mut known, head, id);
-        let chunk = self.dwell_chunk_revs;
-        let mut span = chunk;
-        while idx.high_rev >= head && idx.horizon > floor && idx.low_rev > 0 && scanned < max_scanned {
-            let hi = idx.low_rev;
-            let lo = hi.saturating_sub(span);
-            let oldest = self.scan(&mut idx, Some(events_key(lo)), events_key(hi), head, hi - lo, &mut scanned, &mut repo)?;
-            idx.low_rev = lo;
-            idx.reached(oldest);
-            // Revisions with no audit (lock renewals, a reopen's jump, the import's baseline)
-            // are crossed in doubling strides, so a gap costs a few reads, not one per chunk.
-            span = if oldest.is_some() { chunk } else { (span * 2).min(chunk * 64) };
-        }
+        // Before the error: the ranges finished ahead of a failed one are kept.
+        idx.absorb(read);
+        outcome?;
         let (complete, _) = Self::coverage(&mut idx, head, now, window_s);
         Ok((complete, scanned))
     }
 
-    /// Calls [`Store::warm_dwell`] back to back until the index covers the window. Each call
-    /// takes and releases the index, so a request waits behind at most one call's
-    /// `max_scanned`. Stops when a call reads nothing and is still short. Total keys read.
+    fn read_on(&self, read: &mut LastIndex, head: u64, floor: i64, max_scanned: usize, scanned: &mut usize) -> Result<()> {
+        let mut known = BTreeMap::new();
+        while read.high_rev < head && *scanned < max_scanned {
+            self.fold_forward(read, head, FORWARD_REVS, &mut known, scanned)?;
+        }
+        let mut repo = |id: &str| self.repo_at(&mut known, head, id);
+        let chunk = self.dwell_chunk_revs;
+        let mut span = chunk;
+        while read.high_rev >= head && read.horizon > floor && read.low_rev > 0 && *scanned < max_scanned {
+            let hi = read.low_rev;
+            let lo = hi.saturating_sub(span);
+            let oldest = self.scan(read, Some(events_key(lo)), events_key(hi), head, hi - lo, scanned, &mut repo)?;
+            read.low_rev = lo;
+            read.reached(oldest);
+            // Revisions with no audit (lock renewals, a reopen's jump, the import's baseline)
+            // are crossed in doubling strides, so a gap costs a few reads, not one per chunk.
+            span = if oldest.is_some() { chunk } else { (span * 2).min(chunk * 64) };
+        }
+        Ok(())
+    }
+
+    /// Calls [`Store::warm_dwell`] back to back until the index covers the window. Stops when a call reads nothing and is still short. Total keys read.
     pub fn prime_dwell(&self, now: impl Fn() -> i64, window_s: u64, max_scanned: usize) -> Result<usize> {
         let mut total = 0;
         loop {
