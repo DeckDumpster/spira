@@ -246,7 +246,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 /// The hel world for this run, its store calls over `lc`.
 pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::LcClient) -> Result<hel::real::Real, String> {
     let home = hel::locate_home(None, Some(release)).ok_or("SPIRA_RELEASE does not resolve to a release — refusing")?;
-    Ok(hel::real::Real::minimal(home, run.to_path_buf(), None).with_reaplog(hel::real::reaplog_path_in(run)).with_lc(lc.clone()))
+    let registry = crate::held_inputs::held_registry(run, "hel", std::env::vars().collect(), &home);
+    Ok(hel::real::Real::minimal(home, run.to_path_buf(), None).with_registry(registry).with_reaplog(hel::real::reaplog_path_in(run)).with_lc(lc.clone()))
 }
 
 /// What the observe reads off the disk: the halt stamp, each repository's worktree directory and its land refs, which a merge moves.
