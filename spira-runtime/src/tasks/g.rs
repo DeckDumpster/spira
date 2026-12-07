@@ -693,6 +693,16 @@ pub mod cockpit {
             Some(doc)
         }
 
+        /// The tiers' two groups, written by [`lcgather::write_document`].
+        pub fn publish(dir: &Path) -> Result<Option<i64>, String> {
+            if dir.as_os_str().is_empty() {
+                return Err(NO_RUNTIME_DIR.into());
+            }
+            let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
+            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(None) };
+            lcgather::write_document(dir, fast, slow, now())
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
@@ -731,16 +741,6 @@ pub mod cockpit {
                 let wait = pass();
                 assert!(wait <= 301_000, "run again with half the written lease left: {wait}");
             }
-        }
-
-        /// The tiers' two groups, written by [`lcgather::write_document`].
-        pub fn publish(dir: &Path) -> Result<Option<i64>, String> {
-            if dir.as_os_str().is_empty() {
-                return Err(NO_RUNTIME_DIR.into());
-            }
-            let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
-            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(None) };
-            lcgather::write_document(dir, fast, slow, now())
         }
     }
 
