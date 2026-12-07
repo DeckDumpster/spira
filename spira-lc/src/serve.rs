@@ -285,7 +285,7 @@ impl Ledger {
     /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
     /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
     /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
-    fn answer_in_time(&self, id: &str, wait: Duration, work: impl FnOnce() -> Answer + Send + 'static) -> Result<Answer, NoAnswer> {
+    fn answer_in_time(&self, id: &str, wait: Duration, handed_out: &mut bool, work: impl FnOnce() -> Answer + Send + 'static) -> Result<Answer, NoAnswer> {
         let end = Instant::now() + wait;
         let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -320,6 +320,7 @@ impl Ledger {
         slots.insert(id.to_string(), Entry::InFlight);
         drop(slots);
         let mut settle = Settle { ledger: self.clone(), id: id.to_string(), recorded: false };
+        *handed_out = true;
         let answer = within(wait, move || {
             let ans = work();
             settle.record(&ans);
@@ -1288,6 +1289,8 @@ pub(crate) struct Called {
     accepted: Instant,
     /// When the request had been read: where its answer time starts.
     read_at: Instant,
+    /// Answered from an earlier send of the same request id: this one had no work of its own to wait for.
+    resent: bool,
     worked: (Instant, Instant),
     /// Each step since the answer was in hand, with the instant it ended; a step begins where
     /// the one before it ended, the first at `worked.1`.
@@ -1353,8 +1356,14 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     };
     let wait = limit.saturating_sub(received.elapsed());
     let handed = Instant::now();
+    let mut resent = false;
     let in_time = match ledgered {
-        Some(id) => door.ledger.answer_in_time(&id, wait, run),
+        Some(id) => {
+            let mut handed_out = false;
+            let answer = door.ledger.answer_in_time(&id, wait, &mut handed_out, run);
+            resent = !handed_out;
+            answer
+        }
         None => within(wait, run),
     };
     let worked = (handed, Instant::now());
@@ -1377,7 +1386,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     }
     let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
     let after = vec![("cut_bookkeeping", bookkept)];
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, read_at, worked, after, began: started_work, recorder, cut_steps }
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, read_at, resent, worked, after, began: started_work, recorder, cut_steps }
 }
 
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
@@ -1453,8 +1462,8 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let subcommand = logged_subcommand(&called.argv);
     let began = *called.began.lock().unwrap_or_else(|e| e.into_inner());
     // Work that has not begun leaves the whole answer time as waiting.
-    let waited = began.map_or(answered, |b| b.saturating_duration_since(called.read_at).min(answered));
-    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone(), waited: Some(waited) };
+    let waited = (!called.resent).then(|| began.map_or(answered, |b| b.saturating_duration_since(called.read_at).min(answered)));
+    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone(), waited };
     crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }

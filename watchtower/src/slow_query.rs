@@ -1,6 +1,7 @@
 //! `--slow-query-check` — one incident per pass for every slow shape found in the slow-query log that
 //! `spira-lc` appends to (`<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`, then any `key=value` fields; the older four-field line has no caller). A `REQUEST` whose
-//! `waited_ms=` is most of its time is grouped as `REQUEST-STALLED`: no query accounts for it. Only lines past the saved
+//! `waited_ms=` is most of its time is grouped as `REQUEST-STALLED`: no query accounts for it; a
+//! `REQUEST-CUT` like that stays a cut and is named a stall. Only lines past the saved
 //! offset are read, so new slow lines are reported on the pass that sees them; the incident
 //! reference is fixed, so one slow store is one incident however many statements it slows.
 
@@ -16,6 +17,8 @@ pub struct Shape {
     pub callers: Vec<String>,
     pub millis: Vec<u64>,
     pub slowest: (String, String),
+    /// How many of these calls spent most of their time waiting for their work to begin.
+    pub stalled: usize,
 }
 
 impl Shape {
@@ -43,8 +46,9 @@ pub fn group(text: &str) -> Vec<Shape> {
         };
         let Ok(ms) = ms.parse::<u64>() else { continue };
         let waited = f.iter().find_map(|x| x.strip_prefix("waited_ms=")?.parse::<u64>().ok());
-        let shape = if shape == "REQUEST" && waited.is_some_and(|w| w.saturating_mul(2) > ms) { STALLED } else { shape };
-        let s = by.entry(shape.to_string()).or_insert_with(|| Shape { shape: shape.to_string(), verbs: vec![], callers: vec![], millis: vec![], slowest: (String::new(), String::new()) });
+        let stalled = waited.is_some_and(|w| w.saturating_mul(2) > ms);
+        let shape = if shape == "REQUEST" && stalled { STALLED } else { shape };
+        let s = by.entry(shape.to_string()).or_insert_with(|| Shape { shape: shape.to_string(), verbs: vec![], callers: vec![], millis: vec![], slowest: (String::new(), String::new()), stalled: 0 });
         if !s.verbs.iter().any(|v| v == verb) {
             s.verbs.push(verb.to_string());
         }
@@ -55,6 +59,7 @@ pub fn group(text: &str) -> Vec<Shape> {
             s.slowest = (verb.to_string(), caller.to_string());
         }
         s.millis.push(ms);
+        s.stalled += usize::from(stalled);
     }
     by.into_values().collect()
 }
@@ -160,6 +165,7 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let hits: usize = shapes.iter().map(Shape::count).sum();
     let only_cuts = shapes.iter().all(|s| is_cut(&s.shape));
     let only_stalled = stall.is_some() && slowest.is_none() && hold.is_none();
+    let cuts_stalled = cut.map_or(0, |c| c.stalled);
     let mut body = String::from(if only_stalled {
         "Requests waited before their work began. No statement was logged as slow in this window.\n\n"
     } else if only_cuts {
@@ -177,7 +183,7 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     } else if contended {
         body.push_str("Verdict: host contention. A connection handshake or transaction start has no plan and no index, and it was slow in the same window, so the latency is the host (process churn, CPU or memory pressure), not any one query. Do not tune indexes; find what is loading the box.\n\n");
-    } else if only_stalled {
+    } else if only_stalled || (only_cuts && cuts_stalled == cuts) {
         body.push_str("Verdict: pre-work stall.\n\n");
     } else if only_cuts {
         body.push_str("Verdict: abandoned at the deadline.\n\n");
@@ -203,8 +209,12 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     }
     if let Some(c) = cut {
+        let stalled = match cuts_stalled {
+            0 => String::new(),
+            n => format!(" {n} of them waited most of that time before their work began: a pre-work stall (host CPU or IO pressure, no thread free), not slow work."),
+        };
         body.push_str(&format!(
-            "Abandoned at the deadline: {} (callers: {}). The server stopped waiting at its request deadline and answered \"cannot tell: deadline\". The logged time is not how long the work takes, and the line names no query: find why that call does not answer inside the deadline.\n\n",
+            "Abandoned at the deadline: {} (callers: {}). The server stopped waiting at its request deadline and answered \"cannot tell: deadline\". The logged time is not how long the work takes, and the line names no query: find why that call does not answer inside the deadline.{stalled}\n\n",
             c.verbs.join(", "),
             c.callers.join(", ")
         ));
@@ -373,6 +383,19 @@ mod tests {
             assert!(got.contains(want), "{want} missing from {got}");
         }
         assert!(!got.contains("stall"), "{got}");
+    }
+
+    #[test_id(t3aiguc)]
+    #[test]
+    fn a_cut_that_mostly_waited_for_its_work_to_begin_is_named_a_pre_work_stall_and_stays_a_cut() {
+        let got = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\n");
+        for want in ["DEADLINE CUT: list-duties", "Verdict: pre-work stall", "1 of them waited most of that time before their work began", "shape: REQUEST-CUT"] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+        let mixed = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\n2\tshow\td\t1000\tREQUEST-CUT\twaited_ms=0\n");
+        for want in ["Verdict: abandoned at the deadline", "1 of them waited most of that time"] {
+            assert!(mixed.contains(want), "{want} missing from {mixed}");
+        }
     }
 
     #[test_id(toqm18z)]
