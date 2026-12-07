@@ -504,3 +504,76 @@ fn every_registered_default_is_a_form_the_evaluator_implements() {
         }
     }
 }
+
+mod verb_completeness {
+    use std::process::{Command, Output};
+
+    const KEYS: &[&str] = &["SPIRA_ID_PREFIX", "SPIRA_FIXTURE_ONE", "SPIRA_FIXTURE_TWO"];
+
+    /// `spira-config validate <file>` under a registry that holds exactly [`KEYS`].
+    fn validate(document: &str) -> Output {
+        let dir = testkit::TempDir::new("spira-config-validate-verb");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join("conf.d")).unwrap();
+        std::fs::create_dir_all(home.join("conf.toml.d")).unwrap();
+        for k in KEYS {
+            std::fs::write(home.join("conf.d").join(k), "TYPE=string\nGROUP=g\nDOC=d\n").unwrap();
+        }
+        let toml = dir.path().join("spira.toml");
+        std::fs::write(&toml, document).unwrap();
+        Command::new(testkit::bin_exe("spira-config"))
+            .env_clear()
+            .env("SPIRA_HOME", home)
+            .arg("validate")
+            .arg(toml)
+            .output()
+            .unwrap()
+    }
+
+    fn line(field: &str) -> String {
+        format!("SPIRA_{} is not declared: spira.toml has no spira.{field} — every key is required; refusing", field.to_ascii_uppercase())
+    }
+
+    fn refusal(document: &str) -> String {
+        let o = validate(document);
+        assert!(!o.status.success(), "{o:?}");
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("ok"), "{o:?}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    }
+
+    #[test_id(t1dym0t)]
+    #[test]
+    fn a_document_lacking_a_required_key_is_refused_in_resolves_words() {
+        let err = refusal("[spira]\nid_prefix = \"sp\"\nfixture_one = \"a\"\nspelled_rong = 1\n");
+        assert!(err.contains(&line("fixture_two")), "{err}");
+        assert!(!err.contains(&line("fixture_one")), "{err}");
+        assert!(err.contains("warning: spira.spelled_rong"), "the warnings are still printed: {err}");
+    }
+
+    #[test_id(t6595ga)]
+    #[test]
+    fn every_missing_key_has_its_own_line() {
+        let err = refusal("[spira]\nid_prefix = \"sp\"\n");
+        for field in ["fixture_one", "fixture_two"] {
+            assert_eq!(err.lines().filter(|l| l.ends_with(&line(field))).count(), 1, "{err}");
+        }
+    }
+
+    #[test_id(tlr8c2l)]
+    #[test]
+    fn a_missing_id_prefix_does_not_hide_the_other_missing_keys() {
+        let err = refusal("[spira]\nfixture_one = \"a\"\n");
+        assert!(err.contains("spira.id_prefix: required"), "{err}");
+        for field in ["id_prefix", "fixture_two"] {
+            assert!(err.contains(&line(field)), "{err}");
+        }
+    }
+
+    #[test_id(tzg8hn5)]
+    #[test]
+    fn a_document_declaring_every_required_key_is_ok() {
+        let o = validate("[spira]\nid_prefix = \"sp\"\nfixture_one = \"a\"\nfixture_two = \"\"\n");
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n");
+    }
+}

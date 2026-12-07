@@ -251,10 +251,14 @@ pub fn parse_config_delta(text: &str) -> Result<(Vec<String>, Vec<String>), Stri
     Ok((added, removed))
 }
 
-/// [`load`] plus the warnings and [`require_id_prefix`] — the check `spira-config validate`
-/// runs (doctor, pre-activate) over the config in force, layers and all.
+/// [`load`] plus its warnings.
+pub fn load_with_warnings(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
+    load_layered(&path.to_string_lossy())
+}
+
+/// [`load_with_warnings`] plus [`require_id_prefix`], over the config in force, layers and all.
 pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
-    let (doc, warnings) = load_layered(&path.to_string_lossy())?;
+    let (doc, warnings) = load_with_warnings(path)?;
     require_id_prefix(&doc)?;
     Ok((doc, warnings))
 }
@@ -973,9 +977,8 @@ pub fn validate_with(text: &str, reg: &registry::Registry) -> Result<(SpiraToml,
     validate_value(root, reg)
 }
 
-/// [`validate_with_warnings`] plus [`require_id_prefix`] — the check `spira-config validate`
-/// runs (doctor, pre-activate): the document is well-formed AND names this installation's
-/// id prefix.
+/// [`validate_with_warnings`] plus [`require_id_prefix`] and the persona roster rules: the
+/// document is well-formed AND names this installation's id prefix. It may still be partial.
 pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     let (doc, warnings) = validate_with_warnings(text)?;
     require_id_prefix(&doc)?;
