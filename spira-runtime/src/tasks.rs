@@ -596,14 +596,17 @@ mod tests {
         assert!(offenders.is_empty(), "{}", offenders.join("\n"));
     }
 
-    #[test_id(t3ta2eh)]
+    #[test_id(t8gculx)]
     #[test]
     fn a_ref_topic_placeholder_spells_each_repositorys_ref_and_a_static_filter_stands() {
-        let env = [("SPIRA_REPO".to_string(), String::new())].into_iter().collect();
+        let env = [("SPIRA_REPO", ""), ("SPIRA_HOME_REPO", "planted")].map(|(k, v)| (k.to_string(), v.to_string())).into_iter().collect();
         let dir = testkit::TempDir::new("ref-filters");
-        let reg = spira_config::repos::Registry::new(None, &env, dir.path());
-        assert_eq!(filters_in(&[ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS, LAND_REF_TOPICS], Some(&reg)), [ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS], "no repository, no land ref topic");
-        assert_eq!(ref_topics("r", "origin/main"), ["ref/r/refs/heads/origin/main", "ref/r/refs/remotes/origin/main"]);
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let map = format!("planted|{}|queue.local|trunk||\n", dir.path().display());
+        let reg = spira_config::repos::Registry::new(Some(&map), &env, dir.path()).with_git("true".into());
+        let heard = filters_in(&[ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS, LAND_REF_TOPICS], Some(&reg));
+        assert_eq!(heard, [ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS, "ref/planted/refs/heads/trunk", "ref/planted/refs/remotes/trunk"]);
+        assert_eq!(filters_in(&[LAND_REF_TOPICS], None), Vec::<String>::new(), "no registry, no land ref topic");
         assert_eq!(ref_topics("r", "refs/heads/main"), ["ref/r/refs/heads/main"]);
     }
 
