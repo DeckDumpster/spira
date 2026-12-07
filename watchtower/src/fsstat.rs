@@ -1,5 +1,5 @@
 //! A filesystem's size, free space and use, from `statvfs(3)` — what `df --output=avail,pcent,size
-//! -BM` printed, without the `df` process — and whether it is a tmpfs, from `statfs(2)`.
+//! -BM` printed, without the `df` process — and whether it is a tmpfs.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
@@ -31,13 +31,8 @@ pub fn usage(path: &str) -> Option<Usage> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c` is a valid NUL-terminated path and `fs` a writable statfs.
-    if unsafe { libc::statfs(c.as_ptr(), &mut fs) } != 0 {
-        return None;
-    }
     let counts = from_counts(st.f_blocks as u64, st.f_bfree as u64, st.f_bavail as u64, st.f_frsize as u64);
-    Some(Usage { tmpfs: fs.f_type == libc::TMPFS_MAGIC, ..counts })
+    Some(Usage { tmpfs: spira_config::build::on_tmpfs(std::path::Path::new(path)), ..counts })
 }
 
 #[cfg(test)]
