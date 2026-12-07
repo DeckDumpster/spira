@@ -2314,10 +2314,13 @@ pub trait Recorder: Sync {
     /// The batch's current pass number and members, for the pass's record; `None` when the
     /// lifecycle machine cannot say.
     fn pass_context(&self, batch: &str) -> Option<(u64, Vec<String>)> {
-        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "show-batch", batch]).stdin(Stdio::null()).counted().output().ok()?;
-        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-        let members = v.get("members").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m.as_str().or_else(|| m.get("bead_id").and_then(Value::as_str)).map(str::to_string)).collect()).unwrap_or_default();
-        Some((v.get("pass")?.as_u64()?, members))
+        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "list", "--batches", "--batch", batch]).stdin(Stdio::null()).counted().output().ok()?;
+        let rows: Value = serde_json::from_slice(&out.stdout).ok()?;
+        let row = rows.as_array()?.first()?;
+        let ids = |key: &str| -> Option<Vec<String>> { Some(row.get(key)?.as_array()?.iter().filter_map(|m| m.get("bead_id")?.as_str().map(str::to_string)).collect()) };
+        let ejected = ids("ejected").unwrap_or_default();
+        let members = ids("members")?.into_iter().filter(|m| !ejected.contains(m)).collect();
+        Some((row.get("pass")?.as_str()?.parse().ok()?, members))
     }
 
     /// Appends the pass's one record under `<root>/tsd`.
@@ -6626,6 +6629,19 @@ mod tests {
             }
             rec.write(root, "h", "2026-10-14T00:00:00Z")
         }
+    }
+
+    #[test_id(tsc6ivj)]
+    #[test]
+    fn a_batchs_pass_and_members_are_read_from_its_lifecycle_row_without_the_ejected() {
+        let d = TempDir::new();
+        let lc = d.path().join("spira-lc");
+        testkit::write_exe(&lc, r#"#!/bin/sh
+[ "$*" = "list --batches --batch r-1" ] || { echo '{"batch_id":"r-1","pass":2}'; exit 0; }
+echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp-b"},{"bead_id":"sp-c"}],"ejected":[{"bead_id":"sp-b"}]}]'
+"#);
+        let _env = testkit::env(&[(spira_store::lifecycle_row::LC_BIN_ENV, Some(lc.to_str().unwrap()))]);
+        assert_eq!(QueueRecorder.pass_context("r-1"), Some((2, vec!["sp-a".to_string(), "sp-c".to_string()])));
     }
 
     /// A round pass whose pulled results hold two unit tests and no `batch.meta`, as a red unit tier leaves them.
