@@ -44,7 +44,8 @@ pub struct RunArgs {
     pub base: Option<String>,
     /// The spira-lc batch this pass belongs to: the suites boundary is recorded on it live.
     pub round_batch: Option<String>,
-    /// The batch whose members the lint is told, for a run whose caller records the pass itself.
+    /// A batch whose members the lint is also told, and whose pass this run does not record: the
+    /// caller's own batch, or the unlanded one a staged round's tree is stacked on.
     pub lint_batch: Option<String>,
     pub round_repo: Option<String>,
     /// Words of a command run with each suite's name appended, the moment that suite goes red.
@@ -1134,7 +1135,7 @@ if [ -n "$lint" ]; then
     rm -f ~/round-lint.findings.jsonl
     if [ "${#gated[@]}" -eq 0 ]; then
         : > ~/round-lint.out
-        echo "round-vm: LINT: refused: the round's members cannot be read (no batch named, or its lifecycle record names none), and test-id-row-orphan is not judged without them; spira-lint was not run" > ~/round-lint.err
+        echo "round-vm: LINT: refused: the round's members cannot be read (no batch named, or a named batch's lifecycle record names none), and test-id-row-orphan is not judged without them; spira-lint was not run" > ~/round-lint.err
         lint_rc=2
     else
         "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --deny-list "$HOME/round-deny-list" "${gated[@]}" --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
@@ -3042,11 +3043,19 @@ fn lints(args: &RunArgs) -> bool {
     args.base.is_some() && args.ci_entry.is_none() && args.only.is_none()
 }
 
-/// The members of the batch this run lints for; none when it lints for no batch or the lifecycle
-/// machine cannot name them.
+/// The members of every batch this run lints for; none when it lints for no batch or the
+/// lifecycle machine cannot name any one's, as a partial set would red a member's own rows.
 fn lint_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
-    let batch = args.round_batch.as_deref().or(args.lint_batch.as_deref()).filter(|_| lints(args));
-    batch.and_then(|b| env.record.pass_context(b)).map(|(_, members)| members).unwrap_or_default()
+    if !lints(args) {
+        return Vec::new();
+    }
+    [&args.round_batch, &args.lint_batch]
+        .into_iter()
+        .flatten()
+        .map(|b| env.record.pass_context(b).map(|(_, members)| members).filter(|m| !m.is_empty()))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+        .concat()
 }
 
 /// True when the head's image is one the template does not hold, so the VM must build it:
@@ -6614,6 +6623,8 @@ mod tests {
     struct FakeRecorder {
         /// The lifecycle machine cannot say the batch's pass or members.
         unreadable: bool,
+        /// The one batch it cannot say them for.
+        unreadable_batch: Option<&'static str>,
         calls: Mutex<Vec<String>>,
         bodies: Mutex<Vec<(String, String)>>,
         reasons: Mutex<Vec<String>>,
@@ -6652,8 +6663,10 @@ mod tests {
             self.bodies.lock().unwrap().push((batch.to_string(), body.to_string()));
             Ok(())
         }
-        fn pass_context(&self, _: &str) -> Option<(u64, Vec<String>)> {
-            (!self.unreadable).then(|| (3, vec!["m1".into(), "m2".into()]))
+        fn pass_context(&self, batch: &str) -> Option<(u64, Vec<String>)> {
+            let members: &[&str] = if batch == "r-parent" { &["p1"] } else { &["m1", "m2"] };
+            let readable = !self.unreadable && self.unreadable_batch != Some(batch);
+            readable.then(|| (3, members.iter().map(|m| m.to_string()).collect()))
         }
         fn pass_record(&self, root: &Path, rec: &tsd::pass::PassRecord) -> Result<(), String> {
             if self.refuse_record {
@@ -6707,6 +6720,29 @@ mod tests {
         let no_batch = lint_step(FakeRecorder::default(), |a| RunArgs { round_batch: None, ..a });
         for (_home, argv, said) in [unreadable, no_batch] {
             assert_eq!(argv, None, "spira-lint must not judge without the members: {said}");
+            assert!(!said.contains("lint_rc=0") && said.contains("members"), "{said}");
+        }
+    }
+
+    #[test_id(tkbqrd5)]
+    #[test]
+    fn a_stacked_rounds_lint_is_told_the_members_of_both_batches() {
+        let stacked = |a| RunArgs { lint_batch: Some("r-parent".into()), ..a };
+        let (_home, argv, said) = lint_step(FakeRecorder::default(), stacked);
+        let argv = argv.expect("spira-lint ran");
+        for m in ["m1", "m2", "p1"] {
+            assert!(argv.contains(&format!(" --gate-bead {m} ")), "{argv}");
+        }
+        assert!(said.contains("lint_rc=0"), "{said}");
+    }
+
+    #[test_id(tdxz9zn)]
+    #[test]
+    fn a_stacked_rounds_lint_judges_no_partial_member_set() {
+        let stacked = |a| RunArgs { lint_batch: Some("r-parent".into()), ..a };
+        for gone in ["r-parent", "r-1"] {
+            let (_home, argv, said) = lint_step(FakeRecorder { unreadable_batch: Some(gone), ..Default::default() }, stacked);
+            assert_eq!(argv, None, "{gone}: {said}");
             assert!(!said.contains("lint_rc=0") && said.contains("members"), "{said}");
         }
     }

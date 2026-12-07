@@ -1573,11 +1573,14 @@ impl Scripts for RealScripts {
         deny_list: Option<&Path>,
         host_only: bool,
         only: Option<&str>,
+        lint_batch: Option<&str>,
     ) -> RunOut {
+        let mut judged_by = vec!["--base", base];
+        judged_by.extend(lint_batch.iter().flat_map(|b| ["--lint-batch", *b]));
         run_round_vm(
             tree,
             results,
-            &["--base", base],
+            &judged_by,
             round,
             wall_secs,
             handle,

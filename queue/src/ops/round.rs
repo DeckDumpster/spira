@@ -428,6 +428,26 @@ fn passed_deny_path(c: &Ctx, batch: &str) -> PathBuf {
     rounds_dir(c).join(format!("{batch}.passed-deny-list"))
 }
 
+/// Writes a pass's deny list, `kept` from the round's last pass or else a fresh snapshot, into
+/// `results` and beside it. Returns the file the pass is handed.
+pub(super) fn snapshot_deny_list(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    results: &Path,
+    kept: Option<String>,
+) -> Result<PathBuf, String> {
+    let text = match kept {
+        Some(text) => text,
+        None => w.scripts.deny_list(w.clock.now())?,
+    };
+    fs::create_dir_all(results).map_err(|e| format!("{}: {e}", results.display()))?;
+    write_atomic(&passed_deny_path(c, batch), &text)?;
+    let deny_path = results.join(DENY_LIST);
+    write_atomic(&deny_path, &text)?;
+    Ok(deny_path)
+}
+
 fn record_pass_tree(kv: &mut Kv, tree: &str) {
     let mut entries: Vec<String> = kv.get(PASS_TREES).unwrap_or("").split_whitespace().map(String::from).collect();
     entries.push(format!("{}={tree}", entries.len() + 1));
@@ -4112,20 +4132,10 @@ fn certify_pass(
         };
         let began = w.clock.now();
         let _ = fs::create_dir_all(rounds_dir(c));
-        let deny_path = results.join(DENY_LIST);
-        let snapshot = match kept_deny {
-            Some(text) => Ok(text),
-            None => w.scripts.deny_list(w.clock.now()),
-        }
-        .and_then(|text| {
-            fs::create_dir_all(&results)
-                .map_err(|e| format!("{}: {e}", results.display()))?;
-            write_atomic(&passed_deny_path(c, batch), &text)?;
-            write_atomic(&deny_path, &text)
-        });
-        if let Err(e) = snapshot {
-            return deny_list_unresolved(w, by, label, c, batch, &e);
-        }
+        let deny_path = match snapshot_deny_list(w, c, batch, &results, kept_deny) {
+            Ok(path) => path,
+            Err(e) => return deny_list_unresolved(w, by, label, c, batch, &e),
+        };
         let out = w.scripts.round_vm(
             &wt,
             if rerun.is_some() { &only_dir } else { &results },
@@ -4136,6 +4146,7 @@ fn certify_pass(
             Some(&deny_path),
             host_only,
             rerun.as_ref().map(|(step, _)| step.as_str()),
+            None,
         );
         let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
             let dir = if rerun.is_some() { &only_dir } else { &results };

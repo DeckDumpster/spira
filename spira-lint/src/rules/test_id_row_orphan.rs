@@ -187,6 +187,18 @@ mod tests {
         assert!(got[0].message.starts_with("test:t0ccccc is disabled on sp-c "), "{got:?}");
     }
 
+    #[test_id(thstu9t)]
+    #[test]
+    fn a_merged_tree_excuses_a_stacked_parent_members_deleted_test_and_no_outsiders() {
+        let t = TempDir::new("tidorphan-stacked");
+        t.write("deny", "disabled\ttest:t0aaaaa\tsp-parent\t-\ndisabled\ttest:t0bbbbb\tsp-outsider\t-\n");
+        let merged = tree(&t, "fn a() {}\n", Some("#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n"))
+            .with_gate_bead(["sp-staged".to_string(), "sp-parent".to_string()]);
+        let got = TestIdRowOrphan::default().check(&merged).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].message.starts_with("test:t0bbbbb is disabled on sp-outsider "), "{got:?}");
+    }
+
     #[test_id(tbdekdl)]
     #[test]
     fn another_gated_item_may_not_delete_the_rows_test() {

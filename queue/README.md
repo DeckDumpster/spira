@@ -396,7 +396,7 @@ round, and no bead moves, so a discarded stage returns nothing. There is one sta
 | Verb | Behaviour |
 |---|---|
 | `round stage` | needs an open round; admits members as `round open` does, counting the open round's members as ahead and skipping them; merges onto the open round's head and runs the gate's fences on the result |
-| `round stage-test` | refused until the round ahead is green; runs the corpus on the staged head and records the tested tree on a green |
+| `round stage-test` | refused until the round ahead is green; runs the corpus on the staged head under its own deny-list snapshot (no snapshot: no VM, exit as a fault), its lint told the members of the staged and the parent round, and records the tested tree on a green |
 | `round promote` | refused while a round is open. If the round ahead did not land, a member is not admissible or does not merge, the stage is discarded with the reason and the verb exits 1. Otherwise the members are merged onto the landing ref again if it moved, and `spira-lc promote` turns the record `OPEN` and delivers the members in one transaction. Its last stdout line is one JSON object `{batch, head, members, attested}`; `attested` is true when the promoted head's tree is the tree the staged pass judged green |
 | `round discard --reason` | ends the stage by hand |
 
