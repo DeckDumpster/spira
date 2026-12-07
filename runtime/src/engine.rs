@@ -338,6 +338,8 @@ struct WakeRow {
     body: String,
     due_at: Option<u64>,
     timers: Vec<ScheduleRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran_at: Option<u64>,
 }
 
 impl WakeRow {
@@ -489,6 +491,8 @@ pub struct Engine {
     /// The wake rows the journal held at boot, applied once the store's revision is known.
     saved_wake: BTreeMap<String, String>,
     dirty_wake: BTreeSet<String>,
+    /// Tasks that ran and keep when: the saved time is brought forward if it lags past the slack.
+    dirty_ran: BTreeSet<String>,
     /// Tasks a change under their reads woke: the revision they run at is written at once.
     read_woken: BTreeSet<String>,
     rev_now: BTreeSet<String>,
@@ -562,6 +566,11 @@ impl Ticking {
     fn backstop_at(&self) -> Option<u64> {
         self.stream.as_ref()?;
         self.wake.backstop_ms.map(|b| self.last_tick_at.saturating_add(b))
+    }
+
+    /// The last run a restart must keep: only a min-gap or a backstop counts from it.
+    fn ran_at(&self) -> Option<u64> {
+        (self.wake.min_gap_ms > 0 || self.wake.backstop_ms.is_some()).then_some(self.last_tick_at)
     }
 }
 
@@ -712,6 +721,7 @@ impl Engine {
             ticking,
             saved_wake: BTreeMap::new(),
             dirty_wake: BTreeSet::new(),
+            dirty_ran: BTreeSet::new(),
             read_woken: BTreeSet::new(),
             rev_pending: BTreeSet::new(),
             rev_now: BTreeSet::new(),
@@ -879,6 +889,7 @@ impl Engine {
                     let stream = StreamKey(row.stream);
                     self.boot_tags.insert(stream.0.clone(), row.tag.clone());
                     (t.stream, t.tag, t.body, t.last_rev, t.due_at) = (Some(stream), row.tag, row.body, row.rev, row.due_at);
+                    t.last_tick_at = row.ran_at.map_or(0, |at| at.min(now));
                     for mut timer in row.timers {
                         timer.at = timer.at.max(now);
                         t.armed.insert(timer.id.clone());
@@ -895,7 +906,7 @@ impl Engine {
     fn wake_row_of(&self, name: &str) -> Option<WakeRow> {
         let t = self.ticking.get(name)?;
         let timers = t.armed.iter().filter_map(|id| self.timers.get(id).cloned()).collect();
-        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers })
+        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers, ran_at: t.ran_at() })
     }
 
     /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
@@ -1586,6 +1597,9 @@ impl Engine {
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
             t.stalled = None;
             t.heard.clear();
+            if t.ran_at().is_some() {
+                self.dirty_ran.insert(name.to_string());
+            }
             if moved || self.read_woken.remove(name) {
                 self.dirty_wake.insert(name.to_string());
                 self.rev_now.insert(name.to_string());
@@ -2255,8 +2269,12 @@ impl Engine {
                 }
             }
         }
-        let moved_only = moved_only.into_iter().filter(|_| busy);
-        for ((task, skey), row) in rows.into_iter().chain(moved_only) {
+        if !busy {
+            moved_only.clear();
+        }
+        rows.append(&mut moved_only);
+        let late = self.late_run_times(&rows);
+        for ((task, skey), row) in rows.into_iter().chain(late) {
             if let Ok(value) = serde_json::to_string(&row) {
                 changed.push((task, skey, value.clone(), value));
             }
@@ -2278,6 +2296,23 @@ impl Engine {
                 self.staged.insert(key, sig);
             }
         }
+    }
+
+    /// The saved wake rows, not already among `writing`, whose last run lags the task's by more than the slack, with only that time brought forward. They are added after the turn is judged busy, so no other row rides on them.
+    fn late_run_times(&mut self, writing: &[((String, String), WakeRow)]) -> Vec<((String, String), WakeRow)> {
+        let mut late = vec![];
+        for name in std::mem::take(&mut self.dirty_ran) {
+            let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
+            if writing.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let Some(ran_at) = self.ticking.get(&name).and_then(Ticking::ran_at) else { continue };
+            let saved = self.staged.get(&key).or_else(|| self.kept.get(&key)).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
+            if let Some(saved) = saved.filter(|s| s.ran_at.is_none_or(|at| at.abs_diff(ran_at) > REARM_SLACK_MS)) {
+                late.push((key, WakeRow { ran_at: Some(ran_at), ..saved }));
+            }
+        }
+        late
     }
 
     /// Answers `reply` once the turn handling submission `id` has committed, or refused: a
@@ -4479,6 +4514,145 @@ mod tests {
             assert_eq!(runs(&e, "a"), 1, "restart at {restart_at}: the period fired once");
             assert_eq!(e.next_timer_at().filter(|t| *t > clock.now_ms()).map(|t| t - clock.now_ms()), Some(30_000), "restart at {restart_at}: and was re-armed");
         }
+    }
+
+    const MIN: u64 = 60_000;
+
+    fn gapped(min_gap_ms: u64) -> Registration {
+        watching("a", &["d"], None, min_gap_ms, Delivery::AtOnce).0
+    }
+
+    /// Restarts the engine on `journal` and hands the row its file: the engine, once idle.
+    fn delivered_after_restart(journal: &Arc<MemJournal>, reg: Registration, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> Engine {
+        let mut e = restarted(journal, vec![reg], clock, changes, &crate::wide::MemSink::new());
+        file_changed(&mut e, 1, &["d"], false);
+        e.run_until_idle().unwrap();
+        e
+    }
+
+    fn after(e: &mut Engine, clock: &VirtualClock, ms: u64) -> u64 {
+        clock.advance(ms);
+        e.run_until_idle().unwrap();
+        runs(e, "a")
+    }
+
+    #[test_id(td1kvjo)]
+    #[test]
+    fn a_min_gap_counts_from_the_last_run_however_often_the_engine_restarts_inside_it() {
+        let (clock, changes) = quiet();
+        clock.advance(60 * MIN);
+        let journal = MemJournal::new();
+        first_life(&journal, vec![gapped(20 * MIN)], &clock, &changes);
+        for restart in 1..=5 {
+            clock.advance(3 * MIN);
+            let e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
+            assert_eq!(runs(&e, "a"), 0, "restart {restart}");
+        }
+        clock.advance(5 * MIN);
+        let e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
+        assert_eq!(runs(&e, "a"), 1);
+    }
+
+    #[test_id(tgw5kgw)]
+    #[test]
+    fn a_backstop_counts_from_the_last_run_across_a_restart_and_runs_once_when_it_fell_due_while_down() {
+        let backstop = || Registration::new("a", Looker { tag: "a", seen: Seen::default() }).with_wake(crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(10 * MIN), ..Default::default() });
+        for (down_for, at_restart) in [(4 * MIN, 0), (25 * MIN, 1)] {
+            let (clock, changes) = quiet();
+            clock.advance(60 * MIN);
+            let journal = MemJournal::new();
+            first_life(&journal, vec![backstop()], &clock, &changes);
+            clock.advance(down_for);
+            let mut e = restarted(&journal, vec![backstop()], &clock, &changes, &crate::wide::MemSink::new());
+            assert_eq!(after(&mut e, &clock, 0), at_restart, "down for {down_for}");
+            if at_restart == 0 {
+                assert_eq!(after(&mut e, &clock, 10 * MIN - down_for - 1), 0, "short of one period after the last run");
+                assert_eq!(after(&mut e, &clock, 1), 1);
+            } else {
+                assert_eq!(after(&mut e, &clock, 10 * MIN - 1), 1, "the missed passes are one pass");
+            }
+        }
+    }
+
+    #[test_id(t6ce9nh)]
+    #[test]
+    fn a_row_with_no_saved_last_run_has_no_gap_to_wait() {
+        let (clock, changes) = quiet();
+        clock.advance(60 * MIN);
+        let journal = MemJournal::new();
+        let mut first = restarted(&journal, vec![gapped(20 * MIN)], &clock, &changes, &crate::wide::MemSink::new());
+        first.start("a", EventKind::new("a", ""));
+        assert_eq!(after(&mut first, &clock, 0), 1, "no saved row at all");
+        let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
+        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut row: serde_json::Value = serde_json::from_str(&saved.value).unwrap();
+        row.as_object_mut().unwrap().remove("ran_at");
+        saved.value = row.to_string();
+        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+        clock.advance(MIN);
+        let e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
+        assert_eq!(runs(&e, "a"), 1, "a row saved with no last run");
+    }
+
+    #[test_id(tg8zsd5)]
+    #[test]
+    fn a_shortened_min_gap_is_measured_from_the_saved_last_run() {
+        let (clock, changes) = quiet();
+        clock.advance(60 * MIN);
+        let journal = MemJournal::new();
+        first_life(&journal, vec![gapped(20 * MIN)], &clock, &changes);
+        clock.advance(2 * MIN);
+        let mut e = delivered_after_restart(&journal, gapped(5 * MIN), &clock, &changes);
+        assert_eq!(after(&mut e, &clock, 3 * MIN - 1), 0);
+        assert_eq!(after(&mut e, &clock, 1), 1);
+    }
+
+    #[test_id(trjl74x)]
+    #[test]
+    fn a_saved_last_run_later_than_now_counts_as_now() {
+        let (clock, changes) = quiet();
+        clock.advance(60 * MIN);
+        let journal = MemJournal::new();
+        first_life(&journal, vec![gapped(20 * MIN)], &clock, &changes);
+        let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
+        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut row: serde_json::Value = serde_json::from_str(&saved.value).unwrap();
+        row["ran_at"] = (600 * MIN).into();
+        saved.value = row.to_string();
+        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+        let mut e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
+        assert_eq!(after(&mut e, &clock, 20 * MIN - 1), 0);
+        assert_eq!(after(&mut e, &clock, 1), 1);
+    }
+
+    #[test_id(td01431)]
+    #[test]
+    fn the_saved_last_run_lags_by_no_more_than_the_slack_and_stores_no_other_rows_wake_row() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let regs = vec![gapped(1_000), woken("p", &["p/"], false, 0, &[], false)];
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        e.start("a", EventKind::new("a", ""));
+        e.start("p", EventKind::new("p", ""));
+        e.run_until_idle().unwrap();
+        changes.set(2);
+        changed_at(&mut e, "c2", 2, &["p/x"], false);
+        e.run_until_idle().unwrap();
+        let (before, others) = (wake_row_writes(&journal, "a"), wake_row_writes(&journal, "p"));
+        let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
+        let ran = runs(&e, "a");
+        for seq in 1..=30 {
+            clock.advance(10_000);
+            file_changed(&mut e, seq, &["d"], false);
+            e.run_until_idle().unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&journal.state_row(&key).unwrap().value).unwrap();
+            let lag = clock.now_ms() - saved["ran_at"].as_u64().expect("a saved last run");
+            assert!(lag <= REARM_SLACK_MS, "run {seq}: the saved last run lags by {lag} ms");
+        }
+        assert_eq!(runs(&e, "a") - ran, 30, "each delivery ran the task");
+        let writes = wake_row_writes(&journal, "a") - before;
+        assert!(writes <= 300_000 / REARM_SLACK_MS as usize, "thirty runs over five minutes stored the wake row {writes} times");
+        assert_eq!(wake_row_writes(&journal, "p"), others, "another row's wake row rode a turn that only saved a run time");
     }
 
     #[test_id(tz8k3pa)]
