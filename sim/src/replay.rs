@@ -410,7 +410,7 @@ impl ReplayWorld {
 }
 
 /// The contract's in-memory reference backend on the replay's clock, reached only through
-/// spira-lc's section, intent and lock verbs.
+/// spira-lc's section and lock verbs.
 pub struct Store {
     contract: Contract<MemBackend>,
     clock: VirtualClock,

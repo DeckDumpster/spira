@@ -91,8 +91,7 @@ A line beginning `CHECK:` is appended to the ledger `SPIRA_REFLECT_LEDGER`; one 
 `SPIRA_REFLECT_RECUR_HITS` times within `SPIRA_REFLECT_RECUR_DAYS` files a single bead, at most
 `SPIRA_REFLECT_RECUR_WEEKLY_CAP` per week.
 
-**Fleet section.** `section` publishes how many dwarves are live against the ceiling and applies
-reconciler intents that step `max_live_dwarves` up or down, one step at a time, with a keep-alive of 300
+**Fleet section.** `section` publishes how many dwarves are live against the ceiling, with a keep-alive of 300
 seconds so an unchanged section is still refreshed.
 
 ## How it fails

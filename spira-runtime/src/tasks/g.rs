@@ -57,7 +57,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: cockpit_tier_60s::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], looks: &["locks/lifecycle/"] },
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: cockpit_tier_60s::CockpitTier60s::boot,
@@ -774,7 +774,7 @@ pub mod cockpit {
 
         fn goodput_rows(observed_at: &str, _now_ms: u64) -> Vec<(String, String)> {
             let section = serde_json::json!({ "key": "telemetry/sections/Lifecycle/all", "freshness": { "state": "Fresh" }, "section": { "apiVersion": "spira/v1", "kind": "Lifecycle", "metadata": { "name": "all", "owner": "o", "observedAt": observed_at, "target_latency": "5m", "max_age": "15m" }, "status": {}, "actions": [] } });
-            let snapshot = serde_json::json!({ "list_rev": 9, "undecodable": [], "knobs": {}, "sections": [section], "intents": [], "pass": null });
+            let snapshot = serde_json::json!({ "list_rev": 9, "undecodable": [], "sections": [section] });
             let client = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Answers(snapshot.to_string())), true);
             cockpit_collect::probes::goodput::keys_at(&client)
         }

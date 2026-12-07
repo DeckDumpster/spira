@@ -226,8 +226,6 @@ fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe
 fn two_idle_passes_a_target_latency_apart_commit_one_revision() {
     let r = rig();
     let w = World::new("alarms-idle", Some("sp-ask"));
-    ap::knob_init(&Dispatch(&r)).unwrap();
-    r.clock.advance(MIN);
     let head = r.head();
     assert!(w.pass(&r).published);
     r.clock.advance(5 * MIN);

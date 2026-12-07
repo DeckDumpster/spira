@@ -1,9 +1,8 @@
 //! `incident.alarms`: the alarms pass as a scheduler task. Each tick reads the store's
 //! `section snapshot` and the attempt record, pages the page-on-raise conditions through
-//! `incident::page::decide` against the carried rows, files the floor's one standing ask, re-sends
-//! retry-delivery intents, initialises the retry knob once, and publishes the Alarms section.
-//! The carry holds the page rows with their ask ids, the floor's binding and ask, the retries in
-//! flight, and the last status asked for.
+//! `incident::page::decide` against the carried rows, files the floor's one standing ask, and
+//! publishes the Alarms section. The carry holds the page rows with their ask ids, the floor's
+//! binding and ask, and the last status asked for.
 
 use std::collections::BTreeMap;
 
@@ -21,11 +20,9 @@ pub const OBSERVE: &str = "incident.alarms.observe";
 pub const PAGE: &str = "incident.alarms.page";
 pub const NOTE: &str = "incident.alarms.note";
 pub const FLOOR_ASK: &str = "incident.alarms.floor_ask";
-pub const RETRY: &str = "incident.alarms.retry";
 pub const ATTEMPT: &str = "incident.alarms.attempt";
-pub const KNOB_INIT: &str = "incident.alarms.knob_init";
 pub const PUBLISH: &str = "incident.alarms.publish";
-pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, NOTE, FLOOR_ASK, RETRY, ATTEMPT, KNOB_INIT, PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, NOTE, FLOOR_ASK, ATTEMPT, PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INCIDENT_ALARMS_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_RUN", "SPIRA_MAIL"];
@@ -35,7 +32,7 @@ pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STA
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
-    /// The store's `section snapshot`: sections with freshness, and intents.
+    /// The store's `section snapshot`: sections with freshness.
     pub section_snapshot: serde_json::Value,
     /// The attempt record's reading at observe time.
     pub attempts: incident::alarms_pass::AttemptReading,
@@ -100,10 +97,6 @@ pub struct Carry {
     pub floors: BTreeMap<String, Floor>,
     /// The ask each binding was filed as.
     pub floor_asks: BTreeMap<String, String>,
-    /// Retry-delivery intents asked for and still listed.
-    pub retries: std::collections::BTreeSet<String>,
-    /// The retry knob was initialised (once, at the task's first pass).
-    pub knob_inited: bool,
     /// The last Alarms status asked to publish, without its clock fields.
     pub status: String,
 }
@@ -136,12 +129,6 @@ pub struct Sent {
 pub struct Note {
     pub ask: String,
     pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Retry {
-    pub key: String,
-    pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,8 +166,8 @@ fn floor_name(f: Floor) -> &'static str {
 }
 
 /// The raised conditions through `page::decide` against the carried rows; the floor's one
-/// standing ask; the retry-delivery intents; the knob, once; and the Alarms section, asked once
-/// per status and refreshed as a memory-only probe while it stands.
+/// standing ask; and the Alarms section, asked once per status and refreshed as a memory-only
+/// probe while it stands.
 pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     use incident::alarms_pass as ap;
     let snap = match input {
@@ -195,15 +182,6 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
     let seen = ap::seen(&snap.section_snapshot);
     let mut next = carry.clone();
     let mut acts = vec![];
-    if !carry.knob_inited {
-        next.knob_inited = true;
-        acts.push(act(KNOB_INIT, format!("{NAME}:knob-init"), &serde_json::json!({}), SHORT_DEADLINE_MS, false)?);
-    }
-    let intents = ap::retry_intents(&snap.section_snapshot);
-    next.retries = intents.iter().map(|(k, _)| k.clone()).collect();
-    for (key, target) in intents.into_iter().filter(|(k, _)| !carry.retries.contains(k)) {
-        acts.push(act(RETRY, format!("{NAME}:retry:{key}"), &Retry { key, target }, STORE_DEADLINE_MS, false)?);
-    }
     let cands = ap::raised(&seen, now);
     let mut rows: Vec<incident::page::Row> = carry.pages.iter().map(PageRow::row).collect();
     let now_i = now as i64;
@@ -286,7 +264,7 @@ fn outcome(carry: &Carry, effect: &str, ok: bool, body: &str) -> Decision<Carry>
                 _ => Err(format!("{NAME}: no floor ask for {binding} is in flight")),
             }
         }
-        PAGE | NOTE | RETRY | KNOB_INIT | PUBLISH | ATTEMPT => Ok((carry.clone(), vec![])),
+        PAGE | NOTE | PUBLISH | ATTEMPT => Ok((carry.clone(), vec![])),
         other => Err(format!("{NAME}: no outcome of {other} is expected")),
     }
 }
@@ -305,7 +283,7 @@ pub fn observe(o: &Observed) -> Result<String, String> {
     serde_json::to_string(&Snapshot { section_snapshot, attempts }).map_err(|e| e.to_string())
 }
 
-/// The ports a page, note or retry delivers through: the store, mail in-process with its
+/// The ports a page or note delivers through: the store, mail in-process with its
 /// mailbox fallback, the wall clock.
 pub struct Delivery {
     pub lc: reconciler_engine::lc::Socket,
@@ -354,25 +332,14 @@ pub fn note(d: &Delivery, input: &str) -> Result<String, String> {
     d.primary.note(&n.ask, &n.text).map(|()| n.ask)
 }
 
-/// The runner of [`RETRY`]: one retry-delivery intent, re-sent and acknowledged.
-pub fn retry(d: &Delivery, input: &str) -> Result<String, String> {
-    let r: Retry = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    Ok(d.with(|p| incident::alarms_pass::retry_one(p, &d.cfg, &r.key, &r.target)))
-}
-
-/// The runner of [`KNOB_INIT`].
-pub fn knob_init(lc: &spira_store::lc_call::LcClient) -> Result<String, String> {
-    incident::alarms_pass::knob_init(&reconciler_engine::lc::Socket(lc.clone())).map(|()| "initialised".into())
-}
-
 /// The runner of [`PUBLISH`]: `section publish-status --expect-rev`.
 pub fn publish(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String, String> {
     let p: Publish = serde_json::from_str(input).map_err(|e| e.to_string())?;
     incident::alarms_pass::publish_section(&reconciler_engine::lc::Socket(lc.clone()), &p.body, &p.rev).map(|()| "published".into())
 }
 
-/// The runner of [`ATTEMPT`]: one attempt row, as `incident alarm` writes it. The page and
-/// retry runners record their own; this is for an attempt made outside them.
+/// The runner of [`ATTEMPT`]: one attempt row, as `incident alarm` writes it. The page
+/// runners record their own; this is for an attempt made outside them.
 pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
@@ -381,7 +348,7 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
     a.write(run_dir, &incident::intake::hostname()).map(|_| "recorded".into()).map_err(|e| e.to_string())
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("retries"), runtime::rows::Part::Field("knob_inited"), runtime::rows::Part::Field("status")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("status")];
 
 /// What an observe showed that is owed at a time, the earlier of: a page's reminder window
 /// ending, the Alarms section reaching its target latency.

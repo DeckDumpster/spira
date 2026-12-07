@@ -261,8 +261,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Gate queue**: the `inbox`, `claimed/<slot>` and `done` directories under `<run>/gate-worker/` through
   which the landing pass hands branches to gate workers. [gate-worker](../gate-worker/README.md)
 - **Goal**: `<bead>:<STATE>`, the state a scenario's run must reach. [simulator](components/simulator.md)
-- **Goodput loop**: the periodic pass that ranks the gaps in published sections by cost in landed beads and
-  writes one intent per gap for the section's owner. [reconciler-engine](../reconciler-engine/README.md)
 - **Halt / resume**: scheduler events that hold every work-plane effect in order and release them.
   [runtime](components/runtime.md)
 - **Halt stamp**: `<run>/world.halted`, which makes a stop survive a scheduler restart.
@@ -302,8 +300,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [incident](../incident/README.md)
 - **Integration tier**: the tests in a crate's `tests/` targets, enabled by the `integration` feature.
   [gates and tests](components/gates-and-tests.md)
-- **Intent**: the goodput loop's instruction to a section's owner to close one gap.
-  [desired-state](../desired-state/README.md)
 - **Invariant**: a condition a reconciler checks each pass. [reconciler](../reconciler/README.md)
 - **Journal**: the scheduler's durable record of task state, open effects, schedule and poison rows, kept
   under `runtime/` in the control store. [runtime](components/runtime.md)
@@ -512,8 +508,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [sim](../sim/README.md)
 - **Seal / unseal**: posting a code review with the Concierge's reading held back, and recording that the
   operator published. [cr](../cr/README.md)
-- **Section**: a component's published description of itself in the desired-state schema, which the
-  goodput loop reads. [desired-state](../desired-state/README.md)
+- **Section**: a component's published description of itself in the desired-state schema. [desired-state](../desired-state/README.md)
 - **Seed**: (1) the one number from which the simulator draws every decision it makes; (2) building a
   durable copy for the first time.
   [simulator](components/simulator.md), [store-persist](../store-persist/README.md)

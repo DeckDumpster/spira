@@ -114,7 +114,7 @@ change, and each class maps to key prefixes:
 | Records | `lifecycle/`, `readiness/` |
 | Landings | `landed/` |
 | Edge tally, stay tally | `edges/`, `stays/` |
-| Sections | `telemetry/sections/`, `telemetry/reconciler/`, `intents/`, `knobs/` |
+| Sections | `telemetry/sections/` |
 | Graph | No key: a failed poll or a reload |
 
 An answer is held only while a watch is running and that watch names every prefix that could end it; this is

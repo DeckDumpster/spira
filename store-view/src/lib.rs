@@ -223,9 +223,6 @@ const ENDED_BY: &[(u16, &str)] = &[
     (EDGE_TALLY, "edges/"),
     (STAY_TALLY, "stays/"),
     (SECTIONS, "telemetry/sections/"),
-    (SECTIONS, "telemetry/reconciler/"),
-    (SECTIONS, "intents/"),
-    (SECTIONS, "knobs/"),
 ];
 
 /// The reads [`Projection::answer`] holds, with the changes that end each; `None` for any other.
@@ -1157,7 +1154,7 @@ mod tests {
         }
     }
 
-    const COCKPIT_PREFIXES: &[&str] = &["asks/", "mendings/", "landed/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"];
+    const COCKPIT_PREFIXES: &[&str] = &["asks/", "mendings/", "landed/", "edges/", "stays/", "telemetry/sections/"];
 
     struct Held {
         store: Arc<Counting>,
@@ -1204,7 +1201,7 @@ mod tests {
         (&["ops-view", "ops_edges"], &["edges/0000000009"]),
         (&["ops-view", "ops_dwell"], &["lifecycle/sp-a", "stays/READY/0000000001", "planning/watermark"]),
         (&["ops-view", "ops_dwell_p95"], &["stays/READY/0000000001"]),
-        (&["section", "snapshot"], &["telemetry/sections/Lifecycle/all", "telemetry/reconciler/pass", "intents/Host/h", "knobs/k"]),
+        (&["section", "snapshot"], &["telemetry/sections/Lifecycle/all"]),
         (&["plan", "repo-labels", "--valid", "a,b"], &["planning/watermark"]),
         (&["claimable"], &["lifecycle/sp-a", "planning/watermark"]),
         (&["content", "state", "sp-a", "rune"], &["planning/watermark"]),

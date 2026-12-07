@@ -1,6 +1,5 @@
 //! `incident alarms-pass`: the alarms component, once a minute on the observability plane. It
-//! applies retry-delivery intents, pages from conditions declared page-on-raise, keeps the floor's
-//! one standing ask, then publishes the Alarms section. The reconciler pages no one; every page
+//! pages from conditions declared page-on-raise, keeps the floor's one standing ask, then publishes the Alarms section. The reconciler pages no one; every page
 //! is sent here (law-a-reconciler-redrives-it-does-not-alarm).
 //!
 //! Every effect is a port, and every attempt to reach someone is recorded with its outcome, so a
@@ -12,14 +11,13 @@ use reconciler_engine::alert::{classify_escalation, EscalationClass};
 use reconciler_engine::lc::Lc;
 use runtime::ports::Clock;
 use serde_json::{json, Value};
-use spira_desired_state::intent::{parse_intent, parse_key};
 use spira_desired_state::section::{parse_rfc3339, parse_section, ConditionStatus, Freshness, Section, Windowed};
 use spira_desired_state::sections::{self, alarms, lifecycle};
 use spira_desired_state::store::format_rfc3339;
 use tsd::alarm::{Attempt, Message, Outcome};
 
 use crate::attempts;
-use crate::page::{self, Candidate, Decision, Row, Source, Verdict};
+use crate::page::{self, Candidate, Decision, Row, Verdict};
 
 pub const FROM: &str = "Alarms <alarms@spira>";
 /// The attempt kinds this component records.
@@ -27,7 +25,6 @@ pub const PAGE: &str = "page";
 pub const FLOOR: &str = "floor";
 pub const PROBE: &str = "probe";
 pub const CALLER: &str = "alarms";
-pub const RETRY_CALLER: &str = "alarms-retry";
 pub const PROBE_CALLER: &str = "alarms-probe";
 pub const PAGES_STATE: &str = "alarms-pages.tsv";
 pub const FLOOR_STATE: &str = "alarms-floor.tsv";
@@ -140,8 +137,6 @@ pub struct Report {
     /// References of the pages sent, whatever path reached someone.
     pub sent: Vec<String>,
     pub noted: Vec<String>,
-    /// Each retry-delivery intent and the ack it was given.
-    pub retried: Vec<(String, String)>,
     /// The binding condition a floor ask was filed for.
     pub floor: Option<String>,
     pub undelivered_open: usize,
@@ -248,7 +243,7 @@ pub fn raised(seen: &[Seen], now: u64) -> Vec<Candidate> {
                 question: format!("{} is raised on {r}: what should be done?", c.type_),
                 default: "The Concierge works it from the runbook entry.".into(),
             };
-            let mut cand = Candidate::new(&r, Source::Raised { since: c.last_transition_time.clone() }, vec![c.type_.clone()], decision);
+            let mut cand = Candidate::new(&r, Some(c.last_transition_time.clone()), vec![c.type_.clone()], decision);
             cand.class = class_of(&r);
             cand.key = c.key.clone();
             cand.runbook = Some(c.runbook.clone()).filter(|b| !b.is_empty());
@@ -292,7 +287,7 @@ fn page_all(p: &Ports, cfg: &Config, cands: &[Candidate], now: u64, report: &mut
         match page::decide(&rows, c, now_i) {
             Verdict::Quiet => {}
             Verdict::Send => {
-                // A send that reaches no one is still the page: retry-delivery re-sends it.
+                // A send that reaches no one is still the page: the Alarms section counts it undelivered.
                 let ask = deliver(p, cfg, CALLER, PAGE, &c.reference(), &message_of(c), cfg.fallback);
                 if ask.is_ok() {
                     report.sent.push(c.reference());
@@ -352,56 +347,6 @@ pub fn floor_ask(seen: &[Seen]) -> Option<(String, Message)> {
     Some((binding, m))
 }
 
-fn retry(p: &Ports, cfg: &Config, snap: &Value, report: &mut Report) {
-    for (key, target) in retry_intents(snap) {
-        let word = retry_one(p, cfg, &key, &target);
-        report.retried.push((key, word));
-    }
-}
-
-/// Every unacknowledged retry-delivery intent the snapshot lists: (intent key, knob target).
-pub fn retry_intents(snap: &Value) -> Vec<(String, String)> {
-    let intents = snap.get("intents").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for item in intents {
-        let Some(key) = item.get("key").and_then(Value::as_str) else { continue };
-        if parse_key(key).is_none_or(|(k, _, _)| k != alarms::NAME) {
-            continue;
-        }
-        let Some(i) = item.get("intent").and_then(|v| parse_intent(v).ok()) else { continue };
-        if i.ack.is_some() || i.action != alarms::RETRY_DELIVERY {
-            continue;
-        }
-        out.push((key.to_string(), i.target.clone()));
-    }
-    out
-}
-
-/// One retry-delivery intent: re-send the first undelivered alarm that recorded its message,
-/// then apply or acknowledge the intent. The word it was acknowledged with.
-pub fn retry_one(p: &Ports, cfg: &Config, key: &str, target: &str) -> String {
-    let all = tsd::alarm::read(&cfg.run_dir);
-    let open = attempts::undelivered(&all, now_secs(p));
-    let ack = |extra: &[&str]| {
-        let mut args = argv(&["intent", "ack", key, "--actor", alarms::OWNER]);
-        args.extend(extra.iter().map(|s| s.to_string()));
-        args
-    };
-    let (args, word) = match open.iter().find_map(|a| Some((a, a.message.as_ref()?))) {
-        None if open.is_empty() => (ack(&["--result", "already-applied"]), "already-applied".to_string()),
-        None => (ack(&["--result", "refused", "--reason", "no undelivered alarm recorded what to re-send"]), "refused".into()),
-        Some((a, m)) => match deliver(p, cfg, RETRY_CALLER, &a.kind, &a.reference, m, false) {
-            Ok(_) => (argv(&["intent", "apply", key, "--knob", target, "--actor", alarms::OWNER]), "applied".into()),
-            Err(e) => (ack(&["--result", "refused", "--reason", &e]), "refused".into()),
-        },
-    };
-    let (code, v) = p.lc.call(&args);
-    if code != 0 {
-        eprintln!("incident: ack of {key} not written: exit {code}: {v}");
-    }
-    word
-}
-
 fn level(v: f64) -> Value {
     json!({ "value": v, "window": "level" })
 }
@@ -443,16 +388,6 @@ impl AttemptReading {
         let n = attempts::counts(all, now, PAGE);
         AttemptReading { undelivered: open.iter().map(|a| Undelivered { reference: a.reference.clone(), kind: a.kind.clone(), at: a.at }).collect(), attempts: n.attempts, delivered: n.delivered, failed: n.failed, pages: n.pages }
     }
-}
-
-/// The knob the retry-delivery action moves, initialised before the section names it.
-pub fn knob_init(lc: &dyn Lc) -> Result<(), String> {
-    let knob = reconciler_engine::lc::knob_key(&format!("{}/{}", alarms::NAME, alarms::SECTION), alarms::RETRY_DELIVERY);
-    let (code, v) = lc.call(&argv(&["intent", "knob-init", &knob, "--actor", alarms::OWNER, "--json", "0"]));
-    if code != 0 {
-        return Err(format!("{knob} not initialized: exit {code}: {v}"));
-    }
-    Ok(())
 }
 
 /// The Alarms section as the snapshot shows it.
@@ -516,9 +451,6 @@ pub fn publish_section(lc: &dyn Lc, body: &Value, rev: &str) -> Result<(), Strin
 }
 
 fn publish(p: &Ports, cfg: &Config, seen: &[Seen], report: &mut Report, now: u64) -> Result<(), String> {
-    if let Err(e) = knob_init(p.lc) {
-        eprintln!("incident: {e}");
-    }
     let reading = AttemptReading::of(&tsd::alarm::read(&cfg.run_dir), now);
     report.undelivered_open = reading.undelivered.len();
     let prev = previous(seen);
@@ -542,7 +474,6 @@ pub fn run(p: &Ports, cfg: &Config) -> Result<Report, String> {
     let now = now_secs(p);
     let seen = seen(&snap);
     let mut report = Report::default();
-    retry(p, cfg, &snap, &mut report);
     let cands = raised(&seen, now);
     page_all(p, cfg, &cands, now, &mut report);
     floor(p, cfg, &seen, now, &mut report);
