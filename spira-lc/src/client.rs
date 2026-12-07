@@ -209,16 +209,20 @@ mod tests {
         on_sleep: Option<Box<dyn Fn(std::time::Duration) + Send + Sync>>,
     }
 
+    impl Virtual {
+        fn advance(&self, d: std::time::Duration) -> std::time::Duration {
+            let mut slept = self.slept.lock().unwrap();
+            *slept += d;
+            *slept
+        }
+    }
+
     impl spira_store::lifecycle_row::Pace for Virtual {
         fn now(&self) -> std::time::Duration {
             *self.slept.lock().unwrap()
         }
         fn sleep(&self, d: std::time::Duration) {
-            let now = {
-                let mut slept = self.slept.lock().unwrap();
-                *slept += d;
-                *slept
-            };
+            let now = self.advance(d);
             if let Some(f) = &self.on_sleep {
                 f(now);
             }
@@ -266,7 +270,7 @@ mod tests {
             let mut said = None;
             let argv = ["hold".to_string(), "sp-a".to_string()];
             let once = |_| {
-                spira_store::lifecycle_row::Pace::sleep(&*clock, took);
+                clock.advance(took);
                 Err(Fail::Dropped("gone".into()))
             };
             let _ = spira_store::lc_call::paced(clock.clone(), || {
