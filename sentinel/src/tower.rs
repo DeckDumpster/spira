@@ -366,7 +366,7 @@ fn conditions_check(n: i64, run: &Path, carry: &mut probes::Carry) -> Result<Str
     if let Some(line) = publish_pressure(n, run, Path::new(&cfg.psi_dir)) {
         watchtower::log::log(&line);
     }
-    watchtower::host_real::cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| watchtower::host_real::pass(n as u64, &c, run))
+    watchtower::host_real::cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| watchtower::host_real::pass(n as u64, &c))
 }
 
 /// This process outlives its passes, so it keeps one publisher: it stays connected and

@@ -149,8 +149,7 @@ its open round-red incidents whose last filing (creation or recurrence stamp; a 
 
 ### The alarms pass
 
-`alarms_pass::run` is the owner of the `Alarms` section. From one section snapshot it: applies any
-retry-delivery intent addressed to it; pages conditions marked page-on-raise, once per raise; keeps one
+`alarms_pass::run` is the owner of the `Alarms` section. From one section snapshot it: pages conditions marked page-on-raise, once per raise; keeps one
 standing ask open while the goodput rate is under its floor; and publishes the section.
 
 `deliver` tries the primary path, the mail library in-process, and on failure the fallback, which writes
@@ -174,7 +173,7 @@ use the primary path alone, so `incident.probe` proves it works.
 | The incident lock is not obtained in time | `another intake held the lock`, exit 1, and a failed attempt recorded. |
 | Broker does not take a clear | `alarm --clear: alarm/<reference> not cleared: <error>`, exit 1; the alarm stays listed for another try. |
 | Primary page delivery fails | The fallback writes the mailbox file; both attempts are recorded. With `--no-fallback` the error is returned. |
-| Both delivery paths fail | The error names both; the failed attempt keeps the message, and the `Alarms` section counts it as undelivered for a later retry intent. |
+| Both delivery paths fail | The error names both; the failed attempt keeps the message, and the `Alarms` section counts it as undelivered. |
 | Section snapshot unreadable | `alarms-pass` fails with that error and publishes nothing. |
 | `settle` cannot list its candidates | Exit 1. A skipped incident is not a failure. |
 | `floor-cleared` cannot read the section | An error, which a moot check reads as still standing. |
@@ -197,8 +196,8 @@ mailer, fixed clock).
   claim filed and a live one left; a raise the store cannot take refused and filing nothing; batches filed
   oldest first with the remainder reported; a capped long payload; two filers of one reference serialised
   into one creation and one recurrence; and the routing cases for product and harness references.
-- `decide` (29), `real` (17), `settle` (14), `settle_real` (7), `page` (6: one page per condition per
-  window, a changed one as a note, a raise paging once), `alarm` (4), `supersede` (3), `alarms_pass` (2),
+- `decide` (29), `real` (17), `settle` (14), `settle_real` (7), `page` (5: one page per raise, and a kept
+  row still quieting it), `alarm` (4), `supersede` (3), `alarms_pass` (2),
   `main` (2).
 
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing

@@ -2,7 +2,7 @@
 //! in-memory backend through the verbs a deployed call pass calls, on the rig's virtual clock,
 //! with the ceiling held by a fake `spira-config` and the ledger a fixture in the real grammar.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use sentinel::model::LcRow;
 use sentinel::section::{self as fs, Config as CeilingConfig, Ports, Report, Run};
@@ -11,44 +11,23 @@ use spira_desired_state::store::format_rfc3339;
 
 use super::*;
 
-struct Dispatch<'a, B: Backend> {
-    rig: &'a Rig<B>,
-    /// Fails the next `intent ack`: the pass died between the set and the ack.
-    lose_ack: Cell<bool>,
-}
+struct Dispatch<'a, B: Backend>(&'a Rig<B>);
 
 impl<B: Backend> Lc for Dispatch<'_, B> {
     fn call(&self, args: &[String]) -> (i32, Value) {
-        if args.starts_with(&["intent".into(), "ack".into()]) && self.lose_ack.replace(false) {
-            return (2, json!({ "cannot_tell": "the pass died before the ack" }));
-        }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.rig.call(&argv, None)
+        self.0.call(&argv, None)
     }
 }
 
 use reconciler_engine::lc::Lc;
 
-struct Ceiling {
-    live: Cell<u64>,
-    max: u64,
-    sets: RefCell<Vec<u64>>,
-}
+struct Ceiling(Cell<u64>);
 
 impl CeilingConfig for Ceiling {
     fn get(&self, key: &str) -> Result<u64, String> {
-        match key {
-            fleet::CEILING_KEY => Ok(self.live.get()),
-            fleet::CEILING_MAX_KEY => Ok(self.max),
-            other => Err(format!("{other} is no key this fake holds")),
-        }
-    }
-
-    fn set(&self, key: &str, value: u64) -> Result<(), String> {
-        assert_eq!(key, fleet::CEILING_KEY, "only the live ceiling is ever set");
-        self.sets.borrow_mut().push(value);
-        self.live.set(value);
-        Ok(())
+        assert_eq!(key, fleet::CEILING_KEY);
+        Ok(self.0.get())
     }
 }
 
@@ -115,19 +94,15 @@ fn world(config: Ceiling) -> (Rig<MemBackend>, Ceiling) {
 struct Pass<'a> {
     r: &'a Rig<MemBackend>,
     config: &'a Ceiling,
-    lose_ack: Cell<bool>,
-    steps: RefCell<Vec<String>>,
 }
 
 impl<'a> Pass<'a> {
     fn new(r: &'a Rig<MemBackend>, config: &'a Ceiling) -> Pass<'a> {
-        Pass { r, config, lose_ack: Cell::new(false), steps: RefCell::new(vec![]) }
+        Pass { r, config }
     }
 
     fn run(&self, runs: &[Run], rows: &[LcRow], live: u64, ready: u64) -> Result<Report, String> {
-        let d = Dispatch { rig: self.r, lose_ack: Cell::new(self.lose_ack.replace(false)) };
-        let record = |l: &str| self.steps.borrow_mut().push(l.to_string());
-        fs::run(&Ports { lc: &d, config: self.config, record: &record }, secs(self.r), runs, rows, live, ready)
+        fs::run(&Ports { lc: &Dispatch(self.r), config: self.config }, secs(self.r), runs, rows, live, ready)
     }
 }
 
@@ -150,32 +125,14 @@ fn section_of(r: &Rig<MemBackend>) -> Value {
     r.ok(&["section", "get", "DwarfFleet/fleet"], None)["section"].clone()
 }
 
-fn intent_for(id: &str, token: &str, action: &str, from: u64, to: u64) -> Value {
-    json!({
-        "id": id, "action": action, "target": format!("knobs/DwarfFleet/fleet/{action}"), "from": from, "to": to,
-        "moves": "utilisation_1h", "baseline": 0.95, "expected_effect": -0.1, "horizon": "65m",
-        "addresses": ["Saturated"], "taken_at": stamp(0), "by": { "pass": "p-1", "lock_token": token },
-    })
-}
-
-fn put_intent(r: &Rig<MemBackend>, token: &str, id: &str, action: &str, from: u64, to: u64) -> String {
-    let key = format!("intents/DwarfFleet/fleet/{id}");
-    r.ok(&["intent", "put", &key, "--token", token, "--actor", "reconciler"], Some(&intent_for(id, token, action, from, to)));
-    key
-}
-
-fn ack_of(r: &Rig<MemBackend>, key: &str) -> Value {
-    r.ok(&["intent", "get", key], None)["intent"]["ack"].clone()
-}
-
-fn config(live: u64, max: u64) -> Ceiling {
-    Ceiling { live: Cell::new(live), max, sets: RefCell::new(vec![]) }
+fn config(live: u64) -> Ceiling {
+    Ceiling(Cell::new(live))
 }
 
 #[test_id(tb40vx0)]
 #[test]
 fn the_ledger_and_landings_read_as_utilisation_minutes_per_bead_and_the_never_submitted_share() {
-    let (r, c) = world(config(4, 6));
+    let (r, c) = world(config(4));
     let now = secs(&r);
     let (shape, rows) = day();
     let mut runs = runs_of(now, &shape);
@@ -201,7 +158,7 @@ fn the_ledger_and_landings_read_as_utilisation_minutes_per_bead_and_the_never_su
 #[test_id(t2x77io)]
 #[test]
 fn no_work_waiting_reads_zero_utilisation_and_no_landing_leaves_minutes_per_bead_unobservable() {
-    let (r, c) = world(config(4, 6));
+    let (r, c) = world(config(4));
     let now = secs(&r);
     let runs = live_runs(now);
     Pass::new(&r, &c).run(&runs, &[], 4, 0).unwrap();
@@ -219,7 +176,7 @@ fn no_work_waiting_reads_zero_utilisation_and_no_landing_leaves_minutes_per_bead
 #[test_id(t5h16hw)]
 #[test]
 fn an_unchanged_section_is_published_again_only_at_its_keepalive() {
-    let (r, c) = world(config(4, 6));
+    let (r, c) = world(config(4));
     let p = Pass::new(&r, &c);
     assert!(p.run(&[], &[], 4, 0).unwrap().published);
     r.clock.advance(MIN);
@@ -230,120 +187,26 @@ fn an_unchanged_section_is_published_again_only_at_its_keepalive() {
     assert!(p.run(&[], &[], 5, 0).unwrap().published, "a changed status at once");
 }
 
-#[test_id(tu440gt)]
-#[test]
-fn a_raise_steps_the_ceiling_by_one_and_a_rerun_after_a_crash_between_set_and_ack_is_already_applied() {
-    let (r, c) = world(config(4, 6));
-    let p = Pass::new(&r, &c);
-    p.run(&[], &[], 4, 7).unwrap();
-    let token = r.lock();
-    let key = put_intent(&r, &token, "1", fleet::RAISE, 4, 5);
-
-    p.lose_ack.set(true);
-    assert!(p.run(&[], &[], 4, 7).is_err(), "the pass died before it acked");
-    assert_eq!(c.sets.borrow().as_slice(), [5], "the ceiling was set");
-    assert_eq!(ack_of(&r, &key), Value::Null);
-
-    let rep = p.run(&[], &[], 4, 7).unwrap();
-    assert_eq!(rep.acked, [(key.clone(), "already-applied".to_string())]);
-    assert_eq!(c.sets.borrow().as_slice(), [5], "the rerun set nothing again");
-    assert_eq!(ack_of(&r, &key)["result"], "already-applied");
-
-    let steps = p.steps.borrow();
-    assert_eq!(steps.len(), 1);
-    assert!(steps[0].contains("\"utilisation_1h\"") && steps[0].contains("\"claimable_ready\":7"), "{steps:?}");
-    for action in [fleet::RAISE, fleet::LOWER] {
-        assert_eq!(r.knob(&format!("knobs/DwarfFleet/fleet/{action}")), json!(5), "both knobs mirror the ceiling");
-    }
-}
-
-#[test_id(tg3gjrj)]
-#[test]
-fn a_raise_is_applied_once_and_acked_applied() {
-    let (r, c) = world(config(4, 6));
-    let p = Pass::new(&r, &c);
-    p.run(&[], &[], 4, 7).unwrap();
-    let token = r.lock();
-    let key = put_intent(&r, &token, "1", fleet::RAISE, 4, 5);
-    let rep = p.run(&[], &[], 4, 7).unwrap();
-    assert_eq!(rep.acked, [(key.clone(), "applied".to_string())]);
-    assert_eq!((c.live.get(), c.sets.borrow().len()), (5, 1));
-    let ack = ack_of(&r, &key);
-    assert_eq!(ack["result"], "applied");
-    assert_eq!(ack["measurement"], json!({ "utilisation_1h": 0.0, "minutes_per_landed_24h": null, "never_submitted_share_24h": null, "claimable_ready": 7 }));
-}
-
-#[test_id(tt36f3k)]
-#[test]
-fn a_raise_at_the_ceiling_the_config_allows_is_refused_and_moves_nothing() {
-    let (r, c) = world(config(6, 6));
-    let p = Pass::new(&r, &c);
-    p.run(&[], &[], 6, 7).unwrap();
-    let token = r.lock();
-    let key = put_intent(&r, &token, "1", fleet::RAISE, 6, 7);
-    let rep = p.run(&[], &[], 6, 7).unwrap();
-    assert_eq!(rep.acked, [(key.clone(), "refused".to_string())]);
-    assert!(c.sets.borrow().is_empty());
-    let ack = ack_of(&r, &key);
-    assert!(ack["result"]["refused"]["reason"].as_str().unwrap().contains("SPIRA_MAX_DWARVES"), "{ack}");
-}
-
-#[test_id(tgjn8m0)]
-#[test]
-fn a_step_below_one_a_stale_from_and_a_step_that_is_not_one_are_refused() {
-    let (r, c) = world(config(1, 6));
-    let p = Pass::new(&r, &c);
-    p.run(&[], &[], 1, 7).unwrap();
-    let token = r.lock();
-    let below = put_intent(&r, &token, "1", fleet::LOWER, 1, 0);
-    let stale = put_intent(&r, &token, "2", fleet::RAISE, 3, 4);
-    let wrong_way = put_intent(&r, &token, "3", fleet::RAISE, 1, 0);
-    let rep = p.run(&[], &[], 1, 7).unwrap();
-    assert!(rep.acked.iter().all(|(_, w)| w == "refused"), "{rep:?}");
-    let reason = |k: &str| ack_of(&r, k)["result"]["refused"]["reason"].as_str().unwrap().to_string();
-    assert!(reason(&below).contains("1..=6"), "{}", reason(&below));
-    assert!(reason(&stale).starts_with("stale"), "{}", reason(&stale));
-    assert!(reason(&wrong_way).contains("one step"), "{}", reason(&wrong_way));
-    assert!(c.sets.borrow().is_empty());
-}
-
-#[test_id(tojmk29)]
-#[test]
-fn an_intent_for_an_action_the_kind_does_not_declare_or_with_no_whole_ceiling_is_refused() {
-    let i = |action: &str, from: Value, to: Value| {
-        let mut v = intent_for("1", "1.0", action, 1, 2);
-        v["from"] = from;
-        v["to"] = to;
-        spira_desired_state::intent::parse_intent(&v).unwrap()
-    };
-    assert!(matches!(fs::decide(&i("drain", json!(1), json!(2)), 1, 6), fs::Step::Refuse(m) if m.contains("drain")));
-    assert!(matches!(fs::decide(&i(fleet::RAISE, json!("1"), json!(2)), 1, 6), fs::Step::Refuse(m) if m.contains("whole")));
-    assert_eq!(fs::decide(&i(fleet::LOWER, json!(3), json!(2)), 3, 6), fs::Step::Set(2));
-}
-
 #[test_id(tv2uh1p)]
 #[test]
-fn a_ceiling_the_config_cannot_state_stops_the_pass_before_it_acks_anything() {
+fn a_ceiling_the_config_cannot_state_stops_the_pass_before_it_publishes_anything() {
     struct Unreadable;
     impl CeilingConfig for Unreadable {
         fn get(&self, key: &str) -> Result<u64, String> {
             Err(format!("{key} is unreadable"))
         }
-        fn set(&self, _: &str, _: u64) -> Result<(), String> {
-            panic!("nothing is set against a ceiling that could not be read")
-        }
     }
     let r = rig();
-    let d = Dispatch { rig: &r, lose_ack: Cell::new(false) };
-    let record = |_: &str| {};
-    let e = fs::run(&Ports { lc: &d, config: &Unreadable, record: &record }, secs(&r), &[], &[], 0, 0).unwrap_err();
+    let head = r.head();
+    let e = fs::run(&Ports { lc: &Dispatch(&r), config: &Unreadable }, secs(&r), &[], &[], 0, 0).unwrap_err();
     assert!(e.contains("unreadable"), "{e}");
+    assert_eq!(r.head(), head);
 }
 
 #[test_id(tiut8dp)]
 #[test]
 fn a_section_no_pass_republishes_reads_stale() {
-    let (r, c) = world(config(4, 6));
+    let (r, c) = world(config(4));
     Pass::new(&r, &c).run(&[], &[], 4, 0).unwrap();
     let freshness = |r: &Rig<MemBackend>| {
         let snap = r.ok(&["section", "snapshot"], None);

@@ -1,4 +1,4 @@
-//! The control store's `section`, `intent`, `lock`, `pass` and `rc` verbs and its key layout, as a
+//! The control store's `section`, `lock` and `rc` verbs and its key layout, as a
 //! library: `spira-lc` serves them, and an in-process caller (the simulator's replay) reaches
 //! the same dispatch on its own store instead of a hand-written copy of it.
 

@@ -1,20 +1,14 @@
-//! The `Host` section: what the watchtower publishes about the box's room and IO, and the
-//! appliers that shed or restore a gate slot and reap a tenth of what is stale for the
-//! reconciler's intents. The status core is pure; the store, the config, the reaps and the
-//! step log are ports.
+//! The `Host` section: what the watchtower publishes about the box's room and IO. The status
+//! core is pure; the store, the config and the stale counts are ports.
 
 use reconciler_engine::lc::Lc;
-use reconciler_engine::lc::knob_key;
 use serde_json::{json, Value};
-use spira_desired_state::intent::{parse_intent, parse_key, Intent};
 use spira_desired_state::section::{parse_rfc3339, parse_section, ConditionStatus, Section};
 use spira_desired_state::sections::host;
 use spira_desired_state::store::format_rfc3339;
 
 /// A section unchanged is still published this often, inside its 15 m `max_age`.
 pub const KEEPALIVE_SECS: u64 = 300;
-/// The share of the stale set one reap takes, by count.
-pub const REAP_FRACTION: f64 = 0.1;
 
 /// The paths each role is measured at, from configuration.
 #[derive(Clone, Debug)]
@@ -164,70 +158,6 @@ pub fn section_body(status: &Value, now: u64) -> Value {
     })
 }
 
-/// What a gate-slot intent comes to against the `certify_par` the config holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Step {
-    Set(u64),
-    AlreadyApplied,
-    Refuse(String),
-}
-
-/// The compare-and-swap: `certify_par` at `to` is a step already taken; at `from` it is taken
-/// now; anywhere else the intent was written against a value that has since moved. A shed
-/// leaves at least one slot, and a restore never goes above where the shed began.
-pub fn decide(i: &Intent, par: u64, shed_from: Option<u64>) -> Step {
-    let (Some(from), Some(to)) = (i.from.as_u64(), i.to.as_u64()) else {
-        return Step::Refuse(format!("{} -> {} is not one whole slot count to another", i.from, i.to));
-    };
-    let direction_ok = match i.action.as_str() {
-        host::SHED_SLOT => to + 1 == from,
-        host::RESTORE_SLOT => to == from + 1,
-        other => return Step::Refuse(format!("{other:?} is not a gate-slot action {} declares", host::NAME)),
-    };
-    if !direction_ok {
-        return Step::Refuse(format!("{} is one step, not {from} -> {to}", i.action));
-    }
-    if par == to {
-        return Step::AlreadyApplied;
-    }
-    if par != from {
-        return Step::Refuse(format!("stale: certify_par is {par}, not {from}"));
-    }
-    if to < 1 {
-        return Step::Refuse("a shed leaves at least one gate slot".into());
-    }
-    if i.action == host::RESTORE_SLOT && !shed_from.is_some_and(|limit| to <= limit) {
-        return Step::Refuse(match shed_from {
-            Some(limit) => format!("{to} is above {limit}, where the shed began"),
-            None => "no shed is in force, so there is nothing to restore".into(),
-        });
-    }
-    Step::Set(to)
-}
-
-/// What a reap intent comes to against the stale count now: the knob it was written from
-/// mirrors that count, so a count already at or under `to` is a reap already done.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReapStep {
-    Reap,
-    AlreadyApplied,
-    Refuse(String),
-}
-
-pub fn decide_reap(i: &Intent, stale_now: u64) -> ReapStep {
-    let (Some(from), Some(to)) = (i.from.as_u64(), i.to.as_u64()) else {
-        return ReapStep::Refuse(format!("{} -> {} is not one whole stale count to another", i.from, i.to));
-    };
-    if to >= from {
-        return ReapStep::Refuse(format!("{} only reaps: {from} -> {to} does not shrink the stale set", i.action));
-    }
-    if stale_now <= to {
-        ReapStep::AlreadyApplied
-    } else {
-        ReapStep::Reap
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stale {
     Scratch,
@@ -237,28 +167,21 @@ pub enum Stale {
 /// `spira-config` for `certify_par`.
 pub trait Config {
     fn get(&self, key: &str) -> Result<u64, String>;
-    fn set(&self, key: &str, value: u64) -> Result<(), String>;
 }
 
-/// The two reaps over what is stale.
+/// What is stale on the box.
 pub trait Reaper {
     fn stale(&self, what: Stale) -> Result<u64, String>;
-    /// Removes the oldest `fraction` of the stale set by count; returns how many went.
-    fn reap(&self, what: Stale, fraction: f64) -> Result<u64, String>;
 }
 
 pub struct Ports<'a> {
     pub lc: &'a dyn Lc,
     pub config: &'a dyn Config,
     pub reaper: &'a dyn Reaper,
-    /// One line per step taken, with the measurement that justified it.
-    pub record: &'a dyn Fn(&str),
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
-    /// Each intent key and the word it was acked with.
-    pub acked: Vec<(String, String)>,
     pub published: bool,
     /// Terms the sample could not read: the distance names them, so nothing is published and
     /// the section ages into `Stale` rather than carry a guess.
@@ -281,20 +204,6 @@ fn lc_ok(p: &Ports, what: &str, args: &[String]) -> Result<Value, String> {
     }
 }
 
-/// Every unacknowledged Host step in the snapshot: its key and intent.
-pub fn open_intents(snap: &Value) -> Vec<(String, Intent)> {
-    let items = snap.get("intents").and_then(Value::as_array).cloned().unwrap_or_default();
-    items
-        .iter()
-        .filter_map(|item| {
-            let key = item.get("key")?.as_str()?;
-            let (kind, _, _) = parse_key(key)?;
-            let i = parse_intent(item.get("intent")?).ok()?;
-            (kind == host::NAME && i.ack.is_none()).then(|| (key.to_string(), i))
-        })
-        .collect()
-}
-
 fn previous(snap: &Value) -> Option<Section> {
     snap.get("sections")?
         .as_array()?
@@ -308,97 +217,17 @@ fn shed_from_of(prev: Option<&Section>) -> Option<u64> {
     Some(v as u64)
 }
 
-fn ack_args(key: &str, result: &str, reason: Option<&str>, measurement: Option<&Value>) -> Vec<String> {
-    let mut a = argv(&["intent", "ack", key, "--actor", host::OWNER, "--result", result]);
-    if let Some(r) = reason {
-        a.extend(argv(&["--reason", r]));
-    }
-    if let Some(m) = measurement {
-        a.extend(argv(&["--measurement", &m.to_string()]));
-    }
-    a
-}
-
-fn reap_of(action: &str) -> Option<Stale> {
-    match action {
-        host::REAP_SCRATCH => Some(Stale::Scratch),
-        host::REAP_TARGETS => Some(Stale::Targets),
-        _ => None,
-    }
-}
-
-/// Applies one intent; `shed_from` is the shed in force, set on the first shed.
-fn apply_one(p: &Ports, key: &str, i: &Intent, shed_from: &mut Option<u64>, sample: &Sample) -> Result<String, String> {
-    let measured = json!({ host::SCRATCH: sample.scratch, host::WORKTREES: sample.worktrees, host::IO: sample.io });
-    let (args, word) = if let Some(what) = reap_of(&i.action) {
-        match decide_reap(i, p.reaper.stale(what)?) {
-            ReapStep::AlreadyApplied => (ack_args(key, "already-applied", None, None), "already-applied"),
-            ReapStep::Refuse(why) => (ack_args(key, "refused", Some(&why), None), "refused"),
-            ReapStep::Reap => {
-                let removed = p.reaper.reap(what, REAP_FRACTION)?;
-                let m = json!({ "removed": removed, "of": i.from, "measured": measured });
-                (p.record)(&format!("{key} {} {} -> {}: {m}", i.action, i.from, i.to));
-                (ack_args(key, "applied", None, Some(&m)), "applied")
-            }
-        }
-    } else {
-        let par = p.config.get(host::CERTIFY_PAR_KEY)?;
-        match decide(i, par, *shed_from) {
-            Step::AlreadyApplied => (ack_args(key, "already-applied", None, None), "already-applied"),
-            Step::Refuse(why) => (ack_args(key, "refused", Some(&why), None), "refused"),
-            Step::Set(to) => {
-                if i.action == host::SHED_SLOT && shed_from.is_none() {
-                    *shed_from = Some(par);
-                }
-                p.config.set(host::CERTIFY_PAR_KEY, to)?;
-                (p.record)(&format!("{key} {} {} -> {to}: {measured}", i.action, i.from));
-                (ack_args(key, "applied", None, Some(&measured)), "applied")
-            }
-        }
-    };
-    lc_ok(p, &format!("ack {key}"), &args)?;
-    Ok(word.to_string())
-}
-
-/// The knobs the selector steps mirror what the owner holds, so each intent has a `from`; one
-/// `snap` already shows at that value is left alone.
-fn sync_knobs(p: &Ports, snap: &Value, par: u64, stale_scratch: u64, stale_targets: u64) -> Result<(), String> {
-    let section = format!("{}/{}", host::NAME, host::SECTION);
-    for (action, value) in [
-        (host::SHED_SLOT, par),
-        (host::RESTORE_SLOT, par),
-        (host::REAP_SCRATCH, stale_scratch),
-        (host::REAP_TARGETS, stale_targets),
-    ] {
-        let knob = knob_key(&section, action);
-        if snap["knobs"][&knob] == json!(value) {
-            continue;
-        }
-        lc_ok(p, &knob, &argv(&["intent", "knob-init", &knob, "--actor", host::OWNER, "--overwrite", "--json", &value.to_string()]))?;
-    }
-    Ok(())
-}
-
-/// One watchtower pass's turn on the section: apply each open step, then publish what the host
-/// looks like now. `Err` when the store, the config or a reap cannot answer, so the pass
-/// reports it.
+/// One watchtower pass's turn on the section: publish what the host looks like now. `Err` when
+/// the store, the config or a stale count cannot answer, so the pass reports it.
 pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
     let snap = lc_ok(p, "section snapshot", &argv(&["section", "snapshot"]))?;
     let prev = previous(&snap);
-    let mut shed_from = shed_from_of(prev.as_ref());
-    let mut report = Report::default();
-    for (key, i) in open_intents(&snap) {
-        let word = apply_one(p, &key, &i, &mut shed_from, sample)?;
-        report.acked.push((key, word));
-    }
     let par = p.config.get(host::CERTIFY_PAR_KEY)?;
-    if shed_from.is_some_and(|from| par >= from) {
-        shed_from = None;
-    }
+    // Nothing here sheds: a shed already published is reported until `certify_par` is back.
+    let shed_from = shed_from_of(prev.as_ref()).filter(|from| par < *from);
     let (stale_scratch, stale_targets) = (p.reaper.stale(Stale::Scratch)?, p.reaper.stale(Stale::Targets)?);
-    sync_knobs(p, &snap, par, stale_scratch, stale_targets)?;
     let h = Host { sample: held(prev.as_ref(), sample), certify_par: par, shed_from, stale_scratch, stale_targets };
-    report.unreadable = unreadable(sample);
+    let mut report = Report { published: false, unreadable: unreadable(sample) };
     if !report.unreadable.is_empty() {
         return Ok(report);
     }
@@ -417,15 +246,6 @@ pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
 mod tests {
     use super::*;
 
-    fn intent(action: &str, from: Value, to: Value) -> Intent {
-        parse_intent(&json!({
-            "id": "1", "action": action, "target": "knobs/Host/host/x", "from": from, "to": to,
-            "moves": "io_full_avg300", "baseline": 1.0, "expected_effect": -1.0, "horizon": "15m",
-            "addresses": [], "taken_at": "2026-10-31T19:40:00Z", "by": { "pass": "p", "lock_token": "1.0" },
-        }))
-        .unwrap()
-    }
-
     #[test_id(t0kcq3z)]
     #[test]
     fn a_free_share_is_a_fraction_of_the_size_and_a_zero_size_has_none() {
@@ -433,41 +253,6 @@ mod tests {
         assert_eq!(free_share(20_000, 10_000), Some(1.0), "more available than size is clamped");
         assert_eq!(free_share(-5, 10_000), Some(0.0));
         assert_eq!(free_share(5, 0), None);
-    }
-
-    #[test_id(t7dsix3)]
-    #[test]
-    fn an_action_the_kind_does_not_declare_or_with_no_whole_count_is_refused() {
-        assert!(matches!(decide(&intent("drain", json!(2), json!(1)), 2, None), Step::Refuse(m) if m.contains("drain")));
-        assert!(matches!(decide(&intent(host::SHED_SLOT, json!("2"), json!(1)), 2, None), Step::Refuse(m) if m.contains("whole")));
-        assert!(matches!(decide_reap(&intent(host::REAP_SCRATCH, json!("2"), json!(1)), 2), ReapStep::Refuse(m) if m.contains("whole")));
-        assert_eq!(decide_reap(&intent(host::REAP_SCRATCH, json!(20), json!(18)), 20), ReapStep::Reap);
-        assert_eq!(decide(&intent(host::SHED_SLOT, json!(3), json!(2)), 3, None), Step::Set(2));
-    }
-
-    #[test_id(tmq8zby)]
-    #[test]
-    fn only_unacknowledged_host_intents_are_open() {
-        let item = |key: &str, action: &str, acked: bool| {
-            let mut i = json!({
-                "id": "1", "action": action, "target": "knobs/x/y/z", "from": 3, "to": 2, "moves": "io_full_avg300", "baseline": 9.0,
-                "expected_effect": -5.0, "horizon": "15m", "addresses": [], "taken_at": "2026-10-31T19:40:00Z", "by": { "pass": "p", "lock_token": "1.0" },
-            });
-            if acked {
-                i["ack"] = json!({ "at": "2026-10-31T19:41:00Z", "result": "applied", "observed_rev": 3 });
-            }
-            json!({ "key": key, "intent": i })
-        };
-        let snap = json!({ "intents": [
-            item("intents/Host/host/1", host::SHED_SLOT, false),
-            item("intents/Host/host/2", host::SHED_SLOT, true),
-            item("intents/DwarfFleet/fleet/3", "max-live-dwarves-raise", false),
-            { "key": "intents/Host/host/4", "intent": { "id": "4" } },
-            item("not-an-intent-key", host::SHED_SLOT, false),
-        ]});
-        assert_eq!(open_intents(&snap).iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["intents/Host/host/1"]);
-        assert!(open_intents(&json!({})).is_empty());
-        assert!(previous(&json!({})).is_none());
     }
 
     #[test_id(tpctmax)]

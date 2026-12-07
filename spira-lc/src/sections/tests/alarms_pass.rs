@@ -25,12 +25,11 @@ struct Mail {
     id: RefCell<Option<String>>,
     n: Cell<u32>,
     sent: RefCell<Vec<Message>>,
-    notes: RefCell<Vec<(String, String)>>,
 }
 
 impl Mail {
     fn answering(id: Option<&str>) -> Mail {
-        Mail { id: RefCell::new(id.map(String::from)), n: Cell::new(0), sent: RefCell::new(vec![]), notes: RefCell::new(vec![]) }
+        Mail { id: RefCell::new(id.map(String::from)), n: Cell::new(0), sent: RefCell::new(vec![]) }
     }
 
     fn set(&self, id: Option<&str>) {
@@ -49,10 +48,6 @@ impl ap::Primary for Mail {
         }
     }
 
-    fn note(&self, ask: &str, text: &str) -> Result<(), String> {
-        self.notes.borrow_mut().push((ask.into(), text.into()));
-        Ok(())
-    }
 }
 
 struct World {
@@ -226,8 +221,6 @@ fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe
 fn two_idle_passes_a_target_latency_apart_commit_one_revision() {
     let r = rig();
     let w = World::new("alarms-idle", Some("sp-ask"));
-    ap::knob_init(&Dispatch(&r)).unwrap();
-    r.clock.advance(MIN);
     let head = r.head();
     assert!(w.pass(&r).published);
     r.clock.advance(5 * MIN);

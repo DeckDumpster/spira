@@ -220,7 +220,6 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
             Some("section") if argv.get(1).map(String::as_str) == Some("get") && argv.get(2).map(String::as_str) == Some("VmPool/pool") => Err(runtime::RuntimeError::new("no such section")),
             Some("ops-graph" | "ops-view" | "section" | "audits" | "reconcile-content") => Ok("{}".into()),
             Some("git-fact") => Ok("{}".into()),
-            Some("intent") => Ok("{\"ok\":{}}".into()),
             Some("claimable") => Ok(ready.lock().unwrap().clone()),
             _ => {
                 turned_away.lock().unwrap().push(argv.join(" "));

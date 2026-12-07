@@ -5,5 +5,5 @@ SCHEMA=REQUIRED: Seconds between the content.close task's full passes in spira-r
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # The task contract's pin (wiki/projects/spira/designs/tasks/): spira-config init has no
     # answer to invent for a typed key, so a fresh install could not configure without it.
-    : "${SPIRA_RUNTIME_RECONCILE_CONTENT_FULL_SECS:=21600}"
+    : "${SPIRA_RUNTIME_CONTENT_CLOSE_FULL_SECS:=21600}"
 SPIRA_CONF_DEFAULT_EOF

@@ -105,7 +105,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"] },
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "facts/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,

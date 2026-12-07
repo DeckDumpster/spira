@@ -359,7 +359,7 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
 }
 
 /// `args` answered from `store`: the lifecycle, closeout, git-fact, work-request and primitive verbs
-/// of the control store, and its `section`, `intent`, `lock`, `pass` and `rc` verbs with `run_dir`
+/// of the control store, and its `section`, `lock` and `rc` verbs with `run_dir`
 /// as the lifecycle publisher's directory. `None` for a verb the store does not serve.
 pub fn dispatch_on<B: state_store::Backend>(store: &Store<B>, args: &[String], run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>) -> Option<(i32, String)> {
     let verb = args.first()?;
@@ -401,7 +401,7 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
     })
 }
 
-/// `section`, `intent`, `lock`, `pass`, `publish-section` and `rc`, which only the control store
+/// `section`, `lock`, `publish-section` and `rc`, which only the control store
 /// serves: JSON on every path.
 fn dispatch_sections(args: &[String]) -> (i32, String) {
     let path = match store_path() {

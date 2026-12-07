@@ -81,8 +81,7 @@ impl Transport for Store {
             "plan" if argv.get(1).map(String::as_str) == Some("edges") => ok(json!({ "edges": [] }).to_string()),
             "plan" => ok(json!({ "watermark": 1, "items": [] }).to_string()),
             "claimable" => ok(json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": if self.claimable.load(Ordering::SeqCst) { vec![ready_bead("sp-new")] } else { vec![] } }).to_string()),
-            "section" => ok(json!({ "sections": [], "intents": [], "ok": true }).to_string()),
-            "intent" => ok(json!({ "ok": true }).to_string()),
+            "section" => ok(json!({ "sections": [], "ok": true }).to_string()),
             other => Err(format!("unscripted {other}")),
         }
     }

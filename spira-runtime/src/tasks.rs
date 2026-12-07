@@ -514,8 +514,6 @@ pub const SIGNAL_SAFE: &[(&str, &str)] = &[
     (e::incident_probe::SEND, "mails the probe through the mail store (bdq); refuses any other mailbox"),
     (b::incident_alarms::PAGE, "pages: mail send of an operator ask, the maildir fallback when it fails"),
     (b::incident_alarms::FLOOR_ASK, "pages the floor ask through the same delivery"),
-    (b::incident_alarms::NOTE, "adds a note to the ask an earlier page opened (mail)"),
-    (b::incident_alarms::RETRY, "re-sends one undelivered page through the same delivery"),
     (e::inbox_notify::ASK, "mails the operator a question (watchd send)"),
     (e::inbox_notify::CONCIERGE_NOTE, "mails the Concierge a note (watchd send)"),
     (deploy_verdict::OPERATOR_NOTE, "mails the operator a note (mail send)"),
@@ -1109,7 +1107,7 @@ mod tests {
         pin("readiness-dependents", &["lifecycle/"], &["planning/", "readiness/"]);
         pin("supersede-duty", &["lifecycle/", "readiness/"], &["locks/lifecycle/", "planning/"]);
         pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/", "history/"]);
-        pin("incident.alarms", &["telemetry/sections/", "intents/"], &[]);
+        pin("incident.alarms", &["telemetry/sections/"], &[]);
         pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("content.close", &["lifecycle/", "planning/", "asks/"], &[]);
         pin("lifecycle.section", &["lifecycle/"], &["telemetry/sections/"]);
@@ -1358,7 +1356,7 @@ mod tests {
             let r = row(name);
             assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
         };
-        pin(g::cockpit_tier_60s::NAME, &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], &["locks/lifecycle/"]);
+        pin(g::cockpit_tier_60s::NAME, &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"], &["locks/lifecycle/"]);
         pin(f::intake_gh_closeout::NAME, &["gh-closeout/"], &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"]);
         pin(skuld_drafts::NAME, &["lifecycle/", "planning/"], &["locks/lifecycle/"]);
     }
@@ -1372,7 +1370,7 @@ mod tests {
         let tier5 = row(g::cockpit_tier_5s::NAME);
         assert_eq!((tier5.prefixes(), tier5.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"][..], &["locks/lifecycle/"][..]));
         let tier60 = row(g::cockpit_tier_60s::NAME);
-        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"][..], &["locks/lifecycle/"][..]));
+        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"][..], &["locks/lifecycle/"][..]));
     }
 
     #[test_id(ttk52oy)]
@@ -1388,18 +1386,18 @@ mod tests {
     #[test]
     fn a_lifecycle_readiness_planning_or_delivery_change_wakes_the_sentinel_pass_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
-        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"]);
-        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"]);
+        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "telemetry/sections/"]);
+        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "facts/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
 
     #[test_id(tnac1pr)]
     #[test]
-    fn an_intent_change_reaches_the_sentinel_pass_wake_and_an_events_change_does_not() {
+    fn a_section_change_reaches_the_sentinel_pass_wake_and_an_events_change_does_not() {
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         let reaches = |key: &str| wake.reads.iter().any(|p| key.starts_with(*p));
-        assert!(reaches("intents/Round/a/1"));
+        assert!(reaches("telemetry/sections/Round/a"));
         assert!(!reaches("events/00000000000000000001"));
         assert!(!reaches("facts/sp-x/r1/0000"));
     }

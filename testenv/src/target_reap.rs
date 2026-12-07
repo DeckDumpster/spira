@@ -3,7 +3,7 @@
 //! sp-x9kbg, sp-2c1n0; testenv::reap, testenv::landed,
 //! spira-config/DESIGN-build-cache.md §2.4).
 //!
-//! `--fraction F` is the bounded reap the host section's levers call: only the oldest share F of
+//! `--fraction F` is a bounded reap: only the oldest share F of
 //! the idle worktree targets (or, with `--scratch`, of the stale gate scratch) by count, and
 //! nothing else.
 //!

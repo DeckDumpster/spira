@@ -2361,7 +2361,7 @@ impl Machine<'_> {
         let key = format!("{}:pause:{since}", self.repo);
         let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
         let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("P0 {key}: red pause held {held}s with {} certified waiting", repo.pool.len()), kind: "question".into(), class: Some("policy".into()), default: "Lift the pause once the red is attributed and its members ejected.".into(), body };
-        let send = crate::tasks::b::incident_alarms::Send { reference: key.clone(), kind: "pause".into(), message, rows: vec![], binding: Some(key.clone()) };
+        let send = crate::tasks::b::incident_alarms::Send { reference: key.clone(), kind: "pause".into(), message, binding: Some(key.clone()) };
         self.acts.push(Act::new(PAUSE_ASK, key).with_input(serde_json::to_string(&send).unwrap_or_default()));
     }
 
@@ -2694,7 +2694,7 @@ impl Machine<'_> {
         let key = format!("{}:slot-held:{batch}:{head}", self.repo);
         let body = format!("Round {batch} of {} ended {passes} certify passes running on {head} without the host round slot, which {holder} held past the run's wall. No member is implicated and nobody was ejected; the round is left open and unjudged. Free the slot or stop {holder}, then certify the round again (`queue round certify {batch}`).\n", self.repo);
         let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("Round {batch} of {} left unjudged on {head}: the host round slot is held by {holder}", self.repo), kind: "question".into(), class: Some("policy".into()), default: format!("Certify round {batch} again once {holder} releases the host round slot."), body };
-        let send = crate::tasks::b::incident_alarms::Send { reference: key.clone(), kind: "slot-held".into(), message, rows: vec![], binding: Some(key.clone()) };
+        let send = crate::tasks::b::incident_alarms::Send { reference: key.clone(), kind: "slot-held".into(), message, binding: Some(key.clone()) };
         self.acts.push(Act::new(PAUSE_ASK, key).with_input(serde_json::to_string(&send).unwrap_or_default()));
         self.go(Trigger::CertifyLostSpent);
         self.finish(pace::Outcome::Infra, &format!("certify exited {}: the host round slot stayed taken by {holder} under {passes} passes of {batch} running; the round is left open", queue::ops::round::HOST_SLOT_HELD));
