@@ -473,7 +473,7 @@ fn a_held_base_is_resolved_again_when_the_declaration_the_config_or_a_ref_change
     assert_eq!(base("other"), (refs(&["other"]), None), "another declared base");
 
     assert_eq!(held("up/main"), (refs(&["up/main", "main"]), None));
-    git(&root, &["remote", "add", "up", "/nowhere"]);
+    git(&root, &["remote", "add", "up", "nowhere"]);
     assert_eq!(base("up/main"), (refs(&["up/main", "main"]), Some("up".into())), "a remote configured");
 
     assert_eq!(held("up/main").0, refs(&["up/main", "main"]));
@@ -481,7 +481,7 @@ fn a_held_base_is_resolved_again_when_the_declaration_the_config_or_a_ref_change
     git(&root, &["branch", "-q", "-D", "main"]);
     assert_eq!(base("up/main").0, refs(&["up/main"]), "the local land branch gone");
 
-    git(&root, &["remote", "add", "origin", "/nowhere"]);
+    git(&root, &["remote", "add", "origin", "nowhere"]);
     git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&root, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
     git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);

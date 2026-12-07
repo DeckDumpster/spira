@@ -657,7 +657,7 @@ mod tests {
         fs::create_dir_all(common.join("refs/heads")).unwrap();
         fs::create_dir_all(&a).unwrap();
         fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(a.join("gitdir"), "/x/a/.git\n").unwrap();
+        fs::write(a.join("gitdir"), "x/a/.git\n").unwrap();
         fs::write(a.join("HEAD"), sha('a')).unwrap();
         // Read twice once settled, so the second answer comes from what was cached.
         let settled = || {
@@ -676,7 +676,7 @@ mod tests {
             fs::write(a.join("HEAD.lock"), sha('b')).unwrap();
             fs::rename(a.join("HEAD.lock"), a.join("HEAD")).unwrap();
         });
-        moves("gitdir rewritten in place", &|| fs::write(a.join("gitdir"), "/y/a/.git\n").unwrap());
+        moves("gitdir rewritten in place", &|| fs::write(a.join("gitdir"), "y/a/.git\n").unwrap());
         moves("locked made", &|| fs::write(a.join("locked"), "").unwrap());
         moves("locked removed", &|| fs::remove_file(a.join("locked")).unwrap());
         moves("a registration added", &|| {
