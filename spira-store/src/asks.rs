@@ -5,7 +5,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OpenAsk {
     pub ask_id: String,
-    pub opened_at: i64,
+    /// `None` when the row records no readable open time.
+    pub opened_at: Option<i64>,
     pub title: String,
     pub class: String,
     pub work_bead: String,
@@ -22,9 +23,14 @@ pub fn parse(out: &str) -> Result<Vec<OpenAsk>, String> {
             if ask_id.is_empty() {
                 return Err(format!("list-asks: row without ask_id: {r}"));
             }
-            Ok(OpenAsk { ask_id, opened_at: r["opened_at"].as_i64().unwrap_or(0), title: text("title"), class: text("class"), work_bead: text("work_bead") })
+            Ok(OpenAsk { ask_id, opened_at: epoch_secs(&r["opened_at"]), title: text("title"), class: text("class"), work_bead: text("work_bead") })
         })
         .collect()
+}
+
+/// `list-asks` prints its numbers as strings of digits.
+fn epoch_secs(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?.parse().ok())
 }
 
 #[cfg(test)]
@@ -37,6 +43,17 @@ mod tests {
     fn the_shared_fixture_parses_to_its_three_asks() {
         let ids: Vec<_> = parse(&fake::open_asks_json()).unwrap().into_iter().map(|a| a.ask_id).collect();
         assert_eq!(ids, fake::OPEN_ASK_IDS);
+    }
+
+    #[test_id(tmcwwtq)]
+    #[test]
+    fn the_open_time_is_read_as_list_asks_prints_it() {
+        let at = |row: &str| parse(row).unwrap()[0].opened_at;
+        assert_eq!(at(r#"[{"ask_id":"a","opened_at":"1796607953"}]"#), Some(1796607953));
+        assert_eq!(at(r#"[{"ask_id":"a","opened_at":1796607953}]"#), Some(1796607953));
+        for unreadable in ["", r#","opened_at":null"#, r#","opened_at":"""#, r#","opened_at":"soon""#, r#","opened_at":"+5""#, r#","opened_at":1.5"#] {
+            assert_eq!(at(&format!(r#"[{{"ask_id":"a"{unreadable}}}]"#)), None, "{unreadable}");
+        }
     }
 
     #[test_id(tb07udw)]

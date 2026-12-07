@@ -1446,12 +1446,12 @@ pub mod fake {
     /// The ids `open_asks_json` holds.
     pub const OPEN_ASK_IDS: [&str; 3] = ["sp-ask-a", "sp-ask-b", "sp-ask-c"];
 
-    /// `list-asks` over three open asks.
+    /// `list-asks` over three open asks, oldest first, numbers as strings, as the verb prints them.
     pub fn open_asks_json() -> String {
         serde_json::json!([
-            {"ask_id": "sp-ask-a", "opened_at": 300, "title": "which disk", "class": "design", "work_bead": ""},
-            {"ask_id": "sp-ask-b", "opened_at": 200, "title": "", "class": "policy", "work_bead": "sp-w"},
-            {"ask_id": "sp-ask-c", "opened_at": 100}
+            {"ask_id": "sp-ask-a", "opened_at": "100", "title": "which disk", "class": "design", "work_bead": ""},
+            {"ask_id": "sp-ask-b", "opened_at": "200", "title": "", "class": "policy", "work_bead": "sp-w"},
+            {"ask_id": "sp-ask-c", "opened_at": "300"}
         ])
         .to_string()
     }
