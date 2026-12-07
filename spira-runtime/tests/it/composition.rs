@@ -135,6 +135,8 @@ fn source_key(doubles: &Doubles, key: &str) -> String {
     match key {
         "SPIRA_MAIL_READERS" => "concierge=".into(),
         "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
+        // The task table declares topics, so the topic source needs a broker.
+        "SPIRA_BROKER_SOCKET" => doubles.broker.socket().display().to_string(),
         "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
         "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
         _ => String::new(),

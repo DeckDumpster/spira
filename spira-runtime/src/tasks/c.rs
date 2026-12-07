@@ -38,7 +38,7 @@ pub static TASKS: &[Task] = &[
         boot: HelSweep::boot,
         cadence_ms: cadence_ms::<HelSweep>,
         files: hel_sweep::files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
         period: None,
         effects: hel_sweep::EFFECTS,
         runners: &[
@@ -83,7 +83,7 @@ pub static TASKS: &[Task] = &[
         boot: HelReapStale::boot,
         cadence_ms: cadence_ms::<HelReapStale>,
         files: hel_reap_stale::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        forge: &[], topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: hel_reap_stale::EFFECTS,
         runners: &[

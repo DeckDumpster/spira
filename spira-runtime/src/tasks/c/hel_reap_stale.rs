@@ -249,11 +249,11 @@ pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::Lc
     Ok(hel::real::Real::minimal(home, run.to_path_buf(), None).with_reaplog(hel::real::reaplog_path_in(run)).with_lc(lc.clone()))
 }
 
-/// What the observe reads off the disk: the halt stamp, each repository's worktree directory and its land refs, which a merge moves.
+/// What the observe reads off the disk: the halt stamp, each repository's worktree directory and the repository map.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
     files.extend(crate::tasks::worktree_dirs(s));
-    files.extend(crate::tasks::land_ref_files(s));
+    files.extend(crate::tasks::repo_map_files(s));
     files
 }
 

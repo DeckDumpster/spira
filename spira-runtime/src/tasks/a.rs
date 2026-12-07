@@ -35,7 +35,7 @@ fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
     let slots: usize = s.task_config.get("SPIRA_CERTIFY_PAR").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
     let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs"), spira_config::admission::Pool::Gate.dir(&s.world.run_dir)];
     files.push(s.world.run_dir.join("rounds"));
-    files.extend(super::all_ref_files(s));
+    files.push(s.world.repo_map.clone());
     for n in 0..slots {
         files.push(gate.join("claimed").join(n.to_string()));
         files.push(gate.join("legs").join(n.to_string()));
@@ -110,8 +110,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s), vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)]].concat(), units: |_| vec![],
-        forge: &[], topics: &[],
+        files: |s| [run_files(s), super::repo_map_files(s), super::release_dirs(s), vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)]].concat(), units: |_| vec![],
+        forge: &[], topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -145,8 +145,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
-        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()], identity_files(s)].concat(), units: |_| vec![],
-        forge: &[], topics: &[],
+        files: |s| [super::repo_map_files(s), vec![s.world.wiki.clone()], identity_files(s)].concat(), units: |_| vec![],
+        forge: &[], topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
         period: None,
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
@@ -160,8 +160,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
-        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
-        forge: &[], topics: &[],
+        files: |s| [super::repo_map_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
+        forge: &[], topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
         period: None,
         effects: batcher_local::EFFECTS,
         runners: {
@@ -178,8 +178,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
-        files: super::all_ref_files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
+        files: super::repo_map_files, units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
@@ -196,8 +196,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
-        files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest], topics: &[],
+        files: |s| [run_files(s), super::repo_map_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest], topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {
@@ -214,8 +214,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::MIN_GAP_MS,
-        files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
+        files: |s| [run_files(s), super::repo_map_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: publish::EFFECTS,
         runners: {
@@ -248,7 +248,7 @@ pub static TASKS: &[Task] = &[
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
         files: gate_worker_files, units: |_| vec![],
-        forge: &[], topics: &[],
+        forge: &[], topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: gate_worker::EFFECTS,
         runners: {
@@ -265,8 +265,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
-        files: super::all_ref_files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
+        files: super::repo_map_files, units: |_| vec![],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: landing::EFFECTS,
         runners: {

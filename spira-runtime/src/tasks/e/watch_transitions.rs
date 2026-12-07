@@ -800,7 +800,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), run.join("round-progress.json"), pace, run.join("gate-worker"), run.join("gate-worker/inbox"), run.join("gate-backoff"), spira_config::admission::Pool::Gate.dir(run)];
     out.extend(repos);
     out.extend(Config::pinned().map(|c| c.releases));
-    out.extend(crate::tasks::land_ref_files(s));
+    out.extend(crate::tasks::repo_map_files(s));
     out.sort();
     out.dedup();
     out

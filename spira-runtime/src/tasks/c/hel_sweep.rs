@@ -741,8 +741,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
     files.push(s.world.run_dir.clone());
-    files.extend(crate::tasks::land_ref_files(s));
-    files.extend(crate::tasks::spira_branch_files(s));
+    files.extend(crate::tasks::repo_map_files(s));
     files.extend(crate::tasks::worktree_dirs(s));
     files
 }

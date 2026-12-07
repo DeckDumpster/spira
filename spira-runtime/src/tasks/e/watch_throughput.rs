@@ -270,7 +270,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let repos = std::fs::read_dir(queue).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
     let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), queue.clone()];
     out.extend(repos);
-    out.extend(crate::tasks::land_ref_files(s));
+    out.extend(crate::tasks::repo_map_files(s));
     out.sort();
     out.dedup();
     out
