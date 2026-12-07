@@ -56,6 +56,11 @@ pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String
         .collect())
 }
 
+/// The environment a row gets naming the item it is run for, as the gate names it to its steps.
+pub fn item_env(bead: &str) -> (String, String) {
+    (gate::engine::BEAD_ENV.to_string(), bead.to_string())
+}
+
 /// The `[[check]]` rows the repository declares, those that apply changes first, then one per fence
 /// of its `gate.steps`, so every row that only judges sees the tip the others leave. A tree
 /// with no `gate.steps` owes no fence rows; one that does not parse is refused.
@@ -1196,13 +1201,15 @@ mod tests {
             assert_eq!(row.build.as_deref(), Some("gate"), "the row's gate is this tree's, never an older release's");
             let argv = check_argv(&row.run, &Affected::Crates(vec![]), "b", rec_path()).unwrap();
             assert_eq!(argv[..2], v(&["gate", "lint-run"]));
-            let env = [
+            let mut env = [
                 ("PATH", format!("{}:{}", self.bin.display(), system_paths::SYSTEM_PATH_MIN)),
                 ("SPIRA_TOML", self.t.path().join("caller.toml").display().to_string()),
                 ("CARGO_TARGET_DIR", self.t.path().join("target").display().to_string()),
-                ("SPIRA_WORK_BEAD_ID", item.to_string()),
-            ];
-            gate::lint_run::run(&argv[2..], self.t.path(), &env.map(|(k, v)| (k.to_string(), v)).to_vec())
+            ]
+            .map(|(k, v)| (k.to_string(), v))
+            .to_vec();
+            env.push(item_env(item));
+            gate::lint_run::run(&argv[2..], self.t.path(), &env)
         }
     }
 

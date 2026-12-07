@@ -3,8 +3,8 @@
 //! the gate hands it and judged on the branch's diff from `--base`. The step is never restated
 //! here, so a flag added to it reaches every caller.
 //!
-//! Without `--lint` the tree's spira-lint is built, as the gate builds it. The bead defaults to
-//! the one the session is bound to.
+//! Without `--lint` the tree's spira-lint is built, as the gate builds it. Without `--bead` the
+//! item is the gate's own variable, which `work checks` sets on every row.
 //!
 //! Exit: the step's own, 1 also when it passed with a fence silent, 2 usage, [`NOT_LINTED`]
 //! when an input could not be had, 75 when the tree's spira-lint did not build.
@@ -144,7 +144,6 @@ pub fn run(args: &[String], cwd: &Path, env: &Env) -> (i32, String) {
     }
     let bead = bead
         .filter(|b| !b.is_empty())
-        .or_else(|| var(env, "SPIRA_WORK_BEAD_ID").map(str::to_string))
         .or_else(|| var(env, crate::engine::BEAD_ENV).map(str::to_string))
         .unwrap_or_default();
     // `-u`: a step that comes to read a variable not given here fails, never lints without it.
