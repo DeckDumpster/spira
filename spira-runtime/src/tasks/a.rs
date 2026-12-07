@@ -215,7 +215,7 @@ pub static TASKS: &[Task] = &[
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::MIN_GAP_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
+        forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push], topics: &[],
         period: None,
         effects: publish::EFFECTS,
         runners: {

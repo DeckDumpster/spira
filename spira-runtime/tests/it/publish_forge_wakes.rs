@@ -38,6 +38,8 @@ struct Forge {
     scene: Scene,
     fails: &'static str,
     asked: Mutex<Vec<(u64, String)>>,
+    /// Whether each observe, in order, was told to read the forge.
+    told_to_read: Mutex<Vec<bool>>,
 }
 
 impl Forge {
@@ -50,6 +52,11 @@ impl EffectRunner for Forge {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let now = self.clock.now_ms();
         self.asked.lock().unwrap().push((now, spec.name.clone()));
+        if spec.name == publish::OBSERVE {
+            self.told_to_read.lock().unwrap().push(serde_json::from_str::<publish::Probe>(&spec.input).unwrap_or_default().read);
+        }
+        // As the real probe: the first read, and each it is told to make, are new.
+        let kept = self.told_to_read.lock().unwrap().split_first().is_some_and(|(_, rest)| rest.last() == Some(&false));
         if spec.name == self.fails {
             return Err("the forge refused".into());
         }
@@ -76,6 +83,7 @@ impl EffectRunner for Forge {
             diverged: Some(false),
             round_holds_hypervisor: holds,
             observed_at: now / 1000,
+            kept,
             ..publish::Repo::default()
         };
         Ok(serde_json::to_string(&publish::Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true }).unwrap())
@@ -97,7 +105,7 @@ fn run(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge> {
 
 fn run_failing(scene: Scene, fails: &'static str, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge> {
     let clock = VirtualClock::new(NOW);
-    let forge = Arc::new(Forge { clock: clock.clone(), scene, fails, asked: Mutex::new(vec![]) });
+    let forge = Arc::new(Forge { clock: clock.clone(), scene, fails, asked: Mutex::new(vec![]), told_to_read: Mutex::new(vec![]) });
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
     changes.set(2);
     let mut settings = fixture();
@@ -159,4 +167,24 @@ fn a_failed_effect_re_wakes_publish_one_retry_spacing_later() {
     let retires = forge.times(publish::RETIRE);
     assert_eq!(retires.len(), 2, "{:?}", forge.asked.lock().unwrap());
     assert!((publish::CADENCE_MS..publish::CADENCE_MS + 1_000).contains(&(retires[1] - retires[0])), "retried {} ms after the failure", retires[1] - retires[0]);
+}
+
+#[test_id(tt0s8ap)]
+#[test]
+fn a_due_publish_armed_reads_the_forge_and_a_round_release_does_not() {
+    let read = |forge: &Forge| forge.told_to_read.lock().unwrap().clone();
+    let stale = run(Scene::NoRun, vec![], NOW + DAY_MS);
+    assert_eq!(read(&stale), [false, true], "the no-run bound");
+    let deferred = run(Scene::RoundStays, vec![], NOW + DAY_MS);
+    assert_eq!(read(&deferred), [false, true], "the deferral's end");
+    let released = run(Scene::RoundHolds, vec![(RELEASED_AT + 500, round_released())], NOW + 3_600_000);
+    assert_eq!(read(&released), [false, false], "a change under batches/ decides from the last read");
+}
+
+#[test_id(ty6ccxy)]
+#[test]
+fn the_retry_after_a_failed_effect_reads_the_forge_though_another_wake_came_between() {
+    let deliveries = vec![(MERGED_AT + 500, pull_request("merged")), (MERGED_AT + 600_000, round_released())];
+    let forge = run_failing(Scene::Merged, publish::RETIRE, deliveries, MERGED_AT + publish::CADENCE_MS + 60_000);
+    assert_eq!(*forge.told_to_read.lock().unwrap(), [false, true, false, true], "{:?}", forge.asked.lock().unwrap());
 }

@@ -118,7 +118,13 @@ submitted and no local rule has settled the branch ("the network call, reached o
 
 ### publish
 
-Made by `publish::edge::observe` through `forge_call` (in process), and by its effects.
+Made by `publish::edge::observe` through `forge_call` (in process), and by its effects. The observe
+makes P1 to P3 and P7 only on a forge cause: a `pull_request` or `push` delivery,
+`queue.step.publish_wanted`, a moved land ref, a due the task armed (L14 to L16) or a process that has
+not read the repository yet. Every other wake decides from the last read, held in the process, and
+not at all once that read has been acted on or the publish record has changed under it. No `check`
+delivery wakes `publish`: it learns of a green PR from `publish_wanted`, and of any other CI result at
+its next forge cause.
 
 | # | Read | Where | Event announcing a change | If none, what the decision depends on |
 |---|---|---|---|---|
@@ -128,6 +134,7 @@ Made by `publish::edge::observe` through `forge_call` (in process), and by its e
 | P4 | `pr-preflight` (`gh pr list --state open --author @me ...`, the one-open-PR guard of `pr-create`) | in process, forge verb | `pull_request`: opened, closed, reopened | |
 | P5 | `run-id`, `check-status` and `workflow-rerun`'s refusal reads, in `publish::edge::rerun` | in process, forge verb | `workflow_run`: requested, in_progress, completed; and as Q9 | |
 | P6 | `settle`: `pr-state` and `check-status` again, before the forge branch is fast-forwarded | in process, forge verb | as P1 and P2 | |
+| P7 | `git fetch <remote> <branch>` of the forge branch, when the land ref is not at its remote-tracking ref; an adoption fetches it and the PR's branch (`publish::edge::record`) | child (`git`) | `push` to the publish branch, and publish's own pushes (`push_forge`, `settle`), which move the remote-tracking ref themselves | |
 
 ## Table 2: time-driven looks
 
@@ -153,7 +160,8 @@ armed by a failed call.
 | L13 | `hel.sweep` | no retry timer: a failed send, archive or free is recorded against the branch and asked again by the next wake that finds its tip, row state or base moved. An H1 read that did not answer is asked again only when a `pull_request` delivery arrives or the tip moves | retry, carried by the next wake | |
 | L14 | `publish` | `look_in_s`: a deferral behind a round on the hypervisor was counted at most once per `CADENCE_MS / 2000` (900 s), until `SPIRA_PUBLISH_SETTLE_DEFER_MAX` was spent | re-look, removed: the deferral is one deadline armed at the first deferral for `SPIRA_PUBLISH_SETTLE_DEFER_MAX` x 900 s, the give-up moment as before | the round's release is a change under `batches/`, which wakes the task; the deadline is the only clock |
 | L15 | `publish` | `look_in_s`: `SPIRA_PUBLISH_NO_RUN_SECS` past the PR's open or CI start, while the PR's CI is `no_run` | deadline: a staleness moment; no event exists for a workflow that never started (P2) | stays; it is the only cause for that case |
-| L16 | `publish` | `CADENCE_MS` (30 min) after a failed effect, `kit::Retrying` | retry | stays |
+| L16 | `publish` | `CADENCE_MS` (30 min) after a failed effect (`kit::Retrying`), or after a read whose fetch failed or whose `pr-state` did not answer; `MIN_GAP_MS` (30 s) after a `settle` that found the queue lock busy | retry | stays |
+| L16b | `publish` | `MIN_GAP_MS` (30 s), the least gap between two runs of the task, whatever woke it. Behind wakes that are no forge cause (the store prefixes, the run directory) it paced the whole probe, P1 to P3 and P7, into a poll | not a look: a bound between runs. A run it paces reads the forge only on a forge cause | stays |
 
 ### Other task rows that call GitHub on a period
 
