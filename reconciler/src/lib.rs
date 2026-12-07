@@ -3891,7 +3891,7 @@ mod lane_tests {
         let mut edits = spira_config::process::fixture_world_env(d.path(), &run, &["spira", "other"]);
         let release = d.path().join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "release"] {
+        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "test-registry", "release"] {
             testkit::write_exe(release.join("bin").join(tool), "#!/bin/sh\n");
         }
         edits.retain(|(k, _)| *k != "SPIRA_RELEASE");
