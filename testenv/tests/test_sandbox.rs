@@ -223,14 +223,65 @@ fn the_held_decision_comes_before_any_work_a_held_call_does_not_need() {
     }
 }
 
+/// The runner `local/main` holds in `tree`, or `None` where the tree names no such ref.
+fn landing_ref_runner(tree: &Path) -> Option<String> {
+    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(tree).args(args).output().expect("git spawns");
+    let named = git(&["rev-parse", "--verify", "--quiet", "local/main"]);
+    // A tree cloned without the landing branch holds no earlier runner to compare against, so
+    // skipping it is legitimate. Git says that with exit 1 and nothing else; a broken ref warns.
+    if named.status.code() == Some(1) && named.stderr.is_empty() {
+        return None;
+    }
+    let show = git(&["show", "local/main:tools/test-sandbox/runner"]);
+    assert!(show.status.success(), "local/main is named but its runner cannot be read: {}", String::from_utf8_lossy(&show.stderr));
+    Some(String::from_utf8(show.stdout).unwrap())
+}
+
+fn repo_with_one_commit(name: &str) -> testkit::TempDir {
+    let tmp = testkit::TempDir::new(name);
+    testkit::git(tmp.path(), &["init", "-q"]);
+    testkit::git(tmp.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    tmp
+}
+
+#[test_id(tgqy28d)]
+#[test]
+fn a_tree_that_names_no_landing_ref_has_no_runner_to_compare() {
+    assert_eq!(landing_ref_runner(repo_with_one_commit("no-landing-ref").path()), None);
+}
+
+#[test_id(tzs4q8p)]
+#[test]
+#[should_panic(expected = "fatal:")]
+fn a_landing_ref_whose_commit_cannot_be_read_fails_with_gits_stderr() {
+    let tmp = repo_with_one_commit("unreadable-landing-ref");
+    let refs = tmp.path().join(".git/refs/heads/local");
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("main"), format!("{}\n", "1".repeat(40))).unwrap();
+    landing_ref_runner(tmp.path());
+}
+
+#[test_id(t7apa93)]
+#[test]
+#[should_panic(expected = "broken ref")]
+fn a_broken_landing_ref_fails_rather_than_counting_as_absent() {
+    let tmp = repo_with_one_commit("broken-landing-ref");
+    let refs = tmp.path().join(".git/refs/heads/local");
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(refs.join("main"), "junk\n").unwrap();
+    landing_ref_runner(tmp.path());
+}
+
 #[test_id(t4iqnrz)]
 #[test]
 fn print_args_for_a_command_is_what_the_landing_ref_printed_but_for_the_environment_and_the_config_overlay() {
     let ws = workspace();
-    let old = std::process::Command::new("git").arg("-C").arg(&ws).args(["show", "local/main:tools/test-sandbox/runner"]).output();
-    let Some(old) = old.ok().filter(|o| o.status.success()) else { return };
+    let Some(old) = landing_ref_runner(&ws) else {
+        eprintln!("skipped: this tree names no local/main");
+        return;
+    };
     let copy = ws.join("tools/test-sandbox/runner.landing-ref");
-    testkit::write_exe(&copy, &String::from_utf8(old.stdout).unwrap());
+    testkit::write_exe(&copy, &old);
     let before = std::process::Command::new(&copy).args(["--print-args", "--around", system_paths::USR_BIN_TRUE, "a", "b"]).output();
     fs::remove_file(&copy).unwrap();
     let before = String::from_utf8(before.unwrap().stdout).unwrap();
