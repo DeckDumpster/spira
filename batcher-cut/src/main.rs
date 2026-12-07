@@ -36,7 +36,7 @@ extern crate spira_test_id;
 use batcher::drive;
 use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
-use batcher_cut::judge::{blocks_attribution, named_suites};
+use batcher_cut::judge::named_suites;
 use batcher_cut::opts::{parse, Opts};
 use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm, watchdog};
 mod telemetry;
@@ -1752,7 +1752,6 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
                 evidence: None,
                 reds: None,
         after_pass: None,
-        confirmed: false,
                 record: None,
                 wt: None,
                 base: None,
@@ -1820,7 +1819,6 @@ fn sifts(o: &Opts) -> Result<(), String> {
             evidence: None,
             reds: None,
         after_pass: None,
-        confirmed: false,
             record: None,
             wt: None,
             base: None,
@@ -2394,7 +2392,6 @@ mod tests {
             evidence: None,
             reds: None,
             after_pass: None,
-        confirmed: false,
             record: None,
             wt: None,
             base: None,
@@ -2502,23 +2499,6 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("a: paused kind=red since=1"));
     }
 
-    #[test_id(ton3tex)]
-    #[test]
-    fn an_empty_suite_list_does_not_block_attribution_of_a_red_test_tier() {
-        let dir = testkit::TempDir::new("batcher-cut-red-tier");
-        std::fs::write(dir.path().join("integration.json"), r#"{"stage":"integration-tests","verdict":"red","failed":["x"]}"#).unwrap();
-        let red = io::red_test_phases(dir.path());
-        assert_eq!(red, ["integration-tests"]);
-        assert_eq!(blocks_attribution(&[], &red, &[], Some(dir.path())), None);
-        let green = testkit::TempDir::new("batcher-cut-green-tier");
-        std::fs::write(green.path().join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
-        let none = io::red_test_phases(green.path());
-        assert!(none.is_empty());
-        let why = blocks_attribution(&[], &none, &[], Some(green.path())).expect("blocks");
-        assert!(why.contains(&green.path().display().to_string()));
-        assert_eq!(blocks_attribution(&["test-a.sh".into()], &none, &[], None), None);
-    }
-
     #[test_id(t7d2hii)]
     #[test]
     fn a_one_member_round_its_mender_calls_environment_ejects_and_charges_nobody() {
@@ -2542,38 +2522,6 @@ mod tests {
         assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Faulted(_))), "{line}");
         assert!(line.contains("the runner had no network"), "{line}");
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
-    }
-
-    #[test_id(ttj3ecv)]
-    #[test]
-    fn a_red_fence_or_lint_result_is_a_red_the_round_can_attribute() {
-        let dir = testkit::TempDir::new("batcher-cut-red-filter");
-        std::fs::write(dir.path().join("fence-x.result"), "red 1 1 - - - 1\n").unwrap();
-        let red = vm::red_filters(dir.path());
-        assert_eq!(red, ["fence-x"]);
-        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
-        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
-        assert!(why.contains("no red lint or fence"), "{why}");
-    }
-
-    #[test_id(tjoskbv)]
-    #[test]
-    fn a_red_round_image_result_does_not_block_attribution() {
-        let dir = testkit::TempDir::new("batcher-cut-red-image");
-        std::fs::write(dir.path().join("fence-round-image.result"), "red 1 0 - - - 1\n").unwrap();
-        let red = vm::red_filters(dir.path());
-        assert_eq!(red, ["fence-round-image"]);
-        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
-    }
-
-    #[test_id(txzu9dk)]
-    #[test]
-    fn a_pass_red_only_in_workspace_build_is_a_red_the_round_can_attribute() {
-        let dir = testkit::TempDir::new("batcher-cut-red-build");
-        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
-        assert!(why.contains("no workspace-build output"), "{why}");
-        std::fs::write(dir.path().join("workspace-build.out"), "error[E0063]: x\n").unwrap();
-        assert_eq!(blocks_attribution(&[], &[], &[], Some(dir.path())), None);
     }
 
     #[test_id(tso04v3)]
@@ -3399,7 +3347,6 @@ mod cut_tests {
             reason: None,
             all: false,
             held_since: None, out: None, json: false, bead: None,
-            confirmed: false,
         };
         let given: Vec<(String, String)> = members.iter().zip(&tips).map(|((id, _), tip)| (id.to_string(), tip.clone())).collect();
         (attribute_in(&o, env, repo, wt, start, given), port)

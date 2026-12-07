@@ -271,24 +271,6 @@ fn sp_lgffas_a_fault_in_the_attribution_leg_re_cuts_on_the_next_tick_without_a_p
     assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [FETCH, ASSEMBLE], "cut again on the next tick");
 }
 
-/// An attribution that hit its probe ceiling abandons the round whole under its own cause, and pauses nothing:
-/// the red is kept for the next round to convict.
-#[test_id(tunbz1y)]
-#[test]
-fn an_unconverged_attribution_abandons_the_round_with_cause_attribution_not_converging() {
-    use batcher_cut::attribute::Attribution;
-    let why = "unit-tests red reproduces but 8 probes named no member; suspects: m1,m2";
-    let line = Attribution::Unconverged(why.into()).line();
-    let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of(NAME, "spira.a2").unwrap(), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
-    let out = runtime::units::RanOutput::captured(line.as_bytes(), b"");
-    let (_, acts) = on_ran_with(&driving(State::Attributing, "spira.a2"), &ran, &out, NOW).expect("its own leg");
-    let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
-    assert!(!names.contains(&PAUSE) && !names.contains(&CERTIFY), "{names:?}");
-    let abandon: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("no abandon: {names:?}")).input).unwrap();
-    assert_eq!((abandon.bead.as_str(), abandon.why.as_str()), (ATTRIBUTION_NOT_CONVERGING, why));
-    assert_eq!(ATTRIBUTION_NOT_CONVERGING, "attribution-not-converging");
-}
-
 /// A round that flipped on a different test in every pass abandons whole under its own cause, which
 /// the queue abandons uncharged along with the unconverged one.
 #[test_id(t9yfxs7)]
@@ -322,30 +304,9 @@ fn sp_xslgtq_a_faulted_attribution_leaves_the_round_open() {
     assert!(!names.contains(&ABANDON) && !names.contains(&PAUSE) && !names.contains(&CERTIFY), "{names:?}");
 }
 
-/// Certifying × `unit.ran` red: the guilty are ejected from the round by the certify output
-/// `queue round certify` names (`red-output=`, `io::implicated`), then the round is abandoned.
-#[test_id(t2fwqxd)]
-#[test]
-fn t3_a_red_certify_ejects_the_guilty_then_abandons() {
-    let mut r = carried(&driving(State::Certifying, "spira.c3"));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "verdict=red\nred-output=run/certify-r9.out\n")).unwrap();
-    kit::assert_unpoisoned(&r, STREAM);
-    let after = asked_after(&r, n);
-    let names: Vec<&str> = after.iter().map(|(e, _)| e.as_str()).collect();
-    let eject = names.iter().position(|e| *e == EJECT).unwrap_or_else(|| panic!("no eject: {names:?}"));
-    assert!(names[eject..].contains(&ABANDON), "{names:?}");
-    assert_eq!((after[eject].1.why.as_str(), after[eject].1.bead.as_str()), ("run/certify-r9.out", ""), "the guilty are read from the output");
-}
-
 fn attributed(mut c: Carry) -> Carry {
     c.repos.get_mut("spira").unwrap().attributed = true;
     c
-}
-
-fn confirmed(mut c: Carry) -> Carry {
-    c.repos.get_mut("spira").unwrap().confirmed = true;
-    attributed(c)
 }
 
 fn sole_member(mut c: Carry) -> Carry {
@@ -353,176 +314,36 @@ fn sole_member(mut c: Carry) -> Carry {
     c
 }
 
-/// A red `queue round certify` of a one-member round that carries the repository's own
-/// `red-output=` ejects that member with the output as its evidence and writes no pause.
-#[test_id(t9jl806)]
+const THREE_REDS: &str = "queue round certify: round r9 is RED at abc123: test-a.sh,test-b.sh,test-c.sh\nred=test-a.sh,test-b.sh,test-c.sh\n";
+
+/// Whatever a red certify names, the first time or after an attribution, the round goes to the
+/// attribution leg: nobody is ejected, charged or paused on the certify leg's own reading.
+#[test_id(tuf1w95)]
 #[test]
-fn sp_z43b7y_a_red_certify_of_a_one_member_round_ejects_the_member_and_writes_no_pause() {
-    let c = attributed(sole_member(driving(State::Certifying, "spira.c3")));
-    let red = runtime::units::RanOutput::captured(b"verdict=red\nred-output=run/rounds/r9.results/testenv.out\n", b"");
-    let (waiting, acts) = on_ran_with(&c, &red_ran("spira.c3"), &red, NOW).expect("its own leg");
-    let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
-    assert!(!names.contains(&PAUSE) && !names.contains(&ABANDON), "the abandon waits on the eject: {names:?}");
-    let eject: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == EJECT).unwrap_or_else(|| panic!("no eject: {names:?}")).input).unwrap();
-    assert_eq!((eject.bead.as_str(), eject.head.as_str()), ("sp-a", "t1"));
-    assert!(eject.why.contains("run/rounds/r9.results/testenv.out"), "{}", eject.why);
-    let (next, acts) = on_outcome(&waiting, EJECT, true, "{}", &eject, NOW);
-    assert!(acts.iter().all(|a| a.effect != ABANDON && a.effect != PAUSE), "{acts:?}");
-    let rc = next.repos.get("spira").cloned().unwrap_or_default();
-    assert!(rc.members.is_empty() && rc.batch.is_none(), "the emptied round is forgotten: {rc:?}");
+fn every_red_certify_goes_to_the_judge_in_a_round_of_one_or_several() {
+    let reds = ["verdict=red\nred=testenv\nred-output=run/rounds/r9.results/testenv.out\n", "red=test-a.sh\n", THREE_REDS];
+    let two = driving(State::Certifying, "spira.c3");
+    for round in [sole_member(two.clone()), two] {
+        for (c, out) in [round.clone(), attributed(round)].iter().flat_map(|c| reds.map(|o| (c, o))) {
+            let mut r = carried(c);
+            let n = r.requested().len();
+            r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), out)).unwrap();
+            kit::assert_unpoisoned(&r, STREAM);
+            let after = asked_after(&r, n);
+            assert_eq!(after.iter().map(|(e, l)| (e.as_str(), l.why.as_str(), l.after_certify)).collect::<Vec<_>>(), [(CORPUS, ATTRIBUTE, true)], "{out}");
+        }
+    }
 }
 
-/// While the sole member's eject is in flight the dead certify leg is not judged lost: the next
-/// tick starts no certify and abandons nothing.
-#[test_id(tmst9ox)]
-#[test]
-fn sp_z1vzxd_a_tick_between_the_sole_eject_and_its_outcome_starts_nothing() {
-    let mut r = carried(&attributed(sole_member(driving(State::Certifying, "spira.c3"))));
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-a.sh\nred-output=run/rounds/r9.results/testenv.out\n")).unwrap();
-    let n = r.requested().len();
-    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    let names: Vec<String> = asked_after(&r, n).into_iter().map(|(e, _)| e).collect();
-    assert!(names.iter().all(|e| ![CERTIFY, CORPUS, ABANDON, PAUSE, LAND].contains(&e.as_str())), "{names:?}");
-}
-
-/// A refused eject of the sole member abandons the round, names the refusal and keeps the red evidence.
-#[test_id(t2uwbhn)]
-#[test]
-fn sp_z1vzxd_a_refused_eject_of_the_sole_member_abandons_the_round_naming_the_refusal() {
-    let c = attributed(sole_member(driving(State::Certifying, "spira.c3")));
-    let red = runtime::units::RanOutput::captured(b"red=test-a.sh\nred-output=run/rounds/r9.results/a.out\n", b"");
-    let (waiting, acts) = on_ran_with(&c, &red_ran("spira.c3"), &red, NOW).expect("its own leg");
-    let eject: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == EJECT).unwrap().input).unwrap();
-    let (_, acts) = on_outcome(&waiting, EJECT, false, "no open round", &eject, NOW);
-    let abandon: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("{acts:?}")).input).unwrap();
-    assert!(abandon.why.contains("no open round") && abandon.why.contains("run/rounds/r9.results/a.out"), "{}", abandon.why);
-    assert_eq!(abandon.reds, vec!["test-a.sh".to_string()]);
-}
-
-/// A multi-member abandon that ejected nothing at decision time claims no count.
+/// An abandon that ejected nothing at decision time claims no count.
 #[test_id(tiktkv7)]
 #[test]
 fn sp_b0lhx6_an_abandon_carries_the_ejects_the_decision_made() {
-    let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
+    let mut r = carried(&driving(State::Certifying, "spira.c3"));
     let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-a.sh\n")).unwrap();
+    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), &format!("{}sp-a: refused\n", queue::ops::round::EJECT_REFUSED))).unwrap();
     let after = asked_after(&r, n);
     assert_eq!(after.iter().find(|(e, _)| e == ABANDON).unwrap().1.ejected, None);
-}
-
-/// Two members and no file named: the red has no culprit to eject, so the pause stands for a person.
-#[test_id(t1il1m2)]
-#[test]
-fn sp_z43b7y_a_red_certify_of_a_two_member_round_naming_no_member_still_pauses() {
-    let mut c = driving(State::Certifying, "spira.c3");
-    c.repos.get_mut("spira").unwrap().attributed = true;
-    c.repos.get_mut("spira").unwrap().confirmed = true;
-    let mut r = carried(&c);
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-a.sh\n")).unwrap();
-    let names: Vec<String> = asked_after(&r, n).into_iter().map(|(e, _)| e).collect();
-    assert!(names.contains(&PAUSE.to_string()) && !names.contains(&EJECT.to_string()), "{names:?}");
-}
-
-const THREE_REDS: &str = "queue round certify: round r9 is RED at abc123: test-a.sh,test-b.sh,test-c.sh\nred=test-a.sh,test-b.sh,test-c.sh\n";
-
-/// A red that survived its attribution is attributed once more, by suspect, before anything pauses.
-#[test_id(td4ty8h)]
-#[test]
-fn sp_mg27kj_a_red_that_survived_its_attribution_is_attributed_once_more_by_suspect() {
-    let mut r = carried(&attributed(driving(State::Certifying, "spira.c3")));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), THREE_REDS)).unwrap();
-    let after = asked_after(&r, n);
-    let names: Vec<&str> = after.iter().map(|(e, _)| e.as_str()).collect();
-    assert!(!names.contains(&PAUSE) && !names.contains(&ABANDON), "{names:?}");
-    let leg = &after.iter().find(|(e, _)| e == CORPUS).unwrap_or_else(|| panic!("no corpus leg: {after:?}")).1;
-    assert!(leg.why == ATTRIBUTE && leg.after_certify && leg.confirmed, "{leg:?}");
-}
-
-fn confirmed_on(reds: &[&str]) -> Carry {
-    let mut c = confirmed(driving(State::Certifying, "spira.c3"));
-    c.repos.get_mut("spira").unwrap().attributed_reds = reds.iter().map(|r| r.to_string()).collect();
-    c
-}
-
-/// A certify red naming a suite no attribution of the round covered is attributed afresh, so its
-/// rerun can find a flip, even after the round's first and confirmed attributions were spent.
-#[test_id(tz70ztm)]
-#[test]
-fn sp_54in0u_a_red_on_a_suite_not_yet_attributed_is_attributed_after_the_round_spent_its_two() {
-    let mut r = carried(&confirmed_on(&["test-a.sh"]));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-b.sh\n")).unwrap();
-    let after = asked_after(&r, n);
-    let names: Vec<&str> = after.iter().map(|(e, _)| e.as_str()).collect();
-    assert!(!names.contains(&PAUSE) && !names.contains(&ABANDON), "{names:?}");
-    let leg = &after.iter().find(|(e, _)| e == CORPUS).unwrap_or_else(|| panic!("no corpus leg: {after:?}")).1;
-    assert!(leg.why == ATTRIBUTE && leg.after_certify && !leg.confirmed, "{leg:?}");
-}
-
-/// The same suite red again after its attribution is a real red: the round abandons naming it.
-#[test_id(tgu9a98)]
-#[test]
-fn sp_54in0u_a_suite_red_again_after_its_attribution_abandons_naming_it() {
-    let mut r = carried(&confirmed_on(&["test-a.sh", "test-b.sh"]));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-b.sh\n")).unwrap();
-    let after = asked_after(&r, n);
-    let abandon = &after.iter().find(|(e, _)| e == ABANDON).unwrap_or_else(|| panic!("no abandon: {after:?}")).1;
-    assert_eq!(abandon.reds, ["test-b.sh"]);
-    assert!(!after.iter().any(|(e, _)| e == CORPUS), "{after:?}");
-}
-
-#[test_id(t9z21h0)]
-#[test]
-fn sp_mg27kj_a_red_after_the_confirmed_attribution_pauses_and_abandons() {
-    let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), THREE_REDS)).unwrap();
-    let names: Vec<String> = asked_after(&r, n).into_iter().map(|(e, _)| e).collect();
-    assert!(names.contains(&PAUSE.to_string()) && names.contains(&ABANDON.to_string()), "{names:?}");
-}
-
-/// A one-member round red again after its first attribution is attributed again, by the same
-/// rerun, base and member-alone legs: being the only member ties no red to it.
-#[test_id(tbccjmp)]
-#[test]
-fn sp_bk7p5o_a_one_member_rounds_second_red_is_attributed_again_not_ejected() {
-    let mut r = carried(&attributed(sole_member(driving(State::Certifying, "spira.c3"))));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
-    kit::assert_unpoisoned(&r, STREAM);
-    let after = asked_after(&r, n);
-    assert!(!after.iter().any(|(e, _)| [EJECT, ABANDON, PAUSE].contains(&e.as_str())), "{after:?}");
-    let legs: Vec<&Leg> = after.iter().filter(|(e, _)| e == CORPUS).map(|(_, l)| l).collect();
-    assert_eq!(legs.len(), 1, "{after:?}");
-    assert!(legs[0].why == ATTRIBUTE && legs[0].after_certify && !legs[0].confirmed, "{:?}", legs[0]);
-    let carry: Carry = r.journaled().iter().rev().find(|e| e.kind.tag == STATE).map(|e| serde_json::from_str(&e.kind.body).unwrap()).expect("a recorded carry");
-    assert!(carry.repos["spira"].confirmed, "the second attribution is spent");
-}
-
-/// A one-member round gets one more attribution per red suite none covered; a suite red again
-/// after its attribution ends the round, pausing it and ejecting nobody.
-#[test_id(tkgyh83)]
-#[test]
-fn sp_bk7p5o_a_one_member_round_attributes_each_new_suite_once_then_abandons_without_an_eject() {
-    let after_red = |red: &str| {
-        let mut r = carried(&sole_member(confirmed_on(&["test-a.sh"])));
-        let n = r.requested().len();
-        r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), red)).unwrap();
-        kit::assert_unpoisoned(&r, STREAM);
-        asked_after(&r, n)
-    };
-    let fresh = after_red("red=test-b.sh\n");
-    assert!(!fresh.iter().any(|(e, _)| [EJECT, ABANDON, PAUSE].contains(&e.as_str())), "{fresh:?}");
-    assert!(fresh.iter().any(|(e, l)| e == CORPUS && l.why == ATTRIBUTE && l.after_certify), "{fresh:?}");
-
-    let again = after_red("red=test-a.sh\n");
-    let names: Vec<&str> = again.iter().map(|(e, _)| e.as_str()).collect();
-    assert!(names.contains(&PAUSE) && !names.contains(&EJECT) && !names.contains(&CORPUS), "{names:?}");
-    let abandon = &again.iter().find(|(e, _)| e == ABANDON).unwrap_or_else(|| panic!("no abandon: {names:?}")).1;
-    assert_eq!(abandon.reds, ["test-a.sh"]);
 }
 
 /// A one-member red naming no verdict, no suite and no output judged nothing: its output is
@@ -549,34 +370,6 @@ fn sp_z43b7y_a_pause_without_a_culprit_carries_the_reason_a_person_acts_on() {
     let pause = after.iter().find(|(e, _)| e == PAUSE).unwrap_or_else(|| panic!("no pause: {after:?}"));
     assert!(pause.1.why.contains("attribution leg ended"), "{}", pause.1.why);
     assert!(!after.iter().any(|(e, _)| e == EJECT), "no culprit is named: {after:?}");
-}
-
-/// A red certify with no `red-output=` still names its suites and verdict line in the abandon
-/// act (sp-7yu70y): the Concierge attributes the red from the reason, not from a guess.
-#[test_id(tqmqfru)]
-#[test]
-fn sp_7yu70y_a_red_certify_abandons_naming_its_verdict_and_red_suites() {
-    let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
-    let n = r.requested().len();
-    let out = "queue round certify: round r9 is RED at abc123: test-a.sh,test-b.sh\nred=test-a.sh,test-b.sh\n";
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), out)).unwrap();
-    let after = asked_after(&r, n);
-    let abandon = after.iter().find(|(e, _)| e == ABANDON).unwrap_or_else(|| panic!("no abandon: {after:?}")).1.clone();
-    assert!(abandon.why.contains("round r9 is RED at abc123"), "{}", abandon.why);
-    assert!(abandon.why.contains("test-a.sh") && abandon.why.contains("test-b.sh"), "{}", abandon.why);
-    assert_eq!(abandon.reds, ["test-a.sh", "test-b.sh"]);
-}
-
-#[test_id(tn06kji)]
-#[test]
-fn sp_7yu70y_a_red_certify_with_only_a_red_line_still_says_what_it_had() {
-    let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-a.sh\n")).unwrap();
-    let after = asked_after(&r, n);
-    let abandon = &after.iter().find(|(e, _)| e == ABANDON).unwrap().1;
-    assert!(abandon.why.contains("test-a.sh"), "{}", abandon.why);
-    assert_eq!(abandon.reds, ["test-a.sh"]);
 }
 
 /// A certify red naming no suite is attributed, once per round, before it is abandoned whole
@@ -877,18 +670,6 @@ fn no_path_runs_corpus_then_certify() {
     let (next, acts) = on_outcome(&c, PROMOTE, true, &body, &leg, NOW);
     assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [CERTIFY], "{acts:?}");
     assert_eq!(next.repos["spira"].state, State::Certifying);
-}
-
-/// The named-suite attribution runs once; a second named red abandons and says what it had.
-#[test_id(t5zidgw)]
-#[test]
-fn sp_b0lhx6_a_named_suite_red_after_attribution_abandons_without_claiming_ejects() {
-    let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
-    let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "red=test-a.sh\n")).unwrap();
-    let after = asked_after(&r, n);
-    assert!(after.iter().any(|(e, _)| e == ABANDON), "{after:?}");
-    assert!(!after.iter().any(|(e, _)| e == CORPUS), "{after:?}");
 }
 
 // --- sp-8nlvra: a held or skipping repo names why, and a red round's pause ends on a landing ---

@@ -75,14 +75,14 @@ pub trait RoundRunner {
     fn pass_ejected(&mut self) -> Vec<String> {
         vec![]
     }
-    /// The low-pass filter (lint, a fence) that ended the corpus pass before any suite ran, if one did.
-    fn filter_red(&mut self) -> Option<FilterRed> {
-        None
+    /// Each low-pass filter (lint, a fence, a test phase) that ended the corpus pass red.
+    fn filter_reds(&mut self) -> Vec<FilterRed> {
+        vec![]
     }
-    /// The low-pass filter red of the corpus pass this attribution follows, when its results are
-    /// at hand: the red is judged from it without running the corpus again.
-    fn prior_red(&mut self) -> Option<FilterRed> {
-        None
+    /// Each filter red of the pass this attribution follows, when its results are at hand: they
+    /// are judged from it without running the corpus again.
+    fn prior_reds(&mut self) -> Vec<FilterRed> {
+        vec![]
     }
     /// The suites the pass this attribution follows ran red, when its results are at hand.
     fn prior_red_suites(&mut self) -> Vec<String> {
@@ -262,14 +262,14 @@ pub struct Settled {
     pub end: MainEnd,
     /// The suites that ran red, and any selected one with no result.
     pub reds: Vec<String>,
-    pub filter: Option<FilterRed>,
+    pub filters: Vec<FilterRed>,
     /// Returns that named a round member and stopped the pass.
     pub returned: Vec<crate::mender::Failure>,
 }
 
 impl Settled {
     fn ended(end: MainEnd) -> Self {
-        Settled { end, reds: vec![], filter: None, returned: vec![] }
+        Settled { end, reds: vec![], filters: vec![], returned: vec![] }
     }
 }
 
@@ -324,8 +324,9 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
                 return Ok(Settled::ended(end));
             }
             if kind == MainKind::Corpus {
-                if let Some(filter) = runner.filter_red() {
-                    return Ok(Settled { filter: Some(filter), ..Settled::ended(end) });
+                let filters = runner.filter_reds();
+                if !filters.is_empty() {
+                    return Ok(Settled { filters, ..Settled::ended(end) });
                 }
             }
             // Absence is never green: a selected suite with no result is red.
@@ -745,7 +746,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     if runner.prior_build_output().is_some() {
         reds.push(Red::of(WORKSPACE_BUILD));
     } else {
-        reds.extend(runner.prior_red().as_ref().map(Red::filter));
+        reds.extend(runner.prior_reds().iter().map(Red::filter));
         reds.extend(runner.prior_red_suites().iter().filter(|s| corpus.contains(s)).map(|s| Red::suite(s)));
     }
     if !reds.is_empty() {
@@ -873,10 +874,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             kind = MainKind::Verify;
             continue;
         }
-        let reds: Vec<Red> = match (&s.end, &s.filter) {
-            (MainEnd::ConfigDelta, _) => vec![Red::of(CONFIG_DELTA)],
-            (MainEnd::WorkspaceBuild, _) => vec![Red::of(WORKSPACE_BUILD)],
-            (_, Some(f)) => vec![Red::filter(f)],
+        let reds: Vec<Red> = match &s.end {
+            MainEnd::ConfigDelta => vec![Red::of(CONFIG_DELTA)],
+            MainEnd::WorkspaceBuild => vec![Red::of(WORKSPACE_BUILD)],
+            _ if !s.filters.is_empty() => s.filters.iter().map(Red::filter).collect(),
             _ => s.reds.iter().map(|r| Red::suite(r)).collect(),
         };
         if reds.is_empty() {
@@ -985,6 +986,7 @@ mod tests {
         stopped: u32,
         bases: Vec<String>,
         prior_filter: Option<FilterRed>,
+        second_filter: Option<FilterRed>,
         prior_suites: Vec<String>,
         prior_build: Option<String>,
         stall: Option<u64>,
@@ -1052,11 +1054,11 @@ mod tests {
                 _ => vec![],
             }
         }
-        fn filter_red(&mut self) -> Option<FilterRed> {
-            self.now.filter.clone()
+        fn filter_reds(&mut self) -> Vec<FilterRed> {
+            self.now.filter.clone().into_iter().collect()
         }
-        fn prior_red(&mut self) -> Option<FilterRed> {
-            self.prior_filter.clone()
+        fn prior_reds(&mut self) -> Vec<FilterRed> {
+            self.prior_filter.clone().into_iter().chain(self.second_filter.clone()).collect()
         }
         fn prior_red_suites(&mut self) -> Vec<String> {
             self.prior_suites.clone()
@@ -1369,6 +1371,18 @@ mod tests {
         let end = run(&mut f, &mut ops, vec![m1, member("m2"), member("m3")]);
         assert_eq!(ops.ejected, [("m1".to_string(), false), ("m2".to_string(), true)]);
         assert_eq!(landed(&end), ["m3"]);
+    }
+
+    #[test_id(t0sohqf)]
+    #[test]
+    fn each_red_filter_of_a_pass_is_asked_about_and_a_flaky_answer_disables_only_its_own_tests() {
+        let fence = FilterRed { name: "fence-x".into(), failed: vec![] };
+        let mut f = Fake { prior_filter: Some(fence), second_filter: Some(integration_red()), ..Fake::default() };
+        let mut ops = Ops::saying("fence-x", said(Outcome::Flaky, &[], "timing"));
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert_eq!(ops.asked, ["fence-x", "unit-tests"]);
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert!(why.contains("no test the registry can disable"), "{why}");
     }
 
     #[test_id(t4m5x0y)]

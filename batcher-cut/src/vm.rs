@@ -433,8 +433,6 @@ pub struct VmRunner<'a> {
     child: Option<crate::gitport::Child>,
     /// `child` was started by a probe, with no corpus.
     serving: bool,
-    /// Every round-vm this runner starts from here on is pinned to the host (`--place host`).
-    host_pinned: bool,
     probe_faults: Vec<String>,
     child_rc: Option<i32>,
     install_failed: bool,
@@ -546,24 +544,33 @@ pub fn red_filters(results: &Path) -> Vec<String> {
     reds
 }
 
-/// The low-pass filter that ended the pass red in `results`, and the tests it failed.
-pub fn filter_red_in(results: &Path) -> Option<FilterRed> {
-    let mut reds = red_filters(results);
-    let phases: Vec<&str> = TEST_PHASES
-        .iter()
-        .filter(|(json, _)| phase_red(results, json))
-        .map(|(_, stage)| *stage)
-        .collect();
-    reds.extend(phases.iter().map(|s| s.to_string()));
-    reds.sort();
-    let name = reds.first()?.clone();
-    let failed: Vec<String> = TEST_PHASES
-        .iter()
-        .filter(|(_, stage)| phases.contains(stage))
-        .flat_map(|(_, stage)| batcher::unitattr::failing_lines(&fs::read_to_string(results.join(format!("{stage}.out"))).unwrap_or_default()))
-        .collect();
-    Some(FilterRed { name, failed })
+/// Each low-pass filter that ended the pass red in `results`, with the tests it failed.
+pub fn filter_reds_in(results: &Path) -> Vec<FilterRed> {
+    let failed_of = |stage: &str| batcher::unitattr::failing_lines(&fs::read_to_string(results.join(format!("{stage}.out"))).unwrap_or_default());
+    let mut reds: Vec<FilterRed> = red_filters(results).into_iter().map(|name| FilterRed { name, failed: vec![] }).collect();
+    reds.extend(TEST_PHASES.iter().filter(|(json, _)| phase_red(results, json)).map(|(_, stage)| FilterRed { name: stage.to_string(), failed: failed_of(stage) }));
+    reds.sort_by(|a, b| a.name.cmp(&b.name));
+    reds.dedup_by(|b, a| {
+        let same = a.name == b.name;
+        if same {
+            a.failed.append(&mut b.failed);
+        }
+        same
+    });
+    reds
 }
+
+/// The reds of a followed pass. One that recorded none, no red suite and no build output ran the
+/// repository's own CI entry point: its red is `testenv`.
+pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
+    let reds = filter_reds_in(results);
+    if reds.is_empty() && prior_red_suites_in(results).is_empty() && prior_build_output_in(results).is_none() {
+        return vec![FilterRed { name: REPO_TESTENV.to_string(), failed: vec![] }];
+    }
+    reds
+}
+
+pub const REPO_TESTENV: &str = "testenv";
 
 const UNIT_TESTS: &str = "unit-tests";
 const INTEGRATION_TESTS: &str = "integration-tests";
@@ -592,6 +599,16 @@ enum Probe<'a> {
     Unit,
     Integration,
     Fence(&'a str),
+    Build,
+}
+
+/// What a `build=workspace` job's exit code says: 0 built, 4 did not, anything else is a fault.
+pub fn build_probe_result(rc: i32) -> Option<bool> {
+    match rc {
+        0 => Some(true),
+        4 => Some(false),
+        _ => None,
+    }
 }
 
 fn probe_of(filter: &str) -> Option<Probe<'_>> {
@@ -599,6 +616,7 @@ fn probe_of(filter: &str) -> Option<Probe<'_>> {
         LINT => Some(Probe::Lint),
         UNIT_TESTS => Some(Probe::Unit),
         INTEGRATION_TESTS => Some(Probe::Integration),
+        batcher::drive::WORKSPACE_BUILD => Some(Probe::Build),
         _ => filter.strip_prefix(FENCE_PREFIX).filter(|f| !f.is_empty()).map(Probe::Fence),
     }
 }
@@ -868,7 +886,6 @@ impl<'a> VmRunner<'a> {
             results,
             child: None,
             serving: false,
-            host_pinned: false,
             probe_faults: Vec::new(),
             child_rc: None,
             install_failed: false,
@@ -1064,9 +1081,6 @@ impl VmRunner<'_> {
         a.extend(["--attr-spool".into(), self.spool.clone().into()]);
         a.extend(["--base".into(), self.repo.base.clone().into()]);
         a.extend(self.deny_args());
-        if self.host_pinned {
-            a.extend(["--place".into(), "host".into()]);
-        }
         a
     }
 
@@ -1153,12 +1167,12 @@ impl RoundRunner for VmRunner<'_> {
         Ok(())
     }
 
-    fn filter_red(&mut self) -> Option<FilterRed> {
-        filter_red_in(&self.results.clone())
+    fn filter_reds(&mut self) -> Vec<FilterRed> {
+        filter_reds_in(&self.results.clone())
     }
 
-    fn prior_red(&mut self) -> Option<FilterRed> {
-        filter_red_in(&self.prior.clone()?)
+    fn prior_reds(&mut self) -> Vec<FilterRed> {
+        self.prior.as_deref().map(prior_reds_in).unwrap_or_default()
     }
 
     fn prior_red_suites(&mut self) -> Vec<String> {
@@ -1179,6 +1193,7 @@ impl RoundRunner for VmRunner<'_> {
         self.probe_kept.clear();
         self.trace.aim(name);
         match probe_of(name)? {
+            Probe::Build => self.probe_subset(subset, "workspace", &[], build_probe_result),
             Probe::Lint => self.probe_subset(subset, "lint", &[], unit_probe_result),
             Probe::Unit => self.probe_subset(subset, "unit", scope, unit_probe_result),
             Probe::Integration => self.probe_subset(subset, INTEGRATION_BUILD, scope, unit_probe_result),
@@ -1362,7 +1377,7 @@ mod tests {
         let d = testkit::TempDir::new("vm-unit-failed");
         fs::write(d.path().join("unit.json"), "{\"verdict\":\"red\"}").unwrap();
         fs::write(d.path().join("unit-tests.out"), "FAIL loom factory::tests::a\nerror: x\nFAIL loom factory::tests::a\n").unwrap();
-        let red = filter_red_in(d.path()).unwrap();
+        let red = filter_reds_in(d.path()).remove(0);
         assert_eq!(red.failed, ["FAIL loom factory::tests::a"]);
         assert_eq!(subset_scope("unit", &["loom".into(), "bad name;".into()]), "unit");
         assert_eq!(subset_scope("unit", &[]), "unit");
@@ -1383,7 +1398,7 @@ mod tests {
             "INTEGRATION-TESTS-RED: x\nFAIL dir:spira-runtime leg_lost::a\nFAIL dir:spira-runtime leg_lost::b\n",
         )
         .unwrap();
-        let red = filter_red_in(d.path()).expect("a red integration phase ends the pass");
+        let red = filter_reds_in(d.path()).pop().expect("a red integration phase ends the pass");
         assert_eq!(red.name, "integration-tests");
         assert_eq!(red.failed, ["FAIL dir:spira-runtime leg_lost::a", "FAIL dir:spira-runtime leg_lost::b"]);
     }
@@ -1395,6 +1410,7 @@ mod tests {
         assert_eq!(super::probe_of("spira-lint"), Some(super::Probe::Lint));
         assert_eq!(super::probe_of("fence-"), None);
         assert_eq!(super::probe_of("boundary"), None);
+        assert_eq!(super::probe_of("workspace-build"), Some(super::Probe::Build));
     }
 
 
@@ -1712,9 +1728,9 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        assert!(r.prior_red().is_none(), "no prior pass: the corpus runs");
+        assert!(r.prior_reds().is_empty(), "no prior pass: the corpus runs");
         let mut r = r.after_pass(Some(d.path().to_path_buf()));
-        let red = r.prior_red().expect("the pass's red");
+        let red = r.prior_reds().pop().expect("the pass's red");
         assert_eq!((red.name.as_str(), red.failed), ("integration-tests", vec!["FAIL dir:testenv lint_x".to_string()]));
     }
 
@@ -1794,19 +1810,6 @@ mod abandon_tests {
         assert!(none.windows(2).any(|w| w[0] == "--attr-spool" && w[1] == spool), "{none:?}");
         let some = words(r.round_vm_run_args(Some(&["a.sh".to_string()])));
         assert!(some.windows(2).any(|w| w[0] == "--suites" && w[1] == "a.sh") && !some.contains(&"--no-corpus".to_string()), "{some:?}");
-    }
-
-    #[test_id(t5j34ni)]
-    #[test]
-    fn a_runner_pinned_to_the_host_starts_every_round_vm_with_place_host() {
-        let d = testkit::TempDir::new("vm-run-pin");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        let words = |r: &VmRunner| r.round_vm_run_args(None).iter().map(|w| w.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        assert!(!words(&r).contains(&"--place".to_string()));
-        r.host_pinned = true;
-        assert!(words(&r).windows(2).any(|w| w[0] == "--place" && w[1] == "host"), "{:?}", words(&r));
     }
 
     #[test_id(tbwfi8r)]

@@ -162,8 +162,8 @@ impl RoundRunner for ReplayRunner {
     }
     fn wait(&mut self) {}
 
-    fn prior_red(&mut self) -> Option<FilterRed> {
-        vm::filter_red_in(&self.prior)
+    fn prior_reds(&mut self) -> Vec<FilterRed> {
+        vm::prior_reds_in(&self.prior)
     }
     fn prior_red_suites(&mut self) -> Vec<String> {
         vm::prior_red_suites_in(&self.prior)

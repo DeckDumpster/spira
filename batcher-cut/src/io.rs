@@ -2770,11 +2770,6 @@ fn red_test_results(results: &Path) -> Vec<(&'static str, serde_json::Value)> {
         .collect()
 }
 
-/// The `unit-tests` / `integration-tests` stages whose result file in `results` says red.
-pub fn red_test_phases(results: &Path) -> Vec<String> {
-    red_test_results(results).into_iter().map(|(stage, _)| stage.to_string()).collect()
-}
-
 fn test_phase_evidence(results: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     for (stage, v) in red_test_results(results) {
@@ -3621,21 +3616,6 @@ fn resolution_clause(r: &ResolutionPaths, fault: Fault) -> String {
             Fault::Member => "the member's own commits",
         }
     )
-}
-
-/// `queue round eject --suites` for the only member of a round the repository's own CI judged red:
-/// nothing else in the round can own the red, and `evidence` (the verdict and the output path)
-/// is the reason the rework is held to.
-pub fn round_eject_sole_red(
-    env: &Env,
-    repo: &Repo,
-    batch: &str,
-    id: &str,
-    suites: &[String],
-    evidence: &str,
-) -> Result<(), String> {
-    let reason = format!("Ejected by the merge queue's local round: spira/{id} is the only member of a round the repository's own CI judged red, so the red is its own. Evidence: {evidence}");
-    round_eject_with(env, repo, batch, id, &reason, &suites.join(","))
 }
 
 /// Whether `tip` adds `path`, which `base_sha` lacks.

@@ -3,14 +3,13 @@
 //! environment or a process is behind [`Edge`], so a replay judges a saved round with the same code.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use batcher::core::Member;
 use batcher::drive::{self, RoundOps, RoundRunner};
 
 use crate::attribute::Attribution;
 use crate::opts::Opts;
-use crate::{io, vm};
+use crate::vm;
 
 /// What the judgement reaches outside itself for.
 pub trait Edge {
@@ -39,15 +38,6 @@ pub fn named_suites(all: Vec<String>, named: Option<&str>) -> Vec<String> {
     all.into_iter().filter(|s| want.contains(&s.as_str())).collect()
 }
 
-/// Why attribution cannot start: no shell suite to attribute and no red in the pass either.
-pub fn blocks_attribution(suites: &[String], red_phases: &[String], red_filters: &[String], pass: Option<&Path>) -> Option<String> {
-    if !suites.is_empty() || !red_phases.is_empty() || !red_filters.is_empty() || pass.and_then(vm::prior_build_output_in).is_some() {
-        return None;
-    }
-    let at = pass.map(|p| format!(" in {}", p.display())).unwrap_or_default();
-    Some(format!("the pass names no red the round can attribute: no shell suite, no red unit-tests or integration-tests, no red lint or fence and no workspace-build output{at}"))
-}
-
 /// A member the pool holds no row for, attributed as an unstacked one at the given tip.
 pub fn bare_member(id: &str, tip: &str) -> Member {
     Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }
@@ -74,11 +64,6 @@ pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: 
     };
     if members.is_empty() {
         return Ok(Attribution::Emptied("no member the attribution was started with is still in the round".into()).line());
-    }
-    let red_phases = o.after_pass.as_deref().map(io::red_test_phases).unwrap_or_default();
-    let red_filters = o.after_pass.as_deref().map(vm::red_filters).unwrap_or_default();
-    if let Some(why) = blocks_attribution(&suites, &red_phases, &red_filters, o.after_pass.as_deref()) {
-        return Ok(Attribution::Blocked(why).line());
     }
     let changed = edge.changed(&members);
     let deny = match o.after_pass.as_deref() {

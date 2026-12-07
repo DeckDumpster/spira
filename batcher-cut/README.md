@@ -22,7 +22,7 @@ program, for tests).
 | `rounds`, `rounds-local`, `rounds-forge` | one scheduler pass over every queued repository, or over one mode |
 | `sift <repo>`, `sifts` | screen the certified pool of one repository, or of all |
 | `pairs <repo> [--json] [<bead>]` | print a merge verdict for each pair of unlanded queued items (SUBMITTED, CERTIFIED, IN_DELIVERY, with a `spira/<id>` branch at the recorded tip) whose changed paths overlap: `merge`, `conflict` with its paths, `contains` naming the tip that carries the other, or `unknown` with git's error (exit 1). Computed against the current landing ref from git and the lifecycle rows only; `<bead>` keeps the pairs naming it; `--json` prints `{a, b, state_a, state_b, tip_a, tip_b, base, verdict, paths, outer, inner, error}` rows |
-| `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR] [--confirmed]` | attribute a round whose corpus was red; prints a one-line outcome |
+| `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR]` | attribute a round whose corpus was red; prints a one-line outcome |
 | `path-attribute <repo> --members ... --reds FILE [--record FILE]` | attribute from paths alone |
 | `judgement-ci <repo> --suites ... --members ... --evidence ...` | attribute a red reported by forge CI |
 | `pause-set`, `pause-lift`, `pause-show` with `--repo R --by concierge\|operator --reason T` | hold, resume and print a repository's rounds |
