@@ -4,6 +4,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 
+/// The argv of a request head, with or without the request id a write carries.
+fn argv_of(head: &str) -> Vec<String> {
+    let head: serde_json::Value = serde_json::from_str(head).unwrap();
+    serde_json::from_value(if head.is_array() { head } else { head["argv"].clone() }).unwrap()
+}
+
 #[test_id(tc86068)]
 #[test]
 fn the_binary_judges_a_bound_verb_by_the_configured_prefix_and_a_lane_verb_by_none() {
@@ -19,7 +25,7 @@ fn the_binary_judges_a_bound_verb_by_the_configured_prefix_and_a_lane_verb_by_no
             if BufReader::new(&stream).read_line(&mut line).unwrap() == 0 {
                 break;
             }
-            sent.push(serde_json::from_str::<Vec<String>>(&line).unwrap());
+            sent.push(argv_of(&line));
             stream.write_all(b"{\"exit_code\":0,\"len\":2}\nok").unwrap();
         }
         sent

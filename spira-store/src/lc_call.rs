@@ -196,7 +196,7 @@ pub fn is_read(argv: &[String]) -> bool {
     let a: Vec<&str> = argv.iter().map(String::as_str).collect();
     matches!(
         a.as_slice(),
-        ["show" | "list" | "history" | "stats" | "claimable", ..] | ["content", "list" | "show" | "memories" | "state" | "search" | "events", ..]
+        ["show" | "list" | "history" | "stats" | "claimable" | "topics", ..] | ["content", "list" | "show" | "memories" | "state" | "search" | "events", ..]
             | ["content", "dep" | "label", "list", ..] | ["fact", "list", ..]
             | ["git-fact", "get", ..] | ["journal", "has-done", ..] | ["task-reads"]
     )

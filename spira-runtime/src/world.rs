@@ -7,7 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use runtime::ports::{Proc, SysProc};
-use runtime::socket::lc_call;
 use spira_config::nonwork::{status_args, Kind, Which};
 use serde_json::Value;
 
@@ -31,12 +30,10 @@ use crate::watchers::halt::Halt;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
-const STORE_ATTEMPTS: u32 = 3;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
 const REFRESH_FETCH: std::time::Duration = std::time::Duration::from_secs(spira_config::repo_admin::FORGE_FETCH_SECS);
 const TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
-const STORE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
@@ -696,23 +693,13 @@ impl World {
         fs::read_to_string(p).ok()
     }
 
-    /// One spira-lc call, retried so a store restart inside the tick is not an outage; an error
-    /// names the command and what the store said.
+    /// One spira-lc call, held to the observe's bound when it has one; an error names the command
+    /// and what the store said.
     fn lc_named(&self, argv: &[&str]) -> Result<String, String> {
         if let Some((began, total)) = self.observe_bound {
             return lc_bounded(&spira_store::lc_call::LcClient::socket(&self.lc_socket), total, self.time.since(began), argv);
         }
-        let mut last = String::new();
-        for attempt in 0..STORE_ATTEMPTS {
-            if attempt > 0 {
-                std::thread::sleep(STORE_BACKOFF);
-            }
-            match lc_call(&self.lc_socket, argv) {
-                Ok(out) => return Ok(out),
-                Err(e) => last = e.to_string(),
-            }
-        }
-        Err(format!("spira-lc {} failed after {STORE_ATTEMPTS} attempts: {}", argv.join(" "), last.trim()))
+        lc_call(&self.lc_socket, argv).map_err(|e| format!("spira-lc {} failed: {}", argv.join(" "), e.to_string().trim()))
     }
 
     /// A lifecycle `list` from the store view when this process keeps one (a stale view refuses, it
@@ -1402,7 +1389,7 @@ impl World {
         let now = spira_config::vtime::now_epoch() as u64;
         let measurement = measure(git, name, now)?;
         if let Err(e) = lc_call(&self.lc_socket, &["git-fact", "put", "unpublished", "--json", &measurement.record(name)]) {
-            eprintln!("publish-backlog: the measurement of {name} was not recorded: {}", e.0);
+            eprintln!("publish-backlog: the measurement of {name} was not recorded: {e}");
         }
         Ok(match measurement {
             crate::unpublished::Measurement::Declared => None,
@@ -1957,6 +1944,11 @@ fn run_within_noting<T: Send + 'static>(time: &ObserveTime, left: std::time::Dur
         },
         None => time.wait(&rx, left),
     }
+}
+
+/// One call to the control store through the shared client, which sends it again through a restart.
+pub(crate) fn lc_call(socket: &Path, argv: &[&str]) -> Result<String, spira_store::lc_call::LcError> {
+    spira_store::lc_call::LcClient::socket(socket).answer(argv)
 }
 
 /// One store call held to what is left of its observe's bound; an absent store, a silent one, or no time left,
