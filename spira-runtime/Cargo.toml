@@ -110,6 +110,8 @@ ports = { path = "../ports" }
 testkit = { path = "../testkit", optional = true }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
+# The `topic.changed` source's async client; TLS off: the broker is a Unix socket.
+rumqttc = { version = "0.25.1", default-features = false }
 # The Concierge session record, which concierge.ensure observes.
 spira-sub = { path = "../spira-sub" }
 duty = { path = "../duty" }

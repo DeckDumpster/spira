@@ -96,7 +96,7 @@ pub static TASKS: &[Task] = &[
         boot: sentinel_call::SentinelCall::boot,
         cadence_ms: |_| sentinel_call::CADENCE_MS,
         files: sentinel_call_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input)), (sentinel_call::HOLD_LIFT, |e, _, s| sentinel_call::hold_lift(e, &s.input))],
@@ -111,7 +111,7 @@ pub static TASKS: &[Task] = &[
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
         files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s), vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)]].concat(), units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -146,7 +146,7 @@ pub static TASKS: &[Task] = &[
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
         files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()], identity_files(s)].concat(), units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
@@ -161,7 +161,7 @@ pub static TASKS: &[Task] = &[
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
         files: |s| [super::land_ref_files(s), super::spira_branch_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: batcher_local::EFFECTS,
         runners: {
@@ -179,7 +179,7 @@ pub static TASKS: &[Task] = &[
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
         period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
@@ -197,7 +197,7 @@ pub static TASKS: &[Task] = &[
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
+        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest], topics: &[],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {
@@ -215,7 +215,7 @@ pub static TASKS: &[Task] = &[
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::MIN_GAP_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
         period: None,
         effects: publish::EFFECTS,
         runners: {
@@ -233,7 +233,7 @@ pub static TASKS: &[Task] = &[
         boot: sweep_target::SweepTarget::boot,
         cadence_ms: |_| sweep_target::CADENCE_MS,
         files: sweep_target_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: sweep_target::EFFECTS,
         runners: &[(sweep_target::OBSERVE, |e, _, _| sweep_target::observe(&e.world.run_dir)), (sweep_target::REMOVE_TARGET, |_, _, s| sweep_target::remove_target(&s.input)), (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| sweep_target::remove_foreign_run(&s.input)), (sweep_target::REMOVE_HAND_TARGET, |_, _, s| sweep_target::remove_hand_target(&s.input))],
@@ -248,7 +248,7 @@ pub static TASKS: &[Task] = &[
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
         files: gate_worker_files, units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: gate_worker::EFFECTS,
         runners: {
@@ -266,7 +266,7 @@ pub static TASKS: &[Task] = &[
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
+        forge: &[runtime::ForgeKind::PullRequest], topics: &[],
         period: None,
         effects: landing::EFFECTS,
         runners: {
@@ -299,7 +299,7 @@ pub static TASKS: &[Task] = &[
         boot: submission_provision::SubmissionProvision::boot,
         cadence_ms: |_| submission_provision::MIN_GAP_MS,
         files: |s| submission_files(s), units: |_| vec![],
-        forge: &[],
+        forge: &[], topics: &[],
         period: None,
         effects: submission_provision::EFFECTS,
         runners: {

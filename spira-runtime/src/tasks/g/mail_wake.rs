@@ -288,7 +288,7 @@ pub const ROW: Task = Task {
     boot: MailWake::boot,
     cadence_ms: |s| super::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
     files: |s| super::refuse(NAME, MailWake::from_settings(s)).watched(), units: |_| vec![],
-    forge: &[],
+    forge: &[], topics: &[],
     period: None,
     effects: EFFECTS,
     runners: &[(OBSERVE, |_, _, s| observe(&s.input)), (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input))],

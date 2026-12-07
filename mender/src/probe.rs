@@ -68,7 +68,7 @@ pub fn marks(output: &str, path: &str) -> Vec<Mark> {
         .iter()
         .filter_map(|l| batcher::unitattr::failing_words(l).map(|[_, bin, _]| bin.rsplit("::").next().unwrap_or(bin).to_string()))
         .collect();
-    let at_panic = panic_locations(output).iter().any(|p| path == p || path.ends_with(&format!("/{p}")) || p.ends_with(&format!("/{path}")));
+    let at_panic = panic_locations(output).iter().any(|p| batcher::pathattr::names(p, path));
     let own = is_test_file(path) && (at_panic || binaries.iter().any(|b| b == stem));
     let mut out = Vec::new();
     if own {
@@ -91,4 +91,17 @@ pub fn match_members(output: &str, members: &[Member]) -> Vec<(String, Matched)>
             (m.bead.clone(), hits)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tokpy12)]
+    #[test]
+    fn a_panic_in_a_crate_relative_file_marks_no_members_file() {
+        let path = "spira-runtime/src/lib.rs";
+        assert_eq!(marks("thread 'x' panicked at src/lib.rs:7:5:", path), []);
+        assert_eq!(marks("thread 'x' panicked at spira-runtime/src/lib.rs:7:5:", path), [Mark::PanicLocation]);
+    }
 }

@@ -22,6 +22,7 @@ cr-cadence=act
 deploy.verdict=act
 design-asks=act
 forge-hook=act
+topic-feed=act
 duties=act
 gate.worker=act
 heartbeat=act

@@ -106,7 +106,7 @@ impl Hosted {
     /// The sources, not yet started: the unit manager the effects run on is the one `unit.ran` reads.
     pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
         let forge = crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone() };
-        crate::sources::real(cfg, self.units.completions(), self.clock.clone(), store, settings.world.ctx_status_dir.clone(), crate::tasks::watched_files(settings), forge)
+        crate::sources::real(cfg, self.units.completions(), self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
     }
 
     /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.
@@ -177,6 +177,7 @@ pub fn components() -> Vec<Component> {
         component("concierge mail", crate::watchers::reconciler_flow::declared()),
         component("unit manager", unit_declared()),
         component("forge", vec![]),
+        component("topic feed condition", crate::watchers::topic_feed::declared()),
         component("sources", vec![]),
         component("status board", vec![]),
         component("vm pool", vec![]),

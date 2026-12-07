@@ -183,7 +183,8 @@ A row declares what it decides from, and that decides when it runs. `registratio
 `runtime::Wake`: its `Reads` prefixes, its `files` (files and directories, resolved from settings), its
 cadence as the minimum gap between ticks, and its `period` when its duty is a period. A row runs on a
 change to a listed prefix (`store.changed`), on a change to a declared file or to a file directly in a
-declared directory (`file.changed`), at a due time it reports itself, on its period if it has one, or when the
+declared directory (`file.changed`), on a message on a topic one of its `topics` filters selects
+(`topic.changed`; the run carries the message in `Ctx::delivered`), at a due time it reports itself, on its period if it has one, or when the
 sweep finds the store moved under a prefix with no wake having named it. A row with no period runs no tick
 because time passed. `Undeclarable` differs from `None` only in carrying the reason the row's store reads
 cannot be stated as prefixes; a test refuses an empty reason.
@@ -206,6 +207,7 @@ All are refused under virtual time, where scripted sources stand in.
 | `submission` | an implicit-TLS SMTP listener | `submission.accepted` after delivering the message, `submission.refused` for each refusal |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
 | `file.changed` | inotify on every file and directory a row declares | `sources/files.rs` |
+| `topic.changed` | the broker, subscribed to every filter a row declares; dormant while none does | memory-only `topic.changed` per message, what is retained again at each subscribe; `topic.feed` when the subscription is made or lost |
 | `margin.changed` | a 30 second long-poll of the reader's change feed | memory-only `margin.changed` per answer with changes; `margin.unreachable` once when it starts failing |
 | `ctx.status` | inotify on status-line session records | nothing; it rewrites the status files |
 
@@ -237,6 +239,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
 | `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined | `watch/skuld-drafts/<request>` |
 | `forge-hook` | `funnel.state` | holds `watch/forge-hook/funnel` while Funnel is not forwarding `/github` to the listener, and gives `forge.changed` its Funnel-returned cause | `watch/forge-hook/funnel` |
+| `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `publish-backlog` | cadence | a locally landing repository whose forge trails by too many commits or too long, or cannot be measured | `watch/publish-backlog/<repo>` |

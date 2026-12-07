@@ -70,7 +70,7 @@ pub const ROW: Task = Task {
     boot: ConciergeEnsure::boot,
     cadence_ms: |_| 0,
     files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(), units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
-    forge: &[],
+    forge: &[], topics: &[],
     period: None,
     effects: EFFECTS,
     runners: &[(OBSERVE, |e, _, s| observe(e, &s.input)), (ALERT, |e, _, s| crate::tasks::e::alert::send(e, &s.input))],

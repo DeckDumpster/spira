@@ -129,6 +129,7 @@ mod task_g_submission;
 mod task_g_unit_ran;
 mod unit_ran_routing;
 mod untallied_starts;
+mod topic_wakes;
 mod view_parity;
 mod world_claim_count;
 mod world_task_reads;
