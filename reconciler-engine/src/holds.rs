@@ -206,7 +206,7 @@ pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u
             Some(m) => {
                 // An undated ask cannot be aged, so it is said to be undated at once.
                 let stale = m.delivered_at.is_none_or(|at| now.saturating_sub(at) >= ASK_RESURFACE_SECS);
-                let done = last_acted.is_some_and(|t| m.delivered_at.is_none_or(|at| t >= at));
+                let done = last_acted.is_some_and(|t| m.delivered_at.or(hold.since).is_none_or(|from| t >= from));
                 (stale && !done).then(|| Action::ResurfaceAsk { delivered_at: m.delivered_at, mailbox: m.mailbox.clone() })
             }
         },

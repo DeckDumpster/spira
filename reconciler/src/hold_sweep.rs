@@ -535,6 +535,16 @@ mod tests {
         assert_eq!(asks["sp-a"], AskMail { delivered_at: Some(300), mailbox: "operator".into() });
     }
 
+    #[test_id(t2m1g54)]
+    #[test]
+    fn a_dated_ask_is_kept_over_an_undated_one_for_the_same_bead_in_either_order() {
+        let dated = r#"{"ask_id":"d","opened_at":"300","work_bead":"sp-a"}"#;
+        let undated = r#"{"ask_id":"u","work_bead":"sp-a"}"#;
+        for rows in [[dated, undated], [undated, dated]] {
+            assert_eq!(open_asks(&format!("[{}]", rows.join(","))).unwrap()["sp-a"].delivered_at, Some(300), "{rows:?}");
+        }
+    }
+
     #[test_id(tuj5wwe)]
     #[test]
     fn an_unreadable_ask_list_is_cannot_tell_and_an_empty_one_is_none() {
@@ -1091,7 +1101,9 @@ mod tests {
         let said = format!("{}\n{}", mail.subject, mail.body);
         assert!(mail.subject.contains(BEAD) && mail.subject.contains("no recorded open time"), "{said}");
         assert!(mail.body.contains(BEAD) && mail.body.contains("no recorded open time"), "{said}");
-        assert!(!said.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'h'), "{said}");
+        let counts_hours = |text: &str| text.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'h');
+        assert!(counts_hours("has waited 25h"), "positive control");
+        assert!(!counts_hours(&said), "{said}");
     }
 
     #[test_id(tlnogcj)]

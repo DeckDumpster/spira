@@ -59,6 +59,18 @@ fn a_delivered_ask_is_resurfaced_once_after_24h_and_not_before() {
     assert_eq!(decide(NOW, &h, Some(&stale), Some(NOW - H)), None, "already resurfaced for this delivery");
 }
 
+#[test_id(tntqnhb)]
+#[test]
+fn an_undated_ask_is_resurfaced_at_once_and_once_per_hold() {
+    let undated = AskMail { delivered_at: None, mailbox: "operator".into() };
+    let h = hold(Kind::Ask, Some(NOW - H), Some("q"));
+    let wanted = Some(Action::ResurfaceAsk { delivered_at: None, mailbox: "operator".into() });
+    assert_eq!(decide(NOW, &h, Some(&undated), None), wanted);
+    assert_eq!(decide(NOW, &h, Some(&undated), Some(NOW - H)), None);
+    assert_eq!(decide(NOW, &h, Some(&undated), Some(NOW - 2 * H)), wanted, "a hold placed again is a new one");
+    assert_eq!(decide(NOW, &hold(Kind::Ask, None, None), Some(&undated), Some(NOW)), None);
+}
+
 #[test_id(trnvx1q)]
 #[test]
 fn a_poison_is_diagnosed_at_its_first_sighting_and_once_per_hold() {
