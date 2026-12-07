@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CURRENT: &str = "current";
 const HISTORY: &str = "history";
@@ -84,33 +84,43 @@ const WARM_READS: [&[&str]; 2] = [&["dwell"], &["list", "--state", "READY"]];
 /// The unit that serves the control store.
 const STORE_SERVER: &str = "lc-serve.service";
 
-/// Asks each of `WARM_READS` until it answers inside `steady`, up to `wait` in all. A server that
-/// stays slow is reported, not rolled back: the release served its reads, and another restart
-/// would only make it cold again. `restarted` is when the store's restart was issued, if it was.
-fn warmed(ctx: &Ctx, rel: &Path, restarted: Option<std::time::Instant>, timings: &mut Timings) -> Result<(), String> {
-    let give_up = std::time::Instant::now() + ctx.warm_wait;
-    for (i, args) in WARM_READS.into_iter().enumerate() {
+/// Asks a just-restarted store server for the first of `WARM_READS` until it answers, up to
+/// `warm_wait`: its downtime ends there, so it is asked before any later unit is restarted.
+/// Returns how long it was asked for.
+fn first_answer(ctx: &Ctx, rel: &Path, restarted: Instant, timings: &mut Timings) -> Duration {
+    let began = (ctx.now)();
+    loop {
+        let answered = ctx.reads.lc(rel, WARM_READS[0]).is_ok();
+        let at = (ctx.now)();
+        if answered || at.duration_since(began) >= ctx.warm_wait {
+            timings.answered(STORE_SERVER, at);
+            let bound = ctx.warm_wait.as_secs();
+            (ctx.report)(&if answered {
+                format!("release: the store answered {} ms after its restart (bound {bound} s)", at.duration_since(restarted).as_millis())
+            } else {
+                format!("release: WARN: the store did not answer inside {bound} s of its restart")
+            });
+            return at.duration_since(began);
+        }
+        std::thread::sleep(ctx.warm_pause);
+    }
+}
+
+/// Asks each of `WARM_READS` until it answers inside `steady`, up to `warm_wait` in all, less the
+/// `spent` already waiting for the store's first answer. A server that stays slow is reported, not
+/// rolled back: the release served its reads, and another restart would only make it cold again.
+fn warmed(ctx: &Ctx, rel: &Path, spent: Duration) -> Result<(), String> {
+    let give_up = (ctx.now)() + ctx.warm_wait.saturating_sub(spent);
+    for args in WARM_READS {
         loop {
-            let began = std::time::Instant::now();
+            let began = (ctx.now)();
             let said = ctx.reads.lc(rel, args);
-            let took = began.elapsed();
+            let took = (ctx.now)().duration_since(began);
             if said.is_ok() && took <= ctx.steady {
                 eprintln!("release: warm read through {}: spira-lc {} in {} ms", rel.display(), args.join(" "), took.as_millis());
-                if i == 0 {
-                    timings.answered(STORE_SERVER, std::time::Instant::now());
-                }
-                if let (0, Some(at)) = (i, restarted) {
-                    (ctx.report)(&format!("release: the store answered {} ms after its restart (bound {} s)", at.elapsed().as_millis(), ctx.warm_wait.as_secs()));
-                }
                 break;
             }
-            if std::time::Instant::now() >= give_up {
-                if i == 0 {
-                    timings.answered(STORE_SERVER, std::time::Instant::now());
-                }
-                if let (0, Some(_)) = (i, restarted) {
-                    (ctx.report)(&format!("release: WARN: the store did not answer inside {} s of its restart", ctx.warm_wait.as_secs()));
-                }
+            if (ctx.now)() >= give_up {
                 return Err(format!("spira-lc {} still not answering inside {} ms after {} s ({})", args.join(" "), ctx.steady.as_millis(), ctx.warm_wait.as_secs(), said.err().unwrap_or_else(|| format!("took {} ms", took.as_millis()))));
             }
             std::thread::sleep(ctx.warm_pause);
@@ -137,6 +147,8 @@ pub struct Ctx<'a> {
     pub warm_wait: Duration,
     /// The pause between warm-up attempts.
     pub warm_pause: Duration,
+    /// The clock restart downtimes and the warm-up wait are measured on.
+    pub now: &'a dyn Fn() -> Instant,
     /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
     /// Installs the units the new release adds: [`ensure_new_units`], which runs its `unit-ensure`.
@@ -299,8 +311,6 @@ struct Change {
 /// What a successful switch did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Switched {
-    /// When the store server's restart was issued; `None` when it was not restarted.
-    pub store_restarted_at: Option<std::time::Instant>,
     pub rewritten: Vec<String>,
     pub restarted: Vec<String>,
     /// Installed services found failed that this activation did not restart: reset and
@@ -524,7 +534,9 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();
-    let mut timings = Timings::new(ctx.downtime);
+    let mut timings = Timings::new(ctx.downtime, ctx.now);
+    // `None` for a rollback, which asks the store nothing.
+    let mut store_wait = install_new.then_some(Duration::ZERO);
     let order = out.restarted.clone();
     for u in &order {
         eprintln!("release: restarting {u}");
@@ -532,9 +544,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
             logs.mark(u, text);
         }
         attempted.push(u.clone());
-        if u == STORE_SERVER {
-            out.store_restarted_at = Some(std::time::Instant::now());
-        }
+        let issued = (ctx.now)();
         timings.issue(u);
         if let Err(e) = ctx.sc.reset_failed(u).and_then(|()| restart_unit(ctx.sc, u)) {
             let bound = (u == STORE_SERVER).then(|| ctx.sc.start_budget(u)).flatten().map(|b| format!(" (its start bound is TimeoutStartSec={}s)", b.as_secs())).unwrap_or_default();
@@ -549,9 +559,12 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
                 break;
             }
         }
+        if let (STORE_SERVER, Some(spent)) = (u.as_str(), store_wait.as_mut()) {
+            *spent = first_answer(ctx, &rel, issued, &mut timings);
+        }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
-        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle) {
+        for settled in crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle, ctx.now) {
             timings.settled(&settled);
             let u = settled.unit;
             match settled.state {
@@ -565,14 +578,14 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
         failed.extend(stayed_up(ctx, &out.restarted, &logs));
     }
     if failed.is_empty() {
-        failed.extend(heal_stale_executables(ctx, &rendered, &rel, &mut out, &mut attempted, &mut timings));
+        failed.extend(heal_stale_executables(ctx, &rendered, &rel, &mut out, &mut attempted, &mut timings, &mut store_wait));
     }
     // A rollback returns to a release that served before; refusing it would strand the box.
-    if failed.is_empty() && install_new {
+    if let (true, Some(spent)) = (failed.is_empty(), store_wait) {
         match serves_reads(ctx.reads, &rel) {
             Err(e) => failed.push(e),
             Ok(()) => {
-                if let Err(e) = warmed(ctx, &rel, out.store_restarted_at, &mut timings) {
+                if let Err(e) = warmed(ctx, &rel, spent) {
                     eprintln!("release: WARN: the store server is still cold: {e}");
                 }
             }
@@ -711,15 +724,13 @@ fn stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new
 
 /// Activation does not finish while a long-lived service still executes a superseded
 /// release's binary: restart it, say so, and fail (rolling back) if it is still there.
-fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>, timings: &mut Timings) -> Vec<String> {
+fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)], new: &Path, out: &mut Switched, attempted: &mut Vec<String>, timings: &mut Timings, store_wait: &mut Option<Duration>) -> Vec<String> {
     let first = stale_executables(ctx, rendered, new);
     let mut failed = Vec::new();
     for (unit, exe) in &first {
         eprintln!("release: HEALED: {unit}: a process runs {}; restarting it onto {}", exe.display(), new.display());
         attempted.push(unit.clone());
-        if unit == STORE_SERVER {
-            out.store_restarted_at = Some(std::time::Instant::now());
-        }
+        let issued = (ctx.now)();
         timings.issue(unit);
         if let Err(e) = ctx.sc.reset_failed(unit).and_then(|()| restart_unit(ctx.sc, unit)) {
             failed.push(format!("{unit}: still executes a superseded release and restarting it failed: {e}"));
@@ -728,13 +739,16 @@ fn heal_stale_executables(ctx: &Ctx, rendered: &[(String, String, String, bool)]
             if !out.restarted.contains(unit) {
                 out.restarted.push(unit.clone());
             }
+            if let (STORE_SERVER, Some(spent)) = (unit.as_str(), store_wait.as_mut()) {
+                *spent = first_answer(ctx, new, issued, timings);
+            }
         }
     }
     if first.is_empty() || !failed.is_empty() {
         return failed;
     }
     let healed: Vec<String> = first.into_iter().map(|(u, _)| u).collect();
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle) {
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle, ctx.now) {
         timings.settled(&settled);
         if !matches!(&settled.state, Ok(s) if s.active == "active") {
             failed.push(format!("{}: did not come up after the restart that cleared its superseded executable", settled.unit));
@@ -770,7 +784,7 @@ fn restart_again_under_target(ctx: &Ctx, restarted: &[String], attempted: &[Stri
             Err(e) => down.push(Down { unit: u.clone(), state: format!("restart failed: {e}") }),
         }
     }
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle) {
+    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle, ctx.now) {
         timings.settled(&settled);
         let u = settled.unit;
         match settled.state {

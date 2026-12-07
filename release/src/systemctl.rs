@@ -21,7 +21,7 @@ pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(90
 /// and never more than [`MAX_UNIT_WAIT`]; a unit still `activating` at that bound is
 /// returned as it stood.
 pub fn await_settled(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration) -> Vec<(String, Result<UnitState, String>)> {
-    await_settled_at(sc, units, cap).into_iter().map(|s| (s.unit, s.state)).collect()
+    await_settled_at(sc, units, cap, &std::time::Instant::now).into_iter().map(|s| (s.unit, s.state)).collect()
 }
 
 /// One unit's end of [`await_settled_at`].
@@ -36,8 +36,8 @@ pub struct Settled {
 
 /// [`await_settled`], each unit with the instant it was seen settled. Units are polled in
 /// turns, so one slow unit never delays another's instant.
-pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration) -> Vec<Settled> {
-    let start = std::time::Instant::now();
+pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration, now: &dyn Fn() -> std::time::Instant) -> Vec<Settled> {
+    let start = now();
     let budgets: Vec<std::time::Duration> = units.iter().map(|u| sc.start_budget(u).unwrap_or(cap).max(cap).min(MAX_UNIT_WAIT)).collect();
     let mut out: Vec<Option<Settled>> = units.iter().map(|_| None).collect();
     let mut first_look = true;
@@ -51,7 +51,7 @@ pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Du
                 Ok(s) => matches!(s.active.as_str(), "active" | "failed"),
                 Err(_) => true,
             };
-            let at = std::time::Instant::now();
+            let at = now();
             if done || at >= start + budgets[i] {
                 let up_at_first_look = first_look && matches!(&state, Ok(s) if s.active == "active");
                 out[i] = Some(Settled { unit: u.clone(), state, at, up_at_first_look });
