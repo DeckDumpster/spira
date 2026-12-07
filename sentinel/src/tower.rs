@@ -162,6 +162,7 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
             let mut files = dir_entries(&queue);
             files.extend(std::fs::read_dir(&queue).into_iter().flatten().flatten().map(|e| e.path().join("deploy-fault")));
             files.extend(reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from).into_iter().flat_map(|r| dir_entries(&r)));
+            files.push(PathBuf::from(reg("SPIRA_REPO_MAP")?));
             let retry = getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800);
             Watch::default().files(files).value(retry).value(getenv("SPIRA_RELEASE_BIN").unwrap_or_default()).due(retry)
         }
@@ -258,14 +259,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
             let cfg = release_skew::Cfg { systemctl: getenv("SPIRA_SYSTEMCTL"), max_secs: getenv_i64("SPIRA_RELEASE_SKEW_MAX_SECS", 3600), dwarf_max_secs: getenv_i64("SPIRA_RELEASE_SKEW_DWARF_MAX_SECS", 14400) };
             release_skew::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
-        "deploy-fault-check" => {
-            let release_bin = match getenv("SPIRA_RELEASE_BIN") {
-                Some(b) => b,
-                None => spira_config::release_env::tool("release")?,
-            };
-            let cfg = deploy_fault::Cfg { release_bin, repo: getenv("SPIRA_REPO").unwrap_or_default(), retry_secs: getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800), build_timeout_secs: getenv_i64("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64, releases: reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from) };
-            deploy_fault::run(n, &PathBuf::from(reg("SPIRA_QUEUE_DIR")?), &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
-        }
+        "deploy-fault-check" => deploy_fault::check(n, &run)?,
         "sccache-wedge-check" => {
             let cfg = sccache_wedge::Cfg { stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
             sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()).sccache);

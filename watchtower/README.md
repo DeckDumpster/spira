@@ -20,7 +20,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | A held landing, gate or queue lock whose recorded holder is dead or missing | Raises it, naming the lock and its record. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
-| `deploy-fault` | A recorded activation fault | Clears a fault the release in force already contains. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
+| `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing and raises it with the reason. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `dolt-drop` | A burst of dropped store client connections | Raises it. |
@@ -83,6 +83,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/ops-sweep-prompt.txt` | The sweep as the Ops persona reads it. |
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
+| `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault, and why the last pass could not judge it. |
 | `<run>/lapsed/` and `<run>/lapsed.swept` | Leases found lapsed, and the time of the last sweep written. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
