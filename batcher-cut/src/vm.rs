@@ -1027,8 +1027,6 @@ impl<'a> VmRunner<'a> {
         Ok(())
     }
 
-    /// Did the corpus run end on a failed container install?
-
     /// Did the corpus run end without a verdict the round can be judged on?
     pub fn harness_fault(&self) -> bool {
         self.harness_fault

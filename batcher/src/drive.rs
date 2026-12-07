@@ -1199,6 +1199,7 @@ mod tests {
         assert!(ops.ejected.is_empty() && ops.disabled.is_empty(), "{:?} {:?}", ops.ejected, ops.disabled);
     }
 
+    // covers: UC-landing-merge-queue-48
     #[test_id(t5jh7fn)]
     #[test]
     fn a_returned_answer_ejects_the_named_member_with_the_diagnosis_in_a_round_of_any_size() {
@@ -1213,6 +1214,7 @@ mod tests {
         });
     }
 
+    // covers: UC-landing-merge-queue-48
     #[test_id(txohl66)]
     #[test]
     fn a_flaky_answer_disables_the_failing_test_and_lands_every_member_in_a_round_of_any_size() {
@@ -1253,6 +1255,7 @@ mod tests {
         });
     }
 
+    // covers: UC-landing-merge-queue-48
     #[test_id(tiw29ay)]
     #[test]
     fn no_answer_holds_the_round_and_nothing_is_run_to_decide_it_in_a_round_of_any_size() {
