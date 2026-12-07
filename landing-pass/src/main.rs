@@ -144,7 +144,9 @@ fn pr() -> i32 {
     let files = Files::new(&s.run);
     let lib = RealLib { seam: SeamRunner { home: s.home.clone(), out: &out }, s: s.clone(), beads: beads.clone() };
     let land_tools = RealTools::new(s.home.clone(), s.queue_bin.clone(), None, None);
+    let refs = spira_pub::refs::RefBus::configured("landing-refs");
     let p = PrPass {
+        refs: &refs,
         s: &s,
         repos: &repos,
         beads: &beads,
@@ -217,7 +219,9 @@ fn land() -> i32 {
     let tools = RealTools::new(s.home.clone(), s.queue_bin.clone(), Some(files.containers()), Some(s.run.join("gate-admission")));
     let procs = RealProcs { run: s.run.clone() };
     let lc = RealLc { bin: s.lc_bin.clone(), client: None };
+    let refs = spira_pub::refs::RefBus::configured("landing-refs");
     let p = Pass {
+        refs: &refs,
         s: &s,
         repos: &repos,
         beads: &beads,

@@ -34,6 +34,7 @@ pub struct PrPass<'a> {
     pub tools: &'a dyn PrTools,
     pub files: &'a Files,
     pub out: &'a Reporter,
+    pub refs: &'a spira_pub::refs::RefBus,
     /// The LIFECYCLE: lines this pass printed on stderr (kept for tests).
     pub loud: std::cell::RefCell<Vec<String>>,
 }
@@ -178,6 +179,7 @@ impl<'a> PrPass<'a> {
                 beads: self.beads,
                 tools: self.land_tools,
                 files: self.files,
+                refs: self.refs,
                 pr_refresh_max: self.s.pr_refresh_max,
                 log: &|m: &str| self.log(&format!("landing-pass {name}: {m}")),
             };

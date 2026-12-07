@@ -22,6 +22,7 @@ pub struct Ctx<'a> {
     pub beads: &'a dyn Beads,
     pub tools: &'a dyn Tools,
     pub files: &'a Files,
+    pub refs: &'a spira_pub::refs::RefBus,
     pub pr_refresh_max: u32,
     pub log: &'a dyn Fn(&str),
 }
@@ -79,7 +80,7 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
     }
 
     // ── rebase ──────────────────────────────────────────────────────────────────────────
-    let rb = c.lib.rebase(br, base_fq, repo, name);
+    let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || c.lib.rebase(br, base_fq, repo, name));
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(
@@ -135,7 +136,7 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
     }
 
     // ── open or refresh the pull request ───────────────────────────────────────────────
-    if land_pr(c, repo, br, id, &remote, &base_branch) {
+    if land_pr(c, repo, br, id, name, &remote, &base_branch) {
         if refresh > 0 {
             (c.log)(&format!("refreshed {br} onto {baseref} in {name} — rebased and force-pushed"));
         } else {
@@ -161,10 +162,16 @@ fn red_note(br: &str, red: &PrRed) -> String {
 
 /// `land_pr` (lib.sh 9254–9305): force-push-with-lease, open a PR if none exists (after a
 /// dedup scan against every other open PR), arm squash auto-merge.
-fn land_pr(c: &Ctx, repo: &Path, br: &str, id: &str, remote: &str, base_branch: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn land_pr(c: &Ctx, repo: &Path, br: &str, id: &str, name: &str, remote: &str, base_branch: &str) -> bool {
+    let published = format!("refs/remotes/{remote}/{br}");
+    let stood = c.git.rev_parse(repo, &published);
     if c.lib.force_push(repo, remote, br).is_err() {
         (c.log)(&format!("{id}: could not push {br} to {remote}"));
         return false;
+    }
+    if let Some(head) = c.git.rev_parse(repo, br) {
+        c.refs.moved(name, &published, stood.as_deref(), &head);
     }
     // The PR may already exist (a prior pass opened it and this is a refresh); ask directly.
     let mut num = pr_number(c, repo, br);
@@ -223,6 +230,7 @@ fn duplicate_open_pr(c: &Ctx, repo: &Path, br: &str, remote: &str) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    static OFF_REFS: std::sync::LazyLock<spira_pub::refs::RefBus> = std::sync::LazyLock::new(spira_pub::refs::RefBus::off);
     use crate::model::{LandMode, Rebase};
     use crate::ports::Beads;
     use crate::records::Files;
@@ -548,7 +556,7 @@ mod tests {
         fn run(&self, br: &str, id: &str, tip: &str) -> i32 {
             let row = repo_row();
             let log = |m: &str| self.logs.borrow_mut().push(m.to_string());
-            let ctx = Ctx { lib: &self.lib, git: &self.git, beads: &self.beads, tools: &self.tools, files: &self.files, pr_refresh_max: 5, log: &log };
+            let ctx = Ctx { lib: &self.lib, git: &self.git, beads: &self.beads, tools: &self.tools, files: &self.files, refs: &OFF_REFS, pr_refresh_max: 5, log: &log };
             run(&ctx, Path::new("repo"), br, id, "origin/main", "spira", tip, "refs/remotes/origin/main", &row)
         }
     }
@@ -625,7 +633,7 @@ mod tests {
             forge_ref: Some("refs/remotes/origin/master".into()),
         };
         let log = |m: &str| f.logs.borrow_mut().push(m.to_string());
-        let ctx = Ctx { lib: &f.lib, git: &f.git, beads: &f.beads, tools: &f.tools, files: &f.files, pr_refresh_max: 5, log: &log };
+        let ctx = Ctx { lib: &f.lib, git: &f.git, beads: &f.beads, tools: &f.tools, files: &f.files, refs: &OFF_REFS, pr_refresh_max: 5, log: &log };
         let rc = run(&ctx, Path::new("repo"), "spira/sp-a", "sp-a", "origin/master", "spira", "t1", "refs/remotes/origin/master", &row);
         assert_eq!(rc, 0);
         assert!(f.tools.forge_calls.borrow().iter().any(|c| c == "pr-create spira/sp-a master sp-a: a bead"), "{:?}", f.tools.forge_calls.borrow());
@@ -847,7 +855,7 @@ mod tests {
         f.tools.pr_list_open.borrow_mut().push((113, "spira/sp-b".into()));
         let row = repo_row();
         let log = |m: &str| f.logs.borrow_mut().push(m.to_string());
-        let ctx = Ctx { lib: &f.lib, git: &dup_git, beads: &f.beads, tools: &f.tools, files: &f.files, pr_refresh_max: 5, log: &log };
+        let ctx = Ctx { lib: &f.lib, git: &dup_git, beads: &f.beads, tools: &f.tools, files: &f.files, refs: &OFF_REFS, pr_refresh_max: 5, log: &log };
         let rc = run(&ctx, Path::new("repo"), "spira/sp-a", "sp-a", "origin/main", "spira", "t1", "refs/remotes/origin/main", &row);
         assert_eq!(rc, 1, "not opening a duplicate PR is a no-op this pass, not a defect");
         assert!(f.lib.has("note sp-a"));

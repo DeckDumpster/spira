@@ -565,6 +565,7 @@ struct H {
     clock: std::rc::Rc<FakeClock>,
     lc: FakeLc,
     out: Reporter,
+    refs: spira_pub::refs::RefBus,
 }
 
 fn repo_row(dir: &Path, name: &str, mode: LandMode) -> RepoRow {
@@ -608,6 +609,7 @@ impl H {
             clock,
             lc: FakeLc::default(),
             out,
+            refs: spira_pub::refs::RefBus::off(),
         }
     }
     fn bead(&self, id: &str, status: &str, labels: &[&str]) -> BeadRow {
@@ -649,6 +651,7 @@ impl H {
             lc: &self.lc,
             lc_state: std::cell::OnceCell::new(),
             out: &self.out,
+            refs: &self.refs,
             files: Files::new(&self.s.run),
             start: 1000,
             pid: 4242,
@@ -1832,6 +1835,28 @@ fn a_push_landing_makes_no_closeout_call_and_the_pass_scans_no_github_issues() {
     assert!(!h.lib.has("closeout"), "the store enqueues the closeout in the landing's own transition");
 }
 
+#[cfg(feature = "integration")]
+#[test_id(t7eeooj)]
+#[test]
+fn a_push_landing_publishes_the_base_refs_old_and_new_commit_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    let socket = broker.socket().to_path_buf();
+    h.refs = spira_pub::refs::RefBus::with(move || {
+        let mut options = spira_pub::Options::new(&socket, std::sync::Arc::new(ports::VirtualClock::new(0)), Box::new(ports::SeededRng::new(1)));
+        options.connect_deadline = std::time::Duration::from_secs(3600);
+        spira_pub::Publisher::with("landing-refs", options)
+    });
+    h.git.tree.set(true);
+    h.git.shas.borrow_mut().insert("refs/remotes/origin/main".into(), "base0".into());
+    h.closed("sp-a", "t1");
+    h.run();
+    assert!(h.lib.has("close_on_land sp-a"), "the bead did land: {:?}", h.lib.calls.borrow());
+    h.refs = spira_pub::refs::RefBus::off();
+    let held: Vec<serde_json::Value> = broker.retained("ref/spira/refs/remotes/origin/main").iter().map(|(_, p)| serde_json::from_str(p).unwrap()).collect();
+    assert_eq!(held, [serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "head1"})]);
+}
+
 #[test_id(tlzvycg)]
 #[test]
 fn escalation_at_the_threshold_still_reopens_and_asks() {
@@ -2092,6 +2117,7 @@ fn the_pr_pass_hands_done_branches_to_pr_branch_and_proves_content_landings() {
         tools: &tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     let (seen, acted) = p.run();
@@ -2124,6 +2150,7 @@ fn the_pr_pass_records_a_merged_pr_whose_bead_never_left_the_builder() {
         tools: &tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     p.run();
@@ -2153,6 +2180,7 @@ fn the_forge_switch_holds_the_pr_walk_and_the_local_switch_does_not() {
             tools: &tools,
             files: &files,
             out: &h.out,
+            refs: &h.refs,
             loud: Default::default(),
         }
         .run()
@@ -2463,6 +2491,7 @@ fn pr_run(h: &H, tools: &FakePr) -> Vec<String> {
         tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     p.run();

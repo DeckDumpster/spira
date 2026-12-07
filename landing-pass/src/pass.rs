@@ -46,6 +46,7 @@ pub struct Pass<'a> {
     pub lc: &'a dyn crate::lifecycle::Lc,
     pub lc_state: std::cell::OnceCell<Result<Vec<crate::lifecycle::Waiting>, String>>,
     pub out: &'a Reporter,
+    pub refs: &'a spira_pub::refs::RefBus,
     pub files: Files,
     pub start: u64,
     pub pid: u32,
@@ -1476,7 +1477,7 @@ impl<'a> Pass<'a> {
                 self.log(&format!("CHECK6 {id}: {} now contains every change on {br} — nothing left to rebase", w.base));
                 continue;
             }
-            let rb = self.lib.rebase(br, &w.base_fq, &repo.path, name);
+            let rb = crate::ref_moves::rewriting(self.git, self.refs, name, &repo.path, br, || self.lib.rebase(br, &w.base_fq, &repo.path, name));
             if rb.ok {
                 self.swept.set(self.swept.get() + 1);
                 self.log(&format!("CHECK6 {id}: rebased {br} onto {} after this pass's landings — still landable", w.base));
