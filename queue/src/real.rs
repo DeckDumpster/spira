@@ -1575,12 +1575,10 @@ impl Scripts for RealScripts {
         only: Option<&str>,
         lint_batch: Option<&str>,
     ) -> RunOut {
-        let mut judged_by = vec!["--base", base];
-        judged_by.extend(lint_batch.iter().flat_map(|b| ["--lint-batch", *b]));
         run_round_vm(
             tree,
             results,
-            &judged_by,
+            &judged_against(base, lint_batch),
             round,
             wall_secs,
             handle,
@@ -1798,6 +1796,13 @@ impl Scripts for RealScripts {
             .counted().spawn()
             .is_ok()
     }
+}
+
+/// round-vm's words for what a pass of the harness's own tree is judged against.
+fn judged_against<'a>(base: &'a str, lint_batch: Option<&'a str>) -> Vec<&'a str> {
+    let mut words = vec!["--base", base];
+    words.extend(lint_batch.iter().flat_map(|b| ["--lint-batch", *b]));
+    words
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3535,6 +3540,13 @@ mod tests {
         let at = first.iter().position(|a| a == "--repeat-reason").unwrap();
         assert!(first[at + 1].chars().count() >= 10);
         assert!(!args(false).iter().any(|a| a == "--repeat-reason"));
+    }
+
+    #[test_id(tw18zn1)]
+    #[test]
+    fn a_stacked_pass_names_the_batch_under_it_to_round_vm() {
+        assert_eq!(super::judged_against("main", Some("r-0")), ["--base", "main", "--lint-batch", "r-0"]);
+        assert_eq!(super::judged_against("main", None), ["--base", "main"]);
     }
 
     #[test_id(tng8wsc)]

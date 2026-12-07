@@ -5353,6 +5353,29 @@ fn a_staged_round_whose_pass_was_red_is_not_attested() {
     );
 }
 
+#[test_id(tv72e3f)]
+#[test]
+fn a_promotion_that_is_not_attested_certifies_under_a_fresh_deny_list() {
+    let (t, n, s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at the staged pass\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "red 1 2 fp p e 1".into())];
+    assert_eq!(t.run(&["round", "stage-test"]), 1);
+    assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(n, ("LANDED".into(), "9".into()));
+    assert_eq!(t.run(&["round", "promote"]), 0, "{}", t.err());
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at certify\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "ok 3 1 fp p e 0".into())];
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "certify", &s]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().clone();
+    let deny = calls
+        .iter()
+        .find(|c| c.starts_with("round-vm "))
+        .and_then(|vm| vm.split_whitespace().find_map(|w| w.strip_prefix("deny-list=")))
+        .expect("certify ran a VM under a deny list");
+    assert_eq!(fs::read_to_string(deny).unwrap(), "# at certify\n");
+}
+
 #[test_id(tg7jszi)]
 #[test]
 fn a_red_round_discards_the_stage_behind_it() {

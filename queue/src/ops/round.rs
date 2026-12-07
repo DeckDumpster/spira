@@ -30,7 +30,7 @@ use spira_config::results_retention::RoundsScope;
 use spira_config::scoped_stop;
 use spira_config::sendback::failure_excerpt;
 
-const DENY_LIST: &str = "deny-list";
+pub(super) const DENY_LIST: &str = "deny-list";
 
 const ROUNDS_LANE: &str = "rounds";
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::round::{
     assemble, certify, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
     phase_of, phase_reds, record_of, rounds_dir, set, snapshot_deny_list, suite_statuses, tail,
-    unjudgeable, Ride, BLOCKING, BUILD_RED, LC_ACTOR, UNIT_RED,
+    unjudgeable, Ride, BLOCKING, BUILD_RED, DENY_LIST, LC_ACTOR, UNIT_RED,
 };
 use super::{
     actor, idents, lc_cas, read_text, require_lc, round_event, Ctx, World, FAIL, OK, USAGE,
@@ -870,6 +870,11 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
                 kv.get("ran").and_then(|r| r.parse().ok()).unwrap_or(1usize),
             )
         });
+
+        // certify keeps a deny list it finds in the results; an unattested round takes its own.
+        if attested_from.is_none() {
+            let _ = fs::remove_file(results_dir(&c, &batch).join(DENY_LIST));
+        }
 
         if ride.save_rest(w, label, &c, &round).is_err() {
             w.err(format!("queue {label}: {batch} is OPEN on spira-lc but its round record cannot be written"));
