@@ -636,4 +636,15 @@ mod tests {
         let calls = crate::incident::recorder::calls();
         assert!(matches!(&calls[..], [Call::Cleared(r), Call::Raised(_), Call::Raised(_)] if *r == reference), "{calls:?}");
     }
+
+    #[test_id(t8tarci)]
+    #[test]
+    fn a_release_status_that_cannot_answer_stops_the_retry_and_the_alarm_says_why() {
+        let f = NotBuilt::new(false);
+        testkit::write_exe(f.t.path().join("release"), &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo 'release: no machine record' >&2; exit 3; fi\necho \"$*\" >> {}\n", f.t.path().join("calls").display()));
+        f.pass(1000);
+        assert_eq!((f.builds(), f.ran("activate ")), (0, 0));
+        assert!(f.t.path().join("queue/spira/deploy-fault").exists());
+        assert!(f.last_alarm().contains("release: no machine record"), "{}", f.last_alarm());
+    }
 }

@@ -121,9 +121,6 @@ fn dir_entries(dir: &Path) -> Vec<PathBuf> {
 
 /// The checkout the queue checks read refs in: the home repository's.
 fn queue_checkout() -> Result<String, String> {
-    if let Some(repo) = getenv("SPIRA_TC_REPO") {
-        return Ok(repo);
-    }
     watchtower::seams::mapped_checkout(&watchtower::seams::registry()?, &reg("SPIRA_HOME_REPO")?)
 }
 
@@ -445,7 +442,7 @@ mod tests {
             spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir), ("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "harness")])
         };
         let toml = world("harness");
-        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO", None), ("SPIRA_TC_REPO", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
         spira_config::process::with_fresh(|| {
             for check in ["throttle-check", "lock-holders-check"] {
                 assert_eq!(watch(check, t.path()).unwrap().refs, std::slice::from_ref(&checkout), "{check}");
@@ -460,5 +457,20 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[test_id(t0xq87v)]
+    #[test]
+    fn a_corrected_repo_map_row_ends_a_held_deploy_fault_answer() {
+        let t = testkit::TempDir::new("tower-deploy-fault-watch");
+        let (queue, map) = (t.join("queue"), t.join("fixture.repos"));
+        std::fs::write(&map, "").unwrap();
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_QUEUE_DIR", queue.to_str().unwrap()), ("SPIRA_REPO_MAP", map.to_str().unwrap())]);
+        let home = spira_config::process::fixture_home().display().to_string();
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO_MAP", None)]);
+        let w = spira_config::process::with_fresh(|| watch("deploy-fault-check", t.path())).unwrap().unwrap();
+        let before = w.files_key();
+        std::fs::write(&map, "spira | a | queue.local | local/main |  |\n").unwrap();
+        assert_ne!(w.files_key(), before);
     }
 }
