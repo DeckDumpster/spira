@@ -460,3 +460,260 @@ mod extra_roots {
         assert_eq!(all[0]["source"], "-d-e/default.jsonl");
     }
 }
+
+mod incremental {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    use runtime::ports::{Proc, ProcOutput, ProcSpec};
+    use spira_runtime::tasks::b::kit::{testing as t, Input};
+    use spira_runtime::tasks::c::sweep_archive::{self as task, archive, live::Sweeper, Carry, Store, SweepArchive as H};
+
+    /// Stands in for the compressor, so a world of a thousand transcripts spawns nothing.
+    struct Echo;
+
+    impl Proc for Echo {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            Ok(ProcOutput { code: Some(0), stdout: spec.stdin.clone(), stderr: vec![] })
+        }
+    }
+
+    fn append(path: &Path, text: &str) {
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    const DAY: u64 = 86_400;
+
+    fn age(path: &Path, secs: u64) {
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+    }
+
+    struct World {
+        _tmp: testkit::TempDir,
+        p: archive::Paths,
+    }
+
+    fn rel(i: usize) -> String {
+        format!("-d-e/{i:05}.jsonl")
+    }
+
+    impl World {
+        fn source(&self, rel: &str) -> PathBuf {
+            self.p.projects.join(rel)
+        }
+
+        /// `n` transcripts, the first written an hour ago and the rest ten days ago, with nothing archived yet.
+        fn unarchived(n: usize) -> World {
+            let tmp = testkit::TempDir::new("sweep-incremental");
+            let d = tmp.path();
+            std::fs::create_dir_all(d.join("projects/-d-e")).unwrap();
+            std::fs::create_dir_all(d.join("run/worktree")).unwrap();
+            let p = archive::Paths { archive: d.join("archive"), projects: d.join("projects"), default_projects: d.join("home"), extra: vec![], worktree_root: d.join("run/worktree") };
+            let w = World { _tmp: tmp, p };
+            for i in 0..n {
+                append(&w.source(&rel(i)), "{\"type\":\"assistant\"}\n");
+                age(&w.source(&rel(i)), if i == 0 { 3600 } else { 10 * DAY });
+            }
+            w
+        }
+
+        /// The same, every one archived by a runtime that then found nothing more to do.
+        fn archived(n: usize) -> (World, Sweeper) {
+            let w = World::unarchived(n);
+            let mut s = Sweeper::default();
+            while !w.pass(&mut s).is_empty() {}
+            w.pass(&mut s);
+            (w, s)
+        }
+
+        /// One pass as the runtime runs it: observe, decide, each effect it names in turn. Returns the rels stored.
+        fn pass(&self, sweeper: &mut Sweeper) -> Vec<String> {
+            let cfg = t::handler::<H>(&[(task::CADENCE_KEY, "1200"), (task::WINDOW_KEY, "5")]).cfg;
+            let snapshot = sweeper.observe(&self.p).unwrap();
+            let (mut carry, mut acts) = task::decide(&cfg, &Carry::default(), &Input::Observed(snapshot), 0).unwrap();
+            let mut stored = vec![];
+            while let Some(act) = acts.pop() {
+                let body = match act.name.as_str() {
+                    task::STORE => {
+                        let job: Store = serde_json::from_str(&act.input).unwrap();
+                        stored.push(job.rel.clone());
+                        archive::store(&self.p, &Echo, &job, 1_800_000_000).unwrap()
+                    }
+                    task::INDEX => archive::index(&self.p).unwrap(),
+                    task::RECLAIM => task::reclaim(&self.p, &act.input).unwrap(),
+                    other => panic!("{other}"),
+                };
+                let (next, more) = task::decide(&cfg, &carry, &Input::Outcome { effect: act.name, ok: true, body }, 0).unwrap();
+                carry = next;
+                acts.extend(more);
+            }
+            stored
+        }
+
+        fn counted(&self, sweeper: &mut Sweeper) -> (Vec<String>, Vec<(archive::Op, PathBuf)>) {
+            archive::trace();
+            let stored = self.pass(sweeper);
+            (stored, archive::traced())
+        }
+
+        fn index_stamp(&self) -> (Vec<u8>, SystemTime) {
+            (std::fs::read(self.p.index()).unwrap(), std::fs::metadata(self.p.index()).unwrap().modified().unwrap())
+        }
+
+        fn archived_bytes(&self, rel: &str) -> u64 {
+            let rows = archive::load_index(&self.p.index());
+            rows.iter().find(|r| r["source"] == rel).map_or(0, |r| r["bytes"].as_u64().unwrap())
+        }
+
+        fn len(&self, rel: &str) -> u64 {
+            std::fs::metadata(self.source(rel)).unwrap().len()
+        }
+    }
+
+    #[test_id(tvk9p76)]
+    #[test]
+    fn a_woken_pass_with_nothing_new_asks_the_same_few_questions_of_10_transcripts_and_of_1000() {
+        let mut counts = vec![];
+        for n in [10, 1000] {
+            let (w, mut s) = World::archived(n);
+            let before = w.index_stamp();
+            let (stored, ops) = w.counted(&mut s);
+            assert!(stored.is_empty(), "{stored:?}");
+            let bodies = w.p.archive.join("bodies");
+            assert!(ops.iter().all(|(_, path)| !path.starts_with(&bodies) && *path != w.p.index()), "{ops:?}");
+            assert_eq!(w.index_stamp(), before);
+            counts.push(ops.len());
+        }
+        assert_eq!(counts[0], counts[1], "10 and 1000 transcripts");
+        assert!(counts[1] <= 8, "{counts:?}");
+    }
+
+    #[test_id(t5ll5ot)]
+    #[test]
+    fn a_woken_pass_over_one_append_among_1000_asks_only_about_the_one() {
+        let mut extra = vec![];
+        for n in [10, 1000] {
+            let (w, mut s) = World::archived(n);
+            let (_, quiet) = w.counted(&mut s);
+            let one = rel(n / 2);
+            append(&w.source(&one), "{\"type\":\"assistant\"}\n");
+            let (stored, ops) = w.counted(&mut s);
+            assert_eq!(stored, [one.clone()]);
+            assert_eq!(w.archived_bytes(&one), w.len(&one));
+            let others = (0..n).map(rel).filter(|r| *r != one).collect::<Vec<_>>();
+            assert!(ops.iter().all(|(_, path)| !others.iter().any(|r| path.to_string_lossy().contains(r.as_str()))), "{ops:?}");
+            extra.push(ops.len() - quiet.len());
+        }
+        assert_eq!(extra[0], extra[1], "one store costs the same beside 9 others and beside 999");
+    }
+
+    #[test_id(ty3cwmq)]
+    #[test]
+    fn the_pass_after_a_start_stores_what_was_appended_while_stopped_whatever_the_history() {
+        let mut counts = vec![];
+        for n in [10, 1000] {
+            let (w, stopped) = World::archived(n);
+            drop(stopped);
+            append(&w.source(&rel(0)), "{\"type\":\"assistant\"}\n");
+            let (stored, ops) = w.counted(&mut Sweeper::default());
+            assert_eq!(stored, [rel(0)]);
+            assert_eq!(w.archived_bytes(&rel(0)), w.len(&rel(0)));
+            counts.push(ops.len());
+        }
+        assert_eq!(counts[0], counts[1], "10 and 1000 transcripts");
+    }
+
+    #[test_id(ttimd0u)]
+    #[test]
+    fn the_pass_after_a_start_stores_transcripts_first_written_while_stopped() {
+        let (w, stopped) = World::archived(3);
+        drop(stopped);
+        append(&w.source("-d-e/new.jsonl"), "{}\n");
+        std::fs::create_dir_all(w.source("-made/s/subagents")).unwrap();
+        append(&w.source("-made/s/subagents/agent.jsonl"), "{}\n");
+        let mut stored = w.pass(&mut Sweeper::default());
+        stored.sort();
+        assert_eq!(stored, ["-d-e/new.jsonl", "-made/s/subagents/agent.jsonl"]);
+    }
+
+    #[test_id(t2go5um)]
+    #[test]
+    fn a_transcript_in_a_directory_made_after_the_start_is_stored_on_the_next_pass_and_so_is_its_growth() {
+        let (w, mut s) = World::archived(3);
+        std::fs::create_dir_all(w.source("-made")).unwrap();
+        append(&w.source("-made/a.jsonl"), "{}\n");
+        assert_eq!(w.pass(&mut s), ["-made/a.jsonl"]);
+        append(&w.source("-made/a.jsonl"), "{}\n");
+        std::fs::create_dir_all(w.source("-made/a/subagents")).unwrap();
+        append(&w.source("-made/a/subagents/agent.jsonl"), "{}\n");
+        let mut stored = w.pass(&mut s);
+        stored.sort();
+        assert_eq!(stored, ["-made/a.jsonl", "-made/a/subagents/agent.jsonl"]);
+    }
+
+    #[test_id(t75yo2h)]
+    #[test]
+    fn a_burst_larger_than_a_pass_is_stored_whole_across_passes_and_across_a_restart() {
+        let n = task::PASS_MAX * 2 + 50;
+        let (w, mut s) = World::archived(n);
+        for i in 0..n {
+            append(&w.source(&rel(i)), "{\"more\":1}\n");
+        }
+        let first = w.pass(&mut s);
+        assert_eq!(first.len(), task::PASS_MAX);
+        drop(s);
+        let mut s = Sweeper::default();
+        let mut all = first;
+        loop {
+            let stored = w.pass(&mut s);
+            if stored.is_empty() {
+                break;
+            }
+            assert!(stored.len() <= task::PASS_MAX);
+            all.extend(stored);
+        }
+        all.sort();
+        assert_eq!(all, (0..n).map(rel).collect::<Vec<_>>());
+    }
+
+    #[test_id(tup95q5)]
+    #[test]
+    fn a_live_transcript_whose_body_is_gone_is_stored_again_after_a_start() {
+        let (w, stopped) = World::archived(3);
+        drop(stopped);
+        std::fs::remove_file(w.p.archive.join("bodies").join(format!("{}.zst", rel(0)))).unwrap();
+        assert_eq!(w.pass(&mut Sweeper::default()), [rel(0)]);
+        assert!(w.p.archive.join("bodies").join(format!("{}.zst", rel(0))).exists());
+    }
+
+    #[test_id(tqpudyh)]
+    #[test]
+    fn an_archive_with_an_index_and_no_records_stores_nothing_it_already_holds() {
+        let (w, stopped) = World::archived(3);
+        drop(stopped);
+        std::fs::remove_file(w.p.archive.join("live.json")).unwrap();
+        std::fs::remove_file(w.p.archive.join("index.counts.json")).unwrap();
+        std::fs::remove_dir_all(w.p.records()).unwrap();
+        let mut s = Sweeper::default();
+        assert!(w.pass(&mut s).is_empty());
+        assert!(w.p.records().join(format!("{}.json", rel(2))).exists());
+    }
+
+    #[test_id(t53ort8)]
+    #[test]
+    fn a_retired_worktrees_directory_is_reclaimed_once_and_not_named_again() {
+        let w = World::unarchived(1);
+        let name = format!("{}sp-gone", archive::prefix(&w.p.worktree_root));
+        let gone = format!("{name}/s.jsonl");
+        std::fs::create_dir_all(w.source(&name)).unwrap();
+        append(&w.source(&gone), "{}\n");
+        age(&w.source(&gone), 10 * DAY);
+        let mut s = Sweeper::default();
+        assert!(w.pass(&mut s).contains(&gone));
+        w.pass(&mut s);
+        assert!(!w.source(&name).exists(), "reclaimed once stored");
+        assert!(s.observe(&w.p).unwrap().dirs.is_empty());
+        assert_eq!(w.archived_bytes(&gone), 3, "its row stays");
+    }
+}
