@@ -1198,6 +1198,27 @@ pub const WRITTEN: &str = "spira_archive_bytes_written";
 
 static WRITTEN_TOTALS: std::sync::Mutex<BTreeMap<&'static str, u64>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// [`store`] as its runner does it, pushing where `e` was composed to.
+pub fn run_store(e: &crate::Effects, p: &archive::Paths, proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, String> {
+    store(p, proc, input, e.world.metrics_endpoint.as_deref())
+}
+
+/// [`index`] as its runner does it, pushing where `e` was composed to.
+pub fn run_index(e: &crate::Effects, p: &archive::Paths) -> Result<String, String> {
+    index(p, e.world.metrics_endpoint.as_deref())
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric(WRITTEN), drive: |hosted, drive| {
+        let dir = drive.settings.world.run_dir.join("composition-archive");
+        let paths = archive::Paths { archive: dir.clone(), projects: dir.join("projects"), default_projects: dir.join("default"), extra: vec![], worktree_root: dir.join("worktree") };
+        std::fs::create_dir_all(paths.pending()).map_err(|e| e.to_string())?;
+        std::fs::write(paths.pending().join("row.json"), r#"{"source":"composition"}"#).map_err(|e| e.to_string())?;
+        run_index(&hosted.effects, &paths).map(|_| ())
+    } }]
+}
+
 fn push_written(endpoint: Option<&str>) {
     let sink = spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-runtime");
     for (kind, bytes) in archive::take_written() {

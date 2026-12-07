@@ -71,7 +71,7 @@
 //!   - `git` (`real.rs:118`)
 //!   - `spira-lc show` / `list` (`real.rs:146,214`)
 //!   - `bead.sh file` / `label add` (`real.rs:162`)
-//! - Keys pinned: `SPIRA_METRICS_ENDPOINT` (`main.rs:56`), `--persona` (default `builder`, `main.rs:21`), `--max-files` (10).
+//! - Keys pinned: `--persona` (default `builder`, `main.rs:21`), `--max-files` (10).
 //!
 //! The catalogue row matches the code: curl, git, spira-lc, bead.sh.
 //!
@@ -97,7 +97,7 @@ pub const FILE_BUMP: &str = "watch.runtime.file_bump";
 pub const METRICS: &str = "watch.runtime.metrics";
 pub const LOG: &str = "watch.runtime.log";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE_BUMP, METRICS, LOG];
-pub const KEYS: &[&str] = &["SPIRA_METRICS_ENDPOINT", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &["SPIRA_RUN"];
 /// The unit argv (`main.rs:21`); no config key carries them today.
 pub const PERSONA: &str = "builder";
 pub const MAX_FILES: usize = 10;
@@ -107,7 +107,6 @@ const OBSERVE_DEADLINE_MS: u64 = 120_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub metrics_endpoint: String,
     pub run: String,
     pub persona: String,
     pub max_files: usize,
@@ -115,7 +114,7 @@ pub struct Config {
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT")?, run: cfg("SPIRA_RUN")?, persona: PERSONA.into(), max_files: MAX_FILES })
+        Ok(Config { run: cfg("SPIRA_RUN")?, persona: PERSONA.into(), max_files: MAX_FILES })
     }
 }
 
@@ -398,14 +397,18 @@ pub fn file_bump(input: &str) -> Result<String, String> {
 }
 
 /// `spira_runtime_watch_cannot_check` (gauge) and `spira_runtime_bumps_filed` (count).
-pub fn metrics(cfg: &Config, input: &str) -> Result<String, String> {
+pub fn metrics(endpoint: Option<&str>, input: &str) -> Result<String, String> {
     use spira_otel::metrics::{MetricsSink, Point};
     let m: Metrics = serde_json::from_str(input).map_err(|e| format!("{METRICS}: {e}"))?;
-    let endpoint = Some(cfg.metrics_endpoint.as_str()).filter(|e| !e.trim().is_empty());
     let sink = MetricsSink::for_component(endpoint, COMPONENT);
     sink.push(&[Point::Gauge { name: "spira_runtime_watch_cannot_check", value: m.cannot_check as f64 }], &[]);
     sink.push(&[Point::Count { name: "spira_runtime_bumps_filed", value: m.filed }], &[]);
     Ok(format!("{} cannot check, {} filed", m.cannot_check, m.filed))
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Metric("spira_runtime_watch_cannot_check"), drive: |hosted, _| run_with(hosted, METRICS, &Metrics { cannot_check: 1, filed: 1 }) }]
 }
 
 /// A `cannot check` line appended to `run/runtime-watch.log`, the `runtime-watch|log` row.

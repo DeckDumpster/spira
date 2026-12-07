@@ -18,6 +18,7 @@ use spira_pub::{PubError, Publisher};
 
 use crate::sink::OtlpSink;
 use crate::sources::forge_catchup::Handles;
+use crate::sources::forge_hook::Counts;
 use crate::{Effects, Settings};
 
 /// How a publisher reaches the broker: the one place a publisher is made, so what a test hands
@@ -49,7 +50,7 @@ impl Default for Dial {
 }
 
 /// What the composition reaches outside `Settings`: the broker, mail, the unit backend, the log
-/// directory and the VM pool. The lifecycle store socket and the metrics endpoint are `Settings`'.
+/// directory, the in-flight marker and the VM pool. The lifecycle store socket and the metrics endpoint are `Settings`'.
 pub struct Edges {
     pub dial: Dial,
     /// The broker heimdall checks each pass.
@@ -61,6 +62,8 @@ pub struct Edges {
     pub debug: bool,
     pub incidents: Box<dyn Incidents>,
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
+    /// Where the engine marks the handler call in progress.
+    pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -70,7 +73,10 @@ pub struct Hosted {
     pub effects: Arc<Effects>,
     pub board: Arc<StatusBoard>,
     pub catchup: Handles,
+    /// The `forge.changed` source's counters.
+    pub forge_counts: Arc<Counts>,
     pub units: Backend,
+    pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -79,6 +85,8 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     let sink = Arc::new(OtlpSink::production(edges.logs, edges.log_queue, metrics, edges.debug));
     let board = Arc::new(StatusBoard::default());
     let catchup = Handles::default();
+    let forge_counts = Arc::new(Counts::pushing_to(MetricsSink::for_component(settings.metrics_endpoint.as_deref(), "spira-runtime")));
+    let base_mail = Arc::new(edges.mail.clone());
     let operator_mail = crate::operator_mail(edges.mail.clone());
     let concierge_mail = crate::concierge_mail(edges.mail);
     let row_host = crate::row_host::RowHost::from_settings(settings, edges.clock.clone(), edges.incidents);
@@ -93,20 +101,26 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         reconciler: Some(settings.reconciler.clone()),
         row_host: Some(Arc::new(row_host)),
         concierge_mail: Some(Arc::new(concierge_mail)),
+        base_mail: Some(base_mail),
         units: Some(edges.units.units()),
         board: Some(board.clone()),
         forge_catchup: Some(catchup.clone()),
         vm_pool: edges.vm_pool,
         ..Effects::default()
     });
-    Hosted { sink, effects, board, catchup, units: edges.units, clock: edges.clock }
+    Hosted { sink, effects, board, catchup, forge_counts, units: edges.units, marker: edges.marker, clock: edges.clock }
 }
 
 impl Hosted {
     /// The sources, not yet started: the unit manager the effects run on is the one `unit.ran` reads.
     pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
-        let forge = crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone() };
+        let forge = self.forge_admit(settings, repos);
         crate::sources::real(cfg, self.units.completions(), self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
+    }
+
+    /// What the `forge.changed` source admits, and where it counts it.
+    pub fn forge_admit(&self, settings: &Settings, repos: std::collections::BTreeSet<String>) -> crate::sources::forge_hook::Admit {
+        crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone(), counts: self.forge_counts.clone() }
     }
 
     /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.
@@ -117,8 +131,8 @@ impl Hosted {
 
     /// The engine over `journal`, writing to this composition's sink and status board, and the
     /// store views its sources read.
-    pub fn boot(&self, settings: &Settings, journal: Arc<dyn Journal>, marker: Arc<dyn Marker>, startup: &Arc<crate::Startup>) -> Result<(Engine, Option<crate::StoreViews>), String> {
-        crate::start_engine(settings, journal, self.clock.clone(), marker, self.sink.clone(), self.board.clone(), startup)
+    pub fn boot(&self, settings: &Settings, journal: Arc<dyn Journal>, startup: &Arc<crate::Startup>) -> Result<(Engine, Option<crate::StoreViews>), String> {
+        crate::start_engine(settings, journal, self.clock.clone(), self.marker.clone(), self.sink.clone(), self.board.clone(), startup)
     }
 
     /// The dispatch loop's options: its own records go to the same sink as the engine's.
@@ -138,6 +152,14 @@ pub enum Delivery {
     Mail { mailbox: &'static str },
     /// A call the unit backend takes, as `<verb> <unit>`.
     Unit(&'static str),
+    /// A time-series row of `family` at the metrics endpoint; `mark` is a value only the drive's row holds.
+    Row { family: &'static str, mark: &'static str },
+    /// A write to the lifecycle store: the answer to `read` holds `holds` once it has happened.
+    Store { write: &'static str, read: &'static [&'static str], holds: &'static str },
+    /// An alert whose subject holds `subject`, in a mailbox under the mail root.
+    Alert { mailbox: &'static str, subject: &'static str },
+    /// A handler call marked in progress and then cleared.
+    Mark,
 }
 
 /// What a drive may do to the world it runs in.
@@ -176,12 +198,36 @@ pub fn components() -> Vec<Component> {
         component("operator mail", crate::watchers::deploy_verdict::declared()),
         component("concierge mail", crate::watchers::reconciler_flow::declared()),
         component("unit manager", unit_declared()),
-        component("forge", vec![]),
+        component("engine marker", marker_declared()),
+        component("forge", crate::api_budget::declared()),
         component("topic feed condition", crate::watchers::topic_feed::declared()),
-        component("sources", vec![]),
+        component("sources", crate::sources::forge_hook::declared()),
+        component("archive sweep", crate::tasks::c::sweep_archive::declared()),
+        component("watch.runtime", crate::tasks::d::watch_runtime::declared()),
+        component("watch.perf", crate::tasks::d::watch_perf::declared()),
+        component("watch.dwarf_usage", crate::tasks::e::watch_dwarf_usage::declared()),
+        component("watch.unit_usage", crate::tasks::e::watch_unit_usage::declared()),
+        component("watch.transitions", crate::tasks::e::watch_transitions::declared()),
+        component("sentinel.call", crate::tasks::a::sentinel_call::declared()),
+        component("sentinel.pass", crate::tasks::a::sentinel_pass::declared()),
+        component("flow.watch status", crate::watchers::reconciler_flow::status_declared()),
+        component("duties", crate::tasks::f::duties::declared()),
+        component("batcher.local pause ask", crate::tasks::a::batcher_local::declared()),
+        component("incident.alarms", crate::tasks::b::incident_alarms::declared()),
+        component("incident.probe", crate::tasks::e::incident_probe::declared()),
         component("status board", vec![]),
         component("vm pool", vec![]),
     ]
+}
+
+/// The engine's turns mark each handler call at the marker the composition was given.
+fn marker_declared() -> Vec<Declared> {
+    vec![Declared { delivers: Delivery::Mark, drive: |hosted, drive| (drive.turns)(hosted) }]
+}
+
+/// Runs `effect` with `input` as the engine would, for a drive.
+pub fn run_with(hosted: &Hosted, effect: &str, input: &impl serde::Serialize) -> Result<(), String> {
+    hosted.run(effect, &serde_json::to_string(input).map_err(|e| e.to_string())?).map(|_| ())
 }
 
 /// Runs `effect` with one topic to publish, as the tasks that publish retained topics ask.

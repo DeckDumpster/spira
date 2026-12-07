@@ -146,20 +146,24 @@ pub fn observe() -> Result<String, String> {
 /// `alarms_pass::probe` through the primary path alone, in-process: the mail environment and
 /// `bdq` as `incident page` built them (`incident/src/main.rs:257-262`). Refuses any mailbox but
 /// the probe's own; the outcome body is the line the loop printed.
-pub fn send(input: &str) -> Result<String, String> {
+pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| format!("{SEND}: bad input: {e}"))?;
     if s.mailbox != MAILBOX {
         return Err(format!("{SEND}: refused: mailbox {} is not {MAILBOX}", s.mailbox));
     }
-    let config = Config::pinned()?;
-    let env = mail::env::Env::load()?;
+    let env = e.base_mail.as_deref().ok_or("no mail environment configured")?.clone();
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
     let primary = incident::alarms_pass::MailPrimary { env, bd };
     let host = incident::intake::hostname();
-    match incident::alarms_pass::probe_primary(&primary, &runtime::ports::WallClock, std::path::Path::new(&config.run), &host, &s.mailbox) {
+    match incident::alarms_pass::probe_primary(&primary, &runtime::ports::WallClock, &e.world.run_dir, &host, &s.mailbox) {
         Ok(id) => Ok(format!("probe delivered as {id}")),
         Err(e) => Err(format!("probe FAILED: {e}")),
     }
+}
+
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared { delivers: Delivery::Alert { mailbox: MAILBOX, subject: SUBJECT }, drive: |hosted, _| run_with(hosted, SEND, &Send { key: "composition".into(), mailbox: MAILBOX.into(), subject: SUBJECT.into(), body: BODY.into() }) }]
 }
 
 pub struct IncidentProbe {
