@@ -43,7 +43,7 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 
 | Row | Gap (unit) | One step |
 |---|---|---|
-| `units` | declared units not running | `systemctl --user restart` or `enable` of one unit; a unit a live release activation waits on is deliberate, and a query that cannot be answered reads unknown |
+| `units` | declared units not running | `systemctl --user start` or `enable` of one unit; a unit a live release activation waits on is deliberate, and a query that cannot be answered reads unknown |
 | `fleet` | builders short of the claimable work, bounded by `SPIRA_MAX_LIVE_DWARVES` | one call of the scheduler for builders |
 | `lc-orphans` | items in delivery with no open batch | `spira-lc requeue-orphans --apply --only <item>` |
 | `batch-landed` | green batches whose head is on the land ref | `spira-lc land` of one batch |

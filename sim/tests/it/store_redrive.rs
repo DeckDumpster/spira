@@ -183,8 +183,9 @@ impl Host for Manager {
 }
 
 /// A hand `restart` of the running store server, then the reconciler's unit row woken by the
-/// unit's change `after_ms` later, its remedy applied to the unit. Returns the starts made.
-fn restart_watched_by_the_reconciler(after_ms: u64) -> (Vec<u64>, State) {
+/// unit's change `after_ms` later, its remedy applied to the unit. Returns what the reconciler
+/// asked systemd for, and the starts made.
+fn restart_watched_by_the_reconciler(after_ms: u64) -> (Vec<String>, Vec<u64>, State) {
     let dir = testkit::TempDir::new("store-redrive");
     let asked = dir.path().join("asked");
     let systemctl = dir.path().join("systemctl");
@@ -236,21 +237,30 @@ fn restart_watched_by_the_reconciler(after_ms: u64) -> (Vec<u64>, State) {
     clock.advance_to(after_ms);
     unit.lock().unwrap().advance(after_ms);
     engine.wake(&Wake::Unit(STORE.into()));
-    for line in std::fs::read_to_string(&asked).unwrap_or_default().lines() {
+    let asked: Vec<String> = std::fs::read_to_string(&asked)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for line in &asked {
         let (verb, named) = line.split_once(' ').unwrap();
         assert_eq!(named, STORE);
         unit.lock().unwrap().verb(verb, clock.now_ms());
     }
     let mut unit = unit.lock().unwrap();
     unit.advance(10 * SECOND);
-    (unit.starts.clone(), unit.state)
+    (asked, unit.starts.clone(), unit.state)
 }
 
 #[test_id(tcm698r)]
 #[test]
 fn one_restart_of_the_store_server_is_one_start_though_the_reconciler_sees_it_mid_job() {
     for (phase, after_ms) in [("stopping", 10), ("starting", 100)] {
-        let (starts, state) = restart_watched_by_the_reconciler(after_ms);
+        let (asked, starts, state) = restart_watched_by_the_reconciler(after_ms);
+        assert!(
+            asked.iter().any(|a| a.ends_with(STORE)),
+            "positive control: the reconciler acted while {phase}"
+        );
         assert_eq!(
             (starts.len(), state),
             (1, State::Active),

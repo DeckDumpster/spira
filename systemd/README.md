@@ -61,7 +61,8 @@ when the scheduler is wedged or absent.
 - **Placeholders.** `@SPIRA_PROD_ROOT@/bin/<name>` names a binary of the active release and
   `@SPIRA_PROD@/<name>.sh` or `@SPIRA_HOME@/<name>.sh` a script in its `spira/` directory.
 - **Restart limits.** Long-running services carry `StartLimitIntervalSec` and `StartLimitBurst`, so a unit
-  that cannot start ends in the failed state rather than looping.
+  that cannot start ends in the failed state rather than looping. The store servers (`lc-serve.service`,
+  `spira-lc.service`) are the exception: `StartLimitIntervalSec=0`, so they are redriven for as long as they fail.
 - **`[X-Spira]` and `X-Spira-*` lines.** These are read by the harness, not by systemd.
   `Plane=observability` marks a unit that is not part of the work path. `X-Spira-StartWhenChanged=` lists
   source paths whose change makes activation start the unit once. Activation restarts every running

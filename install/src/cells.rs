@@ -363,6 +363,9 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
     assert!(limiter_problem("[Unit]\nStartLimitBurst=3\n[Service]\nRestart=always\nRestartSec=1\nStartLimitIntervalSec=60\n").is_err(), "limit directives under [Service] are ignored");
     let restarting: Vec<&(String, String)> = units.iter().filter(|(_, t)| matches!(setting(t, "Restart"), Some("always" | "on-failure"))).collect();
     assert!(!restarting.is_empty(), "positive control: a restarting unit exists");
+    for store in STORE_SERVERS {
+        assert!(restarting.iter().any(|(n, _)| n == store), "{store} has no Restart=: nothing would redrive it");
+    }
     // The store server alone has no limiter: every caller needs it, and a tripped limiter leaves it
     // failed with nothing to start it, so it is redriven at RestartSec for as long as it fails.
     for (n, text) in restarting {
