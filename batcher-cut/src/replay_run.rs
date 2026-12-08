@@ -90,6 +90,8 @@ pub struct Done {
     pub ejected: Vec<String>,
     /// Each ejection that carried its own evidence, as `(member, line)`.
     pub evidence: Vec<(String, String)>,
+    /// The suites of each incident the round would have filed.
+    pub incidents: Vec<Vec<String>>,
     pub head: String,
 }
 
@@ -282,7 +284,9 @@ impl RoundOps for ReplayOps {
     fn base_moved(&mut self, _: &[Member]) -> Result<Option<(String, Vec<Member>)>, String> {
         Ok(None)
     }
-    fn incident(&mut self, _: &str, _: &[String]) {}
+    fn incident(&mut self, _: &str, suites: &[String], _: &str) {
+        self.done.borrow_mut().incidents.push(suites.to_vec());
+    }
     fn disable_flips(&mut self, tests: &[(String, String)]) -> Result<(), String> {
         let ids: Vec<&str> = tests.iter().map(|(t, _)| t.as_str()).collect();
         Err(format!(

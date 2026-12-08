@@ -311,6 +311,9 @@ pub struct MendingEvent {
     pub actor: String,
 }
 
+/// The last line `close-ended` writes on a failure whose batch ended under it.
+pub const BATCH_CLOSED: &str = "the batch closed; the failure ended with it";
+
 /// Actors that may record an outcome for a failure no mender picked.
 pub fn may_settle_unpicked(actor: &str) -> bool {
     matches!(actor, "concierge" | "operator")
