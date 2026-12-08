@@ -73,11 +73,12 @@ Arguments:
   --default "<what you would do by default>"
   --class <permissions|policy|destructive|design>   (operator only)
   --class-basis "<why it is that class>"   (operator only)
-  [--to concierge]   (takes no --class or --class-basis)
+  --read "<what was read and why it does not answer>"   (operator only: the approved designs, operator rulings and statutes you read)
+  [--to concierge]   (takes no --class, --class-basis or --read)
 Checks:
   - the bead is the bound one
   - a default is given
-  - a question for the operator has a class and a class basis; one for the Concierge has neither
+  - a question for the operator has a class, a class basis and what was read; one for the Concierge has none of them
 
 ### work ack
 Records your answer to a live amendment of the bead.
@@ -363,7 +364,7 @@ Arguments:
   --default <what you would do>
   [--to operator|concierge]   (default operator)
   --class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)
-  --body-file -
+  --body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)
 Checks:
   - the broker's allow row for your persona names this verb
 

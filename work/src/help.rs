@@ -269,14 +269,14 @@ pub static ENTRIES: &[Entry] = &[
         ],
         refusals: &[],
     },
-    lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -"]),
+    lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
     Entry {
         verb: "blocked",
         group: Group::Ask,
         does: "Holds your bead and files the ask in one step.",
         when: "You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.",
-        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>   (operator only)", "--class-basis \"<why it is that class>\"   (operator only)", "[--to concierge]   (takes no --class or --class-basis)"],
-        checks: &["the bead is the bound one", "a default is given", "a question for the operator has a class and a class basis; one for the Concierge has neither"],
+        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>   (operator only)", "--class-basis \"<why it is that class>\"   (operator only)", "--read \"<what was read and why it does not answer>\"   (operator only: the approved designs, operator rulings and statutes you read)", "[--to concierge]   (takes no --class, --class-basis or --read)"],
+        checks: &["the bead is the bound one", "a default is given", "a question for the operator has a class, a class basis and what was read; one for the Concierge has none of them"],
         refusals: &[],
     },
     Entry {

@@ -2199,7 +2199,7 @@ fn not_a_question(text: &str) -> Option<String> {
         .then(|| format!("{text:?} is not a question"))
 }
 
-const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
+const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" --read \"<what was read and why it does not answer>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
 
 /// Whose mailbox a dwarf's question goes to: a decision is the operator's, running the loop is the Concierge's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2260,8 +2260,8 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     let from = format!("{actor} <{actor}@spira>");
     let sent = match to {
         AskTo::Concierge => {
-            if given("--class") || given("--class-basis") {
-                return (CANNOT_TELL, format!("work blocked: --class and --class-basis are the operator's; a Concierge question has no class; {BLOCKED_USAGE}"));
+            if given("--class") || given("--class-basis") || given("--read") {
+                return (CANNOT_TELL, format!("work blocked: --class, --class-basis and --read are the operator's; a Concierge question takes none of them; {BLOCKED_USAGE}"));
             }
             crate::bd::ask_concierge(
                 &from,
@@ -2282,9 +2282,13 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
                         )
                     })
             };
-            let (class, class_basis) = match (required("--class"), required("--class-basis")) {
-                (Ok(c), Ok(b)) => (c, b),
-                (Err(e), _) | (_, Err(e)) => return e,
+            let (class, class_basis, read) = match (
+                required("--class"),
+                required("--class-basis"),
+                required("--read"),
+            ) {
+                (Ok(c), Ok(b), Ok(r)) => (c, b, r),
+                (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
             };
             crate::bd::ask_operator_classed(
                 &from,
@@ -2292,7 +2296,7 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
                 &default,
                 Some(&class),
                 bead_id,
-                &blocked_ask_body(question, &default, &class_basis),
+                &blocked_ask_body(question, &default, &class_basis, &read),
             )
         }
     };
@@ -2315,9 +2319,9 @@ fn question_body(question: &str, default: &str) -> String {
     format!("## Question\n{question}\n\n## Default\n{default}\n")
 }
 
-fn blocked_ask_body(question: &str, default: &str, class_basis: &str) -> String {
+fn blocked_ask_body(question: &str, default: &str, class_basis: &str, read: &str) -> String {
     format!(
-        "{}\n## Class basis\n{class_basis}\n",
+        "{}\n## Class basis\n{class_basis}\n\n## What was read\n{read}\n",
         question_body(question, default)
     )
 }
@@ -3018,7 +3022,9 @@ fn supersede_ask_body(
          ## Default\n\
          Confirm the supersede: the bead's work already landed under its successor.\n\n\
          ## Class basis\n\
-         Retiring a bead as superseded is terminal, and only the groomer or the operator may confirm it.\n"
+         Retiring a bead as superseded is terminal, and only the groomer or the operator may confirm it.\n\n\
+         ## What was read\n\
+         law-escalate-decisions-not-problems and the supersede duty: the duty confirms a successor that has landed without asking, and this one is not recorded as landed, so neither decides it.\n"
     )
 }
 
@@ -6826,6 +6832,7 @@ mod tests {
             "## Question\n",
             "## Default\n",
             "## Class basis\n",
+            "## What was read\n",
         ] {
             assert!(body.contains(want), "{want:?} missing from {body}");
         }
@@ -6861,7 +6868,12 @@ mod tests {
     #[test]
     fn a_blocked_ask_is_one_mail_delivers_to_the_operator() {
         let (question, default) = ("Has the Control run passed?", "wait for it");
-        let body = super::blocked_ask_body(question, default, "retiring a running unit is policy");
+        let body = super::blocked_ask_body(
+            question,
+            default,
+            "retiring a running unit is policy",
+            "no statute names this unit",
+        );
         assert_eq!(
             mail::cmds::operator_refusal("question", default, "policy", &body, ""),
             None,
@@ -6988,6 +7000,48 @@ mod tests {
         }
     }
 
+    #[test_id(t1qwwiy)]
+    #[test]
+    fn a_blocked_ask_to_the_operator_states_what_was_read_or_is_not_sent() {
+        let dir = testkit::TempDir::new("blocked-what-was-read");
+        let sent = dir.path().join("sent");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(&mail, &format!("#!/bin/sh\ncat > '{}'\n", sent.display()));
+        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let blocked = |extra: &[&str]| {
+            let args: Vec<String> = [
+                "Has the Control run passed?",
+                "--default",
+                "wait for it",
+                "--class",
+                "policy",
+                "--class-basis",
+                "it is policy",
+            ]
+            .iter()
+            .chain(extra)
+            .chain(&["--actor", "builder"])
+            .map(|a| a.to_string())
+            .collect();
+            super::cmd_blocked("sp-x", &args)
+        };
+        for extra in [&[][..], &["--read", " "], &["--read"]] {
+            let (code, out) = blocked(extra);
+            assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
+            assert!(
+                out.contains("--read is required;") && out.ends_with(super::BLOCKED_USAGE),
+                "{extra:?}: {out}"
+            );
+            assert!(!sent.exists(), "{extra:?}");
+        }
+        blocked(&["--read", "the round design covers reds, not this"]);
+        let body = std::fs::read_to_string(&sent).unwrap();
+        assert!(
+            body.contains("## What was read\nthe round design covers reds, not this\n"),
+            "{body}"
+        );
+    }
+
     #[test_id(tphowxs)]
     #[test]
     fn a_blocked_call_to_the_concierge_with_a_class_or_an_unknown_recipient_sends_nothing() {
@@ -6999,7 +7053,8 @@ mod tests {
             &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
         );
         let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
-        let calls: [&[&str]; 6] = [
+        let calls: [&[&str]; 7] = [
+            &["--to", "concierge", "--read", "the statutes"],
             &[
                 "--to",
                 "concierge",

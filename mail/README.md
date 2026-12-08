@@ -73,7 +73,9 @@ before all pass.
 2. Mail to the operator that looks like a test (`probe`, `deleteme`, `plumbing test`, `test ping`) is
    refused.
 3. The operator's door. Kinds `question` and `decision` need `--class`, `--default` and filled sections
-   `## Question`, `## Default` and `## Class basis`. Kind `report` needs `--requested-by`. Kind `alert` needs
+   `## Question`, `## Default`, `## Class basis` and `## What was read` (the approved designs, operator
+   rulings and statutes the sender read, and why none of them answers the question; it only has to be
+   filled). Kind `report` needs `--requested-by`. Kind `alert` needs
    the operator override. The door judges the kind before anything else, and no flag admits another kind:
    `--digest` does not, and neither does the override. The override (`SPIRA_MAIL_OPERATOR_CONSIDERED`)
    waives the ask rules for a `question` or `decision` and admits an `alert`; a `report` needs
