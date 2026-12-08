@@ -1460,6 +1460,99 @@ mod tests {
         assert!(!kept.join("libstale.rlib").exists());
     }
 
+    /// A tree of one commit, a donor slot at `root/<slot>` holding both builds, and a record.
+    fn donor(t: &Path, slot: &str, record: bool) -> (PathBuf, String) {
+        let tree = t.join("tree");
+        if !tree.exists() {
+            fs::create_dir_all(&tree).unwrap();
+            git(&tree, &["init", "-q"]);
+            fs::write(tree.join("f"), "1").unwrap();
+            git(&tree, &["add", "."]);
+            git(&tree, &["commit", "-qm", "base"]);
+        }
+        let beside = t.join("root").join(slot);
+        built(&beside.join("debug"));
+        built(&beside.join(NESTED).join("debug"));
+        if record {
+            fs::write(beside.join(RECORD[0]), "").unwrap();
+        }
+        (tree.clone(), git(&tree, &["rev-parse", "HEAD"]))
+    }
+
+    fn empty_dest(root: &Path) -> PathBuf {
+        let dest = root.join("dest/debug");
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(dest.parent().unwrap().join(NESTED)).unwrap();
+        dest
+    }
+
+    #[test_id(tbg4v6v)]
+    #[test]
+    fn a_builders_nested_build_is_copied_into_the_pool_and_adopted_from_it() {
+        let t = testkit::TempDir::new("gate-warm-nested-copy");
+        let root = t.path().join("root");
+        let (tree, _) = donor(t.path(), "builder", true);
+        let said = donate_copy(&root, "r", &root.join("builder"), &tree, 1 << 20, &|_| true);
+        assert!(said.is_some());
+        let dest = empty_dest(&root);
+        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        let nested = root.join("dest").join(NESTED);
+        assert!(nested.join("debug/deps/libx.rlib").is_file());
+    }
+
+    #[test_id(tia0ovg)]
+    #[test]
+    fn a_nested_build_with_no_record_to_judge_it_is_not_adopted() {
+        let t = testkit::TempDir::new("gate-warm-nested-norecord");
+        let root = t.path().join("root");
+        let (tree, commit) = donor(t.path(), "a", false);
+        assert!(donate(&root, "r", &root.join("a/debug"), &commit, &tree));
+        let dest = empty_dest(&root);
+        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        assert!(dest.join("deps/libx.rlib").is_file());
+        let nested = root.join("dest").join(NESTED);
+        assert!(!nested.join("debug").exists());
+    }
+
+    #[test_id(tpqj7sk)]
+    #[test]
+    fn a_nested_unit_bound_to_the_donors_path_is_purged_and_a_discard_empties_the_nested_build() {
+        let t = testkit::TempDir::new("gate-warm-nested-purge");
+        let root = t.path().join("root");
+        let elsewhere = t.path().join("w/.gate.h.a");
+        for (slot, cleans) in [("a", true), ("b", false)] {
+            let (tree, commit) = donor(t.path(), slot, true);
+            let deps = root.join(slot).join(NESTED).join("debug/deps");
+            fs::write(
+                deps.join("bound-aaaa.d"),
+                format!(
+                    "x: l.rs\n\n# env-dep:CLIPPY_CONF_DIR={}/c\n",
+                    elsewhere.display()
+                ),
+            )
+            .unwrap();
+            fs::write(deps.join("libbound-aaaa.rmeta"), "x").unwrap();
+            assert!(donate(
+                &root,
+                "r",
+                &root.join(slot).join("debug"),
+                &commit,
+                &elsewhere
+            ));
+            let dest = empty_dest(&root);
+            let clean = |_: &Path| match cleans {
+                true => Ok(()),
+                false => Err("no".to_string()),
+            };
+            warm_start(&root, "r", &dest, &tree, &|_| false, &clean).unwrap();
+            let nested = root.join("dest").join(NESTED);
+            assert!(!nested.join("debug/deps/libbound-aaaa.rmeta").exists());
+            assert_eq!(nested.join("debug/deps/libx.rlib").is_file(), cleans);
+            assert!(nested.is_dir(), "the tree's link still resolves");
+            fs::remove_dir_all(root.join("dest")).unwrap();
+        }
+    }
+
     #[test_id(tiffd0i)]
     #[test]
     fn a_finished_tree_donates_the_directory_its_link_points_at() {

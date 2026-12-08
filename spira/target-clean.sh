@@ -191,18 +191,32 @@ units_of() {
     printf '%s\n' "$d"
   done
 }
-# Remove every member's units and the record: the dependencies stay warm.
-drop_workspace_units() {
-  local m name u names=()
+# remove_member_units: every member's units in every profile; the members that lost one are left
+# in member_units, and unit_bytes and unit_files count what went.
+remove_member_units() {
+  local m name u hit
+  member_units=()
   unit_bytes=0
   unit_files=0
   for m in "${members[@]}"; do
     name="$(package_name "$m")"
     [ -n "$name" ] || continue
+    hit=""
     while IFS= read -r u; do
+      [ -n "$u" ] || continue
       remove_unit "$u" || return 1
+      hit=1
     done < <(units_of "$name")
-    names+=("$name")
+    [ -z "$hit" ] || member_units+=("$name")
+  done
+}
+# Remove every member's units and the record: the dependencies stay warm.
+drop_workspace_units() {
+  local m name names=()
+  remove_member_units || return 1
+  for m in "${members[@]}"; do
+    name="$(package_name "$m")"
+    [ -z "$name" ] || names+=("$name")
   done
   rm -f "$BUILT" 2>/dev/null && record_gone clean-failed 2>/dev/null || return 1
   add_act failed-clean "" '[]' "$(json_list "${names[@]}")" "$unit_bytes" "$unit_files"
@@ -279,14 +293,8 @@ clean_all() {
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
     { record_gone clean-failed; fail workspace-clean "$clean_error"; }
   # cargo clean reaches this target's profiles, not a build directory nested in it.
-  local m name u
-  for m in "${members[@]}"; do
-    name="$(package_name "$m")"
-    [ -n "$name" ] || continue
-    while IFS= read -r u; do
-      [ -z "$u" ] || remove_unit "$u" || { record_gone clean-failed; fail workspace-clean "$remove_error"; }
-    done < <(units_of "$name")
-  done
+  remove_member_units || { record_gone clean-failed; fail workspace-clean "$remove_error"; }
+  add_units_act nested-units "${member_units[@]}"
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }

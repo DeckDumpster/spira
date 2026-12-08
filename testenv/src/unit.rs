@@ -534,12 +534,12 @@ pub fn write_sandbox_run(
         &deny,
         "debug",
     );
+    let mut words = spira_config::unit_tier::wrapper_build_words(None);
+    if selects_unifier(&crates) {
+        words.push_str(&format!(" -p {}", spira_config::unit_tier::UNIFIER_PACKAGE));
+    }
     let wrapper: String = std::iter::once("cargo".to_string())
-        .chain(
-            spira_config::unit_tier::wrapper_build_words(None)
-                .split_whitespace()
-                .map(String::from),
-        )
+        .chain(words.split_whitespace().map(String::from))
         .map(|w| format!("{w}\n"))
         .collect();
     let run = format!(
@@ -553,6 +553,12 @@ pub fn write_sandbox_run(
         std::fs::write(tree.join(rel), body).map_err(|e| format!("cannot write {rel}: {e}"))?;
     }
     Ok(())
+}
+
+fn selects_unifier(crates: &[String]) -> bool {
+    crates
+        .iter()
+        .any(|c| c == spira_config::unit_tier::UNIFIER_PACKAGE)
 }
 
 pub fn workspace_metadata(tree: &Path) -> Result<String, String> {
@@ -606,10 +612,11 @@ fn write_picked(tree: &Path, meta: &str, mut picked: Picked) -> Result<Picked, S
     std::fs::create_dir_all(path.parent().unwrap_or(tree))
         .and_then(|_| std::fs::write(&path, body))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let bins: String = test_bins(meta, crates)?
-        .iter()
-        .map(|c| format!("{c}\n"))
-        .collect();
+    let mut built = test_bins(meta, crates)?;
+    if !built.is_empty() && selects_unifier(crates) {
+        built.push(spira_config::unit_tier::UNIFIER_PACKAGE.into());
+    }
+    let bins: String = built.iter().map(|c| format!("{c}\n")).collect();
     let path = bins_path(tree);
     std::fs::write(&path, bins).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let words: String = gate::compose::unit_build_words(crates)
@@ -953,6 +960,42 @@ mod tests {
         );
         let e = write_named(tree, &["nosuch".to_string()], None).unwrap_err();
         assert!(e.contains("nosuch"), "{e}");
+    }
+
+    #[test_id(tz1fr95)]
+    #[test]
+    fn every_cargo_call_the_tier_writes_selects_the_workspaces_unifier() {
+        let u = spira_config::unit_tier::UNIFIER_PACKAGE;
+        let t = testkit::TempDir::new("testenv-unit-unifier");
+        let tree = t.path();
+        std::fs::write(
+            tree.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\", \"unify\"]\n",
+        )
+        .unwrap();
+        for (dir, name, rest) in [
+            ("a", "a", "[package.metadata.spira]\ntest-bins = [\"b\"]\n"),
+            ("b", "b", ""),
+            ("unify", u, ""),
+        ] {
+            std::fs::create_dir_all(tree.join(dir).join("src")).unwrap();
+            std::fs::write(
+                tree.join(dir).join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}"
+                ),
+            )
+            .unwrap();
+            std::fs::write(tree.join(dir).join("src/lib.rs"), "").unwrap();
+        }
+        write_named(tree, &["a".to_string()], None).unwrap();
+        let meta = workspace_metadata(tree).unwrap();
+        write_sandbox_run(tree, &meta, (1, 1), (1, 1), 1).unwrap();
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+        assert_eq!(read(crates_path(tree)), format!("a\n{u}\n"));
+        assert_eq!(read(bins_path(tree)), format!("b\n{u}\n"));
+        let wrapper = read(tree.join(WRAPPER_REL));
+        assert!(wrapper.contains(&format!("-p\n{u}\n")), "{wrapper}");
     }
 
     #[test_id(tzngm9p)]

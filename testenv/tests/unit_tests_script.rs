@@ -366,6 +366,12 @@ fn a_whole_workspace_clean_drops_the_members_units_in_a_build_directory_nested_i
     let said = f.run_expecting(&target, Some(0));
     assert!(!nested.join("crate-a-0123456789abcdef").exists(), "{said}");
     assert!(nested.join("serde-0123456789abcdef").exists(), "{said}");
+    let copy = f.tree.join("target/unit-tests.clean.json");
+    let report = spira_config::build_dir::clean_report_at(&copy).expect("the copy parses");
+    assert!(
+        report.acts.iter().any(|a| a.branch == "nested-units"),
+        "{said}"
+    );
 }
 
 /// A sandboxed run as testenv prepares it, then what its test step ran: each `cargo` call, and

@@ -20,7 +20,8 @@ None.
 macro resolves, which cargo keeps apart, and `build.rs` is what makes cargo read that table. An entry is needed
 when a package of the registry can be built with fewer features than `cargo tree --workspace -e normal,build,dev
 -f '{p} {f}'` shows for it: compare that with `cargo tree -p <member> -p spira-unify`. The `dep-features-aligned`
-fence holds every other member that names one of these dependencies to the same features.
+fence holds every other member that names one of the `[dependencies]` entries to the same features; it does not
+read `[build-dependencies]`.
 
 ## How it fails
 

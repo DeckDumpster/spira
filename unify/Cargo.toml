@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 license.workspace = true
 
-[package.metadata.spira]
-feature-unifier = true
-
 [lib]
 doctest = false
 
