@@ -995,7 +995,7 @@ impl Rig {
             .expect("the service's registrations open")
             .with_sweep(MIN, Arc::new(StoreRev(self.world.clone())));
         let rev = runtime::changes::Changes::rev(&StoreRev(self.world.clone())).unwrap_or(0);
-        spira_runtime::fixture::start_causes(&mut engine, &settings, rev);
+        spira_runtime::start_causes(&mut engine, &settings, rev);
         let mut sources = Sources::default();
         sources
             .register(Box::new(spira_runtime::sources::units::scripted(

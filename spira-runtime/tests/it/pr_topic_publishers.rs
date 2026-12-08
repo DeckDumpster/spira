@@ -121,7 +121,7 @@ fn drive() -> Vec<Ask> {
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let script = vec![
         (NOW + STEP, delivery("pr-opened", ForgeKind::PullRequest)),
         (NOW + 2 * STEP, delivery("check-red", ForgeKind::Check)),

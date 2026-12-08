@@ -51,7 +51,7 @@ fn idle_tick(registry_landed: serde_json::Value) -> Vec<(String, String)> {
     )
     .unwrap();
     let mut engine = under_a_sweep(engine);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     d.run_until(NOW + 10_000).unwrap();
     let ran = runner

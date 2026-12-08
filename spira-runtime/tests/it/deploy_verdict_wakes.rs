@@ -165,7 +165,7 @@ fn drive(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge>
     .unwrap()
     .with_sweep(3_600_000, changes)
     .with_forge_repos([REPO.to_string()].into());
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

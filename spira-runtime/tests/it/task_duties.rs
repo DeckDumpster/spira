@@ -334,7 +334,7 @@ impl World {
         let mut engine = engine
             .with_sweep(SWEEP_MS, changes.clone())
             .with_status_board(board.clone());
-        spira_runtime::fixture::start_causes(&mut engine, &s, rev);
+        spira_runtime::start_causes(&mut engine, &s, rev);
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Runner(model.clone())));
         World {
             d,

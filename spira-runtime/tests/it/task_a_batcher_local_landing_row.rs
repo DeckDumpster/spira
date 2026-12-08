@@ -126,7 +126,7 @@ fn tick_on_row_landed(row: &str, settled: &str, landed: bool) -> (Vec<String>, V
     )
     .unwrap()
     .with_sweep(60_000, changes);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     for pass in 0..3u64 {
         d.run_until(NOW + 60_000 * (pass + 1)).unwrap();

@@ -168,6 +168,26 @@ pub fn declare_tasks(engine: &mut Engine) {
     }
 }
 
+/// What a start gives an engine under its sweep, for a driver with no sources to give it: every
+/// row's tick, each declared file once, and the store views' first load at `rev`.
+pub fn start_causes(engine: &mut Engine, s: &Settings, rev: u64) {
+    use runtime::Executor;
+    declare_tasks(engine);
+    let files = sources::files::at_start(&tasks::watched_files(s));
+    let store = runtime::StoreChanged {
+        rev,
+        keys: vec![],
+        reload: true,
+        after: None,
+        unmoved: vec![],
+    };
+    for sub in [files.submit(), store.submit()] {
+        engine
+            .submit(&sub.id, &sub.stream, sub.kind)
+            .expect("a start's causes are accepted");
+    }
+}
+
 pub const BOOT_RETRY_FIRST_MS: u64 = 250;
 pub const BOOT_RETRY_CEILING_MS: u64 = 1_000;
 

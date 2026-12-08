@@ -104,7 +104,7 @@ fn asked_when(check: (queue_step::Check, &'static str)) -> Vec<(String, String)>
     )
     .unwrap();
     let mut engine = under_a_sweep(engine);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + queue_step::CADENCE_MS + 30_000).unwrap();
 

@@ -147,7 +147,7 @@ fn drive_world(world: World, writes: Vec<(u64, Submit)>, until: u64) -> Arc<Worl
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

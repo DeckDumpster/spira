@@ -573,7 +573,7 @@ fn publish_reads_the_forge_only_on_a_forge_cause() {
     .unwrap()
     .with_sweep(86_400_000, changes)
     .with_forge_repos(["acme/widgets".to_string()].into());
-    spira_runtime::fixture::start_causes(&mut engine, &settings, 2);
+    spira_runtime::start_causes(&mut engine, &settings, 2);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

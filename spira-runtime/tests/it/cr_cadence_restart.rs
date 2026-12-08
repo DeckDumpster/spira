@@ -52,7 +52,7 @@ fn run_for_a_while(journal: Arc<MemJournal>, from: u64) -> (usize, usize) {
     )
     .unwrap();
     let mut engine = under_a_sweep(engine);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     VirtualDriver::new(engine, clock, runner.clone())
         .run_until(from + 60_000)
         .unwrap();

@@ -100,7 +100,7 @@ fn boot(
     )
     .unwrap();
     let mut engine = under_a_sweep(engine);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(seen.clone())))
 }
 

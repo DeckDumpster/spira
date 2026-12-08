@@ -163,7 +163,7 @@ impl World {
         let engine = Engine::open(journal, clock, registrations(&self.settings), 7)
             .expect("the service's registrations open");
         let mut engine = engine.with_sweep(self.settings.sweep_secs * 1000, self.changes.clone());
-        spira_runtime::fixture::start_causes(&mut engine, &self.settings, 1);
+        spira_runtime::start_causes(&mut engine, &self.settings, 1);
         engine
     }
 }

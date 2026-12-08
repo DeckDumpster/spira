@@ -124,7 +124,7 @@ fn run_with(script: Script, deliveries: Vec<(u64, Submit)>, until: u64) -> Vec<A
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    spira_runtime::fixture::start_causes(&mut engine, &settings, 1);
+    spira_runtime::start_causes(&mut engine, &settings, 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

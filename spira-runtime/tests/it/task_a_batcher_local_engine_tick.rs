@@ -110,7 +110,7 @@ fn tick_on_stored_row(poisoned: bool) {
     )
     .unwrap();
     let mut engine = under_a_sweep(engine);
-    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
+    spira_runtime::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + 60_000).unwrap();
 

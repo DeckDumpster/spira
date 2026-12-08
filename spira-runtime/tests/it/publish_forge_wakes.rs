@@ -252,7 +252,7 @@ fn run_failing(
     .unwrap()
     .with_sweep(3_600_000, changes)
     .with_forge_repos([REPO.to_string()].into());
-    spira_runtime::fixture::start_causes(&mut engine, &settings, 2);
+    spira_runtime::start_causes(&mut engine, &settings, 2);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(
