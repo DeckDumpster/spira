@@ -882,10 +882,11 @@ impl World for Fake {
         (self.cite.get(), "abc cites sp-nope".into())
     }
     fn sweep(&self, _: &Path, _: &Path) {}
-    fn yield_sh(&self, _: &Path, run: &str, args: &[&str]) {
+    fn yield_sh(&self, _: &Path, run: &str, args: &[&str]) -> String {
         let mut v = vec![run.to_string()];
         v.extend(args.iter().map(|s| s.to_string()));
         self.yields.borrow_mut().push(v);
+        String::new()
     }
     fn lc_prior_failures(&self, since: i64) -> Result<Vec<(String, String)>, String> {
         self.prior_since.borrow_mut().push(since);
@@ -9006,7 +9007,7 @@ fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_record
         ),
     )
     .unwrap();
-    crate::ports::World::yield_sh(
+    let complaint = crate::ports::World::yield_sh(
         &crate::real::Real::new(t.path().into()),
         &recorder,
         "run-dir",
@@ -9015,8 +9016,9 @@ fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_record
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap(),
         format!("run-dir record spira {BR}"),
-        "the recorder ran with the gate's run directory, and its failure came back as nothing"
+        "the recorder ran with the gate's run directory"
     );
+    assert_eq!(complaint, "", "a silent recorder's failure says nothing");
 }
 
 #[test_id(tjlwivt)]

@@ -104,6 +104,17 @@ pub struct Ctx<'a> {
     pub override_off: bool,
     pub repo: Option<&'a str>,
     pub land_ref: Option<&'a str>,
+    /// Where the throttle's set and lift are said.
+    pub bus: spira_pub::report::Bus,
+}
+
+/// The throttle's set (`Some`) or lift (`None`) on [`spira_pub::topics::QUEUE_THROTTLE`].
+fn say(ctx: &Ctx, value: Option<serde_json::Value>) {
+    let to = spira_pub::report::Reporter {
+        bus: ctx.bus.clone(),
+        name: "throttle".into(),
+    };
+    to.say(spira_pub::topics::QUEUE_THROTTLE, value.as_ref());
 }
 
 /// Ends each `incident:queue-throttle-<name>` alarm the intake holds.
@@ -120,6 +131,7 @@ fn end(ctx: &Ctx, names: &[&str]) {
 pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     if ctx.override_off {
         if std::fs::remove_file(ctx.stamp).is_ok() {
+            say(ctx, None);
             log("watchtower: throttle-check — override=off, admission not throttled");
         }
         end(ctx, &["engaged", "stall", "lifted"]);
@@ -159,13 +171,16 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
             already_throttled: false,
         } => {
             let since_land_m = since_land.unwrap_or(0);
-            let body = format!(
-                "since={} depth={} since_land={}m\n",
-                crate::log::now_iso(),
-                depth,
-                since_land_m
-            );
-            let _ = std::fs::write(ctx.stamp, body);
+            let since = crate::log::now_iso();
+            let body = format!("since={since} depth={depth} since_land={since_land_m}m\n");
+            if std::fs::write(ctx.stamp, body).is_ok() {
+                say(
+                    ctx,
+                    Some(
+                        serde_json::json!({"since": since, "depth": depth, "since_land_m": since_land_m}),
+                    ),
+                );
+            }
             log(&format!(
                 "watchtower: throttle engaged — depth={}>={}, since_land={}m",
                 depth, cfg.depth_at, since_land_m
@@ -217,7 +232,9 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
             }
         }
         Primary::Lift => {
-            let _ = std::fs::remove_file(ctx.stamp);
+            if std::fs::remove_file(ctx.stamp).is_ok() {
+                say(ctx, None);
+            }
             log(&format!(
                 "watchtower: throttle lifted — depth={}<{}",
                 depth, cfg.release_at
@@ -252,6 +269,7 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spira_pub::report::Bus;
 
     fn cfg() -> Cfg {
         Cfg::default()
@@ -367,6 +385,7 @@ mod tests {
             override_off: true,
             repo: None,
             land_ref: None,
+            bus: Bus::Off,
         };
         run(0, &cfg(), &ctx);
         assert!(!stamp.exists());
@@ -385,6 +404,7 @@ mod tests {
             override_off: true,
             repo: None,
             land_ref: None,
+            bus: Bus::Off,
         };
         crate::log::capture::start();
         run(0, &cfg(), &ctx);
@@ -410,6 +430,7 @@ mod tests {
             override_off: false,
             repo: None,
             land_ref: None,
+            bus: Bus::Off,
         };
         incident::recorder::start();
         crate::log::capture::start();
@@ -437,6 +458,7 @@ mod tests {
             override_off: false,
             repo: None,
             land_ref: None,
+            bus: Bus::Off,
         };
         let cfg = cfg();
         incident::recorder::start();
@@ -451,5 +473,46 @@ mod tests {
             "{raised:?} {said:?}"
         );
         assert!(!stamp.exists(), "a fault does not throttle admission");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(tlk2uzp)]
+    #[test]
+    fn the_throttle_is_published_retained_when_set_and_published_empty_when_lifted() {
+        let dir = testkit::TempDir::new("throttle-topic");
+        let broker = testkit::broker::Broker::up();
+        let stamp = dir.path().join("queue-throttled");
+        let ctx = |override_off| Ctx {
+            run: dir.path(),
+            db: "",
+            home_repo: "",
+            stamp: &stamp,
+            override_off,
+            repo: None,
+            land_ref: None,
+            bus: Bus::At(broker.socket().to_path_buf()),
+        };
+        incident::recorder::start();
+
+        judge(20, Some(2), &cfg(), &ctx(false));
+        assert!(stamp.is_file(), "positive control: the stamp was written");
+        let held = broker.retained("throttle/queue");
+        assert_eq!(held.len(), 1, "{held:?}");
+        let value: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
+        assert_eq!(
+            (value["depth"].as_i64(), value["since_land_m"].as_i64()),
+            (Some(20), Some(2)),
+            "{value}"
+        );
+
+        judge(3, Some(2), &cfg(), &ctx(false));
+        assert!(!stamp.exists());
+        assert_eq!(broker.retained("throttle/queue"), []);
+
+        judge(20, Some(2), &cfg(), &ctx(false));
+        assert_eq!(broker.retained("throttle/queue").len(), 1);
+        run(0, &cfg(), &ctx(true));
+        assert!(!stamp.exists());
+        assert_eq!(broker.retained("throttle/queue"), []);
     }
 }

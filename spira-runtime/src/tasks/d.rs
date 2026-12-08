@@ -232,6 +232,10 @@ pub static TASKS: &[Task] = &[
             spira_pub::topics::GATE_JOBS,
             super::ALL_REF_TOPICS,
             spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::GATE_YIELDS,
+            spira_pub::topics::NOVERDICTS,
+            spira_pub::topics::QUEUE_THROTTLE,
+            spira_pub::topics::LAPSES,
             spira_pub::topics::COCKPIT_SNAPSHOT,
         ],
         period: None,
@@ -273,11 +277,7 @@ fn tower_files(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
     let mut files: Vec<PathBuf> = [
         "gate.log",
-        "gate-yield",
-        "noverdict",
         "dwarf-ledger.log",
-        "queue-throttled",
-        "lapsed",
         "lapsed.swept",
         "incident-alarms.tsv",
     ]
@@ -633,7 +633,7 @@ mod tests {
             files(watch_skew::NAME).contains(&releases)
                 && files(watch_skew::NAME).contains(&releases.join(".tags"))
         );
-        for f in ["gate.log", "noverdict", "dwarf-ledger.log"] {
+        for f in ["gate.log", "dwarf-ledger.log"] {
             assert!(
                 files(watch_tower::NAME).contains(&s.world.run_dir.join(f)),
                 "{f}"

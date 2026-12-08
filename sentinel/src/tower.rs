@@ -558,6 +558,7 @@ fn throttle_check(n: i64, run: &Path) -> Result<(), String> {
         override_off,
         repo: Some(&repo),
         land_ref: land_ref.as_deref(),
+        bus: Default::default(),
     };
     throttle::run(n, &cfg, &ctx);
     Ok(())

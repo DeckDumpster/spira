@@ -194,7 +194,7 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
     if g.reason.as_deref() == Some("cached") {
         p.out.log(&format!("CHECK6 {id}: gate PASS on {br} in {name} — this tree had already passed, so no suite ran"));
     }
-    p.files.clear_noverdict(br);
+    p.files.clear_noverdict(&p.bus, name, id, br);
     let st = p.bead_lc_state(id);
     if !crate::model::handed_on(&st) {
         p.out.log(&format!(

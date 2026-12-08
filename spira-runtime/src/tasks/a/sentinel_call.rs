@@ -30,7 +30,7 @@
 //! | `ready_by_rune` | `spira-claim bulk-ready-by-rune` (`call.rs:44-57`), `rune-ready <f>` (`call.rs:317-325`) | spira-claim library: `bulk_ready_by_rune`, `rune_ready` over the S7b ready projection |
 //! | `urgent` | `spira-claim urgent <task runes>` (`call.rs:382-402`) | spira-claim library `urgent` |
 //! | `express_ready` | `spira-claim rune-exclude` + `ready-count … --express` (`call.rs:349-376`) | spira-claim library `ready_count` |
-//! | `throttle` | `$SPIRA_RUN/queue-throttled` stamp (`cfg.rs:471-475`, `call.rs:793`) | batcher's throttle projection (unverified that one exists) |
+//! | `throttle` | `$SPIRA_RUN/queue-throttled` stamp (`cfg.rs:471-475`, `call.rs:793`) | file read, woken by `throttle/queue` |
 //! | youngest reactive dwarf | pidfile mtimes in `$SPIRA_RUN` (`call.rs:405-428`) | `unit.facts` start times |
 //!
 //! A failed ready or express answer is `None`, never 0 (`call.rs:314-325`, sp-hh599).

@@ -55,6 +55,34 @@ pub fn stop(scope: &str) -> String {
     format!("stop/{}", crate::segment(scope))
 }
 
+/// What the gate last recorded of a repository's reds, retained: `{branch, bead, tree, reason,
+/// outcome, verdict, at}`. Four levels, so [`GATE_JOBS`] does not read it as a job.
+pub const GATE_YIELDS: &str = "gate/+/yield/record";
+
+/// A standing no-verdict streak, retained and cleared with its counters, keyed by the bead or, for
+/// a host-wide reason, by the reason: `{branch, reason,
+/// outcome, count, at}`.
+pub const NOVERDICTS: &str = "gate/+/+/noverdict";
+
+pub fn noverdict(repo: &str, key: &str) -> String {
+    format!(
+        "gate/{}/{}/noverdict",
+        crate::segment(repo),
+        crate::segment(key)
+    )
+}
+
+/// The queue's admission throttle, retained while engaged and cleared when lifted:
+/// `{since, depth, since_land_m}`.
+pub const QUEUE_THROTTLE: &str = "throttle/queue";
+
+/// Each bead's latest lapsed claim, retained until its branch is destroyed: `{quiet, last, tip, at}`.
+pub const LAPSES: &str = "claim/+/lapsed";
+
+pub fn lapsed(bead: &str) -> String {
+    format!("claim/{}/lapsed", crate::segment(bead))
+}
+
 /// The cockpit collector's merged snapshot, retained: its `KEY='VALUE'` lines as one JSON string.
 pub const COCKPIT_SNAPSHOT: &str = "cockpit/snapshot";
 

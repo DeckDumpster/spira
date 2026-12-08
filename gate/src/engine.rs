@@ -3386,7 +3386,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.push_metrics(&run);
             self.emit_ops(&run);
             if let Some(y) = w.which("yield.sh") {
-                if vd.status == PASS {
+                let complaint = if vd.status == PASS {
                     w.yield_sh(
                         &y,
                         &self.s.run,
@@ -3396,7 +3396,7 @@ impl<'w, W: World> Trial<'w, W> {
                             &self.a.branch,
                             &self.s.branch_tree,
                         ],
-                    );
+                    )
                 } else {
                     let st = vd.status.to_string();
                     let detail = match vd.reason.as_str() {
@@ -3417,7 +3417,10 @@ impl<'w, W: World> Trial<'w, W> {
                             &self.s.suite,
                             &detail,
                         ],
-                    );
+                    )
+                };
+                if !complaint.is_empty() {
+                    eprintln!("{complaint}");
                 }
             }
         }

@@ -121,7 +121,11 @@ pub static TASKS: &[Task] = &[
         files: sentinel_call_files,
         units: |_| vec![],
         forge: &[],
-        topics: super::HEARS_WORLD_AND_STOPS,
+        topics: &[
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+            spira_pub::topics::QUEUE_THROTTLE,
+        ],
         period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[

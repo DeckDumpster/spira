@@ -277,8 +277,8 @@ pub trait World {
     /// 0 clean, 3 a phantom citation, anything else the check did not run.
     fn commit_cite(&self, spira_lc: &Path, repo: &Path, base: &str, branch: &str) -> (i32, String);
     fn sweep(&self, sweep: &Path, repo: &Path);
-    /// `SPIRA_RUN=<run> bash yield.sh <args…>`, output discarded.
-    fn yield_sh(&self, yield_sh: &Path, run: &str, args: &[&str]);
+    /// `SPIRA_RUN=<run> bash yield.sh <args…>` → what it wrote to stderr.
+    fn yield_sh(&self, yield_sh: &Path, run: &str, args: &[&str]) -> String;
     /// Pushes the finished trial's metrics; a world with no metrics store pushes nothing.
     fn push_metrics(&self, _run: &crate::telemetry::GateRun) {}
     /// Publishes a finished trial's messages; a world with no broker publishes nothing.
