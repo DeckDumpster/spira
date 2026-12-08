@@ -121,12 +121,11 @@ pub fn lock(run: &Path) -> io::Result<Lock> {
 pub fn say_progress(
     publisher: &Publisher,
     run: &Path,
-    repo: &str,
     batch: &str,
     progress: &Value,
 ) -> Result<bool, String> {
     let _held = lock(run).map_err(|e| format!("the round lock: {e}"))?;
-    let Some(now) = read(&kept_path(run, batch)).filter(|k| k.repo == repo) else {
+    let Some(now) = read(&kept_path(run, batch)) else {
         return Ok(false);
     };
     replace(&progress_path(run, batch), &progress.to_string())

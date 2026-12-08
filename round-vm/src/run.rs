@@ -2750,8 +2750,16 @@ pub struct RunEnv<'a> {
     pub host: &'a dyn Host,
     pub remote: &'a dyn Remote,
     pub record: &'a dyn Recorder,
+    /// Where the pass's progress is published; none publishes nothing.
+    pub say: Option<&'a crate::progress::Say>,
     /// Set: a harness round is first offered to this host (`SPIRA_ROUND_VM_HOST`).
     pub host_plan: Option<&'a crate::host::HostPlan>,
+}
+
+/// The batch whose `round/` topic the pass's progress is said on. A run that is told only whose
+/// members to lint records nothing, and is its caller's own round's pass all the same.
+pub fn topic_batch(args: &RunArgs) -> Option<&str> {
+    args.round_batch.as_deref().or(args.lint_batch.as_deref())
 }
 
 /// Writes a pass boundary onto the round's batch row.
@@ -3695,18 +3703,23 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         vm: cfg.vm_budget_secs,
         build: cfg.build_budget_secs,
     };
-    let progress = Mutex::new(
-        crate::progress::Progress::start(
-            &cfg.run_dir,
-            &results_dir,
-            &commit_sha,
-            &tree_sha,
-            total,
-            cfg.cap_secs,
-            budgets,
-        )
-        .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none())),
-    );
+    let started = crate::progress::Progress::start(
+        &cfg.run_dir,
+        &results_dir,
+        &commit_sha,
+        &tree_sha,
+        total,
+        cfg.cap_secs,
+        budgets,
+    )
+    .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none()));
+    let progress = Mutex::new(match (env.say.cloned(), topic_batch(args)) {
+        (Some(say), Some(batch)) => {
+            let batch = batch.to_string();
+            started.saying(move |body| say(&batch, body))
+        }
+        _ => started,
+    });
     if let Some(batch) = args.round_batch.as_deref() {
         if let Err(e) = env.record.pass_started(batch, args.round_repo.as_deref()) {
             eprintln!("round-vm run: {e}; the pass is not run unrecorded");
@@ -9906,6 +9919,16 @@ mod tests {
     }
 
     fn go_recording(fx: &Fixture, remote: &FakeRemote, record: &FakeRecorder, a: &RunArgs) -> i32 {
+        go_saying(fx, remote, record, None, a)
+    }
+
+    fn go_saying(
+        fx: &Fixture,
+        remote: &FakeRemote,
+        record: &FakeRecorder,
+        say: Option<&crate::progress::Say>,
+        a: &RunArgs,
+    ) -> i32 {
         let pool = Pool {
             state_dir: fx.cfg.state_dir.clone(),
             retry_interval: Duration::ZERO,
@@ -9940,6 +9963,7 @@ mod tests {
                 host: &FakeHost,
                 remote,
                 record,
+                say,
                 host_plan: None,
             },
             a,
@@ -11290,6 +11314,54 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         }
     }
 
+    /// Each (batch, phase) a run of `a` said, with the same phase said once.
+    fn phases_said(a: impl FnOnce(&Fixture) -> RunArgs) -> Vec<(String, String)> {
+        let fx = fixture();
+        let said: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let into = said.clone();
+        let say: crate::progress::Say = Arc::new(move |batch: &str, body: &Value| {
+            let phase = body["phase"].as_str().unwrap_or_default().to_string();
+            into.lock().unwrap().push((batch.to_string(), phase));
+        });
+        let a = a(&fx);
+        go_saying(
+            &fx,
+            &FakeRemote::green(),
+            &FakeRecorder::default(),
+            Some(&say),
+            &a,
+        );
+        let mut said = said.lock().unwrap().clone();
+        said.dedup();
+        said
+    }
+
+    #[test_id(tq3rc6s)]
+    #[test]
+    fn a_pass_says_each_phase_for_its_round_from_the_first_to_done() {
+        let said = phases_said(round_args);
+        assert!(said.iter().all(|(b, _)| b == "r-1"), "{said:?}");
+        let ends = (said.first().cloned(), said.last().cloned());
+        let at = |p: &str| Some(("r-1".to_string(), p.to_string()));
+        assert_eq!(ends, (at("vm"), at("done")), "{said:?}");
+        assert!(said.contains(&("r-1".into(), "build".into())), "{said:?}");
+    }
+
+    #[test_id(tj8fkm8)]
+    #[test]
+    fn a_pass_told_only_whose_members_to_lint_says_its_progress_for_that_round() {
+        let said = phases_said(|fx| RunArgs {
+            round_batch: None,
+            round_repo: None,
+            lint_batch: Some("r-own".into()),
+            ..round_args(fx)
+        });
+        assert!(
+            !said.is_empty() && said.iter().all(|(b, _)| b == "r-own"),
+            "{said:?}"
+        );
+    }
+
     fn round_args(fx: &Fixture) -> RunArgs {
         RunArgs {
             round_batch: Some("r-1".into()),
@@ -11349,6 +11421,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 host: &FakeHost,
                 remote,
                 record: &FakeRecorder::default(),
+                say: None,
                 host_plan: Some(plan),
             },
             a,
@@ -12348,6 +12421,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     host: &FakeHost,
                     remote: &remote,
                     record: &rec,
+                    say: None,
                     host_plan: None,
                 },
                 &round_args(&fx),
