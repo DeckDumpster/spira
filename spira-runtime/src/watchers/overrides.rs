@@ -9,7 +9,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answered_effect, carried, lost_at_restart, requested_name};
-use crate::tasks::a::sentinel_pass::LANDING_UNIT;
+use crate::tasks::a::sentinel_pass::LANDING_RUN_UNIT;
 use crate::watch_topics::{self, Watched};
 
 pub const STREAM: &str = "watch.overrides";
@@ -58,23 +58,26 @@ impl Overrides {
     }
 }
 
-/// A probe is outside single flight, so the tick looks for itself, on both streams a pass is asked on.
+fn land_leg_ended(delivered: &[String]) -> bool {
+    let landing = spira_pub::units::topic(LANDING_RUN_UNIT);
+    delivered
+        .iter()
+        .filter_map(|d| TopicChanged::from_delivery(d))
+        .any(|c| c.topic == landing)
+}
+
+/// A probe is outside single flight, so the tick looks for itself.
 /// Bounded by the deadline: a request in a turn the store refused stays in the view, never answered.
 fn apply_in_flight(view: &Projection, now: u64) -> bool {
-    [STREAM, runtime::sources::UNITS_STREAM]
-        .iter()
-        .any(|stream| {
-            let events = view.events(&StreamKey((*stream).into()));
-            events.iter().any(|req| {
-                req.kind.tag == EFFECT_REQUESTED
-                    && requested_name(req).as_deref() == Some(APPLY)
-                    && now < req.at.saturating_add(DEADLINE_MS)
-                    && !events.iter().any(|e| {
-                        e.cause.as_ref() == Some(&req.id)
-                            && runtime::journal::is_outcome(&e.kind.tag)
-                    })
+    let events = view.events(&StreamKey(STREAM.into()));
+    events.iter().any(|req| {
+        req.kind.tag == EFFECT_REQUESTED
+            && requested_name(req).as_deref() == Some(APPLY)
+            && now < req.at.saturating_add(DEADLINE_MS)
+            && !events.iter().any(|e| {
+                e.cause.as_ref() == Some(&req.id) && runtime::journal::is_outcome(&e.kind.tag)
             })
-        })
+    })
 }
 
 fn failed_line(why: &str) -> String {
@@ -83,30 +86,10 @@ fn failed_line(why: &str) -> String {
 
 impl Handler for Overrides {
     fn interests(&self) -> &[EventKindTag] {
-        &[
-            TICK,
-            runtime::units::UNIT_RAN,
-            EFFECT_SUCCEEDED,
-            EFFECT_FAILED,
-            EFFECT_TIMED_OUT,
-        ]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.kind.tag == runtime::units::UNIT_RAN {
-            let landed = runtime::units::UnitRan::from_event_kind(&ev.kind)
-                .is_some_and(|r| r.handle.name == LANDING_UNIT);
-            return if landed {
-                vec![Command::Effect(EffectSpec::keyed(
-                    APPLY,
-                    format!("{NAME}:land:{}", ev.at),
-                    ev.at.to_string(),
-                    DEADLINE_MS,
-                ))]
-            } else {
-                vec![]
-            };
-        }
         if ev.stream.0 != STREAM {
             return vec![];
         }
@@ -116,7 +99,14 @@ impl Handler for Overrides {
                 at: ev.at + self.interval_ms,
                 kind: EventKind::new(TICK, ""),
             }];
-            if !apply_in_flight(view, ev.at) {
+            if land_leg_ended(ctx.delivered()) {
+                cmds.push(Command::Effect(EffectSpec::keyed(
+                    APPLY,
+                    format!("{NAME}:land:{}", ev.at),
+                    ev.at.to_string(),
+                    DEADLINE_MS,
+                )));
+            } else if !apply_in_flight(view, ev.at) {
                 cmds.push(Command::Probe(EffectSpec::keyed(
                     APPLY,
                     format!("{NAME}:apply:{}", ev.at),
@@ -248,27 +238,60 @@ mod tests {
         );
     }
 
+    /// The end `unit-run` says of `unit`, as the topic source delivers it.
     fn ran(unit: &str) -> EventKind {
-        use runtime::units::{Exit, UnitHandle, UnitRan};
-        UnitRan {
-            handle: UnitHandle::named(unit),
-            exit: Exit::Code(0),
-            duration_ms: 1,
+        let payload = serde_json::json!({
+            "unit": unit, "result": "success", "ended_at": "", "invocation_id": "i",
+            "exit_code": null, "exit_status": null,
+        });
+        TopicChanged {
+            topic: spira_pub::units::topic(unit),
+            payload: payload.to_string(),
         }
-        .event_kind()
+        .kind()
     }
 
-    fn engine(interval_ms: u64) -> (runtime::ports::VirtualClock, runtime::Engine) {
-        use runtime::ports::VirtualClock;
-        let clock = VirtualClock::new(1_800_000_000_000);
-        let e = runtime::Engine::open(
-            runtime::MemJournal::new(),
+    /// The row as the scheduler wakes it, over `journal`.
+    fn row_engine(
+        journal: std::sync::Arc<dyn runtime::journal::Journal>,
+        clock: &runtime::ports::VirtualClock,
+        interval_ms: u64,
+    ) -> runtime::Engine {
+        let wake = runtime::Wake {
+            units: vec![LANDING_RUN_UNIT.into()],
+            units_past_gap: true,
+            topics: vec![spira_pub::units::filter(LANDING_RUN_UNIT)],
+            min_gap_ms: interval_ms,
+            ..Default::default()
+        };
+        runtime::Engine::open(
+            journal,
             std::sync::Arc::new(clock.clone()),
-            vec![Overrides { interval_ms }.registration()],
+            vec![Overrides { interval_ms }.registration().with_wake(wake)],
             0,
         )
-        .unwrap();
-        (clock, e)
+        .unwrap()
+        .with_sweep(
+            86_400_000,
+            std::sync::Arc::new(Default::default())
+                as std::sync::Arc<runtime::changes::ScriptedChanges>,
+        )
+    }
+
+    /// Boots the row and answers its boot pass.
+    fn booted(e: &mut runtime::Engine) {
+        use runtime::Executor;
+        let (_, stream, kind) = Overrides::boot();
+        e.start(stream, kind);
+        e.run_until_idle().unwrap();
+        succeed_apply(e);
+    }
+
+    /// The landing leg ends, as the row hears it.
+    fn landed(e: &mut runtime::Engine, id: &str) {
+        use runtime::Executor;
+        e.submit(id, TOPIC_STREAM, ran(LANDING_RUN_UNIT)).unwrap();
+        let _ = e.run_until_idle();
     }
 
     fn applies(e: &runtime::Engine) -> usize {
@@ -282,25 +305,21 @@ mod tests {
     #[test_id(tdgq78j)]
     #[test]
     fn the_land_leg_ending_asks_for_one_pass_and_another_unit_asks_for_none() {
-        let (_c, mut e) = engine(3_600_000);
-        e.submit(
-            "t/ran-other",
-            runtime::sources::UNITS_STREAM,
-            ran("spira-batch-x"),
-        )
-        .unwrap();
-        e.run_until_idle().unwrap();
-        assert_eq!(applies(&e), 0);
-        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT))
+        use runtime::Executor;
+        let (_journal, _clock, mut e) = journaled_engine(3_600_000);
+        booted(&mut e);
+        e.submit("t/ran-other", TOPIC_STREAM, ran("spira-batch-x.service"))
             .unwrap();
         e.run_until_idle().unwrap();
+        assert_eq!(applies(&e), 0);
+        landed(&mut e, "t/ran");
         assert_eq!(applies(&e), 1);
     }
 
     #[test_id(tqqviae)]
     #[test]
     fn an_idle_hour_interval_asks_for_the_boot_pass_only() {
-        let (clock, mut e) = engine(3_600_000);
+        let (_journal, clock, mut e) = journaled_engine(3_600_000);
         let (id, stream, kind) = Overrides::boot();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
@@ -407,13 +426,7 @@ mod tests {
             runtime::MemJournal::new(),
             VirtualClock::new(1_800_000_000_000),
         );
-        let e = runtime::Engine::open(
-            journal.clone(),
-            std::sync::Arc::new(clock.clone()),
-            vec![Overrides { interval_ms }.registration()],
-            0,
-        )
-        .unwrap();
+        let e = row_engine(journal.clone(), &clock, interval_ms);
         (journal, clock, e)
     }
 
@@ -457,11 +470,9 @@ mod tests {
     #[test_id(tzjlmhn)]
     #[test]
     fn the_land_leg_pass_stays_a_journaled_effect() {
-        use runtime::Executor;
         let (journal, _clock, mut e) = journaled_engine(3_600_000);
-        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT))
-            .unwrap();
-        e.run_until_idle().unwrap();
+        booted(&mut e);
+        landed(&mut e, "t/ran");
         let names: Vec<String> = effect_rows(&journal)
             .into_iter()
             .map(|r| r.spec.name)
@@ -497,12 +508,10 @@ mod tests {
     #[test]
     fn a_tick_asks_for_no_pass_while_the_land_leg_pass_is_unanswered() {
         use runtime::Executor;
-        let (_journal, _clock, mut e) = journaled_engine(3_600_000);
-        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT))
-            .unwrap();
-        e.run_until_idle().unwrap();
-        let (id, stream, kind) = Overrides::boot();
-        e.submit(id, stream, kind).unwrap();
+        let (_journal, clock, mut e) = journaled_engine(60_000);
+        booted(&mut e);
+        landed(&mut e, "t/ran");
+        clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
         succeed_apply(&mut e);
@@ -514,56 +523,76 @@ mod tests {
     fn the_boot_tick_asks_for_a_pass_when_a_restart_lost_the_land_leg_pass() {
         use runtime::Executor;
         let (journal, clock, mut e) = journaled_engine(3_600_000);
-        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT))
-            .unwrap();
-        e.run_until_idle().unwrap();
+        booted(&mut e);
+        landed(&mut e, "t/ran");
         drop(e);
-        let mut e = runtime::Engine::open(
-            journal,
-            std::sync::Arc::new(clock.clone()),
-            vec![Overrides {
-                interval_ms: 3_600_000,
-            }
-            .registration()],
-            0,
-        )
-        .unwrap();
+        let mut e = row_engine(journal, &clock, 3_600_000);
         let (_, stream, kind) = Overrides::boot();
         e.start(stream, kind);
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
     }
 
-    #[test_id(tnpyh9q)]
+    /// A journal whose quarantine the operator can lift.
+    struct Lifting {
+        inner: std::sync::Arc<runtime::journal::FaultyJournal>,
+        lifted: std::sync::atomic::AtomicBool,
+    }
+
+    impl runtime::journal::Journal for Lifting {
+        fn record(&self, ev: &Event) {
+            self.inner.record(ev)
+        }
+        fn boot(&self) -> runtime::Result<runtime::journal::Boot> {
+            self.inner.boot()
+        }
+        fn commit(&self, turn: &runtime::journal::Turn) -> runtime::Result<()> {
+            self.inner.commit(turn)
+        }
+        fn poison(&self, p: &runtime::journal::Poison) -> runtime::Result<()> {
+            self.inner.poison(p)
+        }
+        fn poisoned(
+            &self,
+            stream: &StreamKey,
+        ) -> runtime::Result<Option<runtime::journal::Poison>> {
+            let lifted = self.lifted.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(self.inner.poisoned(stream)?.filter(|_| !lifted))
+        }
+        fn poisoned_all(&self) -> runtime::Result<Vec<runtime::journal::Poison>> {
+            let lifted = self.lifted.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(if lifted {
+                vec![]
+            } else {
+                self.inner.poisoned_all()?
+            })
+        }
+    }
+
+    #[test_id(t8wja6x)]
     #[test]
-    fn a_land_leg_request_the_store_refused_does_not_stop_the_backstop_for_ever() {
+    fn a_land_leg_request_the_store_refused_does_not_stop_the_next_landings_pass_once_lifted() {
         use runtime::Executor;
         let (inner, clock) = (
             runtime::MemJournal::new(),
             runtime::ports::VirtualClock::new(1_800_000_000_000),
         );
-        let faulty = runtime::journal::FaultyJournal::new(inner);
-        let mut e = runtime::Engine::open(
-            faulty.clone(),
-            std::sync::Arc::new(clock.clone()),
-            vec![Overrides {
-                interval_ms: 200_000,
-            }
-            .registration()],
-            0,
-        )
-        .unwrap();
-        let (id, stream, kind) = Overrides::boot();
-        e.submit(id, stream, kind).unwrap();
-        e.run_until_idle().unwrap();
-        succeed_apply(&mut e);
-        faulty.refuse_next("commit");
-        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT))
-            .unwrap();
-        let _ = e.run_until_idle();
+        let journal = std::sync::Arc::new(Lifting {
+            inner: runtime::journal::FaultyJournal::new(inner),
+            lifted: Default::default(),
+        });
+        let mut e = row_engine(journal.clone(), &clock, 200_000);
+        booted(&mut e);
+        journal.inner.refuse_next("commit");
+        landed(&mut e, "t/ran");
         assert_eq!(applies(&e), 0, "the refused pass was never asked for");
-        clock.advance(200_000);
+        journal
+            .lifted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Past the engine's next look at its quarantined streams.
+        clock.advance(400_000);
         e.run_until_idle().unwrap();
+        landed(&mut e, "t/ran-again");
         assert_eq!(applies(&e), 1);
     }
 
@@ -592,5 +621,15 @@ mod tests {
         rig.tick(stream, kind).unwrap();
         rig.advance(crate::wiki_git::HOLD_MS * 2).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
+    }
+
+    #[test_id(tz0n775)]
+    #[test]
+    fn the_declared_landing_run_unit_is_the_one_the_landing_leg_runs_as() {
+        use crate::tasks::a::sentinel_pass::{LANDING_KEY, LANDING_RUN_UNIT, NAME};
+        assert_eq!(
+            Ok(LANDING_RUN_UNIT.to_string()),
+            runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
+        );
     }
 }

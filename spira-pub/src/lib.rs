@@ -10,6 +10,7 @@
 extern crate spira_test_id;
 
 pub mod cli;
+pub mod cockpit;
 pub mod link;
 pub mod noverdict;
 mod publisher;
@@ -21,6 +22,7 @@ mod socket_watch;
 pub mod standing;
 mod telemetry;
 pub mod topics;
+pub mod units;
 
 pub use publisher::{
     check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish,

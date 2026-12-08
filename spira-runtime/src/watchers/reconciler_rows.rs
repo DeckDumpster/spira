@@ -1,12 +1,11 @@
-//! The row engine the `reconciler` task hosts: each tick and each `unit.ran` a row reads asks one
-//! `reconciler.pass` probe naming what woke it. The backstop is the task's own period. A task with
+//! The row engine the `reconciler` task hosts: each tick asks one `reconciler.pass` probe naming
+//! what woke it, a unit a row reads included. The backstop is the task's own period. A task with
 //! no row registered, or in `Observe` mode, asks nothing: a pass steps rows, and a step is a write.
 
 use std::collections::BTreeSet;
 
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
-use runtime::units::{UnitRan, UNIT_RAN};
 use runtime::ForgeKind;
 
 use super::reconciler::{Reconciler, STREAM, TICK};
@@ -63,6 +62,13 @@ impl Rows {
                 out.push(Woken::Store(key.to_string()));
             } else if let Some(kind) = entry.strip_prefix(FORGE_KIND_PREFIX) {
                 out.push(Woken::Forge(kind.to_string()));
+            } else if let Some(unit) = TopicChanged::from_delivery(entry)
+                .as_ref()
+                .and_then(|c| spira_pub::units::unit_of(&c.topic))
+            {
+                if self.units.contains(unit) {
+                    out.push(Woken::Unit(unit.to_string()));
+                }
             } else {
                 out.push(Woken::File(entry.clone()));
             }
@@ -110,16 +116,6 @@ impl Rows {
             TICK if ev.stream.0 == STREAM => {
                 self.pass(view, &ev.stream, ev.at, true, self.woken(ctx.delivered()))
             }
-            UNIT_RAN => match UnitRan::from_event_kind(&ev.kind) {
-                Some(ran) if self.units.contains(&ran.handle.name) => self.pass(
-                    view,
-                    &ev.stream,
-                    ev.at,
-                    false,
-                    vec![Woken::Unit(ran.handle.name.clone())],
-                ),
-                _ => vec![],
-            },
             EFFECT_SUCCEEDED if ev.stream.0 == STREAM && super::answers_observe(view, ev, PASS) => {
                 let Ok(out) = serde_json::from_str::<PassOut>(&ev.kind.body) else {
                     return vec![];
@@ -163,7 +159,6 @@ impl Handler for Hosting {
             EFFECT_SUCCEEDED,
             EFFECT_FAILED,
             EFFECT_TIMED_OUT,
-            UNIT_RAN,
         ]
     }
 

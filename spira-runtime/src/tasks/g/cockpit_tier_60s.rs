@@ -27,7 +27,7 @@
 //! |---|---|---|---|---|
 //! | `cockpit-tier-60s.publish` | host | 1 s | digest of the merged `Kv` | not the supervised instance |
 //!
-//! `publish` merges into the one `cockpit.env` writer shared with the other tiers.
+//! `publish` merges into the one snapshot writer shared with the other tiers.
 //!
 //! The `slots` tsd sample is no effect: the observe runner takes it after every ok `slots`
 //! fragment (see [`super::cockpit_tier_5s`]), in place of the `tsd-write --family slots` fork, so an

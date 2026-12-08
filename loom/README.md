@@ -23,12 +23,12 @@ serves. The unit `spira-loom.service` runs `spira/loom.sh`, which loads the harn
 | 2 | The listen address could not be bound. |
 
 Every route is a `GET`, and every response carries `Cache-Control: no-store`. "Cockpit document" below means
-the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.env` is the collector's
-`KEY='VALUE'` snapshot file in `<run>`.
+the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/snapshot` is the collector's
+`KEY='VALUE'` snapshot, retained on the broker.
 
 | Route | Serves | Data from |
 |---|---|---|
-| `/` | The overview: the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit.env` and the scheduler's status for work in flight; the held units reading. |
+| `/` | The overview: the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit/snapshot` and the scheduler's status for work in flight; the held units reading. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
 | `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the ask and its text. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>` and the program call `spira-lc content show <id> --json`. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |
@@ -40,10 +40,10 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.en
 | `/factory` | A static page (`src/factory.html`) that draws the factory floor from the API below. | Compiled in. |
 | `/api/factory` | The factory floor: every state of the bead, batch, ask and mending machines as a belt, the legal moves as edges, stations, queues with their configured limits, and sensors. | See "The factory floor" below. |
 | `/units`, `/api/units` | Every systemd user unit, folded into families, with a verdict, a strip of recent runs, success rates over 24 h and 7 days, durations and schedule. | `systemctl --user`, the declared unit set, a week of `unit-run-dbus` rows from the metrics store. |
-| `/dwarves`, `/api/dwarves` | The dwarves running now: persona, model, bead, phase, turns, lease, recent activity. | `cockpit.env`; store read `list --state WORKING` for phases. |
-| `/goodput`, `/api/goodput` | The ops summary line and its section rows. | `cockpit.env`. |
-| `/api/ops` | The collector's `SP_*` keys with ages, loop times, halt and drain state, and whether the sentinel timer is active. | `cockpit.env`; the scheduler's status; `<run>/world.halted` and `<run>/world.draining`; the user manager; the cockpit document for the claim keys. |
-| `/api/lifecycle` | The lifecycle view, its age, a stale flag, and work in flight. | The cockpit document; `cockpit.env`; the scheduler's status. |
+| `/dwarves`, `/api/dwarves` | The dwarves running now: persona, model, bead, phase, turns, lease, recent activity. | `cockpit/snapshot`; store read `list --state WORKING` for phases. |
+| `/goodput`, `/api/goodput` | The ops summary line and its section rows. | `cockpit/snapshot`. |
+| `/api/ops` | The collector's `SP_*` keys with ages, loop times, halt and drain state, and whether the sentinel timer is active. | `cockpit/snapshot`; the scheduler's status; `<run>/world.halted` and `<run>/world.draining`; the user manager; the cockpit document for the claim keys. |
+| `/api/lifecycle` | The lifecycle view, its age, a stale flag, and work in flight. | The cockpit document; `cockpit/snapshot`; the scheduler's status. |
 | `/api/states` | Every lifecycle state with its count, edges with hourly rates, and beads. | The cockpit document. |
 | `/shots/<bead>/<tip>/<file>.png` | A screenshot recorded for a bead at a commit. | `<run>/shots/<bead>/<tip>/<file>`. |
 
@@ -154,7 +154,7 @@ unnoticed.
 ## How it is tested
 
 Unit tests sit in most modules and build pages from fixture values: the factory floor from
-`tests/fixtures/factory.json`, the stuck rows, the pass-log parser, the `cockpit.env` parser with stand-in
+`tests/fixtures/factory.json`, the stuck rows, the pass-log parser, the snapshot parser with stand-in
 world stamps, the units page from parsed `systemctl` text, the units source with a fake manager and stand-in
 `systemctl` and `units-install` programs in a temporary directory, the configuration watch with an injected
 renderer, and a check that every field of the lifecycle view has a place on the overview. Tests in

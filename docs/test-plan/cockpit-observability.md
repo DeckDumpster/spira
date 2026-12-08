@@ -173,7 +173,7 @@ Most of the cost comes from four habits, not from the checks themselves:
 
 The cockpit gives the operator a view of Spira that is **read-only and honest**. The tests below are the de facto specification.
 
-- **Snapshot.** A supervised collector (`spira/cockpit.sh` sections fanned out as tiered probes by `spira/collect.sh`) publishes one atomic `cockpit.env` of `SP_*` keys.
+- **Snapshot.** A supervised collector (`spira/cockpit.sh` sections fanned out as tiered probes by `spira/collect.sh`) publishes one `cockpit/snapshot` of `SP_*` keys.
   - Every key that could not be read is `?` or absent, never `0`.
   - An empty-but-readable source is a real `0`.
   - A failed or killed probe keeps its last-good value and records its status.
@@ -217,7 +217,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-cockpit-observability-01 | The scheduler's cockpit tier tasks are the only writer of `cockpit.env` and refuse to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
+| UC-cockpit-observability-01 | The scheduler's cockpit tier tasks are the only publisher of `cockpit/snapshot` and refuse to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
 | UC-cockpit-observability-02 | `SP_AT` is stamped before any section data. `SP_COLLECTOR_REV` is always emitted. | CTR, OBS | T1 cert |
 | UC-cockpit-observability-07 | Loom's config watch exits the process with `config changed (old → new)` when a pinned value changes, and keeps running when the file is merely touched or edited elsewhere. | REC, CFG | T1 cert, injected tick |
 | UC-cockpit-observability-08 | Every bd-backed count is `?` when `bd` exits non-zero, exits 0 with empty output, prints a schema-mismatch refusal on exit 0, or the persona set does not resolve. An empty readable store yields a numeric `0`. `SP_WAITING` counts the ask record (`list-asks`) and is `?` when that read fails or is not an array; the cockpit's ask list reads the same rows. Covers `SP_READY`, `SP_NEXT_N`, `SP_WAITING`, `SP_INFLOW_N`, `SP_CLOSED`, `SP_LANDED` and `SP_UNLANDED_N`. | FC | T1 cert (stub bd) + one T2 real-bd row per query (bCI) |
@@ -241,7 +241,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
 | UC-cockpit-observability-31 | Loom `/api/beads` serves only live work:<br>• typed edges are hoisted once, and dangling or closed edges are dropped and counted;<br>• JSON-escaped titles survive;<br>• an advisory preamble before the JSON is tolerated;<br>• two requests within the cache window cost one bd call;<br>• over budget returns 503, and a bd failure returns 502, never an empty graph;<br>• static routes are served and unknown paths return 404. | COR, FC, PERF, CTR | T1 cert (fake bd) + one T2 real-bd shape row |
-| UC-cockpit-observability-32 | Loom `/api/ops` decodes `cockpit.env` shell quoting exactly, exposes only `SP_` keys, and leaves absent keys absent. An unreadable file is an error. It reports `halted` and `cockpit_env_age_s`. | COR, FC | T1 cert (ops.rs) + the HTTP route in endpoint.rs |
+| UC-cockpit-observability-32 | Loom `/api/ops` decodes the snapshot's shell quoting exactly, exposes only `SP_` keys, and leaves absent keys absent. An unreadable snapshot is an error. It reports `halted` and `cockpit_env_age_s`. | COR, FC | T1 cert (ops.rs) + the HTTP route in endpoint.rs |
 | UC-cockpit-observability-33 | Loom `model.js`:<br>• derives components, depth and width;<br>• excludes closed, provenance and dangling edges, and collapses duplicates;<br>• honours the configured labels;<br>• groups by repo and epic;<br>• uses a 14-day arrivals flow;<br>• parses real bd JSON.<br>The shipped page carries no embedded payload. | COR, CFG, CTR | T1 cert (node --test) + T2 contract row |
 | UC-cockpit-observability-35 | `ready.sh` reports FAIL, `?`, WARN, pass or skip for each check: sentinel timer, halt stamp, DB and dolt starting-port, statutes, ready work, loom latency, agent, snapshot freshness and panes. It exits 1 on any FAIL or `?`. | FC, OBS, CTR | T1 cert (already stub-seamed) |
 | UC-cockpit-observability-36 | `ctx-meter` session records: the status-line refresh writes a session record that `env` picks by newest transcript among records touched within the idle limit. A stale, deleted or corrupt record means "no session". | CON, REC | T1 cert |

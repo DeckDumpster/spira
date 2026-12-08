@@ -23,7 +23,12 @@ Any other invocation prints the usage line and exits 2; a failed verb prints `un
 cap) runs `unit-run ensure-accounting` as a pre-start step whose failure is ignored, then `unit-run watch`. It
 logs to `<run>/unit-run-dbus.log`.
 
-**Configuration keys:** `SPIRA_INSTANCE` (stamped on each row), `SPIRA_METRICS_ENDPOINT`.
+**Configuration keys:** `SPIRA_INSTANCE` (stamped on each row), `SPIRA_METRICS_ENDPOINT`, and the broker's:
+`SPIRA_RUN`, `SPIRA_BROKER_SOCKET`, `SPIRA_PUB_CONNECT_DEADLINE_MS`, `SPIRA_SEED`.
+
+**Topic:** `unit/<name>/ran`, retained: `unit`, `result`, `exit_code`, `exit_status`, `ended_at`,
+`invocation_id` of the unit's last run (`spira_pub::units`). It is what wakes the scheduler's rows that
+declare a unit, and what one that was stopped reads at start.
 
 **Metrics:** `spira_unit_runs` (count) and `spira_unit_run_seconds`, labelled `unit` and `result`. Transient
 unit names of the form `run-r<hex>.service` are collapsed to `run-*.service` in the label.
@@ -73,6 +78,10 @@ rules it runs `catch_up`: it lists the manager's loaded units, records those tha
 end (or in the last two hours, with no stored row), and marks running ones live so their end is recorded when it signals. Any overlap is absorbed by the
 invocation-id set.
 
+**Publishing.** Each record's end is published as it is recorded, whether or not the scheduler is running. An
+end the broker has not taken is kept, newest per unit, and offered again at each pass of the listener. A run
+that started before one already said of its unit is not published over it.
+
 **Storing.** For each record the listener looks up the unit's `TriggeredBy` once through `systemctl --user show`
 and caches it, builds the row, and offers it to a `Backlog`. The backlog pushes rows oldest first through
 `tsd::store::Pusher` and stops at the first refusal, so order is kept while the store is down; it holds up to
@@ -97,6 +106,7 @@ and reports the second, which needs root, on stderr.
 | Resume read refused | `unit-run watch: resume read refused: <error>; retrying in 10s` | The listener waits; nothing is recorded until the store answers. Runs that end meanwhile are picked up by `catch_up` if their units are still loaded. |
 | Bus socket missing or auth fails | `unit-run: <reason>`; exit 1 | Needs a running user manager and session bus. |
 | Bus read or decode error while listening | `unit-run: <reason>`; exit 1 | Restarted by systemd; resume logic covers the gap. |
+| Broker unreachable | `spira-pub[unit-run]: <reason>` | The end is held and offered again; it is lost if the listener stops first. |
 | Store refuses a row | `unit-run watch: N row(s) held: <error>` | Rows wait in the backlog and are retried on each flush. |
 | Backlog full | `unit-run watch: backlog full (20000) while the store refuses rows; dropped the oldest` | The oldest record is lost. Restore the store. |
 | `io` controller not delegated | `unit-run: the io cgroup controller is not delegated to the user manager, ...; set Delegate=io in a user@.service drop-in (root) and restart the user manager` | Records carry no IO bytes until an administrator does so. |
@@ -109,7 +119,8 @@ next listener's `catch_up`, is not recorded.
 
 Unit tests in `watch.rs` drive the tracker with hand-built property changes: a successful run, a non-zero
 exit and a timeout, a run recorded only once, history that is not an event, an adopted run, the resume point,
-and the release-superseded decision. Unit tests in `dbus.rs` encode and decode messages, including a truncated
+and the release-superseded decision. A unit test in `cli.rs` drives the listener over a scripted bus against a
+real broker and reads back the retained end. Unit tests in `dbus.rs` encode and decode messages, including a truncated
 one, and run `Conn` over a socket pair with a scripted peer. The integration test `tests/accounting.rs`
 (feature `integration`) checks that the drop-in is written once, the controller check, that the shipped unit
 file runs `ensure-accounting`, and that a record carries the fields its consumers read. `Backlog`, `Triggers`

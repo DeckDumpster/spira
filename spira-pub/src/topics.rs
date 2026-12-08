@@ -37,6 +37,9 @@ impl std::str::FromStr for Class {
 /// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
 pub const DENY_LIST: &str = "registry/denylist";
 
+/// The store server has bound its socket, retained: `{release, at}`.
+pub const SERVE_LC: &str = "serve/spira-lc";
+
 /// The store server took its writer-grant verdict again, retained: `{at}`.
 pub const WRITER_GRANTS: &str = "serve/writer-grants";
 
@@ -79,6 +82,9 @@ pub const LAPSES: &str = "claim/+/lapsed";
 pub fn lapsed(bead: &str) -> String {
     format!("claim/{}/lapsed", crate::segment(bead))
 }
+
+/// The cockpit collector's merged snapshot, retained: its `KEY='VALUE'` lines as one JSON string.
+pub const COCKPIT_SNAPSHOT: &str = "cockpit/snapshot";
 
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";

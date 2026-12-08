@@ -146,7 +146,7 @@ pub struct Task {
     pub cadence_ms: fn(&Settings) -> u64,
     /// The files and directories it reads, resolved from settings: a change to one wakes it.
     pub files: fn(&Settings) -> Vec<std::path::PathBuf>,
-    /// The installed units whose `unit.ran` wakes it, resolved from settings.
+    /// The installed units whose end wakes it, heard on `unit/<name>/ran`, resolved from settings.
     pub units: fn(&Settings) -> Vec<String>,
     /// The forge kinds whose `forge.changed` wakes it.
     pub forge: &'static [runtime::ForgeKind],
@@ -206,6 +206,15 @@ pub fn topic_filters(t: &Task) -> Vec<String> {
         .then(registry)
         .flatten();
     filters_in(t.topics, reg.as_ref())
+}
+
+/// What row `t` subscribes to: its topics, and the end of each unit it declares.
+pub fn topics_for(t: &Task, s: &Settings) -> Vec<String> {
+    let units = (t.units)(s);
+    topic_filters(t)
+        .into_iter()
+        .chain(units.iter().map(|u| spira_pub::units::filter(u)))
+        .collect()
 }
 
 fn filters_in(declared: &[&str], reg: Option<&spira_config::repos::Registry>) -> Vec<String> {
@@ -438,15 +447,13 @@ fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// The store server's socket, made anew by its restart, and the release's activation lock, closed when an activation ends.
+/// The release's activation lock, closed when an activation ends.
 fn writer_grants_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    vec![
-        s.lc_socket.clone(),
-        s.world
-            .run_dir
-            .join("release")
-            .join(release::waiting::RECORD),
-    ]
+    vec![s
+        .world
+        .run_dir
+        .join("release")
+        .join(release::waiting::RECORD)]
 }
 
 /// The files an override pass depends on: the declared specs and each config layer.
@@ -499,7 +506,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.brain_dirty_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]], build: |s| s.brain_dirty.clone().registration() },
-    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: writer_grants_files, units: |_| vec![], forge: &[], topics: &[spira_pub::topics::WRITER_GRANTS], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
+    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: writer_grants_files, units: |_| vec![], forge: &[], topics: &[spira_pub::topics::SERVE_LC, spira_pub::topics::WRITER_GRANTS], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
@@ -529,7 +536,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.publish_backlog_snapshot(&e.refs)
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
-    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_UNIT.to_string()], forge: &[], topics: &[], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
+    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_RUN_UNIT.to_string()], forge: &[], topics: &[], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
@@ -581,8 +588,11 @@ pub fn forge_kinds(s: &Settings) -> std::collections::BTreeSet<runtime::ForgeKin
 }
 
 /// Every topic filter any row declares, each once: what the `topic.changed` source subscribes to.
-pub fn declared_topics() -> Vec<String> {
-    topics_of(self::all())
+pub fn declared_topics(s: &Settings) -> Vec<String> {
+    let mut all: Vec<String> = self::all().flat_map(|t| topics_for(t, s)).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 pub fn topics_of<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
@@ -2277,8 +2287,8 @@ mod tests {
         let declared = c::hel_sweep::files(&s);
         let mut watch = crate::sources::watch::platform().unwrap();
         watch.add_all(&run).unwrap();
-        // Written before the source starts, so all four are in its first batch.
-        for name in ["cockpit.env", "dwarf-builder-x.lease", "hold-x.pid"] {
+        // Written before the source starts, so both are in its first batch.
+        for name in ["dwarf-builder-x.lease", "hold-x.pid"] {
             std::fs::write(run.join(name), "1").unwrap();
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
@@ -2294,7 +2304,6 @@ mod tests {
             [run.join("hold-x.pid").to_string_lossy().into_owned()]
         );
         for (name, wakes) in [
-            ("cockpit.env", 0),
             ("dwarf-builder-x.lease", 0),
             ("hold-x.pid", 1),
             ("hold-x.unit", 1),
@@ -2709,7 +2718,7 @@ mod tests {
 
     #[test_id(tzeu8r1)]
     #[test]
-    fn the_writer_grants_row_wakes_when_an_activation_ends_and_when_the_store_server_retakes_its_verdict(
+    fn the_writer_grants_row_wakes_when_an_activation_ends_and_when_the_store_server_starts_or_retakes_its_verdict(
     ) {
         let s = crate::settings::fixture();
         let wake = crate::registrations(&s)
@@ -2724,7 +2733,7 @@ mod tests {
             "{:?}",
             wake.files
         );
-        assert_eq!(wake.topics, ["serve/writer-grants"]);
+        assert_eq!(wake.topics, ["serve/spira-lc", "serve/writer-grants"]);
     }
 
     #[test_id(tjcbvgc)]
@@ -3043,15 +3052,12 @@ mod tests {
             ));
         }
         for unit in &wake.units {
-            let ran = runtime::units::UnitRan {
-                handle: runtime::units::UnitHandle::named(unit),
-                exit: runtime::units::Exit::Code(0),
-                duration_ms: 1,
-            };
+            // `*` is every unit, so any one stands for it.
+            let name = if unit == "*" { "planted.service" } else { unit };
             causes.push((
                 format!("unit {unit}"),
-                ran.event_kind(),
-                runtime::sources::UNITS_STREAM,
+                runtime::units::scripted_end(name, "success"),
+                runtime::TOPIC_STREAM,
             ));
         }
         let mut problems = vec![];

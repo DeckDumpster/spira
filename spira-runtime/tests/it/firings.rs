@@ -138,6 +138,7 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
             false,
             runtime::event::Wake {
                 units: vec!["x.service".into()],
+                topics: vec![spira_pub::units::topic("x.service")],
                 ..Default::default()
             },
         ),
@@ -201,13 +202,8 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     )
     .unwrap();
     step(&mut e, 45_000);
-    let ran = runtime::units::UnitRan {
-        handle: runtime::units::UnitHandle::named("x.service"),
-        exit: runtime::units::Exit::Code(0),
-        duration_ms: 1,
-    }
-    .event_kind();
-    e.submit("u1", "units", ran).unwrap();
+    let ran = runtime::units::scripted_end("x.service", "success");
+    e.submit("u1", runtime::TOPIC_STREAM, ran).unwrap();
     step(&mut e, 50_000);
     changes.set(7);
     step(&mut e, 60_000);

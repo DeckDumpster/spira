@@ -29,7 +29,7 @@ struct Server {
     child: Child,
     socket: PathBuf,
     stderr: Receiver<String>,
-    _dir: testkit::TempDir,
+    dir: testkit::TempDir,
 }
 
 impl Drop for Server {
@@ -98,7 +98,7 @@ impl Server {
             child,
             socket,
             stderr,
-            _dir: dir,
+            dir,
         };
         server.wait_line(" ready after ");
         server
@@ -645,4 +645,36 @@ fn until_state(sub: &mut Subscriber, state: &str) -> Value {
             return value;
         }
     }
+}
+
+const SERVING: &str = "serve/spira-lc";
+
+#[test_id(ty62ljq)]
+#[test]
+fn serve_publishes_serve_spira_lc_retained_with_its_release_once_its_socket_answers() {
+    let broker = Broker::up();
+    let server = Server::start(&broker, "", |_| {});
+    let release = server.dir.join("release").display().to_string();
+    let mut first = Subscriber::to(broker.socket(), &[SERVING]);
+    assert_eq!(
+        next(&mut first).1,
+        json!({"release": release, "at": PINNED_NOW})
+    );
+    server.create("sp-brs");
+    let held = Subscriber::to_v5(broker.socket(), &[SERVING]).recv();
+    assert!(held.retain, "a later subscriber is handed it: {held:?}");
+    let resident = (spira_pub::RESIDENT_PROPERTY.into(), "true".into());
+    assert!(held.user_properties.contains(&resident), "{held:?}");
+}
+
+#[test_id(tup618l)]
+#[test]
+fn a_server_started_with_no_broker_serves_and_publishes_serve_spira_lc_when_one_returns() {
+    let mut broker = Broker::up();
+    broker.stop();
+    let server = Server::start(&broker, "", |_| {});
+    server.create("sp-brd");
+    broker.restart();
+    let (topic, value) = next(&mut Subscriber::to(broker.socket(), &[SERVING]));
+    assert_eq!((topic.as_str(), &value["at"]), (SERVING, &json!(PINNED_NOW)));
 }

@@ -1,9 +1,8 @@
-//! The snapshot: `$SPIRA_RUN/cockpit.env`, written by `spira/cockpit.sh`'s `write_snapshot`.
+//! The snapshot: the text retained on `cockpit/snapshot`, published by `cockpit_collect::tiers`.
 //!
 //! FORMAT. Every line is `KEY='value'`, single-quoted with bash's own escaping (`'` inside a
-//! value becomes the four characters `'\''`) — `write_snapshot`'s python post-pass wraps every
-//! raw `KEY=value` line this way before it ever reaches disk, specifically so that sourcing it
-//! in bash (`. "$SPIRA_SNAP"`) reproduces the value exactly, spaces and all. This module parses
+//! value becomes the four characters `'\''`) — the publish wraps every raw `KEY=value` line this
+//! way, specifically so that sourcing it in bash reproduces the value exactly, spaces and all. This module parses
 //! that same format directly rather than shelling out to `bash -c 'source ...; env'`: reading a
 //! snapshot is on the hot path (a repaint every 2s) and must not fork.
 //!

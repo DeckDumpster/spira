@@ -178,7 +178,7 @@ pub fn apply_claim_views(s: &mut Snapshot) {
 pub const CLAIM_STALE_S: i64 = 60;
 
 /// The keys the collector used to cache from the claimable queue; they are answered from the
-/// claim view now, so a copy found in `cockpit.env` is stale by construction.
+/// claim view now, so a copy found in the snapshot is stale by construction.
 pub fn is_claim_key(k: &str) -> bool {
     let row = k
         .strip_prefix("SP_NEXT")
@@ -301,7 +301,7 @@ pub fn read_fresh_claim(
     (age <= CLAIM_STALE_S).then_some(snap)
 }
 
-/// `content` (a `cockpit.env` body) with its claimable keys replaced by the claim view's;
+/// `content` (a cockpit snapshot body) with its claimable keys replaced by the claim view's;
 /// with no claim view they are absent, so a reader shows `?` rather than a cached copy.
 pub fn with_claim_keys(content: &str, claim: Option<&Snapshot>) -> String {
     let mut out: String = content

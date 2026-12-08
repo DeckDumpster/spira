@@ -5,13 +5,13 @@
 use cockpit_collect::{io, probes};
 
 fn usage() -> i32 {
-    eprintln!("usage: cockpit-collect <probe <name>|check-config>");
+    eprintln!("usage: cockpit-collect <probe <name>|snapshot|check-config>");
     1
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    const OPS: [&str; 2] = ["probe", "check-config"];
+    const OPS: [&str; 3] = ["probe", "snapshot", "check-config"];
     let op = match args.get(1).map(String::as_str) {
         Some(a) if OPS.contains(&a) => a,
         _ => "other",
@@ -43,9 +43,24 @@ fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         None => usage(),
         Some("probe") => cmd_probe(args.get(1).map(String::as_str)),
+        Some("snapshot") => cmd_snapshot(),
         Some(other) => {
             eprintln!("cockpit-collect: unknown subcommand '{other}'");
             usage()
+        }
+    }
+}
+
+/// Prints the snapshot retained on `cockpit/snapshot`.
+fn cmd_snapshot() -> i32 {
+    match spira_pub::cockpit::read_configured(&spira_config::process::cfg) {
+        Ok(body) => {
+            print!("{body}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cockpit-collect: {e}");
+            1
         }
     }
 }

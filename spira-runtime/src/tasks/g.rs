@@ -295,7 +295,7 @@ pub mod cockpit {
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Snapshot {
         pub supervised: bool,
-        /// Whether the tier's file or the merged snapshot is missing from the run directory.
+        /// Whether the tier's file is missing or this process has sent no snapshot yet.
         #[serde(default)]
         pub unpublished: bool,
         pub fragments: BTreeMap<String, Fragment>,
@@ -348,12 +348,7 @@ pub mod cockpit {
             .collect();
         let mut all = cockpit_collect::probes::inputs::watched_paths(&library);
         if names.contains(&view::FAST) {
-            let own_publish = s.world.run_dir.join(crate::tasks::a::COCKPIT_ENV);
-            all.extend(
-                view::fast_paths(s)
-                    .into_iter()
-                    .filter(|p| p != &own_publish),
-            );
+            all.extend(view::fast_paths(s));
         }
         let published = crate::tasks::published_files(s);
         all.retain(|p| !published.contains(p));
@@ -742,7 +737,7 @@ pub mod cockpit {
         effect.rsplit_once('.').map_or(effect, |(t, _)| t)
     }
 
-    /// The publish runner: the tier's merged `Kv` into `run/cockpit.env` with every other tier's.
+    /// The publish runner: the tier's merged `Kv`, with every other tier's, onto `cockpit/snapshot`.
     pub fn run_publish(e: &crate::Effects, _: &str, s: &EffectSpec) -> Result<String, String> {
         if e.world.run_dir.as_os_str().is_empty() {
             return Err("no run dir configured".into());
@@ -757,6 +752,7 @@ pub mod cockpit {
             &e.world.ctx_status_dir,
             tier_of(&s.name),
             &s.input,
+            &|topic, payload| e.cockpit_send(topic, payload),
         )
     }
 
@@ -785,6 +781,7 @@ pub mod cockpit {
         struct Context {
             supervised: bool,
             run_dir: PathBuf,
+            broker: Option<PathBuf>,
             lc: Option<LcClient>,
             units: Option<Arc<dyn runtime::units::Units>>,
             pool: Option<Arc<round_vm::pool::Pool>>,
@@ -841,6 +838,7 @@ pub mod cockpit {
                 resolved,
                 supervised,
                 run_dir: e.world.run_dir.clone(),
+                broker: e.snapshot_broker.clone(),
                 lc: (!e.world.lc_socket.as_os_str().is_empty())
                     .then(|| LcClient::socket(e.world.lc_socket.clone())),
                 units: e.units.clone(),
@@ -850,6 +848,20 @@ pub mod cockpit {
 
         fn now() -> i64 {
             spira_config::vtime::now_epoch() as i64
+        }
+
+        /// The snapshot the broker retains; none when it cannot be read.
+        fn retained_snapshot() -> Option<String> {
+            let broker = CONTEXT
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .and_then(|c| c.broker.clone());
+            match broker {
+                Some(socket) => spira_pub::cockpit::read(&socket),
+                None => spira_pub::cockpit::read_configured(&spira_config::process::cfg),
+            }
+            .ok()
         }
 
         /// The probe function of the two view groups; any other name is the probe library's.
@@ -906,6 +918,7 @@ pub mod cockpit {
                 repos: &resolved.repos,
                 config_digest: resolved.digest,
                 logs: &logs,
+                snapshot: &retained_snapshot,
             };
             let mut next = held(slot).clone().unwrap_or_default();
             if fast {
@@ -947,6 +960,7 @@ pub mod cockpit {
                     return Some(i.key(hold_secs(fast, group.as_ref())));
                 }
                 fast_inputs(&mut i, &run, pool.as_deref(), live_hold);
+                i.value(retained_snapshot());
             }
             Some(i.key(hold_secs(fast, group.as_ref())))
         }
@@ -970,9 +984,7 @@ pub mod cockpit {
         fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>, live_hold: i64) {
             i.units(live_hold);
             i.config();
-            for file in ["cockpit.env", "concierge-session"] {
-                i.file(&run.join(file));
-            }
+            i.file(&run.join("concierge-session"));
             i.file(&spira_world::halt_stamp_in(run));
             i.file(&tsd::family_path(run, "gate-run"));
             if let Some(state) = pool {
@@ -1076,6 +1088,7 @@ pub mod cockpit {
                         repos: &repos,
                         config_digest: None,
                         logs: &|| Err("no logs".into()),
+                        snapshot: &|| None,
                     };
                     let mut group = Held::default();
                     lcgather::gather_fast(&env, beat, &mut group);
@@ -1612,6 +1625,21 @@ pub mod cockpit {
     }
 }
 
+/// What the composition requires of the snapshot's publisher.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: spira_pub::topics::COCKPIT_SNAPSHOT,
+            sample: spira_pub::topics::COCKPIT_SNAPSHOT,
+        },
+        drive: |h, _| {
+            h.run(cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n")
+                .map(|_| ())
+        },
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1619,7 +1647,6 @@ mod tests {
     use std::sync::Arc;
 
     use runtime::taskrig::TaskRig;
-    use runtime::units::{Exit, UnitHandle, UnitRan};
     use runtime::{EventKind, Executor};
 
     use super::*;
@@ -1752,19 +1779,14 @@ mod tests {
         );
     }
 
-    /// The `unit.ran` of `unit`, as the manager reports an end.
+    /// The end of `unit`, as its topic says it.
     fn ended(unit: &str) -> EventKind {
-        let handle = if unit == cockpit::ANY_UNIT {
-            UnitHandle::of("planted.unit", "k").unwrap()
+        let name = if unit == cockpit::ANY_UNIT {
+            "planted.service"
         } else {
-            UnitHandle::named(unit)
+            unit
         };
-        UnitRan {
-            handle,
-            exit: Exit::Code(0),
-            duration_ms: 1,
-        }
-        .event_kind()
+        runtime::units::scripted_end(name, "success")
     }
 
     #[test_id(t5qgm0d)]
@@ -1802,9 +1824,7 @@ mod tests {
                         )
                         .unwrap(),
                     1 => r.deliver_files(&[&cause]).unwrap(),
-                    _ => r
-                        .deliver(runtime::sources::UNITS_STREAM, ended(&cause))
-                        .unwrap(),
+                    _ => r.deliver(runtime::TOPIC_STREAM, ended(&cause)).unwrap(),
                 }
                 r.advance((row.cadence_ms)(&w.s) * 2).unwrap();
                 let looks = if row.name == mail_wake::NAME { 2 } else { 1 };
@@ -1882,11 +1902,7 @@ mod tests {
                 .iter()
                 .any(|(n, _)| cockpit::registry_name(n) == cockpit::view::FAST)
             {
-                want.extend(
-                    cockpit::view::fast_paths(&w.s)
-                        .into_iter()
-                        .filter(|p| p != &w.run.join("cockpit.env")),
-                );
+                want.extend(cockpit::view::fast_paths(&w.s));
             }
             let published = crate::tasks::published_files(&w.s);
             want.retain(|p| !published.contains(p));
@@ -1908,10 +1924,6 @@ mod tests {
                 (row(name).files)(&w.s)
             )
         };
-        assert!(
-            !(row(cockpit_tier_5s::NAME).files)(&w.s).contains(&run.join("cockpit.env")),
-            "the 5 s tier would wake on its own publish"
-        );
         declared(cockpit_tier_60s::NAME, run.join("strands.json"));
         declared(cockpit_tier_600s::NAME, run.join("reap.log"));
         declared(cockpit_tier_600s::NAME, run.join("gate-worker"));

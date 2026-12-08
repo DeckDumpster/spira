@@ -94,8 +94,10 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
         arrivals,
         ignored,
         units: (t.units)(s),
+        // The landing leg's end retires the overrides it landed; the row's gap paces its files.
+        units_past_gap: t.name == watchers::overrides::NAME,
         forge: t.forge.to_vec(),
-        topics: tasks::topic_filters(t),
+        topics: tasks::topics_for(t, s),
         min_gap_ms: (t.cadence_ms)(s),
         period_ms: t
             .period
@@ -401,6 +403,11 @@ pub struct Effects {
     pub publish_kept: tasks::a::publish::edge::Kept,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
+    /// The broker the ops view reads `cockpit/snapshot` from; `None` is the configured one, as
+    /// [`compose::Dial`]'s default is.
+    pub snapshot_broker: Option<std::path::PathBuf>,
+    /// The `cockpit/snapshot` publisher, built at its first use, as intake.gh's is.
+    pub cockpit_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
     /// Asked once: a down broker must not make every observe wait out the connect deadline.
     pub issue_asked_to_connect: AtomicBool,
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
@@ -464,6 +471,26 @@ impl Effects {
         self.gate_say
             .get_or_init(|| landing_pass::gateq::say_on(move || dial.publisher("gate.worker")))
             .clone()
+    }
+
+    /// Sends one retained snapshot topic; a broker that is down is handed it when it returns.
+    pub(crate) fn cockpit_send(
+        &self,
+        topic: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let build = || {
+            self.dial
+                .publisher("cockpit-collect")
+                .inspect_err(|e| eprintln!("cockpit: no snapshot will be published: {e}"))
+                .ok()
+                .map(resident_topics::ResidentTopics::new)
+        };
+        self.cockpit_topics
+            .get_or_init(build)
+            .as_ref()
+            .ok_or("no broker is configured to publish the cockpit snapshot to")?
+            .publish_one(topic, payload)
     }
 
     fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
