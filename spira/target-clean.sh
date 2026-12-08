@@ -182,19 +182,21 @@ package_name() {
   awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^name[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,""); print; exit}' "$1/Cargo.toml"
 }
 # The fingerprint directories of package $1's units in every profile of the folder
-# (<profile>/.fingerprint and <triple>/<profile>/.fingerprint), one per line.
+# (<profile>/.fingerprint and <triple>/<profile>/.fingerprint), one per line; with $2 = nested,
+# only those a level below a profile.
 units_of() {
-  local d
-  for d in "$TARGET"/*/.fingerprint/"$1"-* "$TARGET"/*/*/.fingerprint/"$1"-*; do
+  local d tops=()
+  [ "${2:-}" = nested ] || tops=("$TARGET"/*/.fingerprint/"$1"-*)
+  for d in "${tops[@]}" "$TARGET"/*/*/.fingerprint/"$1"-*; do
     [ -d "$d" ] || continue
     case "${d##*/$1-}" in *[!0-9a-f]*|"") continue ;; esac
     printf '%s\n' "$d"
   done
 }
-# remove_member_units: every member's units in every profile; the members that lost one are left
-# in member_units, and unit_bytes and unit_files count what went.
+# remove_member_units [nested]: every member's units that units_of names; the members that lost
+# one are left in member_units, and unit_bytes and unit_files count what went.
 remove_member_units() {
-  local m name u hit
+  local m name u hit depth="${1:-}"
   member_units=()
   unit_bytes=0
   unit_files=0
@@ -206,7 +208,7 @@ remove_member_units() {
       [ -n "$u" ] || continue
       remove_unit "$u" || return 1
       hit=1
-    done < <(units_of "$name")
+    done < <(units_of "$name" "$depth")
     [ -z "$hit" ] || member_units+=("$name")
   done
 }
@@ -293,7 +295,7 @@ clean_all() {
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
     { record_gone clean-failed; fail workspace-clean "$clean_error"; }
   # cargo clean reaches this target's profiles, not a build directory nested in it.
-  remove_member_units || { record_gone clean-failed; fail workspace-clean "$remove_error"; }
+  remove_member_units nested || { record_gone clean-failed; fail workspace-clean "$remove_error"; }
   add_units_act nested-units "${member_units[@]}"
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
