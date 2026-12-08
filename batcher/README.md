@@ -56,13 +56,13 @@ mender reads; none of them ejects anyone.
 | returned | the named members, and those stacked on them, leave with the diagnosis |
 | flaky | the failing tests are disabled; past the limit the round ends on the flips |
 | mended | the round is rebuilt on the mended tips |
-| environment, unsure, or none | the round is held and nobody is charged |
+| environment, unsure, or none | the round ends unjudged: abandoned, nobody charged |
 
 A mender row the deadline expired gave no answer, but its mender may have left a commit on a member's
 branch. `RoundOps::carry_expired_mend` takes such a branch head as that member's tip, the round is rebuilt
 and the red is run again; a red that is still red goes to a mender like any other. A head is taken only if
 it was committed after the row was picked up, is built on the tip the round holds, and needs no ask. With no
-branch moved the round is held.
+branch moved the round ends unjudged.
 
 If the base moved under a pass, `RoundOps::base_moved` rebuilds the round on the new base once.
 `attribute_round` ends with a `RoundEnd`:
@@ -71,8 +71,8 @@ If the base moved under a pass, `RoundOps::base_moved` rebuilds the round on the
 |---|---|
 | `Land` | the survivors may land |
 | `Emptied` | every member left |
-| `Faulted` | the round is held: a red has no answer that can be executed |
-| `Stalled` | the pass stopped making progress |
+| `Faulted` | a red has no answer that can be executed: the round is to be abandoned uncharged |
+| `Stalled` | the pass stopped making progress: ended as `Faulted` is |
 | `Blocked` | an eject was refused, or the round would not settle |
 | `FlipLimit` | the round kept flipping on new tests |
 | `Abandoned` | the round was ended from outside |

@@ -951,7 +951,14 @@ mod expired_mend {
     }
 
     fn look(d: &Path, base: &str, m: &Member, at: i64) -> Found {
-        moved_branches(d, base, &[picked(at)], std::slice::from_ref(m), &BTreeMap::new()).unwrap()
+        moved_branches(
+            d,
+            base,
+            &[picked(at)],
+            std::slice::from_ref(m),
+            &BTreeMap::new(),
+        )
+        .unwrap()
     }
 
     #[test_id(t34aca5)]
@@ -1053,7 +1060,8 @@ mod expired_mend {
         (got.reds, tips, sent)
     }
 
-    const EXPIRED: &str = r#"[{"pass":1,"suite":"unit-tests","state":"RETURNED","picked_at":0,"expired":true}]"#;
+    const EXPIRED: &str =
+        r#"[{"pass":1,"suite":"unit-tests","state":"RETURNED","picked_at":0,"expired":true}]"#;
 
     #[test_id(twd70b7)]
     #[test]

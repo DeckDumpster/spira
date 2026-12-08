@@ -6071,7 +6071,8 @@ fn abandon_with(
 }
 
 pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
-pub const UNCHARGED_ABANDON_CAUSES: [&str; 1] = [ROUND_FLIP_LIMIT];
+pub use spira_config::round_ended::ROUND_UNJUDGED;
+pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ROUND_FLIP_LIMIT, ROUND_UNJUDGED];
 
 const ABANDON_CONSIDERED_ENV: &str = "QUEUE_ABANDON_CONSIDERED";
 

@@ -597,26 +597,41 @@ fn a_flip_limit_outcome_abandons_the_round_with_cause_round_flip_limit_naming_th
     assert!(queue::ops::round::UNCHARGED_ABANDON_CAUSES.contains(&ROUND_FLIP_LIMIT));
 }
 
-/// A leg whose reruns faulted is not a red: no abandon, no pause, and the page says so.
+/// A red nobody judged is not left open: the round is abandoned under the uncharged cause, with
+/// no pause and no certify.
 #[test_id(t2iznh8)]
 #[test]
-fn sp_xslgtq_a_faulted_attribution_leaves_the_round_open() {
+fn an_unjudged_attribution_abandons_the_round_uncharged_without_a_pause() {
     use batcher_cut::attribute::Attribution;
-    let why = "attribution faulted: its reruns of test-sim-scenarios.sh could not run";
+    let why = "the round is abandoned; unit-tests red: its mender said Unsure";
     let line = Attribution::Faulted(why.into()).line();
-    let ran = runtime::units::UnitRan {
-        handle: runtime::units::UnitHandle::of(NAME, "spira.a2").unwrap(),
-        exit: runtime::units::Exit::Code(0),
-        duration_ms: 1,
-    };
     let out = runtime::units::RanOutput::captured(line.as_bytes(), b"");
-    let (_, acts) = on_ran_with(&driving(State::Attributing, "spira.a2"), &ran, &out, NOW)
-        .expect("its own leg");
+    let (next, acts) = on_ran_with(
+        &driving(State::Attributing, "spira.a2"),
+        &ran_of("spira.a2"),
+        &out,
+        NOW,
+    )
+    .expect("its own leg");
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
     assert!(
-        !names.contains(&ABANDON) && !names.contains(&PAUSE) && !names.contains(&CERTIFY),
+        !names.contains(&PAUSE) && !names.contains(&CERTIFY),
         "{names:?}"
     );
+    let abandon: Leg = serde_json::from_str(
+        &acts
+            .iter()
+            .find(|a| a.effect == ABANDON)
+            .unwrap_or_else(|| panic!("no abandon: {names:?}"))
+            .input,
+    )
+    .unwrap();
+    assert_eq!(
+        (abandon.bead.as_str(), abandon.why.as_str()),
+        (ROUND_UNJUDGED, why)
+    );
+    assert!(queue::ops::round::UNCHARGED_ABANDON_CAUSES.contains(&ROUND_UNJUDGED));
+    assert!(next.repos.get("spira").is_none_or(|r| r.batch.is_none()));
 }
 
 fn attributed(mut c: Carry) -> Carry {
@@ -4892,59 +4907,27 @@ fn red_snap(id: &str, members: &[&str], suites: &[&str], now_ms: u64) -> Snapsho
     }
 }
 
-/// With no answer the round is held: its open, red, driverless record starts nothing, however long
-/// it stands, until its head moves.
+/// The record stands open and red until the abandon lands: no second attribution is started
+/// under it, and a refused abandon is tried again by taking the round up once it is not in flight.
 #[test_id(txxaihn)]
 #[test]
-fn a_held_round_is_neither_driven_again_nor_abandoned_until_its_head_moves() {
-    use batcher_cut::attribute::Attribution;
-    let held = Attribution::Faulted("unit-tests red: its mender said Environment".into()).line();
-    let (carry, _) = on_ran_with(
-        &driving(State::Attributing, "spira.a2"),
-        &ran_of("spira.a2"),
-        &runtime::units::RanOutput::captured(held.as_bytes(), b""),
-        NOW,
-    )
-    .expect("its own leg");
-    let seen = |head: &str, after_s: u64| {
-        let mut snap = red_snap(
-            "r9",
-            &["sp-a", "sp-b"],
-            &["unit-tests"],
-            NOW + after_s * 1000,
-        );
-        let round = snap
-            .repos
-            .get_mut("spira")
-            .unwrap()
-            .open_round
-            .as_mut()
-            .unwrap();
-        (round.head, round.tips, round.base, round.age_secs) = (
-            head.into(),
-            vec!["t1".into(), "t2".into()],
-            "b1".into(),
-            after_s,
-        );
+fn a_red_round_being_abandoned_is_not_attributed_again_until_the_abandon_is_over() {
+    let seen = |flying: &[&str]| {
+        let mut snap = red_snap("r9", &["sp-a", "sp-b"], &["unit-tests"], NOW + 700_000);
+        let repo = snap.repos.get_mut("spira").unwrap();
+        repo.in_flight = Some(flying.iter().map(|e| e.to_string()).collect());
+        let round = repo.open_round.as_mut().unwrap();
+        (round.tips, round.base, round.age_secs) =
+            (vec!["t1".into(), "t2".into()], "b1".into(), 700);
         snap
     };
     let drives = |acts: &[Act]| {
         acts.iter()
             .any(|a| [CORPUS, CERTIFY, REDRIVE, ABANDON].contains(&a.effect.as_str()))
     };
-    let (_, acts) = decide(&Carry::default(), &seen("h1", 700));
-    assert!(
-        drives(&acts),
-        "control: an unheld round like this is taken up: {acts:?}"
-    );
-
-    let mut carry = carry;
-    for after_s in [700, 1400, 9000] {
-        let (next, acts) = decide(&carry, &seen("h1", after_s));
-        assert!(!drives(&acts), "{after_s}: {acts:?}");
-        carry = next;
-    }
-    let (_, acts) = decide(&carry, &seen("h2", 9700));
+    let (_, acts) = decide(&Carry::default(), &seen(&[ABANDON]));
+    assert!(!drives(&acts), "{acts:?}");
+    let (_, acts) = decide(&Carry::default(), &seen(&[]));
     assert!(drives(&acts), "{acts:?}");
 }
 

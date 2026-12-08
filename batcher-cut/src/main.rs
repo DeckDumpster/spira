@@ -320,7 +320,6 @@ struct LiveOps<'a> {
     own_commits: vm::RoundCommits,
     tips: BTreeMap<String, String>,
     first_red: Option<u64>,
-    key: String,
     batch: Option<&'a str>,
     /// Members whose conflict a mender settles before the first pass; out of the tree until then.
     pending: std::collections::BTreeSet<String>,
@@ -703,27 +702,23 @@ impl drive::RoundOps for LiveOps<'_> {
             &self.evidence,
             kind,
         ) {
-            Ok(id) => {
-                println!(
-                    "batcher {}: {what} ({}) — filed {id} for Ops",
-                    self.repo.name,
-                    suites.join(",")
-                );
-                if kind == "unattributed" {
-                    if let Err(e) = io::write_hold(self.env, &self.repo.name, &self.key, &id) {
-                        println!(
-                            "batcher {}: could not record the hold on {id}: {e}",
-                            self.repo.name
-                        );
-                    }
-                }
-            }
+            Ok(id) => println!(
+                "batcher {}: {what} ({}) — filed {id} for Ops",
+                self.repo.name,
+                suites.join(",")
+            ),
             Err(e) => println!(
                 "batcher {}: {what} ({}) — could not file for Ops: {e}",
                 self.repo.name,
                 suites.join(",")
             ),
         }
+    }
+
+    fn branch_heads(&self, members: &[Member]) -> BTreeMap<String, String> {
+        let mut heads = io::repo_branch_tips(self.repo).unwrap_or_default();
+        heads.retain(|id, _| members.iter().any(|m| &m.id == id));
+        heads
     }
 
     fn adding(&self, suite: &str, members: &[batcher::core::Id]) -> Vec<batcher::core::Id> {
@@ -839,12 +834,8 @@ impl drive::RoundOps for LiveOps<'_> {
             batch,
             pass: self.mend_pass.get(),
         };
-        let carried = batcher_cut::expired::carry(
-            &mut |args| io::lcq(env, args),
-            &round,
-            reds,
-            members,
-        )?;
+        let carried =
+            batcher_cut::expired::carry(&mut |args| io::lcq(env, args), &round, reds, members)?;
         self.mended |= !carried.tips.is_empty();
         Ok(carried)
     }
@@ -940,7 +931,7 @@ fn staged_worktree(env_: &Env, repo: &Repo) -> PathBuf {
 enum Stabilized {
     Stable(StableRound),
     Blocked,
-    /// Nothing was judged: the round stays open and no member is charged.
+    /// Nothing was judged: the round is abandoned and no member is charged.
     Held(String),
     Emptied,
     Abandoned,
@@ -1143,12 +1134,6 @@ fn stabilize_round(
             .map(|m| (m.id.clone(), m.tip.clone()))
             .collect(),
         first_red: None,
-        key: batcher::core::round_key(
-            &members
-                .iter()
-                .map(|m| (m.id.clone(), m.tip.clone()))
-                .collect::<Vec<_>>(),
-        ),
         batch,
         pending,
         mended: false,
@@ -1227,6 +1212,12 @@ fn stabilize_round(
             Ok(Stabilized::Abandoned)
         }
     }
+}
+
+/// A re-cut is owed, not a pause: the same members go again and their red to a mender again.
+fn end_unjudged(env_: &Env, repo: &Repo, batch: &str, why: &str) {
+    io::round_release_unjudged(env_, repo, batch, why);
+    io::write_local_verdict(env_, &repo.name, io::RECUT_VERDICT, why);
 }
 
 /// queue.local's terminal step: `terminal_ready` gates the round on the every-member-named,
@@ -1533,17 +1524,6 @@ fn cut_new_round_inner(
         println!("{}", skipped_event("no members merged cleanly").text);
         return Ok(());
     }
-    let key = batcher::core::round_key(
-        &combined
-            .merged
-            .iter()
-            .map(|m| (m.id.clone(), m.tip.clone()))
-            .collect::<Vec<_>>(),
-    );
-    if let Some(bead) = io::hold_blocking(env_, &repo.name, &key) {
-        println!("batcher {}: round held — same members at the same tips as the integration red {bead} still open; not re-cut", repo.name);
-        return Ok(());
-    }
     let deny = resolve_deny(env_, round_start)?;
     println!("{}", cut_event(reason, &combined, joined).text);
 
@@ -1604,7 +1584,19 @@ fn cut_new_round_inner(
             return Ok(());
         }
         Ok(Stabilized::Held(why)) => {
-            io::write_local_verdict(env_, &repo.name, "red", &why);
+            if let Some(b) = batch.as_deref() {
+                end_unjudged(env_, repo, b, &why);
+            }
+            append_round(
+                env_,
+                Some(&deny),
+                &[
+                    ("repo", repo.name.clone()),
+                    ("verdict", "unjudged".to_string()),
+                    ("duration_ms", ((now() - round_start) * 1000).to_string()),
+                    ("base", base_sha),
+                ],
+            );
             return Ok(());
         }
         Ok(Stabilized::Blocked) => {
@@ -1741,7 +1733,7 @@ fn follow_promoted(
                 return Ok(None);
             }
             Ok(Stabilized::Held(why)) => {
-                io::write_local_verdict(env_, &repo.name, "red", &why);
+                end_unjudged(env_, repo, &p.batch, &why);
                 return Ok(None);
             }
             Ok(Stabilized::Blocked) => {
@@ -2306,7 +2298,6 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             own_commits,
             tips: self.given.iter().cloned().collect(),
             first_red: None,
-            key: batcher::core::round_key(&self.given),
             batch: o.batch.as_deref(),
             pending: Default::default(),
             mended: false,
@@ -3110,6 +3101,89 @@ mod tests {
             spira_config::proof::failing_tests(d.path(), "sp-a", "unit-tests"),
             ["test:t0aaaaa"]
         );
+    }
+
+    // covers: UC-landing-merge-queue-48
+    #[test_id(tz1wkzf)]
+    #[test]
+    fn an_unattributed_red_files_its_incident_and_writes_no_hold() {
+        let conf_dir = testkit::TempDir::new("batcher-cut-unheld-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("batcher-cut-unheld");
+        let port = Fake::install(|c| {
+            Some(Ok(if c.program == "incident.sh" {
+                "{\"id\":\"sp-inc\"}\n".into()
+            } else {
+                String::new()
+            }))
+        });
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        let o = parse(&["batcher", "attribute", "fx"].map(String::from)).unwrap();
+        let mut edge = LiveEdge {
+            o: &o,
+            env_: &env,
+            repo: &repo,
+            wt: d.path(),
+            start_sha: "base".into(),
+            round_branch: "b".into(),
+            round: "1".into(),
+            given: vec![("sp-a".into(), "t".into())],
+        };
+        let deny = vm::DenySnapshot {
+            text: String::new(),
+            at: 0,
+            lifted: vec![],
+            claimed: vec![],
+        };
+        let (_, mut ops) =
+            judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
+        drive::RoundOps::incident(&mut ops, "unattributed", &["nobody judged it".to_string()]);
+        assert_eq!(
+            port.calls_to("incident.sh").len(),
+            1,
+            "the incident is filed"
+        );
+        assert!(!env.queue_dir.join("fx/integration-hold").exists());
+    }
+
+    #[test_id(t1jlj1p)]
+    #[test]
+    fn an_unjudged_cut_abandons_its_round_and_owes_a_recut_not_a_pause() {
+        let d = testkit::TempDir::new("batcher-cut-end-unjudged");
+        let port = Fake::install(|c| {
+            Some(Ok(if c.args[1] == "status" {
+                "round=none\n".into()
+            } else {
+                String::new()
+            }))
+        });
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        end_unjudged(&env, &repo, "b-1", "nobody judged it");
+        assert!(
+            port.calls()
+                .iter()
+                .any(|c| c.line().contains("abandon b-1 fx")
+                    && c.line().contains("--cause round-unjudged")),
+            "{:?}",
+            port.calls()
+        );
+        let verdict = std::fs::read_to_string(env.queue_dir.join("fx/local-verdict")).unwrap();
+        assert!(verdict.starts_with("verdict=recut\n"), "{verdict}");
     }
 
     #[test_id(tso04v3)]
@@ -4128,6 +4202,7 @@ mod cut_tests {
                     | ["merge", "--no-edit", "--no-ff", "-m", _, _] => Ok(String::new()),
                     ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
                     ["branch", "-f", _, "round-head"] => Ok(String::new()),
+                    ["for-each-ref", _, "refs/heads/spira/*"] => Ok(String::new()),
                     ["ls-tree", "-r", "--name-only", _, "--", "spira/"] => {
                         Ok("spira/test-a.sh\n".into())
                     }

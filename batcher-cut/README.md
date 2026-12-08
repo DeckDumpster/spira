@@ -171,7 +171,11 @@ members the mender did not remove, committed on a `spira/batcher-attr/` branch. 
 suites that were red run again on the survivors.
 
 The outcome is one of: stable (the survivors are green), emptied (every member left, so the next cut is
-owed at once), held (no member is charged and the round stays open), blocked, or abandoned.
+owed at once), held, blocked, or abandoned. A held round (a red nobody judged, or a stalled pass) does not
+stay open: it is abandoned under the cause `round-unjudged`, which charges no member, and a member whose
+branch moved past the round's tip is resubmitted at its head. No hold blocks the next cut of the same
+members, so a real red goes to a mender again; the `unattributed` incident names the state reached and each
+moved head.
 
 Every owner ejection first records the member's tip under `<run>/batcher-red-tips/`, whether or not the
 eject is then accepted. A later cut leaves out a member whose tip equals the recorded one; a new commit
