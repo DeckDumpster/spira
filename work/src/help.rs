@@ -487,6 +487,7 @@ pub static ENTRIES: &[Entry] = &[
     lane("incident", "Runs the incident tool.", "Operations persona only.", &["<sub>"]),
     lane("sop", "Reads or writes standing procedures.", "Operations persona only.", &["<sub>"]),
     lane("census", "Runs the census.", "Operations persona only.", &[]),
+    lane("pass-done", "Says this session's pass finished, retained on `persona/<rune>/pass` with the time and the session.", "A groomer, Mimir or Ops pass is over, whatever its outcome.", &[]),
     lane("queue", "Runs queue steps.", "Queue persona only.", &["<sub>"]),
     lane("landing-pass", "Runs the landing pass.", "Landing persona only.", &["<sub>"]),
     lane("strand", "Runs the stranded-work tool.", "Operations persona only.", &["<sub>"]),

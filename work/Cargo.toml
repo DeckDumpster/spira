@@ -42,6 +42,11 @@ path = "tests/reads_gate.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "pass_done"
+path = "tests/pass_done.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "help_flag"
 path = "tests/help_flag.rs"
 required-features = ["integration"]

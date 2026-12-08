@@ -53,6 +53,7 @@ mod mail_topics;
 mod no_fork_edges_ops;
 mod no_pulse_files;
 mod no_spawn;
+mod persona_passes;
 mod pinned_settings_env;
 mod pr_topic_publishers;
 mod publish_forge_wakes;

@@ -244,7 +244,9 @@ pub static TASKS: &[Task] = &[
             (watch_tower::OBSERVE, |_, _, s| {
                 watch_tower::observe(&s.input)
             }),
-            (watch_tower::PROMPT, |_, _, s| watch_tower::prompt(&s.input)),
+            (watch_tower::PROMPT, |e, _, s| {
+                watch_tower::prompt(&e.dial, &s.input)
+            }),
             (watch_tower::ALARM, |_, _, s| watch_tower::alarm(&s.input)),
             (watch_tower::CLEAR, |_, _, s| watch_tower::clear(&s.input)),
             (watch_tower::DRAIN_CHECK, |_, _, _| {

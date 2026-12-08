@@ -127,7 +127,6 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         drain_warn_mins: getenv_i64("SPIRA_DRAIN_WARN_MINS", 15),
         idle_while_ready_n: getenv_i64("SPIRA_IDLE_WHILE_READY_N", 5).max(0) as usize,
         units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()),
-        prompt_file: getenv("SPIRA_WATCH_PROMPT_FILE").map(PathBuf::from),
         lapsed_dir: getenv("SPIRA_LAPSED_DIR").map(PathBuf::from),
         lapsed_marker: getenv("SPIRA_LAPSED_MARKER").map(PathBuf::from),
         throttle_stamp: getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from),
