@@ -931,6 +931,10 @@ fn submit_kind(tip: &str) -> String {
 /// unheld READY or REWORK row; a keyed worker pass at another tip stays a refused stale verdict.
 const BRANCH_TIP_DETAIL: &str = "queue-submit";
 
+/// The gate's own verdict is for the commit it started on, which the row may have replaced since;
+/// the landing pass offers its verdict on the branch tip, so it may still move a CERTIFIED row.
+const GATE_ACTOR: &str = "gate";
+
 fn claim_unheld(
     m: &mut dyn Machine,
     id: &str,
@@ -968,7 +972,8 @@ fn claim_unheld(
 /// and a REWORK row has no Submit, so a keyed verdict for either is for a bead that moved on:
 /// skipped, not refused; only `queue-submit` walks one, claiming an unheld row first (a REWORK
 /// one never back to its ejected red tip, which would strand the claim). A CERTIFIED row at another
-/// tip is voided by Submit (the tip invariant, as bead.rs's own Certified+Submit arm has it). None: the row is unreadable.
+/// tip is voided by Submit (the tip invariant, as bead.rs's own Certified+Submit arm has it), except
+/// under the gate's keyed verdict: `Err` carries the tip the row holds. None: the row is unreadable.
 fn reach_submitted(
     m: &mut dyn Machine,
     id: &str,
@@ -976,8 +981,12 @@ fn reach_submitted(
     outcome: &str,
     detail: &str,
     actor: &str,
-) -> Option<(String, String)> {
+) -> Option<Result<(String, String), String>> {
     let (mut st, mut ver, row) = state_version(m, id)?;
+    let held = bead_field(&row, "tip");
+    if st == "CERTIFIED" && held != tip && actor == GATE_ACTOR && detail != BRANCH_TIP_DETAIL {
+        return Some(Err(held));
+    }
     let branch_tip = matches!(outcome, "pass" | "submit") && detail == BRANCH_TIP_DETAIL;
     let reworked = st == "REWORK" && bead_field(&row, "ejected_red_tip") != tip;
     if (st == "READY" || reworked) && branch_tip {
@@ -985,15 +994,15 @@ fn reach_submitted(
     }
     let resubmit = match st.as_str() {
         "WORKING" => branch_tip,
-        "CERTIFIED" => bead_field(&row, "tip") != tip,
-        "SUBMITTED" => branch_tip && bead_field(&row, "tip") != tip,
+        "CERTIFIED" => held != tip,
+        "SUBMITTED" => branch_tip && held != tip,
         _ => false,
     };
     if resubmit {
         let _ = event(m, "bead", id, &st, &ver, actor, &submit_kind(tip));
         (st, ver, _) = state_version(m, id)?;
     }
-    Some((st, ver))
+    Some(Ok((st, ver)))
 }
 
 /// Where a red gate failed: the fence or suite and its last output line, either possibly empty.
@@ -1067,11 +1076,23 @@ fn certify(
     if matches!(outcome, "rejudged" | "rejudge-red") {
         return rejudge(m, id, tip, outcome, detail, actor, red_at);
     }
-    let Some((state, version)) = reach_submitted(m, id, tip, outcome, detail, actor) else {
-        return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
+    let (state, version) = match reach_submitted(m, id, tip, outcome, detail, actor) {
+        Some(Ok(at)) => at,
+        Some(Err(held)) => {
+            let mut a = Answer::cert(
+                REFUSED,
+                "skip",
+                format!("{outcome} tip={tip} — stale, row is at {held}"),
+            );
+            a.stderr = tip_mismatch(id, &held, tip);
+            return a;
+        }
+        None => {
+            return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
+        }
     };
-    // A pass on a row already CERTIFIED at this tip (reach_submitted resubmits any other
-    // tip) is the same verdict again: idempotent success, no event. Answering "skip" made a
+    // A pass on a row already CERTIFIED at this tip (reach_submitted resubmits or refuses any
+    // other tip) is the same verdict again: idempotent success, no event. Answering "skip" made a
     // fail-closed caller treat a certified bead as uncertified (sp-e9o2y's CHECK6).
     if state == "CERTIFIED" && matches!(outcome, "pass" | "submit") {
         return Answer::cert(
@@ -1176,8 +1197,13 @@ fn certify(
         .map(|(_, _, row)| bead_field(&row, "tip"))
         .unwrap_or_default();
     let mut a = Answer::cert(REFUSED, "refused", format!("{outcome} tip={tip}"));
-    a.stderr = format!("spira-lc certify: {id} refused: tip mismatch: held {held}, gated {tip}\n");
+    a.stderr = tip_mismatch(id, &held, tip);
     a
+}
+
+/// The gate finds a stale verdict in this answer by the words "tip mismatch".
+fn tip_mismatch(id: &str, held: &str, tip: &str) -> String {
+    format!("spira-lc certify: {id} refused: tip mismatch: held {held}, gated {tip}\n")
 }
 
 /// Move a SUBMITTED row to the branch tip the gate judged: a gate verdict for a tip the row
