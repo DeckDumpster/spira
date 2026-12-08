@@ -3,6 +3,7 @@ use super::*;
 #[test_id(tdav8ge)]
 #[test]
 fn a_stopping_server_answers_what_is_queued_and_removes_its_path() {
+    let _env = testkit::env_read();
     use super::accept_until_stopped;
     use std::io::BufReader;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -70,6 +71,7 @@ fn a_stopping_server_answers_what_is_queued_and_removes_its_path() {
 #[test_id(thcqxxx)]
 #[test]
 fn the_drain_bound_leaves_the_unit_its_stop_timeout() {
+    let _env = testkit::env_read();
     assert_eq!(super::DRAIN_BOUND, std::time::Duration::from_secs(60));
     for unit in ["lc-serve.service", "spira-lc.service"] {
         let text = std::fs::read_to_string(
@@ -142,6 +144,7 @@ fn stopped_during(w: &World, argv: &[&str], stop: &super::Stop) -> (i32, String,
 #[test_id(tcynfo3)]
 #[test]
 fn a_hold_taken_before_the_stop_is_answered_and_durable() {
+    let _env = testkit::env_read();
     let w = World::new();
     filed(&w, "sp-a");
     let flag = std::sync::atomic::AtomicBool::new(false);
@@ -210,6 +213,7 @@ fn serving(
 #[test_id(tl1081l)]
 #[test]
 fn a_handler_that_never_finishes_is_answered_by_name_at_the_drain_bound() {
+    let _env = testkit::env_read();
     use std::sync::{mpsc, Mutex};
     let (hold, held) = mpsc::channel::<()>();
     let held = Mutex::new(held);
@@ -256,6 +260,7 @@ fn a_handler_that_never_finishes_is_answered_by_name_at_the_drain_bound() {
 #[test_id(txsus4t)]
 #[test]
 fn sigterm_sets_the_stop_flag_instead_of_ending_the_process() {
+    let _env = testkit::env_read();
     extern "C" {
         fn raise(sig: i32) -> i32;
     }
@@ -287,6 +292,7 @@ const CAP: std::time::Duration = std::time::Duration::from_secs(5);
 #[test_id(tznrm10)]
 #[test]
 fn no_idle_wait_of_the_accept_loop_or_the_drain_has_a_finite_timeout() {
+    let _env = testkit::env_read();
     use super::Idle;
     let stop = leaked_stop();
     let waits = recorded(&stop);
@@ -344,6 +350,7 @@ fn no_idle_wait_of_the_accept_loop_or_the_drain_has_a_finite_timeout() {
 #[test_id(txiug51)]
 #[test]
 fn an_idle_accept_loop_returns_once_the_stop_is_signalled_with_no_connection() {
+    let _env = testkit::env_read();
     let stop = leaked_stop();
     let waits = recorded(&stop);
     let dir = testkit::TempDir::new("lc-drain-idle-stop");
@@ -380,6 +387,7 @@ fn an_idle_accept_loop_returns_once_the_stop_is_signalled_with_no_connection() {
 #[test_id(tcjefyo)]
 #[test]
 fn an_accept_thread_that_dies_without_a_stop_does_not_leave_the_drain_blocked() {
+    let _env = testkit::env_read();
     let stop = leaked_stop();
     let waits = recorded(&stop);
     let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -409,6 +417,7 @@ fn an_accept_thread_that_dies_without_a_stop_does_not_leave_the_drain_blocked() 
 #[test_id(ttfbbd2)]
 #[test]
 fn the_drain_calls_on_stop_once_before_it_waits_for_the_connections() {
+    let _env = testkit::env_read();
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     let (done, finished) = mpsc::channel::<()>();
@@ -435,6 +444,7 @@ fn the_drain_calls_on_stop_once_before_it_waits_for_the_connections() {
 #[test_id(tsuq0xl)]
 #[test]
 fn a_held_watch_is_answered_when_the_server_is_told_to_stop() {
+    let _env = testkit::env_read();
     use crate::control::store::Store;
     use runtime::ports::VirtualClock;
     use state_store::conformance::Interpose;
@@ -500,6 +510,7 @@ fn a_held_watch_is_answered_when_the_server_is_told_to_stop() {
 #[test_id(t5ggz4r)]
 #[test]
 fn the_stop_lines_are_stamped_and_carry_the_drain_milliseconds() {
+    let _env = testkit::env_read();
     assert_eq!(
         super::stopping_line(2, 0),
         format!(
@@ -535,8 +546,7 @@ fn slow_call_lines(between: impl FnOnce()) -> String {
     let dir = testkit::TempDir::new("lc-restart-mark");
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-    let work: super::Work =
-        std::sync::Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let work: super::Work = std::sync::Arc::new(|_| crate::callers::Answer::out(0, String::new()));
     let door = door_of(work, std::time::Duration::from_secs(3));
     let now = std::time::Instant::now();
     let req = super::Request {

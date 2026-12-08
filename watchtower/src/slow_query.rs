@@ -193,7 +193,11 @@ fn spent_since(now: i64, mark: &Path, endpoint: &str) -> Result<(Vec<Spent>, i64
     let mut spent = Vec::new();
     for s in series {
         let label = |k: &str| s.labels.get(k).cloned().unwrap_or_else(|| "-".into());
-        for (_, millis) in s.samples.iter().filter(|(at, _)| *at > after && *at <= upto) {
+        for (_, millis) in s
+            .samples
+            .iter()
+            .filter(|(at, _)| *at > after && *at <= upto)
+        {
             spent.push(Spent {
                 verb: label("verb"),
                 caller: label("caller"),
@@ -427,9 +431,7 @@ pub fn run(
     };
     let (title, body) = match spent.first() {
         None => (title, body),
-        Some(first) if shapes.is_empty() => {
-            (spent_title(first, spent.len()), spent_lines(&spent))
-        }
+        Some(first) if shapes.is_empty() => (spent_title(first, spent.len()), spent_lines(&spent)),
         Some(_) => (
             format!("{title}; {} retry budget(s) spent", spent.len()),
             format!("{}{body}", spent_lines(&spent)),
@@ -871,11 +873,9 @@ mod tests {
             let pass = || run(now, &d, &log_path, "db", "spira", 1000, store.addr());
             pass();
             let got = incident::recorder::raised_text();
-            let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
-            let named = format!(
-                "RETRY BUDGET SPENT: list-duties by {} after ",
-                comm.trim()
-            );
+            let comm =
+                std::fs::read_to_string(format!("{}/self/comm", system_paths::PROC)).unwrap();
+            let named = format!("RETRY BUDGET SPENT: list-duties by {} after ", comm.trim());
             for want in [
                 "incident:slow-query",
                 named.as_str(),
