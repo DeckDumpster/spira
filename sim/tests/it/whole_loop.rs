@@ -39,7 +39,7 @@ use runtime::EventKind;
 use runtime::{Engine, MemJournal};
 use sim::doubles::Doubles;
 use spira_runtime::tasks::a::{batcher_local as bl, queue_step as qs, sentinel_call as sc, sift};
-use spira_runtime::{registrations, tasks};
+use spira_runtime::registrations;
 
 const REPO: &str = "spira";
 const RUNE: &str = "builder";
@@ -985,7 +985,7 @@ impl Rig {
         }
     }
 
-    /// The way `serve` boots over `over`: every task's tick started, and a new driver with a new unit source.
+    /// The way `serve` boots over `over`: the start's causes delivered, and a new driver with a new unit source.
     fn boot(&self, over: Arc<dyn Journal>) -> VirtualDriver {
         let settings = common::settings_with(&[
             ("SPIRA_BATCHER_WALL_SECS", "3600"),
@@ -994,9 +994,8 @@ impl Rig {
         let mut engine = Engine::open(over, self.c.clone(), registrations(&settings), self.seed)
             .expect("the service's registrations open")
             .with_sweep(MIN, Arc::new(StoreRev(self.world.clone())));
-        for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
-            engine.start(stream, kind);
-        }
+        let rev = runtime::changes::Changes::rev(&StoreRev(self.world.clone())).unwrap_or(0);
+        spira_runtime::fixture::start_causes(&mut engine, &settings, rev);
         let mut sources = Sources::default();
         sources
             .register(Box::new(spira_runtime::sources::units::scripted(

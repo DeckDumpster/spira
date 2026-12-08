@@ -343,6 +343,8 @@ struct Ticking {
     pending_keys: BTreeSet<String>,
 }
 
+const NEVER_SAVED: &str = "saved revision absent";
+
 /// What a task that declared its reads keeps across a restart, under [`WAKE_KEY_PREFIX`] and its name.
 #[derive(Serialize, Deserialize)]
 struct WakeRow {
@@ -534,7 +536,7 @@ pub struct Engine {
     rev_pending: BTreeSet<String>,
     /// Tasks a timer or a due time fired for: their row is judged once the handler has run, when it has had its say on re-arming.
     fired_wake: BTreeSet<String>,
-    restore_line: Option<String>,
+    restore_stalled: BTreeMap<String, String>,
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
     file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
@@ -869,7 +871,7 @@ impl Engine {
             dirty_ran: BTreeSet::new(),
             rev_pending: BTreeSet::new(),
             fired_wake: BTreeSet::new(),
-            restore_line: None,
+            restore_stalled: BTreeMap::new(),
             file_index,
             sweep: None,
             routine_units: Vec::new(),
@@ -1095,59 +1097,55 @@ impl Engine {
     }
 
     /// Gives each task its saved wake row back; a task whose saved revision is absent, unreadable or past the store's is named and left unwoken.
+    /// Its deadlines are times, which no revision decides, so a row that parses keeps them.
     fn restore_wakes(&mut self, store_rev: Option<u64>) {
-        let (mut stalled, now) = (vec![], self.clock.now_ms());
+        let (mut stalled, now) = (BTreeMap::new(), self.clock.now_ms());
         for name in self.ticking.keys().cloned().collect::<Vec<_>>() {
-            let verdict = match self.saved_wake.remove(&name) {
-                None => Err("saved revision absent".to_string()),
+            let (row, distrust) = match self.saved_wake.remove(&name) {
+                None => (None, Some(NEVER_SAVED.to_string())),
                 Some(raw) => match serde_json::from_str::<WakeRow>(&raw) {
-                    Err(e) => Err(format!("saved revision unreadable: {e}")),
-                    Ok(WakeRow { rev: None, .. }) => Err("saved revision missing".to_string()),
-                    Ok(_) if store_rev.is_none() => Err(
-                        "the store's revision is unreadable, so the saved one cannot be checked"
-                            .to_string(),
-                    ),
-                    Ok(row)
-                        if row
-                            .rev
-                            .zip(store_rev)
-                            .is_some_and(|(saved, store)| saved > store) =>
-                    {
-                        Err(format!(
-                            "saved revision {} is ahead of the store's {}",
-                            row.rev.unwrap_or(0),
-                            store_rev.unwrap_or(0)
-                        ))
+                    Err(e) => (None, Some(format!("saved revision unreadable: {e}"))),
+                    Ok(row) => {
+                        let why = match (row.rev, store_rev) {
+                            (None, _) => Some("saved revision missing".to_string()),
+                            (_, None) => Some(
+                                "the store's revision is unreadable, so the saved one cannot be checked"
+                                    .to_string(),
+                            ),
+                            (Some(saved), Some(store)) if saved > store => Some(format!(
+                                "saved revision {saved} is ahead of the store's {store}"
+                            )),
+                            _ => None,
+                        };
+                        (Some(row), why)
                     }
-                    Ok(row) => Ok(row),
                 },
             };
             let Some(t) = self.ticking.get_mut(&name) else {
                 continue;
             };
-            match verdict {
-                Err(why) => {
-                    stalled.push(format!("{name}: {why}"));
-                    t.stalled = Some(why);
-                }
-                Ok(row) => {
-                    let stream = StreamKey(row.stream);
-                    self.boot_tags.insert(stream.0.clone(), row.tag.clone());
-                    (t.stream, t.tag, t.body, t.last_rev, t.due_at) =
-                        (Some(stream), row.tag, row.body, row.rev, row.due_at);
-                    t.last_tick_at = row.ran_at.map_or(0, |at| at.min(now));
-                    t.ran = row.ran_at.is_some();
-                    for mut timer in row.timers {
-                        timer.at = timer.at.max(now);
-                        t.armed.insert(timer.id.clone());
-                        self.timers.insert(timer.id.clone(), timer);
-                    }
-                }
+            if let Some(why) = &distrust {
+                stalled.insert(name.clone(), why.clone());
+                t.stalled = Some(why.clone());
+            }
+            let Some(row) = row else {
+                continue;
+            };
+            if distrust.is_none() {
+                let stream = StreamKey(row.stream);
+                self.boot_tags.insert(stream.0.clone(), row.tag.clone());
+                (t.stream, t.tag, t.body, t.last_rev) = (Some(stream), row.tag, row.body, row.rev);
+            }
+            t.due_at = row.due_at;
+            t.last_tick_at = row.ran_at.map_or(0, |at| at.min(now));
+            t.ran = row.ran_at.is_some();
+            for mut timer in row.timers {
+                timer.at = timer.at.max(now);
+                t.armed.insert(timer.id.clone());
+                self.timers.insert(timer.id.clone(), timer);
             }
         }
-        if !stalled.is_empty() {
-            self.restore_line = Some(stalled.join("; "));
-        }
+        self.restore_stalled = stalled;
     }
 
     fn wake_row_of(&self, name: &str) -> Option<WakeRow> {
@@ -1910,6 +1908,11 @@ impl Engine {
         };
         if t.stream.is_none() {
             t.last_rev = rev;
+        }
+        // A row that never saved one has had no cause yet, which is no stall.
+        if t.stalled.as_deref() == Some(NEVER_SAVED) {
+            t.stalled = None;
+            self.restore_stalled.remove(task);
         }
         let stream = StreamKey(stream.into());
         (t.stream, t.tag, t.body) = (Some(stream.clone()), kind.tag.clone(), kind.body.clone());
@@ -3490,7 +3493,12 @@ impl Executor for Engine {
 
     fn run_until_idle(&mut self) -> Result<()> {
         self.rss.reset();
-        if let Some(detail) = self.restore_line.take() {
+        if !self.restore_stalled.is_empty() {
+            let detail = std::mem::take(&mut self.restore_stalled)
+                .into_iter()
+                .map(|(name, why)| format!("{name}: {why}"))
+                .collect::<Vec<_>>()
+                .join("; ");
             let wide = self.unit("scheduler.restore", None);
             wide.set("restore.stalled", detail);
             self.finish(&wide);
@@ -7367,6 +7375,52 @@ mod tests {
             0,
             "the halt's turn carried the revision the task ran at"
         );
+    }
+
+    #[test_id(t9ekylk)]
+    #[test]
+    fn a_declared_row_that_never_saved_a_revision_is_not_reported_stalled() {
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let mut e = restarted(
+            &MemJournal::new(),
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+            &sink,
+        );
+        assert!(
+            e.status().tasks[0].stalled.is_some(),
+            "restored before declared"
+        );
+        e.declare("a", "a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        assert_eq!(e.status().tasks[0].stalled, None);
+        assert!(sink
+            .records()
+            .iter()
+            .all(|r| r.get("unit") != Some(&"scheduler.restore".into())));
+    }
+
+    #[test_id(tovl9d0)]
+    #[test]
+    fn a_deadline_saved_before_a_restart_fires_though_the_stores_revision_cannot_be_read() {
+        let (e, journal, clock, _, _) = woken_mid_pass(Rearming::default());
+        drop(e);
+        let unread = Arc::new(crate::changes::ScriptedChanges::default());
+        let mut e = restarted(
+            &journal,
+            rearming(Rearming::default()),
+            &clock,
+            &unread,
+            &crate::wide::MemSink::new(),
+        );
+        e.declare("a", "a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 0);
+        clock.advance_to(600_000);
+        answered(&mut e);
+        assert_eq!(wake_runs(&e, "a", "timer"), 1);
     }
 
     /// Takes its due time away on each tick and arms it again `rearm` later, once its probe answers;
