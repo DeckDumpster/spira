@@ -1639,7 +1639,9 @@ pub(crate) mod verdict_run {
             },
         );
         assert_eq!(
-            std::fs::read_to_string(base.join("spira/1.gate")).ok().as_deref(),
+            std::fs::read_to_string(base.join("spira/1.gate"))
+                .ok()
+                .as_deref(),
             Some("sp-res")
         );
     }

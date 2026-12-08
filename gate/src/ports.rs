@@ -59,6 +59,13 @@ pub struct Conflict<'a> {
     pub target: &'a Path,
 }
 
+/// The repository a gate tree is built for, and the PATH its cargo is found on.
+#[derive(Clone, Copy)]
+pub struct BuildsFor<'a> {
+    pub repo: &'a str,
+    pub path: &'a str,
+}
+
 /// What `target_on_tmpfs` did: the lines for the trial's stderr, and how the directory was filled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetOutcome {
@@ -432,8 +439,7 @@ pub trait World {
         run: &str,
         lim: &crate::target::Limits,
         builder: Option<&Builder>,
-        repo: &str,
-        path: &str,
+        of: BuildsFor<'_>,
     ) -> Result<TargetOutcome, String>;
     /// The newest `build-dir` fact of `bead` (its last `work submit`): the tip and the directory.
     fn lc_build_dir(&self, _bead: &str) -> Option<(String, PathBuf)> {

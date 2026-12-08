@@ -1,7 +1,7 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
 use crate::compose::{self, Changed};
-use crate::ports::{Conflict, Ctx, Merge, TargetOutcome, World};
+use crate::ports::{BuildsFor, Conflict, Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
@@ -1449,10 +1449,10 @@ impl World for Real {
         run: &str,
         lim: &crate::target::Limits,
         builder: Option<&crate::ports::Builder>,
-        repo: &str,
-        path: &str,
+        of: BuildsFor<'_>,
     ) -> Result<TargetOutcome, String> {
         use crate::target;
+        let BuildsFor { repo, path } = of;
         let Some(root) = target::root(
             explicit_root,
             run,
@@ -1920,6 +1920,11 @@ mod tests {
         }
     }
 
+    const FIXTURE: crate::ports::BuildsFor<'static> = crate::ports::BuildsFor {
+        repo: "r",
+        path: "/usr/bin:/bin",
+    };
+
     struct Pool {
         t: testkit::TempDir,
         bases: Vec<std::path::PathBuf>,
@@ -2382,8 +2387,10 @@ mod tests {
                 p.t.path().to_str().unwrap(),
                 &lim,
                 b,
-                "r",
-                &std::env::var("PATH").unwrap_or_default(),
+                crate::ports::BuildsFor {
+                    repo: "r",
+                    path: &std::env::var("PATH").unwrap_or_default(),
+                },
             )
             .unwrap()
             .build_dir
@@ -2559,8 +2566,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                "r",
-                "/usr/bin:/bin",
+                FIXTURE,
             )
             .unwrap()
             .line;
@@ -2713,13 +2719,23 @@ mod tests {
         fs::write(t.path().join("target-clean.sh"), "exit 0\n").unwrap();
         let r = super::super::Real::new(t.path().to_path_buf());
         let run = t.path().to_str().unwrap();
-        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, "r", "/usr/bin:/bin")
+        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, FIXTURE)
             .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libx.rlib"), "x").unwrap();
         r.release_target(&a, false, true, 1 << 20, "r");
         let other = r
-            .target_on_tmpfs(&c, root.to_str().unwrap(), run, &lim, None, "other", "/usr/bin:/bin")
+            .target_on_tmpfs(
+                &c,
+                root.to_str().unwrap(),
+                run,
+                &lim,
+                None,
+                crate::ports::BuildsFor {
+                    repo: "other",
+                    ..FIXTURE
+                },
+            )
             .unwrap();
         assert!(!other.line.contains("warm from"), "{}", other.line);
         assert_eq!(
@@ -2730,7 +2746,7 @@ mod tests {
             }
         );
         let out = r
-            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, "r", "/usr/bin:/bin")
+            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, FIXTURE)
             .unwrap();
         assert!(out.line.contains("warm from"), "{}", out.line);
         assert!(
@@ -2763,8 +2779,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                "r",
-                "/usr/bin:/bin",
+                FIXTURE,
             )
             .unwrap();
         assert_eq!(
@@ -2811,8 +2826,7 @@ mod tests {
             t.path().to_str().unwrap(),
             &lim,
             None,
-            "r",
-            "/usr/bin:/bin",
+            FIXTURE,
         )
         .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();

@@ -1,7 +1,7 @@
 //! Two gates of one repository, with real cargo and the real selective clean: the second builds
 //! in the first's directory and compiles only what its tree changed.
 
-use gate::ports::World;
+use gate::ports::{BuildsFor, World};
 use gate::real::Real;
 use gate::target::Limits;
 use gate::telemetry::BuildDir;
@@ -46,9 +46,17 @@ fn workspace(repo: &Path) {
         "[workspace]\nmembers = [\"base\", \"middle\", \"top\"]\nresolver = \"2\"\n",
     );
     for (name, dep, body) in [
-        ("base", "", "pub const WORD: &str = include_str!(\"../../shared.txt\");\n"),
+        (
+            "base",
+            "",
+            "pub const WORD: &str = include_str!(\"../../shared.txt\");\n",
+        ),
         ("middle", "base", "pub use base::WORD;\n"),
-        ("top", "middle", "pub fn word() -> &'static str { middle::WORD }\n"),
+        (
+            "top",
+            "middle",
+            "pub fn word() -> &'static str { middle::WORD }\n",
+        ),
     ] {
         let deps = if dep.is_empty() {
             String::new()
@@ -58,7 +66,9 @@ fn workspace(repo: &Path) {
         write(
             repo,
             &format!("{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}"
+            ),
         );
         write(repo, &format!("{name}/src/lib.rs"), body);
     }
@@ -86,7 +96,14 @@ fn gate_with(
     let tree = t.join("worktree").join(name);
     git(
         &t.join("repo"),
-        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), rev],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            rev,
+        ],
     );
     let lim = Limits {
         cap_mib: 1 << 20,
@@ -100,8 +117,10 @@ fn gate_with(
             t.to_str().unwrap(),
             &lim,
             builder,
-            "r",
-            &path,
+            BuildsFor {
+                repo: "r",
+                path: &path,
+            },
         )
         .unwrap();
     let built = run(
@@ -163,7 +182,14 @@ fn a_crate_the_donating_gate_never_rebuilt_is_rebuilt_by_the_next() {
     let tree = t.path().join("worktree/.gate.r.idle");
     git(
         &repo,
-        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), &second],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            &second,
+        ],
     );
     let lim = Limits {
         cap_mib: 1 << 20,
@@ -177,8 +203,10 @@ fn a_crate_the_donating_gate_never_rebuilt_is_rebuilt_by_the_next() {
         t.path().to_str().unwrap(),
         &lim,
         None,
-        "r",
-        &path,
+        BuildsFor {
+            repo: "r",
+            path: &path,
+        },
     )
     .unwrap();
     real.release_target(&tree, false, true, lim.cap_mib, "r");
@@ -206,7 +234,14 @@ fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit(
     let work = t.path().join("worktree/sp-a");
     git(
         &repo,
-        &["worktree", "add", "-q", "--detach", work.to_str().unwrap(), &tip],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            work.to_str().unwrap(),
+            &tip,
+        ],
     );
     let bases = vec![t.path().join("pool")];
     let mut lease = bd::lease_for(&bases, "sp-a", "r", 4, bd::HolderKind::Hand).unwrap();
