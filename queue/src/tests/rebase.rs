@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn waiting_world() -> T {
+pub(super) fn waiting_world() -> T {
     let t = T::new(LandMode::QueueLocal);
     t.git.set("refs/heads/local/main", "b1");
     for (id, tip) in [("sp-a", "ta2"), ("sp-b", "tb"), ("sp-c", "tc2")] {

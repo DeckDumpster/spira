@@ -6291,7 +6291,7 @@ fn vm_runs(t: &T) -> usize {
 }
 
 /// A round `r1` (sp-a) open and certified GREEN, with sp-b staged behind it and tested.
-fn staged_behind_green() -> (T, String, String) {
+pub(super) fn staged_behind_green() -> (T, String, String) {
     let t = round_world();
     *t.scripts.round_vm.borrow_mut() = RunOut::default();
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];

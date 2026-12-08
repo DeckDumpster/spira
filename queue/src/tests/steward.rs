@@ -195,3 +195,67 @@ fn a_selected_text_only_tip_does_not_land_by_lint() {
         .iter()
         .any(|c| c.starts_with("gate ")));
 }
+
+#[test_id(tkjvtwc)]
+#[test]
+fn a_forge_batch_leaves_out_a_selected_member_until_the_steward_says_fits() {
+    let t = super::forge_store::forge_world();
+    changes(&t, "origin/main", "ta", "web/cards.rs");
+    let open = super::forge_store::open_args();
+    t.run(&open);
+    assert!(
+        t.err().contains("has no steward fits") || t.out().contains("has no steward fits"),
+        "{}{}",
+        t.out(),
+        t.err()
+    );
+    assert!(!t.out().contains("pr=77"), "{}", t.out());
+
+    verdict(&t, "sp-a", "ta fits");
+    assert_eq!(t.run(&open), 0, "{}", t.err());
+    assert!(t.out().contains("pr=77"), "{}", t.out());
+}
+
+#[test_id(tqu35je)]
+#[test]
+fn a_promotion_refuses_a_staged_member_whose_tip_has_no_fits() {
+    let (t, n, s) = super::round::staged_behind_green();
+    assert_eq!(t.run(&["round", "stage-test"]), 0, "{}", t.err());
+    assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+    t.lc.batch_states
+        .borrow_mut()
+        .insert(n, ("LANDED".into(), "9".into()));
+    t.lc.batch_states
+        .borrow_mut()
+        .insert(s.clone(), ("CI_RUNNING".into(), "2".into()));
+    changes(&t, "local/main", "tb", "web/cards.rs");
+    t.run(&["round", "promote"]);
+    assert!(
+        !t.lc.has(&format!("promote {s}")),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+}
+
+#[test_id(troewhj)]
+#[test]
+fn rebase_waiting_leaves_a_selected_tip_that_merges_and_moves_one_that_conflicts() {
+    let t = super::rebase::waiting_world();
+    changes(&t, "local/main", "tb", "web/cards.rs");
+    let rebased = |t: &T| {
+        t.scripts
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c == "rebase-stale sp-b spira")
+    };
+    assert_eq!(t.run(&["rebase-waiting"]), 0, "{}", t.err());
+    assert!(!rebased(&t), "{:?}", t.scripts.calls.borrow());
+
+    t.git
+        .conflict_with_base
+        .borrow_mut()
+        .insert("tb".into(), vec!["web/cards.rs".into()]);
+    assert_eq!(t.run(&["rebase-waiting"]), 0, "{}", t.err());
+    assert!(rebased(&t), "{:?}", t.scripts.calls.borrow());
+}
