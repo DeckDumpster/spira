@@ -3020,7 +3020,10 @@ impl<'w, W: World> Trial<'w, W> {
             &self.s.run,
             &lim,
             builder.as_ref(),
-            &self.s.repo_name,
+            crate::ports::BuildsFor {
+                repo: &self.s.repo_name,
+                path: &self.s.path,
+            },
         ) {
             Ok(out) => {
                 w.eprint(&out.line);

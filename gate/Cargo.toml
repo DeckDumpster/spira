@@ -78,3 +78,8 @@ required-features = ["integration"]
 name = "fence_checkout"
 path = "tests/fence_checkout.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "warm_gates"
+path = "tests/warm_gates.rs"
+required-features = ["integration"]

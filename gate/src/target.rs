@@ -312,6 +312,12 @@ pub fn release_tree(tree: &Path, keep_release: bool) -> u64 {
     for h in homes {
         if !keep_release {
             let _ = fs::remove_file(h.join("spira")); // the home link (sp-o05mz), never its target
+            for f in crate::warm::RECORD
+                .into_iter()
+                .chain([".target-clean-report.json"])
+            {
+                let _ = fs::remove_file(h.join(f));
+            }
         }
         let _ = fs::remove_dir(&h); // only when empty
     }

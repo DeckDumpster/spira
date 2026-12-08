@@ -1084,10 +1084,10 @@ impl World for Fake {
         _: &str,
         _: &crate::target::Limits,
         builder: Option<&crate::ports::Builder>,
-        repo: &str,
+        of: crate::ports::BuildsFor<'_>,
     ) -> Result<crate::ports::TargetOutcome, String> {
         use crate::telemetry::{BuildDir, BuilderMiss};
-        self.target_repos.borrow_mut().push(repo.to_string());
+        self.target_repos.borrow_mut().push(of.repo.to_string());
         self.builders.borrow_mut().push(builder.cloned());
         self.targets.borrow_mut().push(tree.to_path_buf());
         self.target_roots.borrow_mut().push(root.to_string());

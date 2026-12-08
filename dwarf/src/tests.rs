@@ -1587,6 +1587,65 @@ pub(crate) mod verdict_run {
         assert_eq!(gate_reservation_after_release(None), None);
     }
 
+    #[test_id(tmyzyip)]
+    #[test]
+    fn a_submitted_runs_teardown_gives_its_build_directory_to_the_gate_before_it_returns() {
+        struct Submitted;
+        impl Exec for Submitted {
+            fn exec(
+                &self,
+                prog: &str,
+                args: &[String],
+                _: Option<Vec<u8>>,
+                _: Option<&Path>,
+            ) -> Out {
+                if prog == "spira-lc" && args.first().map(String::as_str) == Some("show") {
+                    return Out::ok(format!(
+                        r#"{{"bead":{{"bead_id":"{}","state":"SUBMITTED","since":{T0}}}}}"#,
+                        args[1]
+                    ));
+                }
+                Out::ok("")
+            }
+        }
+        let work = testkit::TempDir::new("dwarf-teardown-release");
+        let base = work.path().join("builds");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        with_run_over(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Submitted,
+            &|| T0,
+            &Seams(Default::default()),
+            "",
+            |r| {
+                r.s.bead = "sp-res".into();
+                r.s.claimed_at = Some(T0);
+                r.s.build_dir = Some(
+                    spira_config::build_dir::lease_for(
+                        std::slice::from_ref(&base),
+                        "sp-res",
+                        "spira",
+                        1,
+                        spira_config::build_dir::HolderKind::Hand,
+                    )
+                    .unwrap(),
+                );
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+                assert!(r.s.build_dir.is_none(), "teardown still holds the lease");
+            },
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("spira/1.gate"))
+                .ok()
+                .as_deref(),
+            Some("sp-res")
+        );
+    }
+
     #[test_id(tqumq7u)]
     #[test]
     fn a_reservation_that_cannot_be_written_is_logged_with_its_path_and_bead() {

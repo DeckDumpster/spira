@@ -273,6 +273,8 @@ pub enum PoolMiss {
     Empty,
     /// An adopted entry was discarded.
     Discarded,
+    /// An entry was there and could not be taken.
+    Failed,
     /// No target root: the build runs in the tree.
     NoTmpfs,
 }
@@ -316,6 +318,7 @@ impl BuildDir {
             PoolMiss::Shed => "shed",
             PoolMiss::Empty => "empty",
             PoolMiss::Discarded => "discarded",
+            PoolMiss::Failed => "failed",
             PoolMiss::NoTmpfs => "no-tmpfs",
         };
         format!("{b}/{p}")
