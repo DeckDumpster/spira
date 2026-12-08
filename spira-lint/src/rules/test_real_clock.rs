@@ -30,7 +30,12 @@ fn applies(path: &str) -> bool {
 type Hit = (usize, &'static str);
 
 fn matching(code: &[u8], open: usize) -> Option<usize> {
-    let (o, c) = (code[open], if code[open] == b'{' { b'}' } else { b')' });
+    let o = code[open];
+    let c = match o {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => b')',
+    };
     let mut depth = 0usize;
     for (i, b) in code.iter().enumerate().skip(open) {
         if *b == o {
@@ -41,6 +46,66 @@ fn matching(code: &[u8], open: usize) -> Option<usize> {
                 return Some(i);
             }
         }
+    }
+    None
+}
+
+/// Whether a `{` after `head` can only open a block that is an operand of the header it sits in.
+fn opens_an_operand(head: &[u8]) -> bool {
+    let head = head.trim_ascii_end();
+    let word = head.rsplit(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).next().unwrap_or_default();
+    head.last().is_none_or(|b| b"!&|=<>+-*/%^:".contains(b))
+        || matches!(word, b"in" | b"if" | b"match" | b"else" | b"unsafe" | b"async" | b"move" | b"const" | b"loop")
+}
+
+/// The `{` opening the body of the loop whose `keyword` ends at `from`, past every brace the
+/// header holds; `None` where the word heads no loop (`impl .. for`, `for<'a>`). `kept` has the
+/// literals `code` blanks, so a header ending in `"="` is not read as ending in an operator.
+fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<usize> {
+    if keyword == b"loop" {
+        let at = from + code[from..].iter().position(|b| !b.is_ascii_whitespace())?;
+        return (code[at] == b'{').then_some(at);
+    }
+    let word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut in_pattern = keyword == b"for";
+    let mut in_let = false;
+    // `if` and `match` in the header, each still owed the brace that follows its operand.
+    let mut owed = 0usize;
+    let mut i = from;
+    while i < code.len() {
+        match code[i] {
+            b'(' | b'[' => i = matching(code, i)?,
+            b'{' => {
+                let close = matching(code, i)?;
+                if in_pattern {
+                    let after = code[close + 1..].trim_ascii_start();
+                    if keyword == b"for" && !in_let && !(after.starts_with(b"in") || after.starts_with(b"|")) {
+                        return None;
+                    }
+                } else if !opens_an_operand(&kept[from..i]) {
+                    if owed == 0 {
+                        return Some(i);
+                    }
+                    owed -= 1;
+                }
+                i = close;
+            }
+            b';' | b'}' | b')' | b']' => return None,
+            // The `=` of `..=` belongs to the pattern; the other one ends it.
+            b'=' if in_let && code[i - 1] != b'.' => (in_pattern, in_let) = (false, false),
+            b if word_byte(b) => {
+                let end = i + code[i..].iter().position(|b| !word_byte(*b)).unwrap_or(code.len() - i);
+                match &code[i..end] {
+                    b"in" => in_pattern = false,
+                    b"let" => (in_pattern, in_let) = (true, true),
+                    b"if" | b"match" => owed += 1,
+                    _ => {}
+                }
+                i = end - 1;
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -79,7 +144,7 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let clock = re(&CLOCK, r"Instant::now\(\)|SystemTime::now\(\)|\.elapsed\(\)");
     let now = re(&NOW, r"Instant::now\(\)|SystemTime::now\(\)");
     let since = re(&SINCE, r"\b(?:saturating_|checked_)?duration_since\s*\(");
-    let looped = re(&LOOP, r"\b(?:while|loop|for)\b[^{;]*\{");
+    let looped = re(&LOOP, r"\b(?:while|loop|for)\b");
     let cmp = re(&CMP, r"[^-=<>]\s*(?:<=?|>=?)\s*[^=<>]");
     let bind = re(&BIND, r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]*)?=([^;]*);");
     let assert = re(&ASSERT, r"\bassert\w*!\s*\(");
@@ -87,6 +152,7 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let pause_call = re(&PAUSE_CALL, r"\btime::pause\s*\(\s*\)");
     let cl = rust::classify(src);
     let code = cl.code_only();
+    let kept = cl.without_comments();
     let in_test = |at: usize| whole || regions.iter().any(|(a, b)| *a <= at && at < *b);
     let structure = Shape::new(&cl);
     let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
@@ -105,8 +171,8 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let in_poll_loop = |at: usize| {
         let Some((_, open, close)) = enclosing_fn(&code, at) else { return false };
         looped.find_iter(&code[open..close]).any(|l| {
-            let brace = open + l.end() - 1;
-            brace < at && matching(&code, brace).is_some_and(|end| end > at)
+            loop_body(&code, &kept, l.as_bytes(), open + l.end())
+                .is_some_and(|brace| brace < at && matching(&code, brace).is_some_and(|end| end > at))
         })
     };
     let asserts = |at: usize| {
@@ -350,6 +416,66 @@ mod tests {
     fn a_clock_safe_cap_on_a_channel_wait_whose_value_reaches_no_assertion_passes() {
         let got = one("#[test]\nfn t() {\n    let (tx, rx) = channel();\n    spawn(move || tx.send(()));\n    let give_up = Instant::now() + CAP; // clock-safe: caps the wait for the signal\n    rx.recv_timeout(give_up.saturating_duration_since(Instant::now())).unwrap(); // clock-safe: the cap only reports\n    assert_eq!(count(), 1);\n}");
         assert_eq!(got, Vec::<String>::new());
+    }
+
+    const POLL: &str = "\n        // clock-safe: polls the log the child writes\n        std::thread::sleep(D);\n    ";
+
+    #[test_id(t4cirtm)]
+    #[test]
+    fn a_poll_sleep_is_admitted_however_the_conditions_closure_is_wrapped() {
+        for header in [
+            "while !lines().any(|l| l == 1 && l == 2)",
+            "while !lines().any(|l| {\n        l == 1 && l == 2\n    })",
+        ] {
+            assert_eq!(one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}")), Vec::<String>::new(), "{header}");
+        }
+    }
+
+    #[test_id(t1rfmlc)]
+    #[test]
+    fn a_braced_closure_in_the_condition_is_not_the_loop_body() {
+        let after = one("#[test]\nfn t() {\n    while !any(|l| { l }) { step(); }\n    std::thread::sleep(D); // clock-safe: polls\n}");
+        assert_eq!(after, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+        let inside = one("#[test]\nfn t() {\n    while !any(|l| {\n        std::thread::sleep(D); // clock-safe: polls\n        l\n    }) { step(); }\n}");
+        assert_eq!(inside, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+    }
+
+    #[test_id(tczp6kw)]
+    #[test]
+    fn a_loop_body_follows_whatever_braces_and_brackets_its_header_holds() {
+        for header in [
+            "loop",
+            "'wait: loop",
+            "while { step(); !done() }",
+            "while !unsafe { done() }",
+            "while ready && { done() }",
+            "while match state() { S::A { .. } => true, _ => false }",
+            "while if a { b() } else if c { d() } else { e() }",
+            "while let S { n } = next()",
+            "while let 0..=9 = next()",
+            "while a() && let Some(S { n }) = next()",
+            "while read() != \"=\"",
+            "while peek() != '|'",
+            "for S { n } in all()",
+            "for n in [a(), b()].map(|x| { x })",
+            "for n in { all() }",
+            "for n in 0..",
+            "for n in if let Some(S { v }) = o { v } else { d() }",
+            "for n in if let S { v } = o { v } else { d() }",
+        ] {
+            let inside = one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}"));
+            assert_eq!(inside, Vec::<String>::new(), "{header}");
+            let after = one(&format!("#[test]\nfn t() {{\n    {header} {{ step(); }}\n    if x {{{POLL}}}\n}}"));
+            assert_eq!(after.len(), 1, "{header}: {after:?}");
+            assert!(after[0].ends_with(MARKED_SLEEP), "{header}: {after:?}");
+        }
+    }
+
+    #[test_id(tm6gei9)]
+    #[test]
+    fn the_for_of_a_trait_impl_opens_no_poll_loop() {
+        let got = one("#[test]\nfn t() {\n    impl Drop for G {\n        fn drop(&mut self) {}\n    }\n    impl Run for H { const D: () = { std::thread::sleep(D) /* clock-safe: polls */ }; }\n}");
+        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:8: {MARKED_SLEEP}")]);
     }
 
     #[test_id(t1ari26)]
