@@ -5,6 +5,7 @@ extern crate spira_test_id;
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use runtime::ports::{Clock, VirtualClock};
 use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
@@ -15,6 +16,8 @@ use watchdog::{watch, Config, Deps, MarkerSource, Outcome, Reading, StatusSource
 
 const UNIT: &str = "spira-runtime.service";
 const START_MS: u64 = 1_000_000;
+/// The connect ends on the broker's answer or refusal; this only bounds a hang.
+const FAILSAFE: Duration = Duration::from_secs(30);
 
 struct Status(RefCell<Reading>);
 impl StatusSource for Status {
@@ -87,7 +90,7 @@ impl Rig {
             "SPIRA_BROKER_SOCKET" => Ok(self.broker.clone()),
             "SPIRA_RUN" => Ok(self.cfg.incident.parent().unwrap().display().to_string()),
             "SPIRA_SEED" => Ok("1".into()),
-            "SPIRA_PUB_CONNECT_DEADLINE_MS" => Ok("2000".into()),
+            "SPIRA_PUB_CONNECT_DEADLINE_MS" => Ok(FAILSAFE.as_millis().to_string()),
             other => Err(format!("{other} is not declared")),
         })
         .expect("the configuration names a broker");
@@ -141,6 +144,25 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
     };
     assert_eq!(r.pass(), Outcome::Recovered { since_ms: START_MS });
     assert_eq!(alarms(&broker), vec![]);
+}
+
+#[test_id(tevtsx7)]
+#[test]
+fn the_rigs_alarm_waits_for_a_broker_that_answers_the_connect_late() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("watchdog-alarm-late"));
+    let mut r = Rig::wedged(&d, &broker);
+    let socket = d.join("s");
+    testkit::broker::slow_path(broker.socket(), &socket, Duration::from_millis(2_300));
+    r.broker = socket.display().to_string();
+
+    assert!(r.pass().scheduler_down());
+
+    let raised = alarms(&broker);
+    assert_eq!(
+        raised.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+        ["alarm/watchdog"],
+        "no alarm was raised"
+    );
 }
 
 #[test_id(t7uhh0e)]
